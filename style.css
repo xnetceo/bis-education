@@ -1,0 +1,4785 @@
+/* ==========================================================================
+   «BIS TEACHER» — PROFESSIONAL TA'LIM VA MOLIYA BOSHQARUV TIZIMI (v5.0)
+   ========================================================================== */
+:root {
+  --bg-app: #F8FAFC;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #F1F5F9;
+  --bg-hover: #F8FAFC;
+  --border: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --text-main: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --sidebar-bg: #090D16;
+  --indigo-950: #1E1B4B;
+  --indigo-900: #312E81;
+  --indigo-800: #3730A3;
+  --indigo-700: #4338CA;
+  --indigo-600: #4F46E5;
+  --indigo-500: #6366F1;
+  --indigo-100: #E0E7FF;
+  --indigo-50: #EEF2FF;
+  --emerald-600: #059669;
+  --emerald-500: #10B981;
+  --emerald-100: #D1FAE5;
+  --emerald-50: #ECFDF5;
+  --amber-600: #D97706;
+  --amber-500: #F59E0B;
+  --amber-100: #FEF3C7;
+  --amber-50: #FFFBEB;
+  --rose-600: #E11D48;
+  --rose-500: #F43F5E;
+  --rose-100: #FFE4E6;
+  --rose-50: #FFF1F2;
+  --blue-600: #2563EB;
+  --blue-100: #DBEAFE;
+  --blue-50: #EFF6FF;
+  --sidebar-w: 272px;
+  --sidebar-collapsed-w: 82px;
+  --header-h: 72px;
+  --radius-lg: 16px;
+  --radius-md: 16px;
+  --radius-sm: 10px;
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  --shadow-md: 0 10px 25px -5px rgba(79, 70, 229, 0.10), 0 4px 10px -2px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 18px 42px rgba(15, 23, 42, 0.14);
+  --shadow-indigo: 0 8px 20px rgba(67, 56, 202, 0.25);
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; background-color: var(--bg-app); color: var(--text-main); font-size: 14px; line-height: 1.45; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { cursor: pointer; border: none; background: none; transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+button:active { transform: scale(0.97); }
+svg { flex-shrink: 0; }
+.app-shell { display: flex; min-height: 100vh; }
+
+/* CHAP MENYU — TUGMASIZ, SICHQONCHA BORGANDA ASOSIY EKRANNI SURIB OCHILADIGAN (PUSH AUTO-HOVER) */
+.sidebar {
+  width: 78px;
+  background: #0B0F19;
+  color: #FFFFFF;
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s ease;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 4px 0 20px rgba(2, 6, 23, 0.14);
+  overflow-x: hidden;
+}
+.sidebar.expanded {
+  width: 268px;
+  box-shadow: 8px 0 28px rgba(2, 6, 23, 0.24);
+}
+.sidebar-brand-banner {
+  padding: 12px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 68px;
+}
+.sidebar.expanded .sidebar-brand-banner {
+  flex-direction: row;
+  justify-content: space-between;
+  padding: 14px 16px;
+}
+
+.bis-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  cursor: pointer;
+  text-decoration: none;
+  min-width: 0;
+}
+.sidebar.expanded .bis-brand-row {
+  justify-content: flex-start;
+}
+.bis-emblem-box {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #2E1065 0%, #4338CA 100%);
+  border: 1px solid rgba(165, 180, 252, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-weight: 900;
+  font-size: 13.5px;
+  color: #FFFFFF;
+  letter-spacing: 0.04em;
+  box-shadow: 0 4px 14px rgba(67, 56, 202, 0.45);
+}
+.bis-brand-text {
+  display: none !important;
+  flex-direction: column;
+  min-width: 0;
+}
+.sidebar.expanded .bis-brand-text {
+  display: flex !important;
+}
+.bis-brand-name { font-size: 16px; font-weight: 800; color: #FFFFFF; letter-spacing: -0.02em; line-height: 1.15; white-space: nowrap; }
+.bis-brand-sub { display: none !important; }
+
+.sidebar-hamburger-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.18s ease;
+}
+.sidebar-hamburger-btn:hover {
+  background: #4338CA;
+  border-color: #6366F1;
+}
+
+.nav-section-title {
+  display: none !important;
+}
+.sidebar:not(.expanded) .nav-label,
+.sidebar:not(.expanded) .nav-pill-badge,
+.sidebar:not(.expanded) .sidebar-user-info {
+  display: none !important;
+}
+
+.sidebar-nav { flex: 1; padding: 14px 10px; overflow-y: auto; overflow-x: hidden; cursor: pointer; }
+.nav-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.nav-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 11px 0; border-radius: 12px; color: rgba(255, 255, 255, 0.78); font-weight: 600; font-size: 13.5px; text-align: left; white-space: nowrap; transition: all 0.16s ease; }
+.sidebar.expanded .nav-btn { justify-content: flex-start; padding: 11px 14px; }
+.nav-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+.nav-btn.active { background: #FFFFFF !important; color: #1E1B4B !important; font-weight: 800; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+.nav-btn.active svg { stroke: #4338CA !important; }
+.nav-pill-badge { margin-left: auto; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(255, 255, 255, 0.15); color: #FFFFFF; }
+.nav-btn.active .nav-pill-badge { background: #E0E7FF; color: #312E81; }
+.nav-pill-badge.badge-live { background: #10B981 !important; color: #FFFFFF !important; }
+
+.sidebar-footer {
+  padding: 12px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 3-RASMDAGI CHAP PASTKI USTOZ PROFIL KARTOCHKASI */
+.sidebar-user-card {
+  padding: 8px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sidebar.expanded .sidebar-user-card {
+  justify-content: flex-start;
+  padding: 10px 12px;
+}
+.sidebar-user-card:hover {
+  background: rgba(67, 56, 202, 0.28);
+  border-color: #6366F1;
+}
+.sidebar-user-card img {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid #6366F1;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+.sidebar-user-card:hover img {
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.55);
+}
+.sidebar-user-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #FFFFFF;
+  white-space: nowrap;
+}
+.sidebar-user-role {
+  font-size: 11px;
+  color: #A5B4FC;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ==================== WORKSPACE & YUQORI PANEL (SIDEBAR 3-CHIZIQ BOSILGANDA OCHILADI VA YOPILADI) ==================== */
+.workspace-wrap {
+  flex: 1;
+  margin-left: 78px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  transition: margin-left 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sidebar.expanded ~ .workspace-wrap {
+  margin-left: 268px !important;
+}
+
+.top-header {
+  height: var(--header-h);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 150;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header-search-wrap {
+  position: relative;
+  width: 350px;
+  max-width: 100%;
+}
+
+.header-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-subtle);
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  padding: 9px 14px;
+  transition: all 0.2s;
+}
+
+.header-search-box:hover,
+.header-search-box:focus-within {
+  background: #FFFFFF;
+  border-color: var(--indigo-700);
+  box-shadow: 0 0 0 3px rgba(67, 56, 202, 0.12);
+}
+
+.header-search-box input {
+  border: none;
+  background: transparent;
+  outline: none;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  background: #FFFFFF;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+  padding: 8px;
+  display: none;
+  max-height: 360px;
+  overflow-y: auto;
+  z-index: 300;
+}
+
+.search-dropdown.open {
+  display: block;
+}
+
+.search-result-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.search-result-item:hover {
+  background: var(--indigo-50);
+}
+
+.live-clock-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  color: #0F172A;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@keyframes pulseLiveGreen {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); transform: scale(1); }
+  50% { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); transform: scale(1.08); }
+}
+
+.clock-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10B981;
+  animation: pulseLiveGreen 1.8s infinite;
+  flex-shrink: 0;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.kpi-capsule-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+
+.kpi-capsule-btn:hover {
+  border-color: #4338CA;
+  background: #F8FAFC;
+  transform: translateY(-1px);
+}
+
+.kpi-pct-pill {
+  background: var(--emerald-100);
+  color: var(--emerald-600);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 800;
+  font-size: 11.5px;
+}
+
+/* YUMALOQ, QALIN KVADRAT CHEGARASIZ ZAMONAVIY DOIRA TUGMALAR */
+.icon-action-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: #334155;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.icon-action-btn:hover,
+.icon-action-btn.active {
+  background: #F1F5F9;
+  color: #4338CA;
+  transform: translateY(-1px);
+}
+
+.icon-action-btn.privacy-active {
+  background: #EEF2FF;
+  color: #4338CA;
+}
+
+.action-counter-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  background: var(--rose-600);
+  border: 2px solid #FFFFFF;
+}
+
+.header-profile-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px 5px 6px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: #FFFFFF;
+}
+
+.header-profile-btn:hover {
+  border-color: var(--indigo-700);
+  background: var(--indigo-50);
+  box-shadow: var(--shadow-sm);
+}
+
+.header-profile-btn img {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+.header-profile-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.header-profile-sub {
+  font-size: 11px;
+  color: var(--indigo-700);
+  font-weight: 600;
+}
+
+/* ==================== TUGMALAR VA KARTALAR INTERAKTIVLIGI ==================== */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  font-size: 13px;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+}
+
+.btn-indigo {
+  background: linear-gradient(135deg, var(--indigo-900) 0%, var(--indigo-700) 100%);
+  color: #FFFFFF;
+  box-shadow: 0 4px 12px rgba(46, 16, 101, 0.22);
+}
+
+.btn-indigo:hover {
+  background: linear-gradient(135deg, var(--indigo-700) 0%, var(--indigo-600) 100%);
+  box-shadow: var(--shadow-indigo);
+  transform: translateY(-2px);
+}
+
+.btn-outline {
+  background: #FFFFFF;
+  color: var(--text-main);
+  border: 1.5px solid var(--border-strong);
+}
+
+.btn-outline:hover {
+  border-color: var(--indigo-700);
+  color: var(--indigo-800);
+  background: var(--indigo-50);
+  transform: translateY(-1px);
+}
+
+.btn-green {
+  background: var(--emerald-600);
+  color: #FFFFFF;
+}
+
+.btn-green:hover {
+  background: var(--emerald-500);
+  box-shadow: 0 6px 14px rgba(16, 185, 129, 0.28);
+  transform: translateY(-1px);
+}
+
+.btn-red {
+  background: var(--rose-600);
+  color: #FFFFFF;
+}
+
+.btn-red:hover {
+  background: var(--rose-500);
+  transform: translateY(-1px);
+}
+
+.btn-sm {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+.main-stage { padding: 22px 24px 48px; flex: 1; }
+.screen-view { display: none; animation: fadeIn 0.2s ease; }
+.screen-view.active { display: block; }
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+.section-header-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+.page-h1 { font-size: 22px; font-weight: 800; color: var(--text-main); letter-spacing: -0.02em; }
+.page-subtitle { font-size: 13px; color: var(--text-muted); font-weight: 500; }
+.card-box { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 16px; padding: 18px; box-shadow: var(--shadow-sm); transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease; }
+.card-box:hover { border-color: #CBD5E1; }
+
+/* 8 TA KPI KARTOCHKALARI (TOZA BENTO USLUBI, 200ms HOVER -3px VA RO'YXAT ↗) */
+.status-cards-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 20px; }
+.status-card {
+  background: #FFFFFF !important;
+  border: 1px solid #E2E8F0 !important;
+  border-radius: 16px !important;
+  padding: 16px 18px !important;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.status-card:hover {
+  transform: translateY(-3px) !important;
+  border-color: rgba(79, 70, 229, 0.45) !important;
+  box-shadow: 0 12px 24px -6px rgba(67, 56, 202, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.04) !important;
+}
+
+.sc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sc-icon { width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; transition: transform 0.2s ease; }
+.status-card:hover .sc-icon { transform: scale(1.06); }
+.sc-num { font-size: 28px; font-weight: 800; color: #0F172A !important; line-height: 1.05; letter-spacing: -0.02em; }
+.sc-label { font-size: 13.5px; font-weight: 700; color: #0F172A; }
+.sc-sub { font-size: 11.5px; color: #64748B; font-weight: 500; margin-top: 2px; }
+.sc-hover-link {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #4338CA;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.status-card:hover .sc-hover-link {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* CHARTS & SKILLS INTERACTIVE */
+.charts-grid-3 { display: grid; grid-template-columns: 1.45fr 1fr 1.25fr; gap: 16px; margin-bottom: 20px; }
+.chart-card-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+.chart-card-title { font-size: 15.5px; font-weight: 800; color: #0F172A; }
+
+.chart-point-group { cursor: pointer; }
+.chart-point-circle { transition: r 0.18s ease, stroke-width 0.18s ease; }
+.chart-point-group:hover .chart-point-circle { r: 7.5px; stroke-width: 3.5px; }
+
+.donut-wrap { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 8px 0; }
+.donut-legend { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.donut-legend-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; padding: 7px 10px; border-radius: 10px; border: 1px solid transparent; background: transparent; cursor: pointer; transition: all 0.18s ease; color: #334155; }
+.donut-legend-item:hover { background: #F8FAFC; border-color: #E2E8F0; color: #0F172A; transform: translateX(2px); }
+.legend-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 8px; flex-shrink: 0; }
+
+.skill-bars-list { display: flex; flex-direction: column; gap: 8px; }
+.skill-bar-item { cursor: pointer; padding: 8px 10px; border-radius: 12px; border: 1px solid transparent; transition: all 0.18s ease; }
+.skill-bar-item:hover { background: #F5F3FF; border-color: #E0E7FF; transform: translateX(3px); }
+.skill-bar-top { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 600; color: #1E293B; margin-bottom: 6px; }
+.skill-pct-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+.skill-bar-track { height: 8px; background: #F1F5F9; border-radius: 999px; overflow: hidden; }
+.skill-bar-fill { height: 100%; border-radius: 999px; transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+
+/* ==================== GURUHLAR, JURNAL VA MULOQOT ==================== */
+.home-bottom-grid { display: grid; grid-template-columns: 2.1fr 1fr; gap: 16px; }
+.groups-cards-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-top: 12px; }
+.group-overview-card { border: 1.5px solid var(--border); border-radius: 16px; padding: 16px; background: #FFFFFF; cursor: pointer; transition: all 0.22s; display: flex; flex-direction: column; gap: 12px; position: relative; }
+.group-overview-card:hover { border-color: var(--indigo-700); box-shadow: var(--shadow-md); transform: translateY(-3px); }
+.group-overview-card.live-group-card { border: 2px solid var(--indigo-700); background: linear-gradient(180deg, #EEF2FF 0%, #FFFFFF 65%); }
+.goc-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.goc-time-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px; background: var(--indigo-950); color: #FFFFFF; font-weight: 800; font-size: 12px; }
+.goc-title { font-size: 16px; font-weight: 800; color: var(--text-main); margin-top: 6px; }
+.goc-days { font-size: 12.5px; font-weight: 600; color: var(--indigo-700); margin-top: 3px; display: flex; align-items: center; gap: 6px; }
+.goc-ring { width: 48px; height: 48px; border-radius: 14px; background: var(--emerald-100); color: var(--emerald-600); font-weight: 800; font-size: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; flex-shrink: 0; }
+.goc-finance-box { background: var(--bg-hover); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 12px; }
+.goc-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; font-size: 12px; }
+
+.services-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.service-action-card { display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 14px; border: 1.5px solid var(--border); background: #FFFFFF; text-align: left; cursor: pointer; transition: all 0.2s; }
+.service-action-card:hover { border-color: var(--indigo-700); background: var(--indigo-50); transform: translateX(4px); box-shadow: var(--shadow-sm); }
+.srv-icon { width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+
+.day-filter-pills { display: inline-flex; background: var(--bg-subtle); border: 1px solid var(--border); padding: 4px; border-radius: 12px; gap: 4px; flex-wrap: wrap; }
+.day-pill-btn { padding: 7px 14px; border-radius: 9px; font-size: 12.5px; font-weight: 700; color: var(--text-secondary); }
+.day-pill-btn:hover { color: var(--indigo-800); background: #FFFFFF; }
+.day-pill-btn.active { background: var(--indigo-800); color: #FFFFFF; box-shadow: 0 2px 8px rgba(55, 48, 163, 0.25); }
+
+.group-tabs-strip { display: flex; align-items: center; gap: 10px; overflow-x: auto; margin: 14px 0; padding-bottom: 4px; }
+.group-tab-btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px; border-radius: 12px; background: #FFFFFF; border: 1.5px solid var(--border); font-weight: 700; font-size: 13px; color: var(--text-main); white-space: nowrap; }
+.group-tab-btn:hover { border-color: var(--indigo-700); background: var(--indigo-50); transform: translateY(-1px); }
+.group-tab-btn.active { background: var(--indigo-900); color: #FFFFFF; border-color: var(--indigo-900); box-shadow: var(--shadow-indigo); }
+
+.xray-widgets-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 16px; }
+.xray-card { background: #FFFFFF; border: 1.5px solid var(--border); border-radius: 14px; padding: 15px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+.xray-card.clickable-xray { cursor: pointer; }
+.xray-card.clickable-xray:hover { border-color: var(--indigo-700); box-shadow: var(--shadow-md); transform: translateY(-2px); }
+
+/* TOZA BUGUNGI JURNAL JADVALI */
+.gradebook-card { background: #FFFFFF; border: 1.5px solid var(--border); border-radius: var(--radius-md); overflow: hidden; box-shadow: var(--shadow-sm); }
+.gradebook-toolbar { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; background: #FAFBFD; }
+.gradebook-scroll-wrap { overflow-x: auto; width: 100%; }
+.gradebook-table { width: 100%; border-collapse: separate; border-spacing: 0; min-width: 1020px; }
+.gradebook-table th, .gradebook-table td { padding: 12px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; text-align: left; }
+.gradebook-table thead th { background: #F1F5F9; font-size: 11.5px; font-weight: 800; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; white-space: nowrap; }
+.gradebook-table tbody tr { transition: background 0.15s; }
+.gradebook-table tbody tr:hover td { background: #F8FAFC; }
+.gradebook-table tbody tr.row-highlight td { background: var(--indigo-100) !important; }
+.gradebook-table tbody tr.row-blacklist td { background: #FFF1F2 !important; }
+
+/* KELDI / KECHIKDI / KELMADI SEGMENT TUGMALARI */
+.att-segment-group { display: inline-flex; background: var(--bg-subtle); padding: 4px; border-radius: 11px; gap: 4px; border: 1px solid var(--border); }
+.att-seg-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--text-secondary); background: transparent; }
+.att-seg-btn:hover { background: #FFFFFF; color: var(--text-main); }
+.att-seg-btn.seg-present.active { background: var(--emerald-600); color: #FFFFFF; box-shadow: 0 2px 8px rgba(5, 150, 105, 0.3); }
+.att-seg-btn.seg-late.active { background: var(--amber-500); color: #FFFFFF; box-shadow: 0 2px 8px rgba(245, 158, 11, 0.3); }
+.att-seg-btn.seg-absent.active { background: var(--rose-600); color: #FFFFFF; box-shadow: 0 2px 8px rgba(225, 29, 72, 0.3); }
+
+/* FAOLLIK 1..5 BAHOLARI */
+.act-pills-wrap { display: inline-flex; gap: 4px; }
+.act-pill { width: 30px; height: 30px; border-radius: 8px; border: 1.5px solid var(--border); background: #FFFFFF; font-weight: 800; font-size: 12px; color: var(--text-secondary); display: inline-flex; align-items: center; justify-content: center; }
+.act-pill:hover { border-color: var(--indigo-600); color: var(--indigo-700); background: var(--indigo-50); }
+.act-pill.active { background: var(--indigo-800); color: #FFFFFF; border-color: var(--indigo-800); box-shadow: 0 2px 6px rgba(55, 48, 163, 0.28); }
+
+.fin-capsule { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.fin-paid    { background: var(--emerald-100); color: var(--emerald-600); }
+.fin-pending { background: var(--amber-100); color: var(--amber-600); }
+.fin-unpaid  { background: var(--rose-100); color: var(--rose-600); }
+.fin-shield  { background: var(--blue-100); color: var(--blue-600); }
+
+.action-svg-group { display: inline-flex; align-items: center; gap: 6px; }
+.act-svg-btn { height: 32px; padding: 0 10px; border-radius: 8px; border: 1.5px solid var(--border); background: #FFFFFF; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 700; }
+.act-svg-btn:hover { background: var(--indigo-800); color: #FFFFFF; border-color: var(--indigo-800); transform: translateY(-1px); }
+
+.messages-3col-grid { display: grid; grid-template-columns: 290px 1fr 340px; height: calc(100vh - 140px); min-height: 580px; background: #FFFFFF; border: 1.5px solid var(--border); border-radius: var(--radius-md); overflow: hidden; }
+.msg-col-left { border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+.msg-col-center { display: flex; flex-direction: column; background: transparent; }
+.msg-col-right { border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow-y: auto; background: #FFFFFF; }
+.channel-item { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--border); cursor: pointer; transition: background 0.15s; }
+.channel-item:hover { background: var(--indigo-50); }
+.channel-item.active { background: var(--indigo-900); color: #FFFFFF; }
+.chat-messages-stream { flex: 1; padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.chat-bubble-card { max-width: 78%; background: #FFFFFF; border: 1px solid var(--border); border-radius: 14px; padding: 11px 14px; align-self: flex-start; box-shadow: var(--shadow-sm); }
+.chat-bubble-card.mine { background: var(--indigo-900); color: #FFFFFF; border-color: var(--indigo-900); align-self: flex-end; }
+.role-tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 10px; font-weight: 700; }
+.rt-main { background: var(--indigo-100); color: var(--indigo-900); }
+.rt-support { background: var(--blue-100); color: var(--blue-600); }
+.rt-admin { background: #1E293B; color: #FFFFFF; }
+.rt-student { background: var(--bg-subtle); color: var(--text-secondary); }
+
+.units-carousel-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 14px; }
+.unit-hero-card { background: linear-gradient(135deg, #1E1B4B 0%, #3730A3 100%); color: #FFFFFF; border-radius: 18px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; min-height: 210px; box-shadow: var(--shadow-md); }
+.support-slots-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.support-slot-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-radius: 14px; border: 1.5px solid var(--border); background: #FFFFFF; cursor: pointer; }
+.support-slot-row:hover { border-color: var(--indigo-700); transform: translateX(3px); }
+.support-slot-row.slot-corridor { background: var(--amber-50); border-color: var(--amber-500); }
+.support-slot-row.slot-active-green { background: var(--emerald-50); border-color: var(--emerald-500); }
+
+.ranking-podium-wrap { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: end; margin-bottom: 22px; }
+.podium-box { background: linear-gradient(160deg, #1E1B4B 0%, #312E81 100%); color: #FFFFFF; border-radius: 18px; padding: 20px; text-align: center; transition: transform 0.2s; }
+.podium-box:hover { transform: translateY(-4px); }
+.podium-box.podium-1st { padding: 28px 20px; border: 2px solid #FBBF24; box-shadow: 0 12px 30px rgba(46, 16, 101, 0.32); }
+.podium-box img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 3px solid #FBBF24; margin-bottom: 10px; }
+
+.overlay-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(4px); z-index: 500; display: none; align-items: center; justify-content: center; padding: 20px; }
+.overlay-backdrop.open { display: flex; }
+.modal-window { background: #FFFFFF; border-radius: var(--radius-lg); width: 100%; max-width: 880px; max-height: 88vh; display: flex; flex-direction: column; box-shadow: var(--shadow-lg); overflow: hidden; }
+.modal-header { padding: 16px 22px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+.modal-body { padding: 20px 22px; overflow-y: auto; flex: 1; }
+.slide-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: 520px; max-width: 100%; background: #FFFFFF; z-index: 550; box-shadow: -12px 0 35px rgba(15, 23, 42, 0.22); display: flex; flex-direction: column; }
+.toast-stack { position: fixed; bottom: 24px; right: 24px; z-index: 800; display: flex; flex-direction: column; gap: 10px; }
+.toast-item { background: var(--sidebar-bg); color: #FFFFFF; padding: 12px 18px; border-radius: 12px; box-shadow: var(--shadow-lg); display: flex; align-items: center; gap: 12px; font-size: 13px; font-weight: 600; }
+.mobile-bottom-nav { display: none; }
+
+/* ==========================================================================
+   FLUTTERFLOW PRO DIZAYN TIZIMI:
+   1) "AQLLI KUNDUZ" (#F8FAFC) VA "KECHKI PRO" (#0B0F19) PALITRASI
+   2) "FONAR" EFFEKTI (SPOTLIGHT CURSOR GLOW)
+   3) 3D TILT PERSPECTIVE CARD
+   4) LINEAR-GRADIENT PRUJINALI TUGMALAR (RADIUS 16PX, BLUR 20, OFFSET 0,8)
+   5) GLASSMORPHISM (BLUR 16PX) VA STAGGERED ENTRANCE ANIMATSIYA
+   ========================================================================== */
+:root {
+  --bg-app: #F8FAFC;
+  --bg-card: #FFFFFF;
+  --indigo-600: #4F46E5;
+  --indigo-500: #6366F1;
+  --emerald-500: #10B981;
+  --amber-500: #F59E0B;
+  --text-main: #0F172A;
+  --text-muted: #64748B;
+}
+
+body.theme-dark {
+  --bg-app: #0B0F19;
+  --bg-card: #111827;
+  --bg-subtle: #1E293B;
+  --bg-hover: #1F2937;
+  --border: #1F2937;
+  --border-strong: #374151;
+  --text-main: #F9FAFB;
+  --text-secondary: #D1D5DB;
+  --text-muted: #9CA3AF;
+  --indigo-950: #E0E7FF;
+  --indigo-900: #C7D2FE;
+  --indigo-800: #818CF8;
+  --indigo-700: #6366F1;
+  --indigo-600: #6366F1;
+  --indigo-100: rgba(99, 102, 241, 0.2);
+  --indigo-50: rgba(99, 102, 241, 0.12);
+  --emerald-600: #34D399;
+  --emerald-500: #34D399;
+  --emerald-100: rgba(52, 211, 153, 0.18);
+  --emerald-50: rgba(16, 185, 129, 0.1);
+  --amber-600: #FBBF24;
+  --amber-500: #FBBF24;
+  --amber-100: rgba(251, 191, 36, 0.18);
+  --amber-50: rgba(245, 158, 11, 0.1);
+  --rose-600: #FB7185;
+  --rose-100: rgba(244, 63, 94, 0.2);
+  --rose-50: rgba(244, 63, 94, 0.1);
+  background-color: #0B0F19 !important;
+  color: #F9FAFB !important;
+}
+
+body.theme-dark .workspace-wrap,
+body.theme-dark .main-stage {
+  background-color: #0B0F19 !important;
+  background-image:
+    radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.15) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(139, 92, 246, 0.12) 0px, transparent 50%),
+    radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px) !important;
+}
+
+body.theme-dark .top-header {
+  background: rgba(17, 24, 39, 0.82) !important;
+  backdrop-filter: blur(16px) !important;
+  border-bottom: 1px solid #1F2937 !important;
+}
+
+body.theme-dark .card-box,
+body.theme-dark .status-card,
+body.theme-dark .xray-card,
+body.theme-dark .group-overview-card,
+body.theme-dark .gradebook-card,
+body.theme-dark .modal-window,
+body.theme-dark .slide-drawer,
+body.theme-dark .service-action-card,
+body.theme-dark .kpi-capsule-btn,
+body.theme-dark .icon-action-btn,
+body.theme-dark .group-tab-btn {
+  background: #111827 !important;
+  border-color: #1F2937 !important;
+  color: #F9FAFB !important;
+}
+
+body.theme-dark .gradebook-table th {
+  background: #1E293B !important;
+  color: #9CA3AF !important;
+  border-color: #1F2937 !important;
+}
+body.theme-dark .gradebook-table td {
+  border-color: #1F2937 !important;
+}
+/* GLASSMORPHISM TOPBAR VA SIDEBAR */
+.top-header {
+  background: rgba(255, 255, 255, 0.84) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+}
+
+/* PRUJINALI GRADIENT TUGMALAR (CONTAINER + LINEARGRADIENT + RADIUS 16PX + BLUR 20 OFFSET 0,8) */
+.btn-indigo, .btn-green {
+  border-radius: 16px !important;
+  padding: 10px 18px !important;
+  font-weight: 700 !important;
+  letter-spacing: -0.01em;
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.24s ease !important;
+}
+.btn-indigo {
+  background: linear-gradient(135deg, #4F46E5 0%, #6366F1 55%, #8B5CF6 100%) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 8px 20px rgba(79, 70, 229, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+}
+.btn-indigo:hover {
+  transform: translateY(-2.5px) scale(1.01) !important;
+  box-shadow: 0 14px 28px rgba(79, 70, 229, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+}
+.btn-indigo:active, .btn-green:active, .btn-outline:active {
+  transform: scale(0.95) !important;
+}
+.btn-green {
+  background: linear-gradient(135deg, #059669 0%, #10B981 60%, #34D399 100%) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+}
+
+/* "FONAR" EFFEKTI (SPOTLIGHT CURSOR GLOW) VA BENTO GRID KARTOCHKALAR */
+.card-box, .status-card, .xray-card, .group-overview-card, .service-action-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 20px !important;
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.26s ease !important;
+  will-change: transform;
+}
+.card-box::before, .status-card::before, .xray-card::before, .group-overview-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(360px circle at var(--mouse-x, -500px) var(--mouse-y, -500px), rgba(99, 102, 241, 0.14), transparent 70%);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.card-box:hover::before, .status-card:hover::before, .xray-card:hover::before, .group-overview-card:hover::before {
+  opacity: 1;
+}
+.card-box > *, .status-card > *, .xray-card > *, .group-overview-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* INTER NATION / APPLE BENTO STATUS NISHONLARI (YARIM SHAFFOF NURLI VEKTOR BADGE) */
+.status-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.status-card {
+  padding: 16px 18px !important;
+  background: var(--bg-card);
+  border: 1px solid var(--border) !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+}
+.status-card:hover {
+  border-color: rgba(99, 102, 241, 0.55) !important;
+  box-shadow: 0 16px 34px -6px rgba(79, 70, 229, 0.18), 0 0 0 1px rgba(99, 102, 241, 0.25) !important;
+}
+.sc-icon-aura {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex-shrink: 0;
+}
+.sc-big-number {
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+
+/* KAPSULA NISHONLAR (DOT INDICATOR BILAN) */
+.fin-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.fin-capsule::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+/* KETMA-KET SUZIB CHIQISH (STAGGERED ENTRANCE) */
+@keyframes bentoFadeUp {
+  from { opacity: 0; transform: translateY(14px) scale(0.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.screen-view.active .status-card,
+.screen-view.active .card-box,
+.screen-view.active .xray-card,
+.screen-view.active .group-overview-card {
+  animation: bentoFadeUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.screen-view.active .status-card:nth-child(1) { animation-delay: 0.02s; }
+.screen-view.active .status-card:nth-child(2) { animation-delay: 0.05s; }
+.screen-view.active .status-card:nth-child(3) { animation-delay: 0.08s; }
+.screen-view.active .status-card:nth-child(4) { animation-delay: 0.11s; }
+.screen-view.active .status-card:nth-child(5) { animation-delay: 0.14s; }
+.screen-view.active .status-card:nth-child(6) { animation-delay: 0.17s; }
+.screen-view.active .status-card:nth-child(7) { animation-delay: 0.20s; }
+.screen-view.active .status-card:nth-child(8) { animation-delay: 0.23s; }
+@media (max-width: 1360px) { .charts-grid-3 { grid-template-columns: 1fr; } .xray-widgets-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 900px) { .sidebar, .live-clock-bar { display: none; } .workspace-wrap, .sidebar.collapsed ~ .workspace-wrap { margin-left: 0; padding-bottom: 74px; } .status-cards-grid { grid-template-columns: repeat(2, 1fr); } .home-bottom-grid, .groups-cards-grid, .units-carousel-grid, .ranking-podium-wrap, .messages-3col-grid { grid-template-columns: 1fr; } .mobile-bottom-nav { position: fixed; bottom: 0; left: 0; right: 0; height: 66px; background: var(--sidebar-bg); color: #FFFFFF; display: grid; grid-template-columns: repeat(5, 1fr); z-index: 400; padding: 6px 8px; } .mob-nav-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10px; color: rgba(255, 255, 255, 0.7); border-radius: 10px; } .mob-nav-btn.active { background: #FFFFFF; color: var(--indigo-900); font-weight: 700; } }
+
+
+
+/* ==========================================================================
+   2-RASMDAGI ASL YORQIN CHUQUR BINAFSHA-INDIGO TUGMALAR VA INTER NATION BENTO ISH STOLI
+   ========================================================================== */
+body, .workspace-wrap, .main-stage {
+  background-color: #F8FAFC !important;
+  background-image: none !important;
+}
+
+.btn-indigo {
+  background: linear-gradient(135deg, #2E1065 0%, #4338CA 100%) !important;
+  color: #FFFFFF !important;
+  border-radius: 12px !important;
+  box-shadow: 0 6px 18px rgba(46, 16, 101, 0.32) !important;
+}
+.btn-indigo:hover {
+  background: linear-gradient(135deg, #3B1BDB 0%, #4F46E5 100%) !important;
+  transform: translateY(-2px) !important;
+  box-shadow: 0 10px 24px rgba(67, 56, 202, 0.42) !important;
+}
+
+/* INTER NATION USLUBIDAGI KUNLAR VA GURUHLAR TABLARI (EZADI — SHU YERNING O'ZIDA OCHILADI) */
+.in-day-switcher-row {
+  display: flex;
+  justify-content: center;
+  margin: 18px 0 14px;
+}
+.in-day-pills-box {
+  display: inline-flex;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  padding: 4px;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  gap: 4px;
+}
+.in-day-pill {
+  padding: 8px 22px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #475569;
+  transition: all 0.2s ease;
+}
+.in-day-pill:hover {
+  color: #0F172A;
+  background: #F8FAFC;
+}
+.in-day-pill.active {
+  background: #FBBF24;
+  color: #0F172A;
+  font-weight: 800;
+  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.28);
+}
+
+.in-group-tabs-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  background: #F1F5F9;
+  padding: 6px;
+  border-radius: 16px;
+  margin-bottom: 18px;
+  border: 1px solid #E2E8F0;
+}
+.in-group-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  color: #475569;
+  font-weight: 700;
+  font-size: 13px;
+  background: transparent;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+}
+.in-group-tab:hover {
+  color: #0F172A;
+  background: rgba(255, 255, 255, 0.6);
+}
+.in-group-tab.active {
+  background: #FFFFFF;
+  color: #0F172A;
+  font-weight: 800;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+.in-group-tab-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10B981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.24);
+}
+
+/* 4 TA BENTO GURUH KARTALARI (1-RASMDAGI INTER NATION USLUBIDA) */
+.in-bento-4-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+@media (max-width: 1150px) {
+  .in-bento-4-grid { grid-template-columns: repeat(2, 1fr); }
+}
+.in-bento-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 16px;
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.03);
+  transition: all 0.2s ease;
+}
+.in-bento-card:hover {
+  border-color: #CBD5E1;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+}
+.in-unit-nav-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #F1F5F9;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.in-unit-nav-btn:hover {
+  background: #2E1065;
+  color: #FFFFFF;
+}
+.in-house-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  flex-shrink: 0;
+}
+
+/* DUMALOQ RANGLI BAHOLAR MATRITSASI (80, 90, 100 — 1-RASM USLUBIDA) */
+.score-bubble {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  color: #FFFFFF;
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+  user-select: none;
+}
+.score-bubble:hover {
+  transform: scale(1.14);
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.18);
+}
+.score-bubble.sb-green { background: #10B981; }
+.score-bubble.sb-yellow { background: #F59E0B; color: #0F172A; }
+.score-bubble.sb-red { background: #F43F5E; }
+.score-bubble.sb-empty { background: #F1F5F9; color: #64748B; border: 1px dashed #CBD5E1; }
+
+.card-box, .status-card, .group-overview-card {
+  background: #FFFFFF !important;
+  border: 1px solid #E2E8F0 !important;
+  border-radius: 16px !important;
+}
+
+.status-card:hover {
+  transform: translateY(-3px) !important;
+  border-color: rgba(79, 70, 229, 0.45) !important;
+  background: #FFFFFF !important;
+  box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.04) !important;
+}
+
+/* USTOZ SHAXSIY KABINETI (ASOSIY EKRANDA 2 USTUNLI VA PREMIUM BANK KARTASI BILAN) */
+.cabinet-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 980px) {
+  .cabinet-grid-2 { grid-template-columns: 1fr; }
+}
+.cabinet-avatar-wrap {
+  position: relative;
+  width: 92px;
+  height: 92px;
+  flex-shrink: 0;
+}
+.cabinet-avatar-wrap img {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid #4F46E5;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.22);
+}
+.cabinet-cam-btn {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #4F46E5;
+  color: #FFFFFF;
+  border: 2px solid #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.22);
+  cursor: pointer;
+}
+.cabinet-cam-btn:hover {
+  background: #4338CA;
+  transform: scale(1.08);
+}
+
+.premium-bank-card {
+  background: linear-gradient(135deg, #312E81 0%, #4338CA 52%, #4F46E5 100%) !important;
+  color: #FFFFFF !important;
+  border-radius: 20px !important;
+  padding: 24px !important;
+  border: 1px solid rgba(255, 255, 255, 0.16) !important;
+  box-shadow: 0 18px 38px -8px rgba(49, 46, 129, 0.45) !important;
+  position: relative;
+  overflow: hidden;
+}
+.premium-bank-card::after {
+  content: "";
+  position: absolute;
+  right: -40px;
+  top: -40px;
+  width: 180px;
+  height: 180px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.16) 0%, transparent 70%);
+  pointer-events: none;
+}
+
+/* BILDIRISHNOMALAR OYNASI (INKWELL / MOUSEREGION BOSILADIGAN KARTOCHKA) */
+.notif-clickable-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+.notif-clickable-card:hover {
+  background: #F5F3FF !important;
+  border-color: #C7D2FE !important;
+  transform: translateX(2px);
+}
+.notif-unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2563EB;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+}
+.notif-arrow-icon {
+  color: #94A3B8;
+  font-weight: 800;
+  font-size: 16px;
+  margin-left: auto;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+.notif-clickable-card:hover .notif-arrow-icon {
+  color: #4F46E5;
+  transform: translateX(3px);
+}
+
+/* ==========================================================================
+   PREMIUM BESPOKE BADGES & VECTOR ASSETS
+   ========================================================================== */
+.sc-icon {
+  width: 44px !important;
+  height: 44px !important;
+  min-width: 44px !important;
+  border-radius: 12px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06) !important;
+  transition: transform 0.22s ease !important;
+}
+.status-card:hover .sc-icon {
+  transform: scale(1.1) rotate(2deg) !important;
+}
+
+.fin-capsule {
+  padding: 5px 12px !important;
+  border-radius: 20px !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.04) !important;
+}
+.fin-paid {
+  background: linear-gradient(135deg, #ECFDF5, #D1FAE5) !important;
+  color: #065F46 !important;
+  border: 1px solid #A7F3D0 !important;
+}
+.fin-unpaid {
+  background: linear-gradient(135deg, #FEF2F2, #FEE2E2) !important;
+  color: #991B1B !important;
+  border: 1px solid #FECACA !important;
+}
+.fin-pending {
+  background: linear-gradient(135deg, #FFFBEB, #FEF3C7) !important;
+  color: #92400E !important;
+  border: 1px solid #FDE68A !important;
+}
+
+/* ==========================================================================
+   "QIMMAT AKADEMIK" TELEGRAM-ERGONOMIK MULOQOT MUHITI (TONGI / YUMSHOQ TUNGI / MAXSUS RANG)
+   ========================================================================== */
+.hidden {
+  display: none !important;
+}
+
+body.in-chat-mode .top-header {
+  display: none !important;
+}
+body.in-chat-mode .main-stage {
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+body.in-chat-mode .workspace-wrap {
+  background: #131722 !important;
+}
+
+.qimmat-chat-shell {
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  min-height: 600px;
+  border-radius: 0;
+  overflow: hidden;
+  border: none;
+  background: #131722;
+  color: #F8FAFC;
+  position: relative;
+  --chat-font-size: 13.5px;
+  --chat-bubble-radius: 18px;
+}
+
+.qimmat-chat-shell *::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.qimmat-chat-shell *::-webkit-scrollbar-track {
+  background: transparent;
+}
+.qimmat-chat-shell *::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+}
+
+/* 3-NUQTA MENYUSI (5-RASM), BO'LIM MENYUSI, FAYL YUKLASH (8-RASM) VA O'NG TUGMA KONTEKST MENYULARI (9-RASM) */
+.chat-dots-dropdown,
+.folder-popup-menu,
+.chat-attach-popup,
+.tg-context-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 220px;
+  background: #1B202E;
+  color: #F8FAFC;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+  z-index: 650;
+  display: none;
+  backdrop-filter: blur(16px);
+}
+.chat-dots-dropdown.open,
+.folder-popup-menu.open,
+.chat-attach-popup.open,
+.tg-context-menu.open {
+  display: block !important;
+}
+
+/* 5-RASM: AVTO-O'CHIRISH USTIGA SICHQONCHA BORGANDA CHAP YONIDA AVTOMATIK OCHILADIGAN SUB-MENYU */
+.auto-delete-flyout {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 6px);
+  width: 185px;
+  background: #1B202E;
+  color: #F8FAFC;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58);
+  display: none;
+  z-index: 680;
+}
+.auto-delete-flyout::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -10px;
+  width: 12px;
+}
+.auto-delete-flyout.open,
+#autoDeleteMenuWrap:hover .auto-delete-flyout {
+  display: block !important;
+}
+
+/* 8-RASM: SKREPKA (FAYL YUKLASH) TEPASIDA OCHILADIGAN MENYU */
+.chat-attach-popup {
+  top: auto;
+  bottom: calc(100% + 10px);
+  left: 16px;
+  right: auto;
+  width: 205px;
+}
+
+/* 9-RASM VA XABAR USTIDA O'NG TUGMA KONTEKST MENYUSI */
+.tg-context-menu {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: auto;
+  width: 215px;
+  z-index: 950;
+}
+
+.chat-dots-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #F1F5F9;
+  text-align: left;
+  transition: background 0.14s ease;
+  cursor: pointer;
+}
+.chat-dots-item:hover {
+  background: rgba(99, 102, 241, 0.22);
+}
+.chat-dots-item.danger {
+  color: #FB7185;
+}
+.chat-dots-item.danger:hover {
+  background: rgba(244, 63, 94, 0.18);
+}
+
+/* CHAP PANEL ICHIDA SILLIQ OCHILADIGAN SOZLAMALAR VA BO'LIM TAHRIRLASH OYNASI (MODALSIZ!) */
+.left-panel-subview {
+  flex: 1;
+  display: none;
+  flex-direction: column;
+  overflow-y: auto;
+  background: inherit;
+  color: inherit;
+}
+.left-panel-subview.open {
+  display: flex !important;
+}
+.left-subview-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  position: sticky;
+  top: 0;
+  background: inherit;
+  z-index: 15;
+}
+.left-back-arrow-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: rgba(99, 102, 241, 0.14);
+  color: #A5B4FC;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.left-back-arrow-btn:hover {
+  background: #4F46E5;
+  color: #FFFFFF;
+}
+
+/* TO'LIQ OYNADA OCHILADIGAN GURUH MA'LUMOTLARI VA PROFIL OYNASI (2-RASM TUZATISHI: OQ FON YO'Q) */
+.chat-full-profile-view {
+  flex: 1;
+  display: none;
+  flex-direction: column;
+  overflow-y: auto;
+  padding-top: 64px;
+  background: #131722;
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-day .chat-full-profile-view {
+  background: #F8FAFC;
+  color: #0F172A;
+}
+.chat-full-profile-view.open {
+  display: flex !important;
+}
+.profile-media-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+  padding: 0 18px;
+  flex-wrap: wrap;
+}
+.profile-tab-btn {
+  padding: 11px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  color: inherit;
+  opacity: 0.68;
+  border-bottom: 2.5px solid transparent;
+  transition: all 0.16s ease;
+}
+.profile-tab-btn:hover { opacity: 1; }
+.profile-tab-btn.active {
+  opacity: 1;
+  color: #818CF8;
+  border-bottom-color: #6366F1;
+}
+
+/* 11-RASM: SANA KAPSULASI ("Bugun, 24-Oktyabr") VA AVTO-O'CHIRISH TIZIM XABARI */
+.chat-date-pill-row {
+  display: flex;
+  justify-content: center;
+  margin: 6px 0;
+}
+.chat-date-pill {
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(30, 41, 59, 0.78);
+  color: #E2E8F0;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  backdrop-filter: blur(8px);
+}
+.chat-system-pill {
+  padding: 5px 16px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(79, 70, 229, 0.24);
+  color: #E0E7FF;
+  border: 1px solid rgba(129, 140, 248, 0.28);
+}
+
+/* 12-RASM: TELEGRAM USLUBIDAGI YUMALOQ VA TO'LA CHAT QATORLARI */
+.channel-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 3px 8px;
+  padding: 10px 12px !important;
+  border-radius: 14px !important;
+  border: none !important;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
+  user-select: none;
+}
+
+/* 1) TONGI AKADEMIK REJIM */
+.qimmat-chat-shell.theme-chat-day {
+  background: #F8FAFC;
+  color: #0F172A;
+}
+.qimmat-chat-shell.theme-chat-day .msg-col-left {
+  background: #FFFFFF;
+  color: #0F172A;
+  border-right: 1px solid #E2E8F0;
+}
+.qimmat-chat-shell.theme-chat-day .chat-left-top {
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid #F1F5F9;
+  background: #FFFFFF;
+}
+.qimmat-chat-shell.theme-chat-day .channel-item {
+  background: transparent;
+  color: #0F172A;
+}
+.qimmat-chat-shell.theme-chat-day .channel-item:hover {
+  background: #F1F5F9;
+}
+.qimmat-chat-shell.theme-chat-day .channel-item.active {
+  background: #6366F1 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.28);
+}
+.qimmat-chat-shell.theme-chat-day .channel-item.active .chat-unread-badge {
+  background: #FFFFFF;
+  color: #4F46E5;
+}
+.qimmat-chat-shell.theme-chat-day .msg-col-center,
+.qimmat-chat-shell.theme-chat-day .chat-messages-stream {
+  background-color: var(--custom-chat-bg, #EEF2F7);
+  background-image: radial-gradient(#CBD5E1 1.15px, transparent 1.15px);
+  background-size: 18px 18px;
+}
+.qimmat-chat-shell.theme-chat-day .chat-center-header,
+.qimmat-chat-shell.theme-chat-day .chat-input-bar {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #0F172A;
+  border-color: rgba(226, 232, 240, 0.9);
+}
+.qimmat-chat-shell.theme-chat-day .msg-col-right {
+  background: #FFFFFF;
+  color: #0F172A;
+  border-color: #E2E8F0;
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  color: #0F172A;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card .bubble-sender-name {
+  color: #4338CA;
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card .bubble-time {
+  color: #64748B;
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card.mine {
+  background: var(--custom-chat-bubble, linear-gradient(135deg, #6366F1 0%, #4F46E5 100%));
+  border-color: transparent;
+  color: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.25);
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card.mine .bubble-sender-name {
+  color: #E0E7FF;
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card.mine .bubble-time {
+  color: #E0E7FF;
+}
+
+/* 2) TUNGI TELEGRAM SLATE REJIM (DEFAULT KO'RINISH — 1, 9, 10, 11, 12-RASMLARGA MOS) */
+.qimmat-chat-shell.theme-chat-slate {
+  border-color: #262F45;
+  background: #131722;
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-slate .msg-col-left {
+  background: #181D2B;
+  color: #F8FAFC;
+  border-right: 1px solid #232A3E;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-left-top {
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid #232A3E;
+  background: #181D2B;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-left-heading {
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-local-search {
+  background: #22293C;
+  border-color: #2E3852;
+  color: #E2E8F0;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-local-search input {
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-tabs-bar {
+  background: #111520;
+  border-color: #232A3E;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-tabs-bar .day-pill-btn {
+  color: #94A3B8;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-tabs-bar .day-pill-btn.active {
+  background: #6366F1;
+  color: #FFFFFF;
+}
+.qimmat-chat-shell.theme-chat-slate .channel-item {
+  background: transparent;
+  color: #E2E8F0;
+}
+.qimmat-chat-shell.theme-chat-slate .channel-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+.qimmat-chat-shell.theme-chat-slate .channel-item.active {
+  background: #6366F1 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 6px 18px rgba(99, 102, 241, 0.32);
+}
+.qimmat-chat-shell.theme-chat-slate .channel-item.active .chat-unread-badge {
+  background: #FFFFFF;
+  color: #4F46E5;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-center-header,
+.qimmat-chat-shell.theme-chat-slate .chat-input-bar {
+  background: rgba(33, 33, 33, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #F8FAFC;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.qimmat-chat-shell.theme-chat-slate .msg-col-right {
+  background: #181D2B;
+  color: #F8FAFC;
+  border-color: #262F45;
+}
+.qimmat-chat-shell.theme-chat-slate .msg-col-center,
+.qimmat-chat-shell.theme-chat-slate .chat-messages-stream {
+  background-color: var(--custom-chat-bg, #0F131D);
+  background-image:
+    radial-gradient(circle at 50% 45%, rgba(99, 102, 241, 0.08) 0%, transparent 65%),
+    radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-col-resizer {
+  background: #181D2B;
+  border-right: 1px solid #232A3E;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card {
+  background: #212121;
+  border: none;
+  color: #F5F5F5;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card .bubble-sender-name {
+  color: #60A5FA;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card .bubble-time {
+  color: rgba(255, 255, 255, 0.55);
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine {
+  background: var(--custom-chat-bubble, #766AC8);
+  border: none;
+  color: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine .bubble-sender-name {
+  color: #E0E7FF;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine .bubble-time {
+  color: rgba(255, 255, 255, 0.78);
+}
+.qimmat-chat-shell.theme-chat-slate .chat-input-bar input,
+.qimmat-chat-shell.theme-chat-slate .chat-input-bar textarea {
+  background: transparent;
+  border-color: transparent;
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-header-action-btn {
+  background: #22293C;
+  border-color: #334155;
+  color: #E2E8F0;
+}
+.qimmat-chat-shell.theme-chat-slate .member-row-card {
+  background: #1C2232;
+  border-color: #2B354D;
+  color: #F8FAFC;
+}
+
+/* CHAT ELEMENTLARI: RESIZER, DUMALOQ AVATARLAR, SUZIB TURUVCHI XABAR QUTILARI */
+.msg-col-left { display: flex; flex-direction: column; min-width: 260px; max-width: 480px; flex-shrink: 0; }
+.msg-col-center { display: flex; flex-direction: column; flex: 1; min-width: 340px; }
+.msg-col-right { display: flex; flex-direction: column; min-width: 260px; max-width: 460px; flex-shrink: 0; overflow-y: auto; border-left: 1px solid #E2E8F0; }
+
+.chat-col-resizer { width: 5px; cursor: col-resize; background: rgba(148, 163, 184, 0.1); position: relative; transition: background 0.18s ease; flex-shrink: 0; z-index: 10; }
+.chat-col-resizer::after { content: ""; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 2px; height: 36px; border-radius: 2px; background: #94A3B8; opacity: 0.45; }
+.chat-col-resizer:hover, .chat-col-resizer.dragging { background: #6366F1; }
+.chat-col-resizer:hover::after, .chat-col-resizer.dragging::after { background: #FFFFFF; opacity: 1; }
+
+.chat-local-search { display: flex; align-items: center; gap: 8px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: 7px 11px; margin-bottom: 9px; color: #64748B; }
+.chat-local-search input { border: none; background: transparent; outline: none; font-size: 12.5px; width: 100%; color: #0F172A; }
+
+.chat-tabs-bar { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; background: #F1F5F9; padding: 3.5px; border-radius: 11px; border: 1px solid #E2E8F0; }
+.chat-tabs-bar .day-pill-btn { padding: 6px 4px; font-size: 11.5px; border-radius: 8px; }
+.chat-channels-scroll { flex: 1; overflow-y: auto; padding: 4px 0; }
+
+.chat-avatar-circle { position: relative; width: 46px; height: 46px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 13px; color: #FFFFFF; background: linear-gradient(135deg, #4338CA, #6366F1); box-shadow: 0 3px 10px rgba(67, 56, 202, 0.18); }
+.chat-avatar-circle img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.chat-online-dot { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #10B981; border: 2px solid #181D2B; }
+
+/* 1-RASM: CHAT TEPA PANELI YUMALOQ KAPSULA KO'RINISHIDA (O'RTADA SUZIB TURUVCHI VA TAGIDAN XABARLAR KO'RINADIGAN) */
+.chat-center-header {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, calc(100% - 28px));
+  z-index: 45;
+  margin: 0;
+  padding: 5px 12px 5px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.chat-header-sub { font-size: 11.5px; opacity: 0.78; margin-top: 1px; display: flex; align-items: center; gap: 6px; }
+.chat-header-dots-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: #94A3B8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.chat-header-dots-btn:hover {
+  background: rgba(148, 163, 184, 0.14);
+  color: #F8FAFC;
+}
+.qimmat-chat-shell.theme-chat-day .chat-header-dots-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0F172A;
+}
+.chat-header-action-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 11px; border: 1px solid #E2E8F0; background: #F8FAFC; font-size: 12px; font-weight: 700; color: #334155; transition: all 0.16s ease; cursor: pointer; }
+.chat-header-action-btn:hover { border-color: #6366F1; color: #6366F1; transform: translateY(-1px); }
+
+/* 11-RASM: XABAR PUFAKCHALARI YUMALOQ, O'RTADA (680PX), SOAT VA ✓✓ PASTKI O'NG BURCHAKDA */
+.chat-messages-stream {
+  flex: 1;
+  height: 100%;
+  padding: 66px 16px 74px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-date-pill-row {
+  max-width: 680px;
+  width: 100%;
+  margin-left: auto;
+  margin-right: auto;
+}
+.chat-msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+  width: 100%;
+  max-width: 680px;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 2px 10px;
+  border-radius: 8px;
+  transition: background 0.14s ease;
+  position: relative;
+}
+.chat-msg-row.mine {
+  justify-content: flex-end;
+}
+.chat-msg-row.selectable-row {
+  cursor: pointer;
+  user-select: none;
+}
+.chat-msg-row.selectable-row:hover {
+  background: rgba(135, 116, 225, 0.1);
+}
+.chat-msg-row.selected-row {
+  background: rgba(135, 116, 225, 0.24) !important;
+}
+.tg-select-circle {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.65);
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  align-self: center;
+  margin-right: 8px;
+  transition: all 0.15s ease;
+  color: transparent;
+}
+.qimmat-chat-shell.theme-chat-day .tg-select-circle {
+  border-color: #64748B;
+}
+.tg-select-circle.checked {
+  background: #8774E1;
+  border-color: #FFFFFF;
+  color: #FFFFFF;
+  box-shadow: 0 2px 6px rgba(135, 116, 225, 0.45);
+}
+.chat-msg-row.mine .tg-select-circle {
+  margin-right: auto;
+}
+.chat-msg-avatar { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; flex-shrink: 0; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18); }
+.chat-bubble-card {
+  max-width: min(380px, 78%) !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+  font-size: var(--chat-font-size, 15px) !important;
+  font-weight: 400 !important;
+  border-radius: 16px 16px 16px 4px !important;
+  padding: 7px 12px 6px !important;
+  position: relative;
+  line-height: 1.38;
+  letter-spacing: -0.005em;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.chat-bubble-card.mine {
+  border-radius: 16px 16px 4px 16px !important;
+}
+.bubble-meta-float {
+  float: right;
+  margin-left: 10px;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.72;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  user-select: none;
+  line-height: 1;
+}
+
+/* 2-RASM: TELEGRAM USLUBIDAGI PASTKI TANLASH PANELI */
+.tg-select-floating-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 32px));
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: #212121;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 620;
+}
+.tg-select-close-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: transparent;
+  color: #94A3B8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tg-select-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+}
+.tg-select-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: transparent;
+  color: #F8FAFC;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.tg-select-action-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.tg-select-action-btn.danger {
+  color: #FF595A;
+}
+.tg-select-action-btn.danger:hover {
+  background: rgba(255, 89, 90, 0.14);
+}
+
+/* 4-RASM: TELEGRAM TASDIQLASH MODALI (TARIXNI TOZALASH / CHATNI O'CHIRISH) */
+.tg-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.58);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1200;
+  backdrop-filter: blur(2px);
+}
+.tg-confirm-card {
+  width: min(380px, calc(100vw - 32px));
+  background: #212121;
+  color: #FFFFFF;
+  border-radius: 18px;
+  padding: 20px 22px 16px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.tg-confirm-btn {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.tg-confirm-btn.cancel {
+  color: #8774E1;
+}
+.tg-confirm-btn.cancel:hover {
+  background: rgba(135, 116, 225, 0.14);
+}
+.tg-confirm-btn.danger {
+  color: #FF595A;
+}
+.tg-confirm-btn.danger:hover {
+  background: rgba(255, 89, 90, 0.14);
+}
+
+#chatComposeStateBanner {
+  position: absolute;
+  bottom: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(660px, calc(100% - 40px));
+  border-radius: 14px;
+  z-index: 46;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+}
+
+.chat-input-bar {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, calc(100% - 28px));
+  padding: 5px 7px 5px 8px;
+  border-radius: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  z-index: 45;
+}
+.chat-input-bar textarea,
+.chat-input-bar input {
+  flex: 1;
+  padding: 7px 6px;
+  border: none !important;
+  background: transparent !important;
+  outline: none;
+  font-size: 14px;
+  line-height: 1.38;
+  resize: none;
+  max-height: 120px;
+  min-height: 22px;
+  overflow-y: auto;
+  color: inherit;
+  font-family: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.chat-attach-btn { width: 34px; height: 34px; border-radius: 50%; background: rgba(99, 102, 241, 0.14); color: #818CF8; display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; transition: all 0.15s ease; }
+.chat-attach-btn:hover { background: #6366F1; color: #FFFFFF; }
+.chat-send-pill-btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; border-radius: 999px; background: linear-gradient(135deg, #6366F1 0%, #4F46E5 100%); color: #FFFFFF; font-weight: 700; font-size: 13px; box-shadow: 0 4px 12px rgba(79, 70, 229, 0.32); cursor: pointer; flex-shrink: 0; }
+
+.member-row-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-radius: 14px; border: 1px solid #E2E8F0; background: #FFFFFF; margin-bottom: 8px; transition: transform 0.15s ease, border-color 0.15s ease; }
+.member-row-card:hover { border-color: #6366F1; transform: translateX(2px); }
+
+/* YANGILANGAN BILDIRISHNOMALAR MARKAZI (PREMIUM NOTIFICATION DRAWER) */
+.notif-drawer-top-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #EEF2FF 0%, #E0E7FF 100%);
+  border: 1px solid #C7D2FE;
+  margin-bottom: 14px;
+}
+.notif-modern-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #FFFFFF;
+  border: 1.5px solid #E2E8F0;
+  margin-bottom: 11px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04);
+  transition: all 0.2s ease;
+  position: relative;
+}
+.notif-modern-card.unread {
+  border-left: 4px solid #4338CA;
+  background: #FAFBFD;
+}
+.notif-modern-card:hover {
+  border-color: #6366F1;
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(67, 56, 202, 0.1);
+}
+.notif-avatar-box {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.notif-avatar-box img {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid #E2E8F0;
+}
+.notif-type-mini-icon {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: #FFFFFF;
+  border: 2px solid #FFFFFF;
+}
+.notif-time-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  color: #475569;
+}
+.notif-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 9px;
+}
+.notif-btn-mini {
+  padding: 5px 11px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+.notif-btn-mini.primary {
+  background: #EEF2FF;
+  color: #4338CA;
+}
+.notif-btn-mini.primary:hover {
+  background: #4338CA;
+  color: #FFFFFF;
+}
+.notif-btn-mini.ghost {
+  background: #F8FAFC;
+  color: #475569;
+  border: 1px solid #E2E8F0;
+}
+.notif-btn-mini.ghost:hover {
+  border-color: #4338CA;
+  color: #4338CA;
+}
+
+/* LUCIDE IKONKALAR VA MATNLAR BIR CHIZIQDA TEKIS TURISHI + SOZLAMALAR AYLANISH ANIMATSIYASI */
+.btn, .chat-header-action-btn, .chat-dots-item, .notif-btn-mini, .day-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.chat-dots-item {
+  justify-content: flex-start;
+}
+.spin-gear-svg, #btnSidebarSettings svg {
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.btn-with-spin-icon:hover .spin-gear-svg,
+#btnSidebarSettings:hover svg {
+  transform: rotate(90deg);
+}
+
+/* TELEGRAM USLUBIDAGI YANGI XABARLAR SONI (UNREAD COUNT BADGE) */
+.chat-unread-badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #4F46E5;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(79, 70, 229, 0.35);
+}
+
+.mobile-chat-back-btn {
+  display: none;
+}
+
+/* MOBIL VA PLANSHET MOSLASHUVCHANLIK (RESPONSIVE FLEX/GRID) */
+@media (max-width: 768px) {
+  .workspace-wrap {
+    margin-left: 0 !important;
+  }
+  .sidebar:not(.expanded) {
+    transform: translateX(-100%);
+  }
+  .qimmat-chat-shell:not(.mobile-chat-open) .msg-col-center,
+  .qimmat-chat-shell:not(.mobile-chat-open) .chat-col-resizer {
+    display: none !important;
+  }
+  .qimmat-chat-shell:not(.mobile-chat-open) .msg-col-left {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  .qimmat-chat-shell.mobile-chat-open .msg-col-left,
+  .qimmat-chat-shell.mobile-chat-open .chat-col-resizer {
+    display: none !important;
+  }
+  .qimmat-chat-shell.mobile-chat-open .msg-col-center {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+  .mobile-chat-back-btn {
+    display: inline-flex !important;
+  }
+}
+
+
+/* ==========================================================================
+   V6.0 — TOZA HEADER, YAGONA AKADEMIK DIZAYN TIZIMI VA KUN / TUN (DARK MODE)
+   (CHAP YON MENYU #sidebar VA CHAT .qimmat-chat-shell O'ZGARISHSIZ QOLADI!)
+   ========================================================================== */
+.header-left-context {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.header-section-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-main);
+  letter-spacing: -0.01em;
+}
+
+.header-section-breadcrumb svg {
+  color: #4F46E5;
+}
+
+.theme-switch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  color: #0F172A;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.theme-switch-pill:hover {
+  border-color: #6366F1;
+  background: #EEF2FF;
+  color: #4338CA;
+  transform: translateY(-1px);
+}
+
+.theme-switch-pill svg {
+  color: #4F46E5;
+}
+
+.coin-action-btn {
+  color: #D97706 !important;
+  background: #FFFBEB !important;
+  border-color: #FDE68A !important;
+}
+
+.coin-action-btn:hover {
+  background: #FEF3C7 !important;
+  border-color: #F59E0B !important;
+  transform: translateY(-1px);
+}
+
+.action-counter-badge.badge-amber {
+  background: #D97706;
+}
+
+.action-counter-badge.badge-indigo {
+  background: #4F46E5;
+}
+
+.in-day-pill.active {
+  background: #4F46E5 !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 4px 12px rgba(79, 70, 229, 0.28) !important;
+}
+
+/* GLOBAL TUN REJIMI (DARK MODE) — FAQAT ASOSIY SAHIFALAR UCHUN (SIDEBAR VA CHAT MUSTAQIL!) */
+body.theme-dark {
+  --bg-app: #0B0F17;
+  --bg-card: #131926;
+  --bg-subtle: #1A2234;
+  --bg-hover: #1E293B;
+  --border: #1E293B;
+  --border-strong: #334155;
+  --text-main: #F1F5F9;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  color: #F1F5F9;
+}
+
+body.theme-dark,
+body.theme-dark .workspace-wrap,
+body.theme-dark .main-stage {
+  background-color: #0B0F17 !important;
+  color: #F1F5F9;
+}
+
+body.theme-dark .top-header {
+  background: rgba(19, 25, 38, 0.92) !important;
+  border-bottom-color: #1E293B !important;
+  color: #F1F5F9 !important;
+}
+
+body.theme-dark .header-section-breadcrumb {
+  color: #F8FAFC;
+}
+
+body.theme-dark .header-section-breadcrumb svg {
+  color: #818CF8;
+}
+
+body.theme-dark .live-clock-bar {
+  background: #1A2234 !important;
+  border-color: #293548 !important;
+  color: #E2E8F0 !important;
+}
+
+body.theme-dark .theme-switch-pill {
+  background: #1E293B;
+  border-color: #334155;
+  color: #F8FAFC;
+}
+
+body.theme-dark .theme-switch-pill svg {
+  color: #FBBF24;
+}
+
+body.theme-dark .icon-action-btn {
+  background: #1A2234;
+  border-color: #293548;
+  color: #CBD5E1;
+}
+
+body.theme-dark .icon-action-btn:hover {
+  background: #253047;
+  border-color: #6366F1;
+  color: #FFFFFF;
+}
+
+body.theme-dark .coin-action-btn {
+  background: rgba(245, 158, 11, 0.14) !important;
+  border-color: rgba(245, 158, 11, 0.32) !important;
+  color: #FBBF24 !important;
+}
+
+/* Dark Mode: Barcha sahifalardagi kartalar va jadvallar (Chat #screen-messages ga tegmaydi!) */
+body.theme-dark .screen-view:not(#screen-messages) .card-box,
+body.theme-dark .screen-view:not(#screen-messages) .status-card,
+body.theme-dark .screen-view:not(#screen-messages) .group-overview-card,
+body.theme-dark .screen-view:not(#screen-messages) .in-bento-card,
+body.theme-dark .screen-view:not(#screen-messages) .xray-card,
+body.theme-dark .screen-view:not(#screen-messages) .gradebook-card,
+body.theme-dark .screen-view:not(#screen-messages) .podium-box,
+body.theme-dark .screen-view:not(#screen-messages) .support-slot-row {
+  background: #131926 !important;
+  border-color: #1E293B !important;
+  color: #F1F5F9 !important;
+  box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35) !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .status-card:hover,
+body.theme-dark .screen-view:not(#screen-messages) .in-bento-card:hover,
+body.theme-dark .screen-view:not(#screen-messages) .group-overview-card:hover {
+  border-color: #4F46E5 !important;
+  background: #172033 !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .page-h1,
+body.theme-dark .screen-view:not(#screen-messages) .chart-card-title,
+body.theme-dark .screen-view:not(#screen-messages) .sc-num,
+body.theme-dark .screen-view:not(#screen-messages) .sc-label,
+body.theme-dark .screen-view:not(#screen-messages) strong {
+  color: #F8FAFC !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .page-subtitle,
+body.theme-dark .screen-view:not(#screen-messages) .sc-sub {
+  color: #94A3B8 !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .in-day-pills-box,
+body.theme-dark .screen-view:not(#screen-messages) .in-group-tabs-bar,
+body.theme-dark .screen-view:not(#screen-messages) .day-filter-pills,
+body.theme-dark .screen-view:not(#screen-messages) .group-tabs-strip {
+  background: #131926 !important;
+  border-color: #1E293B !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .in-day-pill,
+body.theme-dark .screen-view:not(#screen-messages) .in-group-tab,
+body.theme-dark .screen-view:not(#screen-messages) .day-pill-btn,
+body.theme-dark .screen-view:not(#screen-messages) .group-tab-btn {
+  color: #94A3B8;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .in-group-tab.active,
+body.theme-dark .screen-view:not(#screen-messages) .day-pill-btn.active,
+body.theme-dark .screen-view:not(#screen-messages) .group-tab-btn.active {
+  background: #4F46E5 !important;
+  color: #FFFFFF !important;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .gradebook-table th {
+  background: #1A2234;
+  color: #CBD5E1;
+  border-bottom-color: #293548;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .gradebook-table td {
+  border-bottom-color: #1E293B;
+  color: #E2E8F0;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .gradebook-table tr:hover td {
+  background: rgba(30, 41, 59, 0.55);
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .btn-outline {
+  background: #1A2234;
+  border-color: #293548;
+  color: #E2E8F0;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) .btn-outline:hover {
+  border-color: #6366F1;
+  color: #FFFFFF;
+}
+
+body.theme-dark .screen-view:not(#screen-messages) input[type="text"],
+body.theme-dark .screen-view:not(#screen-messages) select,
+body.theme-dark .screen-view:not(#screen-messages) .header-search-box {
+  background: #1A2234 !important;
+  border-color: #293548 !important;
+  color: #F8FAFC !important;
+}
+
+body.theme-dark .slide-drawer {
+  background: #131926 !important;
+  color: #F1F5F9 !important;
+  border-left: 1px solid #1E293B;
+}
+
+body.theme-dark .slide-drawer .modal-header {
+  background: #0F1420 !important;
+  border-bottom-color: #1E293B !important;
+}
+
+body.theme-dark .notif-modern-card {
+  background: #1A2234 !important;
+  border-color: #293548 !important;
+  color: #F1F5F9 !important;
+}
+
+body.theme-dark .notif-drawer-top-summary {
+  background: #1E293B !important;
+  border-color: #334155 !important;
+}
+
+/* ==========================================================================
+   4-BO'LIM: RAQAMLI DARSLIKLAR, KUTUBXONA VA TV DOSKA (FIGMA UI KIT + 4-RASM)
+   ========================================================================== */
+.lib-top-group-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.lib-group-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lib-clean-group-btn {
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.lib-clean-group-btn:hover {
+  border-color: #6366F1;
+  color: var(--text-main);
+  transform: translateY(-1px);
+}
+
+.lib-clean-group-btn.active {
+  background: #4F46E5;
+  color: #FFFFFF;
+  border-color: #4F46E5;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.28);
+}
+
+.lib-group-assigned-desk {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+@media (max-width: 1080px) {
+  .lib-group-assigned-desk {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lib-assigned-book-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 18px 20px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 640px) {
+  .lib-assigned-book-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+.lib-assigned-cover-thumb {
+  width: 112px;
+  height: 152px;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+  position: relative;
+  box-shadow: -4px 6px 18px rgba(15, 23, 42, 0.2);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lib-assigned-cover-thumb:hover {
+  transform: scale(1.04) translateY(-2px);
+}
+
+.lib-assigned-cover-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lib-tabs-bar-container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 18px;
+  padding-bottom: 0;
+}
+
+.lib-sliding-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+  overflow-x: auto;
+}
+
+.lib-tab-btn {
+  padding: 11px 18px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  position: relative;
+  border-bottom: 2.5px solid transparent;
+  transition: color 0.2s ease, border-color 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+}
+
+.lib-tab-btn:hover {
+  color: var(--text-main);
+}
+
+.lib-tab-btn.active {
+  color: #4F46E5;
+  border-bottom-color: #4F46E5;
+}
+
+body.theme-dark .lib-tab-btn.active {
+  color: #818CF8;
+  border-bottom-color: #818CF8;
+}
+
+/* 4-RASM USLUBIDAGI DARAJALAR BO'YICHA KITOB JAVONLARI VA KITOB MUQOVALARI */
+.lib-level-shelf-block {
+  margin-bottom: 26px;
+}
+
+.lib-shelf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.lib-shelf-title {
+  font-size: 16.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lib-books-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 18px;
+}
+
+@media (max-width: 640px) {
+  .lib-books-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+}
+
+.lib-book-item-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, box-shadow 0.22s ease;
+  position: relative;
+}
+
+.lib-book-item-card:hover {
+  transform: translateY(-4px);
+  border-color: #6366F1;
+  box-shadow: 0 12px 26px -6px rgba(79, 70, 229, 0.16);
+}
+
+.lib-book-item-card:active {
+  transform: scale(0.96);
+}
+
+.lib-book-cover-frame {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  border-radius: 10px;
+  overflow: hidden;
+  position: relative;
+  background: var(--bg-subtle);
+  box-shadow: inset 4px 0 10px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.lib-book-cover-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lib-book-item-card:hover .lib-book-cover-frame img {
+  transform: scale(1.05);
+}
+
+.lib-new-ribbon-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #FBBF24;
+  color: #0F172A;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.25);
+}
+
+.lib-group-tag-badge {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.84);
+  backdrop-filter: blur(4px);
+  color: #FFFFFF;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.lib-book-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-main);
+  line-height: 1.32;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lib-book-stats-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.lib-book-stats-row span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* KITOB TAFSILOTLARI SAHIFASI (BOOK DETAILS VIEW) + STICKY AUDIO PLAYER */
+.lib-book-details-shell {
+  animation: fadeSlideUp 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+  padding-bottom: 88px;
+}
+
+@keyframes fadeSlideUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.lib-details-hero-grid {
+  display: grid;
+  grid-template-columns: 230px 1fr;
+  gap: 26px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 24px;
+  margin-bottom: 20px;
+}
+
+@media (max-width: 768px) {
+  .lib-details-hero-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lib-details-cover-large {
+  width: 100%;
+  max-width: 230px;
+  aspect-ratio: 3 / 4;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: -6px 10px 28px rgba(15, 23, 42, 0.22);
+  border: 1px solid var(--border);
+}
+
+.lib-details-cover-large img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.lib-sticky-audio-dock {
+  background: var(--bg-card);
+  border: 1.5px solid #4F46E5;
+  border-radius: 16px;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  box-shadow: 0 12px 32px rgba(79, 70, 229, 0.16);
+  margin-top: 18px;
+}
+
+/* TO'LIQ EKRANLI ICHKI PDF READER VA INTERAKTIV TV DOSKA */
+.fullscreen-reader-shell {
+  width: 100vw;
+  height: 100vh;
+  background: #0F172A;
+  color: #F8FAFC;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.fs-reader-topbar {
+  height: 60px;
+  padding: 0 20px;
+  background: #090D16;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.fs-reader-workspace {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.35fr 1fr;
+  gap: 16px;
+  padding: 16px 20px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 980px) {
+  .fs-reader-workspace {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+}
+
+.fs-book-page-surface {
+  background: #FFFFFF;
+  color: #0F172A;
+  border-radius: 14px;
+  padding: 24px 28px;
+  overflow-y: auto;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fs-board-surface {
+  background: #131926;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 14px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.fs-reader-audio-footer {
+  height: 62px;
+  padding: 0 20px;
+  background: #090D16;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+}
+
+
+/* ================================================================
+   CHAT: TG-USLUBIDAGI YOZISH MAYDONI (COMPOSER) — 2, 3-RASM
+   ================================================================ */
+
+/* Asosiy kompozitor qobig'i: inline tartib - kapsula va doira tugma yonma-yon */
+.chat-input-bar {
+  position: absolute !important;
+  bottom: 12px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(720px, calc(100% - 32px)) !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  padding: 0 !important;
+  border: none !important;
+  background: transparent !important;
+  z-index: 45 !important;
+}
+
+/* Kengaytirilgan muharrir tepasi (undo/redo va collapse tugmalari) */
+.composer-expanded-topbar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 4px 6px;
+}
+.composer-expanded-topbar.visible {
+  display: flex;
+}
+.composer-fmt-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-fmt-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-secondary, #94A3B8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+  flex-shrink: 0;
+}
+.composer-fmt-btn:hover {
+  background: rgba(135,116,225,0.15);
+  color: #8774E1;
+}
+
+/* Asosiy qator: skrepka + textarea + emoji */
+.composer-main-capsule {
+  flex: 1 !important;
+  min-width: 0 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 6px !important;
+  background: #212121 !important;
+  border-radius: 24px !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  padding: 5px 8px !important;
+  min-height: 48px !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.32) !important;
+  transition: border-radius 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+.composer-main-capsule:focus-within {
+  border-color: rgba(135, 116, 225, 0.5) !important;
+  box-shadow: 0 4px 20px rgba(135, 116, 225, 0.15) !important;
+}
+.qimmat-chat-shell.theme-chat-day .composer-main-capsule {
+  background: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08) !important;
+}
+.composer-main-capsule.expanded-mode {
+  border-radius: 16px 16px 0 0;
+  border-bottom: none;
+}
+
+/* Textarea ichidagi wrap */
+.composer-textarea-wrap {
+  flex: 1;
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+}
+.composer-textarea-wrap textarea {
+  width: 100%;
+  min-height: 28px;
+  max-height: 120px;
+  resize: none;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: inherit;
+  font-size: var(--chat-font-size, 15px);
+  font-family: inherit;
+  line-height: 1.45;
+  padding: 0;
+  overflow-y: auto;
+  word-break: break-word;
+}
+.composer-textarea-wrap textarea::placeholder {
+  color: rgba(148,163,184,0.55);
+}
+
+/* Expand corner tugmasi (o'ng-yuqori burchak) */
+.composer-expand-corner-btn {
+  position: absolute;
+  top: -8px;
+  right: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(135,116,225,0.2);
+  color: #8774E1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+  opacity: 0;
+}
+.composer-expand-corner-btn.show {
+  display: inline-flex;
+  opacity: 1;
+}
+.composer-expand-corner-btn:hover {
+  background: rgba(135,116,225,0.35);
+}
+
+/* Skrepka tugmasi */
+.chat-attach-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary, #94A3B8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s;
+}
+.chat-attach-btn:hover { color: #8774E1; }
+
+/* Emoji tugmasi */
+.composer-emoji-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary, #94A3B8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.15s;
+}
+.composer-emoji-btn:hover { color: #8774E1; }
+
+/* Kengaytirilgan pastki qator (formatlash tugmalari) */
+.composer-expanded-bottombar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 8px;
+  background: var(--custom-chat-input-bg, rgba(255,255,255,0.06));
+  border-radius: 0 0 16px 16px;
+  border: 1px solid rgba(255,255,255,0.08);
+  border-top: 1px solid rgba(255,255,255,0.06);
+}
+.composer-expanded-bottombar.visible {
+  display: flex;
+}
+
+/* Dumaloq mikrofon / yuborish tugmasi */
+/* Telegram Dumaloq binafsha tugma: Matn bo'sh bo'lganda Mikrofon, yozilganda Samolyot (Send) */
+.tg-circle-send-btn {
+  width: 48px !important;
+  height: 48px !important;
+  border-radius: 50% !important;
+  background: #8774E1 !important;
+  color: #FFFFFF !important;
+  border: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.35) !important;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, box-shadow 0.2s ease !important;
+}
+
+.tg-circle-send-btn:hover {
+  background: #7663D7 !important;
+  transform: scale(1.05);
+  box-shadow: 0 6px 18px rgba(135, 116, 225, 0.45) !important;
+}
+
+.tg-circle-send-btn:active {
+  transform: scale(0.95);
+}
+
+.tg-circle-send-btn svg {
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.2s ease !important;
+}
+
+.tg-circle-send-btn.mode-send #iconSendPlaneSvg {
+  display: block !important;
+  animation: tgPlaneFlyIn 0.22s cubic-bezier(0.34, 1.56, 0.64, 1) forwards !important;
+}
+.tg-circle-send-btn.mode-send #iconMicSvg {
+  display: none !important;
+}
+
+.tg-circle-send-btn.mode-mic #iconMicSvg {
+  display: block !important;
+  animation: tgMicPopIn 0.22s cubic-bezier(0.34, 1.56, 0.64, 1) forwards !important;
+}
+.tg-circle-send-btn.mode-mic #iconSendPlaneSvg {
+  display: none !important;
+}
+
+@keyframes tgPlaneFlyIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(-35deg) translate(-3px, 3px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg) translate(0, 0);
+  }
+}
+
+@keyframes tgMicPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(30deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+.tg-circle-send-btn:hover {
+  background: #7B68D4;
+  transform: scale(1.06);
+}
+
+/* Day temada yashil/ko'k yuborish tugmasi */
+.qimmat-chat-shell.theme-chat-day .tg-circle-send-btn {
+  background: #3390EC;
+  box-shadow: 0 4px 14px rgba(51,144,236,0.45);
+}
+.qimmat-chat-shell.theme-chat-day .tg-circle-send-btn:hover {
+  background: #2B7DD0;
+}
+
+/* ================================================================
+   CHAT: OVOZLI XABAR YOZISH PANELI — 10, 11-RASM
+   ================================================================ */
+.tg-voice-recorder-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 12px;
+  background: var(--custom-chat-input-bg, rgba(255,255,255,0.06));
+  border-radius: 28px;
+  border: 1px solid rgba(255,255,255,0.08);
+  min-height: 52px;
+}
+
+/* Axlat qutisi (bekor qilish) */
+.tg-voice-trash-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(239,68,68,0.12);
+  color: #EF4444;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, transform 0.15s;
+}
+.tg-voice-trash-btn:hover {
+  background: rgba(239,68,68,0.22);
+  transform: scale(1.08);
+}
+
+/* Markaziy kapsul: dot + waves + timer + pause */
+.tg-voice-center-capsule {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Qizil miltillovchi nuqta */
+.tg-voice-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #EF4444;
+  flex-shrink: 0;
+  animation: voiceDotBlink 1.1s ease-in-out infinite;
+}
+@keyframes voiceDotBlink {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.8); }
+}
+
+/* Jonli to'lqinlar */
+.tg-voice-rec-waves {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  overflow: hidden;
+}
+.tg-voice-rec-waves .wave-bar {
+  width: 3px;
+  border-radius: 2px;
+  background: #8774E1;
+  animation: waveAnim 0.6s ease-in-out infinite alternate;
+}
+@keyframes waveAnim {
+  0%   { height: 4px; opacity: 0.5; }
+  100% { height: 22px; opacity: 1; }
+}
+.tg-voice-rec-waves .wave-bar:nth-child(2) { animation-delay: 0.08s; }
+.tg-voice-rec-waves .wave-bar:nth-child(3) { animation-delay: 0.16s; }
+.tg-voice-rec-waves .wave-bar:nth-child(4) { animation-delay: 0.24s; }
+.tg-voice-rec-waves .wave-bar:nth-child(5) { animation-delay: 0.32s; }
+.tg-voice-rec-waves .wave-bar:nth-child(6) { animation-delay: 0.4s; }
+.tg-voice-rec-waves .wave-bar:nth-child(7) { animation-delay: 0.1s; }
+.tg-voice-rec-waves .wave-bar:nth-child(8) { animation-delay: 0.2s; }
+.tg-voice-rec-waves .wave-bar:nth-child(9) { animation-delay: 0.3s; }
+.tg-voice-rec-waves .wave-bar:nth-child(10) { animation-delay: 0.05s; }
+.tg-voice-rec-waves .wave-bar:nth-child(11) { animation-delay: 0.18s; }
+.tg-voice-rec-waves .wave-bar:nth-child(12) { animation-delay: 0.36s; }
+
+/* Taymer matni */
+.tg-voice-rec-timer {
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  opacity: 0.85;
+  flex-shrink: 0;
+  letter-spacing: 0.01em;
+}
+
+/* Pauza / davom ettirish tugmasi */
+.tg-voice-pause-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(135,116,225,0.18);
+  color: #8774E1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.tg-voice-pause-btn:hover { background: rgba(135,116,225,0.32); }
+
+/* Preview Play tugmasi */
+.tg-voice-preview-play-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #8774E1;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, transform 0.15s;
+}
+.tg-voice-preview-play-btn:hover {
+  background: #7B68D4;
+  transform: scale(1.06);
+}
+
+/* ================================================================
+   CHAT: XABAR PUFAKCHASI TUZATISH (1, 2-RASM)
+   white-space faqat matn spaniga, card ga emas
+   ================================================================ */
+.chat-bubble-card {
+  white-space: normal !important;
+}
+.chat-msg-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+/* ================================================================
+   CHAT: PINNED MESSAGE PANELI — 8, 9-RASM
+   ================================================================ */
+.tg-pinned-bar {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--custom-chat-header-bg, rgba(15,23,42,0.75));
+  border-bottom: 1px solid rgba(255,255,255,0.07);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.tg-pinned-bar.visible {
+  display: flex;
+}
+.tg-pinned-bar:hover {
+  background: rgba(135,116,225,0.1);
+}
+.tg-pinned-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(135,116,225,0.2);
+  color: #8774E1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tg-pinned-text {
+  flex: 1;
+  min-width: 0;
+}
+.tg-pinned-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #8774E1;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.tg-pinned-preview {
+  font-size: 13px;
+  opacity: 0.75;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tg-pinned-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary, #94A3B8);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, color 0.15s;
+}
+.tg-pinned-close:hover {
+  background: rgba(239,68,68,0.15);
+  color: #EF4444;
+}
+
+/* Day temada pinned bar */
+.qimmat-chat-shell.theme-chat-day .tg-pinned-bar {
+  background: #FFFFFF;
+  border-bottom-color: rgba(0,0,0,0.07);
+}
+.qimmat-chat-shell.theme-chat-day .tg-pinned-label { color: #3390EC; }
+.qimmat-chat-shell.theme-chat-day .tg-pinned-icon {
+  background: rgba(51,144,236,0.15);
+  color: #3390EC;
+}
+
+/* ================================================================
+   CHAT: XABAR ICHIDA RASM (4-RASM TUZATISH)
+   ================================================================ */
+.chat-photo-msg {
+  display: block;
+  max-width: 100%;
+  max-height: 260px;
+  border-radius: 10px;
+  object-fit: cover;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.chat-photo-msg:hover { opacity: 0.88; }
+
+/* PDF hujjat pufakcha */
+.chat-doc-msg {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+.chat-doc-icon {
+  width: 42px;
+  height: 50px;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #EF4444, #DC2626);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 800;
+  color: #FFFFFF;
+  flex-shrink: 0;
+  letter-spacing: 0.02em;
+}
+.chat-doc-meta { min-width: 0; }
+.chat-doc-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-doc-size {
+  font-size: 11.5px;
+  opacity: 0.68;
+  margin-top: 2px;
+}
+
+/* Ovozli xabar pufakchasi (12-rasm) */
+.chat-voice-msg {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 200px;
+  max-width: 320px;
+}
+.chat-voice-play-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(255,255,255,0.2);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s, transform 0.15s;
+}
+.chat-voice-play-btn:hover {
+  background: rgba(255,255,255,0.32);
+  transform: scale(1.08);
+}
+.chat-voice-waveform {
+  flex: 1;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.chat-voice-waveform .vw-bar {
+  width: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.55);
+  flex-shrink: 0;
+}
+.chat-voice-waveform .vw-bar.played {
+  background: rgba(255,255,255,0.9);
+}
+.chat-voice-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.chat-voice-duration {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.82;
+}
+.chat-voice-to-text-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.14);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 800;
+  transition: background 0.15s;
+}
+.chat-voice-to-text-btn:hover { background: rgba(255,255,255,0.24); }
+
+/* ================================================================
+   CHAT: TELEGRAM WALLPAPER SVG NAQSH (TUNGI/KUNDUZGI RASM)
+   ================================================================ */
+.chat-messages-stream {
+  background-image: url(
+
+
+/* ================================================================
+   TELEGRAM-STYLE TUZATISHLAR
+   ================================================================ */
+
+/* NIGHT/SLATE REJIM: kiruvchi=to'q kulrang, chiquvchi=binafsha */
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card {
+  background: #212121 !important;
+  color: #F1F1F1 !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+.qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine {
+  background: #766AC8 !important;
+  color: #FFFFFF !important;
+}
+
+/* DAY/CLASSIC REJIM: kiruvchi=oq, chiquvchi=yashil */
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card {
+  background: #FFFFFF !important;
+  color: #000000 !important;
+  border: none !important;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.08) !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-bubble-card.mine {
+  background: #EEFFDE !important;
+  color: #000000 !important;
+}
+
+/* DEFAULT (SLATE) REJIM ham shu ranglar */
+.chat-bubble-card {
+  background: #212121 !important;
+  color: #F1F1F1 !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-radius: 16px 16px 16px 4px !important;
+  padding: 7px 12px 6px !important;
+  max-width: min(420px, 80%) !important;
+}
+.chat-bubble-card.mine {
+  background: #766AC8 !important;
+  color: #FFFFFF !important;
+  border-radius: 16px 16px 4px 16px !important;
+}
+
+/* KONTEKST MENYU - TO'G'RI POZITSIYA VA KO'RINISH */
+.tg-context-menu-wrap {
+  position: fixed !important;
+  z-index: 99999 !important;
+  display: none !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+  min-width: 200px !important;
+}
+.tg-context-menu-wrap.open {
+  display: flex !important;
+}
+
+/* Kontekst menyu kartasi — qora fon, oq matn */
+.tg-context-menu {
+  background: #242424 !important;
+  border: none !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+  box-shadow: 0 8px 30px rgba(0,0,0,0.6) !important;
+  min-width: 180px !important;
+  padding: 4px 0 !important;
+}
+.tg-context-menu .chat-dots-item {
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  padding: 10px 16px !important;
+  font-size: 14px !important;
+  font-weight: 500 !important;
+  color: #FFFFFF !important;
+  background: transparent !important;
+  border: none !important;
+  cursor: pointer !important;
+  width: 100% !important;
+  text-align: left !important;
+  transition: background 0.12s !important;
+}
+.tg-context-menu .chat-dots-item:hover {
+  background: rgba(255,255,255,0.08) !important;
+}
+.tg-context-menu .chat-dots-item.danger,
+.tg-context-menu .chat-dots-item.danger span {
+  color: #EF4444 !important;
+}
+.tg-context-menu .chat-dots-item svg {
+  flex-shrink: 0 !important;
+  color: #AAAAAA !important;
+}
+.tg-context-menu .chat-dots-item.danger svg {
+  color: #EF4444 !important;
+}
+.tg-ctx-divider {
+  height: 1px !important;
+  background: rgba(255,255,255,0.08) !important;
+  margin: 2px 0 !important;
+}
+
+/* Reaksiyalar paneli — to'q qora fon */
+.tg-reaction-quick-bar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 2px !important;
+  background: #242424 !important;
+  border: none !important;
+  border-radius: 22px !important;
+  padding: 4px 8px !important;
+  box-shadow: 0 6px 24px rgba(0,0,0,0.5) !important;
+}
+.tg-react-quick-btn {
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  font-size: 22px !important;
+  transition: transform 0.15s !important;
+  border: none !important;
+  padding: 0 !important;
+}
+.tg-react-quick-btn:hover {
+  transform: scale(1.3) !important;
+  background: transparent !important;
+}
+
+/* INPUT BAR — Telegram uslubida */
+.chat-input-bar {
+  padding: 8px 8px 8px 8px !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  background: transparent !important;
+  border-top: none !important;
+  flex-shrink: 0 !important;
+}
+.composer-main-capsule {
+  flex: 1 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 0 !important;
+  background: #212121 !important;
+  border-radius: 22px !important;
+  border: none !important;
+  padding: 4px 6px 4px 6px !important;
+  min-height: 44px !important;
+}
+.qimmat-chat-shell.theme-chat-day .composer-main-capsule {
+  background: #FFFFFF !important;
+  border: 1px solid rgba(0,0,0,0.1) !important;
+}
+.composer-textarea-wrap {
+  flex: 1 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  position: relative !important;
+}
+.composer-textarea-wrap textarea {
+  width: 100% !important;
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  color: inherit !important;
+  font-size: 15px !important;
+  line-height: 1.4 !important;
+  padding: 8px 4px !important;
+  resize: none !important;
+  min-height: 28px !important;
+  max-height: 120px !important;
+}
+.chat-attach-btn,
+.composer-emoji-btn {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #AAAAAA !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  border: none !important;
+}
+.chat-attach-btn:hover,
+.composer-emoji-btn:hover {
+  color: #FFFFFF !important;
+}
+
+/* Mic/Send tugmasi */
+.tg-circle-send-btn {
+  width: 44px !important;
+  height: 44px !important;
+  border-radius: 50% !important;
+  background: #766AC8 !important;
+  color: #FFFFFF !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  transition: background 0.15s !important;
+}
+.tg-circle-send-btn:hover {
+  background: #8774E1 !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-circle-send-btn {
+  background: #3390EC !important;
+}
+
+/* Xabar highlight (o'ng tugma bosilganda) */
+.chat-msg-row.ctx-highlighted {
+  background: rgba(135,116,225,0.15) !important;
+  border-radius: 8px !important;
+}
+
+/* SOZLAMALAR PANELI — Settings kartasi */
+.settings-card-block {
+  background: #212121 !important;
+  border: none !important;
+  border-radius: 12px !important;
+  padding: 16px !important;
+}
+
+/* Qora fon - asosiy chat */
+.chat-messages-stream {
+  background-color: #0E0E0E !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-messages-stream {
+  background-color: #B5D1B5 !important;
+}
+
+/* Tepadagi header */
+.chat-center-header {
+  background: #212121 !important;
+  border-bottom: 1px solid rgba(255,255,255,0.06) !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-center-header {
+  background: #FFFFFF !important;
+  border-bottom-color: rgba(0,0,0,0.08) !important;
+}
+
+
+/* ================================================================
+   TG CHAT LAYOUT ALIGNMENT: HEADER, PINNED BANNER, INPUT BAR
+   Hamma 3 ta element tepa-past 1:1 bir xil kenglikda bo'ladi!
+   ================================================================ */
+
+/* 1. Tepadagi sarlavha (Header) — Pastdagi kapsula bilan 1:1 bir xil silliq 24px */
+.chat-center-header {
+  position: absolute !important;
+  top: 8px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(880px, calc(100% - 36px)) !important;
+  max-width: calc(100% - 36px) !important;
+  z-index: 45 !important;
+  margin: 0 !important;
+  padding: 4px 16px 4px 10px !important;
+  min-height: 48px !important;
+  border-radius: 24px !important;
+  background: #212121 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+  transition: all 0.2s ease !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-center-header {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.09) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08) !important;
+}
+
+/* 2. Qadalgan xabar banneri (1-rasmdagi ko'rinish: sarlavha tagida) */
+.chat-pinned-banner {
+  position: absolute !important;
+  top: 66px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(860px, calc(100% - 32px)) !important;
+  z-index: 44 !important;
+  margin: 0 !important;
+  padding: 6px 14px 6px 12px !important;
+  border-radius: 14px !important;
+  background: #212121 !important;
+  border: 1px solid rgba(255, 255, 255, 0.07) !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3) !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 10px !important;
+  cursor: pointer !important;
+}
+.chat-pinned-banner.hidden {
+  display: none !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-pinned-banner {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.09) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06) !important;
+}
+.chat-pinned-pin-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  flex-shrink: 0;
+}
+.chat-pinned-bar-accent {
+  width: 3px !important;
+  height: 28px !important;
+  border-radius: 2px !important;
+  background: #8774E1 !important;
+  flex-shrink: 0 !important;
+}
+.chat-pinned-content {
+  flex: 1 !important;
+  min-width: 0 !important;
+}
+.chat-pinned-label {
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: #8774E1 !important;
+  margin-bottom: 1px !important;
+  letter-spacing: 0.02em !important;
+}
+.chat-pinned-text {
+  font-size: 13px !important;
+  color: #E2E8F0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-pinned-text {
+  color: #0F172A !important;
+}
+.chat-pinned-close-btn {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #94A3B8 !important;
+  border: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  transition: all 0.15s ease !important;
+}
+.chat-pinned-close-btn:hover {
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #EF4444 !important;
+}
+
+/* 3. Pastdagi xabar yozish maydoni (Input Bar) — Header bilan bir xil kenglikda! */
+.chat-input-bar {
+  position: absolute !important;
+  bottom: 10px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(860px, calc(100% - 32px)) !important;
+  z-index: 45 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+
+/* Xabarlar oqimiga tepadan va pastdan qulay joy qoldirish */
+.chat-messages-stream {
+  padding-top: 76px !important;
+  padding-bottom: 70px !important;
+}
+
+/* Asosiy qora/oq kapsula */
+.composer-main-capsule {
+  flex: 1 !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 4px !important;
+  background: #212121 !important;
+  border-radius: 22px !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  padding: 4px 6px !important;
+  min-height: 46px !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28) !important;
+}
+.qimmat-chat-shell.theme-chat-day .composer-main-capsule {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06) !important;
+}
+
+.composer-textarea-wrap {
+  flex: 1 !important;
+  display: flex !important;
+  align-items: center !important;
+  min-height: 38px !important;
+}
+.composer-textarea-wrap textarea {
+  width: 100% !important;
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  color: #FFFFFF !important;
+  font-size: 15px !important;
+  line-height: 1.4 !important;
+  padding: 8px 6px !important;
+  resize: none !important;
+  min-height: 24px !important;
+  max-height: 120px !important;
+}
+.qimmat-chat-shell.theme-chat-day .composer-textarea-wrap textarea {
+  color: #0F172A !important;
+}
+.composer-textarea-wrap textarea::placeholder {
+  color: #8E8E93 !important;
+}
+
+/* Doiraviy jo'natish / mikrofon tugmasi */
+.tg-circle-send-btn {
+  width: 46px !important;
+  height: 46px !important;
+  border-radius: 50% !important;
+  background: #8774E1 !important;
+  color: #FFFFFF !important;
+  border: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.4) !important;
+  transition: transform 0.15s ease, background 0.15s ease !important;
+}
+.tg-circle-send-btn:hover {
+  transform: scale(1.05) !important;
+  background: #766AC8 !important;
+}
+.tg-circle-send-btn:active {
+  transform: scale(0.95) !important;
+}
+
+/* ================================================================
+   REAKSIYALAR VA KONTEKST MENYU (2 VA 4-RASM)
+   ================================================================ */
+
+.tg-context-menu-wrap {
+  position: fixed !important;
+  z-index: 9999 !important;
+  display: none;
+  flex-direction: column !important;
+  gap: 6px !important;
+  /* Ko'rinmas xavfsiz bufer hudud (sichqoncha birdan chiqib ketganda yopilmasligi uchun) */
+  padding: 10px !important;
+  margin: -10px !important;
+}
+.tg-context-menu-wrap.open {
+  display: flex !important;
+}
+
+/* Reaksiyalar qatori (Menyu tepasida) */
+.tg-reaction-quick-bar {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background: #212121 !important;
+  border-radius: 24px !important;
+  padding: 5px 10px !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-reaction-quick-bar {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12) !important;
+}
+
+.tg-react-quick-btn {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 50% !important;
+  border: none !important;
+  background: transparent !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  font-size: 20px !important;
+  line-height: 1 !important;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
+  padding: 0 !important;
+}
+.tg-react-quick-btn:hover {
+  transform: scale(1.35) translateY(-3px) !important;
+}
+
+/* Kontekst menyu kartasi */
+.tg-context-menu {
+  background: #212121 !important;
+  border-radius: 14px !important;
+  padding: 6px !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
+  min-width: 175px !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 2px !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-context-menu {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12) !important;
+}
+
+.tg-context-menu .chat-dots-item {
+  display: flex !important;
+  align-items: center !important;
+  gap: 12px !important;
+  padding: 8px 12px !important;
+  border-radius: 9px !important;
+  color: #E2E8F0 !important;
+  font-size: 13.5px !important;
+  font-weight: 500 !important;
+  background: transparent !important;
+  border: none !important;
+  cursor: pointer !important;
+  transition: background 0.12s ease !important;
+  width: 100% !important;
+  text-align: left !important;
+}
+.tg-context-menu .chat-dots-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-context-menu .chat-dots-item {
+  color: #0F172A !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-context-menu .chat-dots-item:hover {
+  background: rgba(0, 0, 0, 0.05) !important;
+}
+.tg-context-menu .chat-dots-item.danger {
+  color: #EF4444 !important;
+}
+.tg-context-menu .chat-dots-item.danger:hover {
+  background: rgba(239, 68, 68, 0.12) !important;
+}
+
+/* ================================================================
+   2-RASMDAGI XABARDA KO'RINUVCHI REAKSIYA TABLETKASI (BADGE)
+   [ ❤️ (dumaloq avatar/logo) ]
+   ================================================================ */
+.chat-msg-reactions-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.chat-msg-reaction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px 2px 6px;
+  border-radius: 12px;
+  background: rgba(135, 116, 225, 0.25);
+  border: 1px solid rgba(135, 116, 225, 0.4);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+.chat-msg-reaction-pill:hover {
+  transform: scale(1.06);
+  background: rgba(135, 116, 225, 0.38);
+}
+.chat-msg-reaction-pill.mine {
+  background: rgba(135, 116, 225, 0.4);
+  border-color: #8774E1;
+}
+.react-emoji {
+  font-size: 14px;
+  line-height: 1;
+}
+.react-avatar {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+}
+
+
+/* ================================================================
+   FINAL PERFECTION: CONTEXT MENU AT CURSOR & EXACT WIDTH MATCH
+   ================================================================ */
+
+/* Context Menu Wrap: reaksiyalar va menyu bitta yaxlit joyda */
+.tg-context-menu-wrap {
+  position: fixed !important;
+  z-index: 9999 !important;
+  display: none;
+  flex-direction: column !important;
+  gap: 6px !important;
+  padding: 6px !important;
+  margin: 0 !important;
+  pointer-events: auto !important;
+}
+.tg-context-menu-wrap.open {
+  display: flex !important;
+}
+
+/* Ichidagi tg-context-menu fixed emas, wrap ichida static bo'ladi! */
+.tg-context-menu-wrap .tg-context-menu {
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  right: auto !important;
+  width: 220px !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+/* Tepadagi Header, Pinned Banner va Pastki Input Bar — 1:1 BIR XIL ENI */
+.chat-center-header,
+.chat-pinned-banner,
+.chat-input-bar {
+  width: min(880px, calc(100% - 36px)) !important;
+  max-width: calc(100% - 36px) !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+}
+
+.chat-input-bar {
+  position: absolute !important;
+  bottom: 12px !important;
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: flex-end !important;
+  gap: 8px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  z-index: 45 !important;
+}
+
+.composer-main-capsule {
+  flex: 1 1 0% !important;
+  width: auto !important;
+  display: flex !important;
+  align-items: flex-end !important;
+  gap: 4px !important;
+  background: #212121 !important;
+  border-radius: 24px !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  padding: 4px 8px !important;
+  min-height: 48px !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28) !important;
+}
+
+.tg-circle-send-btn {
+  width: 48px !important;
+  height: 48px !important;
+  border-radius: 50% !important;
+  background: #8774E1 !important;
+  color: #FFFFFF !important;
+  border: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  flex-shrink: 0 !important;
+  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.35) !important;
+}
+
+
+/* ================================================================
+   CRITICAL FIX: CONTEXT MENU MUST BE HIDDEN BY DEFAULT!
+   Faqat .open klassi bo'lgandagina ochiladi!
+   ================================================================ */
+.tg-context-menu {
+  display: none !important;
+  position: fixed !important;
+  z-index: 9999 !important;
+}
+
+/* Faqat .open bo'lgandagina chiqadi (sichqoncha o'ng tugmasi bosilganda) */
+.tg-context-menu.open {
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+/* Wrap ichidagi menyu: wrap o'zi yashirin, faqat wrap.open bo'lganda chiqadi */
+.tg-context-menu-wrap {
+  display: none !important;
+}
+.tg-context-menu-wrap.open {
+  display: flex !important;
+  flex-direction: column !important;
+}
+.tg-context-menu-wrap .tg-context-menu {
+  display: flex !important;
+  position: static !important;
+}
+
+
+/* ================================================================
+   PERMANENT PIN MODAL & PINNED BANNER FIX
+   ================================================================ */
+.chat-pinned-banner.hidden {
+  display: none !important;
+}
+
+#tgPinDialogBackdrop {
+  z-index: 99999 !important;
+  backdrop-filter: blur(4px) !important;
+}
+
+#tgPinDialogBackdrop .tg-confirm-card {
+  position: relative !important;
+  z-index: 100000 !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8) !important;
+}
+
+
+/* ================================================================
+   PHASE 3: TELEGRAM REPLY BANNER, SCROLL TO MSG & HIGHLIGHT, ↓ BTN
+   ================================================================ */
+
+/* Telegram Reply Banner right above the composer input */
+.tg-reply-composer-banner {
+  position: absolute !important;
+  bottom: 64px !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  width: min(880px, calc(100% - 36px)) !important;
+  max-width: calc(100% - 36px) !important;
+  background: #212121 !important;
+  border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 16px !important;
+  padding: 6px 12px !important;
+  display: none !important;
+  align-items: center !important;
+  gap: 10px !important;
+  z-index: 44 !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35) !important;
+}
+.tg-reply-composer-banner.active {
+  display: flex !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-reply-composer-banner {
+  background: #FFFFFF !important;
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08) !important;
+}
+
+.tg-reply-icon-wrap {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tg-reply-bar-accent {
+  width: 3px !important;
+  height: 28px !important;
+  border-radius: 2px !important;
+  background: #8774E1 !important;
+  flex-shrink: 0 !important;
+}
+.tg-reply-content-box {
+  flex: 1 !important;
+  min-width: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 1px !important;
+}
+.tg-reply-title {
+  color: #8774E1 !important;
+  font-size: 12.5px !important;
+  font-weight: 700 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.tg-reply-preview {
+  color: #E2E8F0 !important;
+  font-size: 13px !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-reply-preview {
+  color: #0F172A !important;
+}
+.tg-reply-cancel-btn {
+  width: 26px !important;
+  height: 26px !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #94A3B8 !important;
+  border: none !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  font-size: 14px !important;
+  transition: all 0.15s ease !important;
+}
+.tg-reply-cancel-btn:hover {
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #EF4444 !important;
+}
+
+/* Telegram message highlight pulse animation */
+@keyframes tgMessageHighlightPulse {
+  0% {
+    background-color: rgba(135, 116, 225, 0.45);
+    box-shadow: 0 0 24px rgba(135, 116, 225, 0.7);
+    transform: scale(1.02);
+  }
+  50% {
+    background-color: rgba(135, 116, 225, 0.25);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: none;
+    transform: scale(1);
+  }
+}
+.chat-msg-row.msg-target-highlight .chat-bubble-card {
+  animation: tgMessageHighlightPulse 1.6s ease !important;
+  transition: all 0.3s ease !important;
+}
+
+/* Telegram Scroll to Bottom button (↓) */
+.tg-scroll-bottom-btn {
+  position: absolute !important;
+  bottom: 74px !important;
+  right: max(20px, calc(50% - 430px)) !important;
+  width: 44px !important;
+  height: 44px !important;
+  border-radius: 50% !important;
+  background: #212121 !important;
+  color: #FFFFFF !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4) !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  z-index: 46 !important;
+  opacity: 0;
+  transform: scale(0.8);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.15s ease !important;
+}
+.tg-scroll-bottom-btn.visible {
+  opacity: 1 !important;
+  transform: scale(1) !important;
+  pointer-events: auto !important;
+}
+.tg-scroll-bottom-btn:hover {
+  background: #2D2D2D !important;
+  transform: scale(1.08) !important;
+}
+.qimmat-chat-shell.theme-chat-day .tg-scroll-bottom-btn {
+  background: #FFFFFF !important;
+  color: #0F172A !important;
+  border-color: rgba(0, 0, 0, 0.1) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12) !important;
+}
+
+/* Reply quote inside message bubble clickable styles */
+.chat-bubble-reply-quote {
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+.chat-bubble-reply-quote:hover {
+  opacity: 1 !important;
+  background: rgba(135, 116, 225, 0.18) !important;
+}
+
+
+/* Kafolatlangan 24px silliq kapsula sarlavha (Pastdagi kapsula bilan 1:1) */
+#chatTopHeaderBar,
+.chat-center-header {
+  border-radius: 24px !important;
+  min-height: 48px !important;
+}
+
+/* ================================================================
+   BIS MESSENGER ENHANCEMENTS: ATTACHMENT, EMOJI, FORWARD, REACTIONS
+   ================================================================ */
+
+/* 1. ATTACHMENT POPUP (FOTO/VIDEO & HUJJAT) */
+.chat-attach-popup {
+  position: absolute !important;
+  bottom: calc(100% + 12px) !important;
+  left: 0 !important;
+  top: auto !important;
+  right: auto !important;
+  width: 195px !important;
+  background: #212121 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 14px !important;
+  padding: 6px !important;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55) !important;
+  display: none !important;
+  z-index: 700 !important;
+  animation: attachMenuPop 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.chat-attach-popup.open {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 3px !important;
+}
+@keyframes attachMenuPop {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.qimmat-chat-shell.theme-chat-day .chat-attach-popup {
+  background: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.12) !important;
+}
+
+/* 2. EMOJI & STICKER PICKER POPUP */
+.chat-emoji-popup {
+  position: absolute !important;
+  bottom: calc(100% + 12px) !important;
+  right: 54px !important;
+  width: 320px !important;
+  max-width: calc(100vw - 32px) !important;
+  background: #212121 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 18px !important;
+  padding: 10px !important;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65) !important;
+  z-index: 700 !important;
+  display: none;
+  flex-direction: column !important;
+  gap: 8px !important;
+  animation: attachMenuPop 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+.chat-emoji-popup.open {
+  display: flex !important;
+}
+.qimmat-chat-shell.theme-chat-day .chat-emoji-popup {
+  background: #FFFFFF !important;
+  border-color: #E2E8F0 !important;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.14) !important;
+}
+.tg-emoji-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.qimmat-chat-shell.theme-chat-day .tg-emoji-tabs {
+  border-bottom-color: #E2E8F0;
+}
+.tg-emoji-cat-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tg-emoji-cat-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  transform: scale(1.1);
+}
+.tg-emoji-cat-btn.active {
+  background: rgba(135, 116, 225, 0.25);
+  box-shadow: 0 2px 6px rgba(135, 116, 225, 0.3);
+}
+.tg-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px 2px;
+}
+.tg-emoji-grid *::-webkit-scrollbar {
+  width: 4px;
+}
+.tg-emoji-item-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease;
+  user-select: none;
+}
+.tg-emoji-item-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  transform: scale(1.22);
+}
+.qimmat-chat-shell.theme-chat-day .tg-emoji-item-btn:hover {
+  background: #F1F5F9;
+}
+
+/* 3. BOSHQAGA YUBORISH (FORWARD) TELEGRAM MODALI */
+.tg-forward-modal-card {
+  width: min(440px, calc(100vw - 32px));
+  max-height: 82vh;
+  background: #212121;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: forwardModalIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes forwardModalIn {
+  from { opacity: 0; transform: scale(0.95) translateY(12px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.tg-forward-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.tg-forward-icon-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(135, 116, 225, 0.22);
+  color: #8774E1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tg-forward-close-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: transparent;
+  color: #94A3B8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tg-forward-close-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+}
+.tg-forward-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 16px 8px;
+  padding: 8px 14px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+}
+.tg-forward-search-box input {
+  border: none;
+  background: transparent;
+  outline: none;
+  color: #F8FAFC;
+  font-size: 13.5px;
+  width: 100%;
+  font-family: inherit;
+}
+.tg-forward-search-box input::placeholder {
+  color: rgba(148, 163, 184, 0.55);
+}
+.tg-forward-saved-link {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 8px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(135, 116, 225, 0.12);
+  border: 1px solid rgba(135, 116, 225, 0.25);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tg-forward-saved-link:hover {
+  background: rgba(135, 116, 225, 0.24);
+  transform: translateY(-1px);
+}
+.tg-forward-saved-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #6366F1, #8774E1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);
+}
+.tg-forward-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 0 16px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.tg-forward-tab {
+  padding: 5px 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #94A3B8;
+  background: transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.tg-forward-tab:hover {
+  color: #F8FAFC;
+}
+.tg-forward-tab.active {
+  background: #8774E1;
+  color: #FFFFFF;
+}
+.tg-forward-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 12px 14px;
+  max-height: 360px;
+}
+.tg-forward-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.tg-forward-item:hover {
+  background: rgba(135, 116, 225, 0.14);
+}
+.tg-forward-item-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4338CA, #6366F1);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  font-weight: 800;
+  font-size: 13px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.tg-forward-item-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.tg-forward-item-info {
+  min-width: 0;
+  flex: 1;
+}
+.tg-forward-item-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #F8FAFC;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tg-forward-item-sub {
+  font-size: 11.5px;
+  color: #94A3B8;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 4. REACTION BADGE AVATAR OVERLAY & MICRO-INTERACTIONS */
+.chat-msg-reaction-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 3px 8px 3px 6px !important;
+  border-radius: 999px !important;
+  background: rgba(135, 116, 225, 0.22) !important;
+  border: 1px solid rgba(135, 116, 225, 0.45) !important;
+  cursor: pointer !important;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  user-select: none !important;
+  margin-top: 4px !important;
+}
+.chat-msg-reaction-pill:hover {
+  transform: scale(1.08) !important;
+  background: rgba(135, 116, 225, 0.35) !important;
+  border-color: #8774E1 !important;
+  box-shadow: 0 2px 8px rgba(135, 116, 225, 0.3) !important;
+}
+.chat-msg-reaction-pill.mine {
+  background: rgba(135, 116, 225, 0.38) !important;
+  border-color: #8774E1 !important;
+}
+.react-emoji {
+  font-size: 14.5px !important;
+  line-height: 1 !important;
+}
+.react-avatar {
+  width: 17px !important;
+  height: 17px !important;
+  border-radius: 50% !important;
+  object-fit: cover !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35) !important;
+  margin-left: 1px !important;
+  flex-shrink: 0 !important;
+}

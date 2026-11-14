@@ -1,0 +1,892 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BIS Staff — O'qituvchi Platformasi</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=17">
+</head>
+<body>
+
+<div class="app-shell">
+  <!-- ==================== CHAP YON MENYU (FAQAT TUGMA YOKI BO'SH JOY BOSILGANDA OCHILADI, HOVER YO'Q) ==================== -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-brand-banner">
+      <div class="bis-brand-row" id="brandHomeBtn" title="Bosh sahifaga o'tish">
+        <div class="bis-emblem-box">BIS</div>
+        <div class="bis-brand-text">
+          <span class="bis-brand-name">BIS Staff</span>
+        </div>
+      </div>
+      <button type="button" class="sidebar-hamburger-btn" id="btnToggleSidebarHamburger" title="Yon panelni kengaytirish / yig'ish">
+        <svg id="sidebarLayoutIconSvg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="18" x="3" y="3" rx="2"/>
+          <path d="M9 3v18"/>
+          <path d="m14 9 3 3-3 3"/>
+        </svg>
+      </button>
+    </div>
+
+    <nav class="sidebar-nav" id="sidebarNavClickArea" title="Yon panelni ochish / yopish uchun bo'sh joyni bosing">
+      <ul class="nav-list" id="mainNavList">
+        <li>
+          <button class="nav-btn active" data-screen="home" title="Bosh sahifa">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/></svg>
+            <span class="nav-label">Bosh sahifa</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="marks" title="Jurnal va Davomat">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></svg>
+            <span class="nav-label">Jurnal va Davomat</span>
+            <span class="nav-pill-badge badge-live">14:00 Dars</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="students" title="O'quvchilar va Moliya">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">O'quvchilar va Moliya</span>
+            <span class="nav-pill-badge" id="navStudentsCountBadge">98</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="lessons" title="Darsliklar va Doska">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            <span class="nav-label">Darsliklar va Doska</span>
+            <span class="nav-pill-badge">TV</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="timetable" title="Dars Jadvali va Ko'mak">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/></svg>
+            <span class="nav-label">Dars Jadvali va Ko'mak</span>
+            <span class="nav-pill-badge">3/5</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="messages" title="BIS Messenger">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M8 12h.01"/><path d="M12 12h.01"/><path d="M16 12h.01"/></svg>
+            <span class="nav-label">BIS Messenger</span>
+            <span class="nav-pill-badge">4</span>
+          </button>
+        </li>
+        <li>
+          <button class="nav-btn" data-screen="ranking" title="Reyting va Analitika">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+            <span class="nav-label">Ustozlar Reytingi</span>
+          </button>
+        </li>
+      </ul>
+    </nav>
+
+    <div class="sidebar-footer">
+      <button class="nav-btn btn-with-spin-icon" id="btnSidebarSettings" title="Tizim sozlamalari" style="background:rgba(99,102,241,0.14);border:1px solid rgba(129,140,248,0.25);">
+        <svg class="spin-gear-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        <span class="nav-label">Tizim sozlamalari</span>
+      </button>
+
+      <div class="sidebar-user-card" id="sidebarProfileCard" title="Ustoz shaxsiy kabineti va moliya hisobi">
+        <img src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80" alt="Javohir Abdurasulov" class="js-teacher-avatar" width="40" height="40">
+        <div class="sidebar-user-info">
+          <div class="sidebar-user-name js-teacher-name">Javohir Abdurasulov</div>
+          <div class="sidebar-user-role">Asosiy ustoz • IELTS 8.5</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== ASOSIY ISH MAYDONI ==================== -->
+  <div class="workspace-wrap">
+    <header class="top-header">
+      <div class="header-left-context">
+        <div class="header-section-breadcrumb" id="headerActiveSectionTitle">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/></svg>
+          <span id="headerActiveSectionText">Bosh sahifa</span>
+        </div>
+        <div class="live-clock-bar" id="liveClockBar" title="Joriy faol guruh va xona">
+          <span class="clock-dot"></span>
+          <span id="liveDayAndTimeText">Hozirgi dars: ENG-512 • 3-xona</span>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="theme-switch-pill" id="btnHeaderThemeToggle" title="Kun va Tun rejimini almashtirish (Chatga ta'sir qilmaydi)">
+          <svg id="headerThemeIconSvg" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <span id="headerThemeLabelText">Tun rejimi</span>
+        </button>
+
+        <button class="icon-action-btn" id="btnHeaderPrivacyToggle" title="Moliya raqamlarini yashirish (Maxfiylik rejimi)">
+          <svg id="privacyEyeSvg" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
+        </button>
+
+        <button class="icon-action-btn coin-action-btn" id="btnHeaderCoinsPopover" title="O'quvchilarga berilgan bonus tangalar (BIS Coins)">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M14.8 9A2 2 0 0 0 13 8h-2a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4h-2a2 2 0 0 1-1.8-1"/>
+            <path d="M12 6v2m0 8v2"/>
+          </svg>
+        </button>
+
+        <button class="icon-action-btn" id="btnHeaderAppealsPopover" title="O'quvchilar apellyatsiyasi va murojaatlari">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+          <span class="action-counter-badge badge-amber">2</span>
+        </button>
+
+        <button class="icon-action-btn" id="btnHeaderNotifications" title="Bildirishnomalar">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span class="action-counter-badge" id="notifCounterBadge">4</span>
+        </button>
+
+        <button class="icon-action-btn" id="btnHeaderMessages" title="Muloqot va Chat (Guruhlar • O'quvchilar • Admin)">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          <span class="action-counter-badge badge-indigo">4</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <!-- ==================== 1-BO'LIM: BOSH SAHIFA (INTER NATION USLUBIDAGI JONLI DARS VA GURUH ISH STOLI) ==================== -->
+      <section class="screen-view active" id="screen-home">
+        <div class="section-header-bar">
+          <div>
+            <h1 class="page-h1">Bosh sahifa</h1>
+            <div class="page-subtitle" id="homeDynamicSubtitle">Guruhni tanlang (ezganda shu joyda ochiladi): dars vaqti boshlanganda «Keldi / Kelmadi» ochiladi, ungacha o'quvchilar tahlili va baholar tarixi ko'rinadi</div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <button class="btn btn-outline btn-sm" id="btnOpenBoardFromHome">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <span>Darslik va Doska</span>
+            </button>
+            <button class="btn btn-indigo btn-sm" id="btnActivateNextHwHome">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              <span>Keyingi dars vazifasini yuborish</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="status-cards-grid" id="home8StatusCards"></div>
+
+        <!-- INTER NATION USLUBIDAGI GURUHLAR TABLARI, 4 BENTO QUTI VA VAQTGA QARAB ISHLAYDIGAN BAHOLAR MATRITSASI -->
+        <div id="homeInterNationWorkspace"></div>
+      </section>
+
+      <!-- ==================== 2-BO'LIM: JURNAL VA DAVOMAT ==================== -->
+      <section class="screen-view" id="screen-marks">
+        <div class="section-header-bar">
+          <div>
+            <h1 class="page-h1">Bugungi Dars Jurnali va Davomat</h1>
+            <div class="page-subtitle">Guruhlar dars boshlanish vaqti (09:00 dan 18:30 gacha) ketma-ketligida joylashgan</div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <div class="day-filter-pills" id="marksScheduleDayFilter">
+              <button class="day-pill-btn active" data-sched="all">Barcha guruhlar (7)</button>
+              <button class="day-pill-btn" data-sched="odd">Dushanba – Chorshanba – Juma</button>
+              <button class="day-pill-btn" data-sched="even">Seshanba – Payshanba – Shanba</button>
+              <button class="day-pill-btn" data-sched="daily">Har kuni (Dush–Juma)</button>
+            </div>
+            <button class="btn btn-indigo" id="btnActivateNextHw">Keyingi dars vazifasini yuborish</button>
+          </div>
+        </div>
+
+        <div class="group-tabs-strip" id="marksGroupTabsStrip"></div>
+
+        <div class="xray-widgets-grid">
+          <div class="xray-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span class="page-subtitle">Bugungi o'tilayotgan mavzu</span>
+              <button class="btn btn-outline btn-sm" id="btnMergeUnitsModal">Mavzularni qo'shish</button>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:4px;">
+              <button class="act-svg-btn" id="btnPrevUnit" title="Oldingi mavzu">&lt;</button>
+              <div style="font-weight:800;font-size:14.5px;color:var(--indigo-900);text-align:center;" id="currentUnitTitleDisplay">Pre-Intermediate • Unit 12.3</div>
+              <button class="act-svg-btn" id="btnNextUnit" title="Keyingi mavzu">&gt;</button>
+            </div>
+            <div class="page-subtitle" style="text-align:center;">Past Continuous va Past Simple bog'lanishi</div>
+          </div>
+
+          <div class="xray-card clickable-xray" id="cardHwDoneTrigger">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-weight:800;color:var(--emerald-600);">Uy vazifasini bajarganlar</span>
+              <span class="fin-capsule fin-paid" id="marksHwDonePctBadge">75%</span>
+            </div>
+            <div style="font-size:24px;font-weight:800;" id="marksHwDoneCountText">12 / 16 o'quvchi</div>
+            <div class="page-subtitle">Bosib bajarganlar ro'yxatini ko'ring</div>
+          </div>
+
+          <div class="xray-card clickable-xray" id="cardHwNotDoneTrigger" style="border-color:#FECDD3;background:var(--rose-50);">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-weight:800;color:var(--rose-600);">Ko'p xato qilingan mashq</span>
+              <span class="fin-capsule fin-unpaid">4 nafar bajarmagan</span>
+            </div>
+            <div style="font-size:14px;font-weight:800;color:var(--text-main);">4-mashq: Past Continuous so'roq shakli</div>
+            <div style="font-size:12px;color:var(--indigo-700);font-weight:700;">Doskada tushuntirish oynasini ochish ➔</div>
+          </div>
+
+          <div class="xray-card clickable-xray" id="cardGroupFinanceSummaryTrigger">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <span style="font-weight:800;">Guruh to'lovlari va Ulush</span>
+              <span class="fin-capsule fin-paid" id="marksGroupPaidBadge">14 to'lagan / 2 qarzdor</span>
+            </div>
+            <div style="font-size:21px;font-weight:800;color:var(--indigo-900);" id="marksGroupShareText">Ulush: 3,640,000 so'm</div>
+            <div class="page-subtitle" id="marksGroupTotalRevenueText">Guruh tushumi: 7,000,000 so'm (52% ulush)</div>
+          </div>
+        </div>
+
+        <div class="gradebook-card">
+          <div class="gradebook-toolbar">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <strong style="font-size:15px;" id="gradebookGroupHeading">14:00 – 15:30 • ENG-512 • Dushanba – Chorshanba – Juma</strong>
+              <span id="activeJournalFilterChip" style="display:none;" class="fin-capsule fin-unpaid">
+                Faqat vazifa bajarmaganlar <button id="btnClearJournalFilter" style="margin-left:6px;color:inherit;font-weight:800;">✕</button>
+              </span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button class="btn btn-green btn-sm" id="btnMarkAllPresent">Barchasini «Keldi» deb belgilash</button>
+              <button class="btn btn-outline btn-sm" id="btnOpenGroupChannelFromMarks">Guruh kanaliga yozish</button>
+            </div>
+          </div>
+
+          <div class="gradebook-scroll-wrap">
+            <table class="gradebook-table">
+              <thead>
+                <tr>
+                  <th># • O'quvchi F.I.Sh. va ID</th>
+                  <th>To'lov holati va Summa</th>
+                  <th>Bugungi Davomat (Keldi / Ketdi)</th>
+                  <th>Darsdagi Faollik (1–5)</th>
+                  <th>Bugungi Uy Vazifasi</th>
+                  <th>Tezkor amallar (Xabar • Tanga • Ko'mak • Tarix)</th>
+                </tr>
+              </thead>
+              <tbody id="gradebookTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 3-BO'LIM: MOLIYA VA HISOBOT (USTOZNING 52% ULUSHI VA GURUHLAR TUSHUMI) ==================== -->
+      <section class="screen-view" id="screen-students">
+        <div class="section-header-bar">
+          <div>
+            <h1 class="page-h1">Moliya va Hisobot (Ustoz Ulushi va To'lovlar)</h1>
+            <div class="page-subtitle">Ustozning 52% ulushi, har bir guruhdan tushgan pullar va o'quvchilarning kurs to'lovi hisoboti</div>
+          </div>
+          <button class="btn btn-indigo" id="btnExportStudentsCsv">Excel (CSV) hisobotni yuklab olish</button>
+        </div>
+
+        <div class="xray-widgets-grid" style="margin-bottom:18px;">
+          <div class="xray-card">
+            <span class="page-subtitle">Jami o'quvchilar va Guruhlar</span>
+            <div style="font-size:25px;font-weight:800;" id="finTotalStudentsCount">98 nafar (7 guruh)</div>
+            <span class="fin-capsule fin-paid">To'lov qilgan: 92 nafar | Qarzdor: 6 nafar</span>
+          </div>
+          <div class="xray-card">
+            <span class="page-subtitle">Jami oylik guruhlar aylanmasi</span>
+            <div style="font-size:25px;font-weight:800;color:var(--text-main);" id="finTotalTurnoverText">51,450,000 so'm</div>
+            <span class="fin-capsule fin-shield">To'langan: 48,150,000 so'm</span>
+          </div>
+          <div class="xray-card">
+            <span class="page-subtitle">Ustozning sof oylik ulushi (52%)</span>
+            <div style="font-size:25px;font-weight:800;color:var(--emerald-600);" id="finTeacherShareTotalText">25,038,000 so'm</div>
+            <span class="fin-capsule fin-paid">12+ o'quvchi bonusi (+2%) qo'shilgan</span>
+          </div>
+          <div class="xray-card">
+            <span class="page-subtitle">Kutilayotgan qarzdorlik summasi</span>
+            <div style="font-size:25px;font-weight:800;color:var(--rose-600);" id="finUnpaidAmountText">3,150,000 so'm</div>
+            <span class="fin-capsule fin-unpaid">6 nafar o'quvchi to'lovi kutilmoqda</span>
+          </div>
+        </div>
+
+        <!-- HAR BIR GURUHDAN TUSHGAN PULLAR VA USTOZNING 52% ULUSHI (BOSH SAHIFADAN MOLIYA BO'LIMIGA KO'CHIRILDI) -->
+        <div class="card-box" style="margin-bottom:18px;">
+          <div class="chart-card-header">
+            <div>
+              <div class="chart-card-title">Guruhlar kesimida tushumlar va Ustozning 52% ulushi</div>
+              <div class="page-subtitle">Har bir guruh bo'yicha to'lov qilgan o'quvchilar soni, jami summa va hisoblangan ulush</div>
+            </div>
+            <div class="day-filter-pills" id="homeGroupsDayFilter">
+              <button class="day-pill-btn active" data-dayfilter="all">Barcha guruhlar (7)</button>
+              <button class="day-pill-btn" data-dayfilter="today" id="btnHomeFilterToday">Bugungi darslarim</button>
+              <button class="day-pill-btn" data-dayfilter="odd">Dush – Chor – Jum</button>
+              <button class="day-pill-btn" data-dayfilter="even">Sesh – Pay – Shan</button>
+            </div>
+          </div>
+          <div class="groups-cards-grid" id="homeGroupsCardsGrid"></div>
+        </div>
+
+        <div class="card-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+            <div class="day-filter-pills" id="studentsFinanceFilterPills">
+              <button class="day-pill-btn active" data-sfilter="all">Barchasi</button>
+              <button class="day-pill-btn" data-sfilter="paid">To'lov qilganlar</button>
+              <button class="day-pill-btn" data-sfilter="pending">Muddati yaqinlar</button>
+              <button class="day-pill-btn" data-sfilter="unpaid">Qarzdorlar (Bloklangan)</button>
+              <button class="day-pill-btn" data-sfilter="green">A'lochilar (80%+)</button>
+            </div>
+            <div class="header-search-box" style="width:300px;">
+              <input type="text" id="localStudentTableSearch" placeholder="ID (S-1042), ism yoki guruhni yozing...">
+            </div>
+          </div>
+
+          <div class="gradebook-scroll-wrap">
+            <table class="gradebook-table" style="min-width:980px;">
+              <thead>
+                <tr>
+                  <th>ID raqami</th>
+                  <th>O'quvchi F.I.Sh. va Telefon</th>
+                  <th>Guruh va Dars vaqti</th>
+                  <th>Kurs to'lovi va Ustoz ulushi</th>
+                  <th>To'lov holati</th>
+                  <th>O'zlashtirish</th>
+                  <th>Amallar</th>
+                </tr>
+              </thead>
+              <tbody id="allStudentsFinanceBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 4-BO'LIM: DARSLIKLAR, RAQAMLI KUTUBXONA VA KATTA EKRAN DOSKASI ==================== -->
+      <section class="screen-view" id="screen-lessons">
+        <div id="lessonsLibraryRoot"></div>
+      </section>
+
+      <!-- ==================== 5-BO'LIM: DARS JADVALI VA KO'MAK ==================== -->
+      <section class="screen-view" id="screen-timetable">
+        <div class="section-header-bar">
+          <div>
+            <h1 class="page-h1">Haftalik Dars Jadvali va Yordamchi Ustoz Xonasi</h1>
+            <div class="page-subtitle">Soat bo'yicha tartiblangan dars jadvali (09:00 dan 18:30 gacha) va qo'shimcha dars navbati</div>
+          </div>
+          <div class="day-filter-pills" id="timetableModeSwitch">
+            <button class="day-pill-btn active" data-tmode="calendar">Mening Dars Jadvalim</button>
+            <button class="day-pill-btn" data-tmode="support">Yordamchi Ustoz Xonasi (3/5)</button>
+          </div>
+        </div>
+
+        <div id="timetableViewCalendar" class="home-bottom-grid">
+          <div class="card-box">
+            <div class="chart-card-header">
+              <div class="chart-card-title">Hafta Kunlari Bo'yicha Dars Jadvali (Dushanba — Shanba)</div>
+              <span class="fin-capsule fin-paid" id="calendarTodayBadge">Bugungi kun avtomatik ajratilgan</span>
+            </div>
+            <div id="weeklyCalendarGridContainer"></div>
+          </div>
+          <div class="card-box">
+            <div class="chart-card-title" style="margin-bottom:12px;">Tanlangan Kundagi Darslar Tartibi (09:00 – 18:30)</div>
+            <div id="todayAgendaList" style="display:flex;flex-direction:column;gap:10px;"></div>
+          </div>
+        </div>
+
+        <div id="timetableViewSupport" style="display:none;">
+          <div class="card-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+              <span class="fin-capsule fin-paid">Hozir yordamchi ustoz xonasida: 3 / 5 o'quvchi shug'ullanmoqda</span>
+              <div class="day-filter-pills" id="supportRoleModeToggle">
+                <button class="day-pill-btn active" data-srole="main">Asosiy ustoz ko'rinishi</button>
+                <button class="day-pill-btn" data-srole="support">Yordamchi ustoz ko'rinishi</button>
+              </div>
+            </div>
+            <div class="support-slots-list" id="supportSlotsListContainer"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 6-BO'LIM: BIS MESSENGER ("QIMMAT AKADEMIK" TELEGRAM-ERGONOMIK MULOQOT MUHITI) ==================== -->
+      <section class="screen-view" id="screen-messages">
+        <input type="file" id="groupPhotoUploadInput" accept="image/*" style="display:none;">
+        <input type="file" id="chatShareMediaInput" accept="image/*,video/*" multiple style="display:none;">
+        <input type="file" id="chatShareDocInput" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,*/*" multiple style="display:none;">
+        <div class="qimmat-chat-shell theme-chat-slate" id="qimmatChatShell">
+          <!-- CHAP USTUN: GURUHLAR VA CHATLAR RO'YXATI + ICHKI SOZLAMALAR/BO'LIM OYNASI -->
+          <div class="msg-col-left" id="msgColLeft" style="width:330px;">
+            <div id="leftPanelListContainer" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+              <div class="chat-left-top" style="position:relative;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span style="width:9px;height:9px;border-radius:50%;background:#6366F1;box-shadow:0 0 0 3px rgba(99,102,241,0.22);"></span>
+                    <strong style="font-size:15px;letter-spacing:-0.01em;" class="chat-left-heading">BIS Messenger</strong>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;position:relative;">
+                    <button type="button" class="chat-header-action-btn btn-with-spin-icon" id="btnOpenChatSettingsModal" style="padding:6px 10px;font-size:11.5px;" title="Chat sozlamalari">
+                      <svg class="spin-gear-svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                      <span>Sozlamalar</span>
+                    </button>
+                    <div class="folder-popup-menu tg-context-menu" id="folderPopupMenu">
+                      <button type="button" class="chat-dots-item" id="btnPopupEditFolder">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                        <span>Bo'limni tahrirlash</span>
+                      </button>
+                      <button type="button" class="chat-dots-item" id="btnPopupShowUnreadOnly">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><circle cx="18" cy="6" r="3"/></svg>
+                        <span id="txtShowUnreadOnly">Faqat o'qilmaganlar</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div class="chat-tabs-bar" id="msgTypeSwitch">
+                  <button class="day-pill-btn active" data-mtype="channels" id="folderTabBtn_channels">Guruhlar</button>
+                  <button class="day-pill-btn" data-mtype="direct" id="folderTabBtn_direct">O'quvchilar</button>
+                  <button class="day-pill-btn" data-mtype="staff" id="folderTabBtn_staff">Admin/Ustoz</button>
+                </div>
+              </div>
+              <div id="unreadChatsOnlyBanner" style="display:none;align-items:center;justify-content:space-between;padding:8px 14px;background:rgba(99,102,241,0.16);border-bottom:1px solid rgba(99,102,241,0.3);font-size:12px;font-weight:700;color:#A5B4FC;">
+                <span>Faqat o'qilmagan chatlar</span>
+                <button type="button" id="btnCancelUnreadFilter" style="width:22px;height:22px;border-radius:50%;background:rgba(99,102,241,0.25);color:#FFFFFF;display:inline-flex;align-items:center;justify-content:center;font-weight:800;cursor:pointer;" title="Filtrni bekor qilish">✕</button>
+              </div>
+              <div id="msgChannelsList" class="chat-channels-scroll"></div>
+            </div>
+            <!-- CHAP PANEL ICHIDA OCHILADIGAN SOZLAMALAR YOKI BO'LIM TAHRIRLASH (TEPASIDA <- ORQAGA STRELKASI BILAN) -->
+            <div class="left-panel-subview" id="leftPanelSubView"></div>
+          </div>
+
+          <div class="chat-col-resizer" id="chatLeftResizer" title="Ustun kengligini o'zgartirish uchun torting"></div>
+
+          <div class="msg-col-center" id="msgColCenter" style="position:relative;">
+            <div class="chat-center-header" id="chatTopHeaderBar">
+              <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;cursor:pointer;" id="chatTopHeaderClickable" title="Ma'lumot va a'zolarni ko'rish uchun bosing">
+                <div class="chat-header-avatar-wrap" id="activeChatAvatarBox"></div>
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong style="font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" id="activeChatTitle">ENG-512</strong>
+                  </div>
+                  <div class="chat-header-sub" id="activeChatSub">16 a'zo • 4 nafar onlayn</div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;position:relative;">
+                <button type="button" class="chat-header-dots-btn" id="btnChatHeaderDots" title="Qo'shimcha amallar">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+                </button>
+
+                <!-- 5-RASM: 3-NUQTA MENYUSI (BOSGANDA OCHILADI, SICHQONCHA KETGANDA YOPILADI) VA AVTO-O'CHIRISH HOVER OYNA -->
+                <div class="chat-dots-dropdown" id="chatDotsDropdownMenu">
+                  <button type="button" class="chat-dots-item" data-dotact="mute" id="btnDotsMenuMute">
+                    <svg id="dotsMenuMuteSvg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M13.73 21a2 2 0 0 1-3.46 0"/><path d="M18.63 13A17.89 17.89 0 0 1 18 8"/><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                    <span id="dotsMenuMuteText">Ovozni o'chirish</span>
+                  </button>
+                  <div id="autoDeleteMenuWrap" style="position:relative;">
+                    <button type="button" class="chat-dots-item" id="btnToggleAutoDeleteSub" style="justify-content:space-between;">
+                      <span style="display:inline-flex;align-items:center;gap:10px;">
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        <span>Avto-o'chirish</span>
+                      </span>
+                      <span id="currentAutoDeleteBadge" style="font-size:11.5px;color:#A5B4FC;font-weight:700;">O'chirilgan ›</span>
+                    </button>
+                    <div id="autoDeleteSubMenu" class="auto-delete-flyout">
+                      <button type="button" class="chat-dots-item js-autodel-opt" data-val="O'chirilgan">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
+                        <span>O'chirilgan</span>
+                      </button>
+                      <button type="button" class="chat-dots-item js-autodel-opt" data-val="1 kun">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 15 15"/></svg>
+                        <span>1 kun</span>
+                      </button>
+                      <button type="button" class="chat-dots-item js-autodel-opt" data-val="1 hafta">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                        <span>1 hafta</span>
+                      </button>
+                      <button type="button" class="chat-dots-item js-autodel-opt" data-val="1 oy">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                        <span>1 oy</span>
+                      </button>
+                    </div>
+                  </div>
+                  <button type="button" class="chat-dots-item" data-dotact="select">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
+                    <span>Xabarlarni tanlash</span>
+                  </button>
+                  <button type="button" class="chat-dots-item" data-dotact="clear">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/></svg>
+                    <span>Tarixni tozalash</span>
+                  </button>
+                  <button type="button" class="chat-dots-item danger" data-dotact="delete">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Chatni o'chirish</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2-RASM: TELEGRAM USLUBIDAGI TANLANGAN XABARLAR PANELI -->
+            <div id="chatSelectActionBar" class="tg-select-floating-bar" style="display:none;">
+              <div style="display:flex;align-items:center;gap:12px;">
+                <button type="button" id="btnCancelSelectMode" class="tg-select-close-btn" title="Tanlashni bekor qilish">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+                <span id="selectedMsgsCountText" style="font-size:14px;font-weight:600;color:#F8FAFC;">1 ta xabar tanlandi</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <button type="button" id="btnCopySelectedMsgs" class="tg-select-action-btn">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span>Nusxalash</span>
+                </button>
+                <button type="button" id="btnDeleteSelectedMsgs" class="tg-select-action-btn danger">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                  <span>O'chirish</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 4-RASM: TARIXNI TOZALASH VA CHATNI O'CHIRISH UCHUN TELEGRAM TASDIQLASH MODALI -->
+            <div id="tgConfirmDialogBackdrop" class="tg-confirm-backdrop" style="display:none;">
+              <div class="tg-confirm-card">
+                <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px;">
+                  <img id="tgConfirmAvatar" src="" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover;flex-shrink:0;">
+                  <strong id="tgConfirmTitle" style="font-size:18px;font-weight:700;color:#FFFFFF;">Chatni o'chirish</strong>
+                </div>
+                <div id="tgConfirmDesc" style="font-size:14.5px;line-height:1.45;color:#E2E8F0;margin-bottom:16px;"></div>
+                <label style="display:flex;align-items:center;gap:11px;cursor:pointer;user-select:none;margin-bottom:22px;font-size:14px;color:#E2E8F0;">
+                  <input type="checkbox" id="tgConfirmAlsoForOthersChk" checked style="width:18px;height:18px;accent-color:#8774E1;cursor:pointer;">
+                  <span id="tgConfirmCheckLabel">Barcha uchun ham o'chirilsin</span>
+                </label>
+                <div style="display:flex;align-items:center;justify-content:flex-end;gap:18px;">
+                  <button type="button" id="btnTgConfirmCancel" class="tg-confirm-btn cancel">BEKOR QILISH</button>
+                  <button type="button" id="btnTgConfirmSubmit" class="tg-confirm-btn danger">O'CHIRISH</button>
+                </div>
+              </div>
+            </div>
+
+            
+            <!-- 5-RASM: XABARNI QADASH TELEGRAM MODALI -->
+            <div id="tgPinDialogBackdrop" class="tg-confirm-backdrop" style="display:none;">
+              <div class="tg-confirm-card">
+                <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px;">
+                  <div style="width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg, #F59E0B, #D97706);display:flex;align-items:center;justify-content:center;color:#FFFFFF;flex-shrink:0;">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+                  </div>
+                  <strong style="font-size:18px;font-weight:700;color:#FFFFFF;">Xabarni qadash</strong>
+                </div>
+                <div style="font-size:14.5px;line-height:1.45;color:#E2E8F0;margin-bottom:16px;">
+                  Ushbu xabarni chatning yuqorisiga qadab qo'ymoqchimisiz?
+                </div>
+                <label style="display:flex;align-items:center;gap:11px;cursor:pointer;user-select:none;margin-bottom:22px;font-size:14px;color:#E2E8F0;">
+                  <input type="checkbox" id="tgPinAlsoForOthersChk" checked style="width:18px;height:18px;accent-color:#8774E1;cursor:pointer;">
+                  <span id="tgPinCheckLabel">Ushbu xabar barcha uchun ham ko'rinsinmi?</span>
+                </label>
+                <div style="display:flex;align-items:center;justify-content:flex-end;gap:14px;">
+                  <button type="button" id="btnTgPinCancel" class="tg-confirm-btn cancel">BEKOR QILISH</button>
+                  <button type="button" id="btnTgPinSubmit" class="tg-confirm-btn" style="background:#8774E1;color:#FFFFFF;">QADASH</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 1) ASOSIY YOZISHMA QISMI -->
+            <div id="chatConversationWrap" style="display:flex;flex-direction:column;flex:1;min-height:0;position:relative;">
+              <div id="chatPinnedMessageBanner" class="chat-pinned-banner hidden" style="display:none !important;">
+                <div class="chat-pinned-bar-accent"></div>
+                <div class="chat-pinned-content" id="chatPinnedBannerClickArea">
+                  <div class="chat-pinned-label">Pinned Message</div>
+                  <div class="chat-pinned-text" id="chatPinnedBannerText">Bugun soat 14:00 da ENG-512 guruhida Mock Speaking sinovi bo'lib o'tadi</div>
+                </div>
+                <button type="button" class="chat-pinned-close-btn" id="btnUnpinBannerMsg" title="Qadalgan xabarni yopish">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <div class="chat-messages-stream" id="chatMessagesStream"></div>
+              <!-- TELEGRAM JAVOB BERISH BANNERI (YANGI RASMGA MOS) -->
+              <div id="chatComposeStateBanner" class="tg-reply-composer-banner" style="display:none;">
+                <div class="tg-reply-icon-wrap">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#8774E1" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+                </div>
+                <div class="tg-reply-bar-accent"></div>
+                <div class="tg-reply-content-box">
+                  <strong id="composeStateTitle" class="tg-reply-title">Reply to Diyorbek.</strong>
+                  <span id="composeStatePreview" class="tg-reply-preview">Xabar matni...</span>
+                </div>
+                <button type="button" id="btnCancelComposeState" class="tg-reply-cancel-btn" title="Bekor qilish">✕</button>
+              </div>
+              <form id="chatSendForm" class="chat-input-bar">
+                <div class="chat-attach-popup" id="chatAttachPopupMenu">
+                  <button type="button" class="chat-dots-item" id="btnAttachPhotoOrVideo">
+                    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                    <span>Foto yoki Video</span>
+                  </button>
+                  <button type="button" class="chat-dots-item" id="btnAttachDocumentFile">
+                    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                    <span>Hujjat / Fayl</span>
+                  </button>
+                </div>
+                <div class="composer-expanded-topbar" id="composerExpandedTopBar">
+                  <div style="display:flex;align-items:center;gap:4px;">
+                    <button type="button" class="composer-fmt-btn" id="btnComposerUndo" title="Orqaga"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg></button>
+                    <button type="button" class="composer-fmt-btn" id="btnComposerRedo" title="Oldinga"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7"/></svg></button>
+                  </div>
+                  <button type="button" class="composer-fmt-btn" id="btnCollapseComposerMode" title="Kichraytirish"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
+                </div>
+                <div class="composer-main-capsule" id="composerMainCapsule">
+                  <button type="button" class="chat-attach-btn" id="btnAttachMediaChat" title="Foto, video yoki hujjat yuklash">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                  </button>
+                  <div class="composer-textarea-wrap">
+                    <textarea id="chatMessageInput" rows="1" placeholder="Xabar yozing..." autocomplete="off"></textarea>
+                    <button type="button" class="composer-expand-corner-btn" id="btnExpandComposerMode" title="Katta muharrir oynasini ochish">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    </button>
+                  </div>
+                  <button type="button" class="composer-emoji-btn" id="btnComposerEmoji" title="Emoji va stikerlar">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+                  </button>
+                </div>
+                <div class="composer-expanded-bottombar" id="composerExpandedBottomBar">
+                  <div class="composer-fmt-group">
+                    <button type="button" class="composer-fmt-btn" id="btnAttachInExpanded" title="Fayl"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="ai" title="AI"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m12 3-1.4 4.2L6.4 8.6l4.2 1.4L12 14.2l1.4-4.2 4.2-1.4-4.2-1.4Z"/><text x="11" y="21" font-size="8.5" font-weight="800" fill="currentColor" stroke="none">Ai</text></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="plus" title="Qo'shish"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="list" title="Ro'yxat"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="4" height="4" rx="1"/><line x1="10" y1="7" x2="21" y2="7"/><rect x="3" y="15" width="4" height="4" rx="1"/><line x1="10" y1="17" x2="21" y2="17"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="table" title="Jadval"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="link" title="Havola"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="code" title="Kod"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></button>
+                    <button type="button" class="composer-fmt-btn js-fmt-insert" data-fmt="math" title="Formula"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M18 4H6l6 8-6 8h12"/></svg></button>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <button type="button" class="composer-fmt-btn" id="btnExpandedEmoji" title="Emoji"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button>
+                    <button type="submit" class="tg-circle-send-btn" title="Yuborish"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg></button>
+                  </div>
+                </div>
+                <button type="button" class="tg-circle-send-btn" id="btnMainSendOrMic" title="Ovozli xabar yoki yuborish">
+                  <svg id="iconMicSvg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  <svg id="iconSendPlaneSvg" viewBox="0 0 24 24" width="19" height="19" fill="currentColor" style="display:none;"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>
+                </button>
+              </form>
+              <!-- TELEGRAM PASTGA TUSHISH TUGMASI (↓) -->
+              <button type="button" id="chatScrollToBottomBtn" class="tg-scroll-bottom-btn" title="Pastga tushish">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+              </button>
+              <div id="chatVoiceRecorderBar" class="tg-voice-recorder-bar" style="display:none;">
+                <button type="button" class="tg-voice-trash-btn" id="btnCancelVoiceRec" title="Bekor qilish">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                </button>
+                <div class="tg-voice-center-capsule">
+                  <button type="button" class="tg-voice-preview-play-btn" id="btnPreviewVoiceRec" style="display:none;" title="Eshitib ko'rish">
+                    <svg id="iconPreviewVoicePlay" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                  </button>
+                  <span class="tg-voice-rec-dot" id="voiceRecRedDot"></span>
+                  <div class="tg-voice-rec-waves" id="voiceRecWaveformBars"></div>
+                  <span class="tg-voice-rec-timer" id="voiceRecTimerText">0:00,00</span>
+                  <button type="button" class="tg-voice-pause-btn" id="btnPauseResumeVoiceRec" title="Pauza / Davom ettirish">
+                    <svg id="iconVoicePauseSvg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                    <svg id="iconVoiceResumeMicSvg" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" style="display:none;"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                  </button>
+                </div>
+                <button type="button" class="tg-circle-send-btn" id="btnSendVoiceRec" title="Ovozli xabarni yuborish">
+                  <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M3.4 20.4l17.45-7.48a1 1 0 0 0 0-1.84L3.4 3.6a.993.993 0 0 0-1.39.91L2 9.12c0 .5.37.93.87.99L17 12 2.87 13.88c-.5.07-.87.5-.87 1l.01 4.61c0 .71.73 1.2 1.39.91z"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- YANGI 1, 2 VA 3-RASM: XABAR USTIGA O'NG TUGMA BOSILGANDA OCHILADIGAN HARAKATLANUVCHI REAKSIYALAR VA KONTEKST MENYU -->
+            <div id="chatMsgContextMenu" class="tg-context-menu-wrap">
+              <div class="tg-reaction-quick-bar" id="tgReactionQuickBar">
+                <button type="button" class="tg-react-quick-btn" data-react="❤️" title="Yurak"><span class="tg-react-char">❤️</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="👍" title="A'lo"><span class="tg-react-char">👍</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="👎" title="Yoqmadi"><span class="tg-react-char">👎</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="🔥" title="Olov"><span class="tg-react-char">🔥</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="🥰" title="Mehribon"><span class="tg-react-char">🥰</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="👏" title="Qarsaklar"><span class="tg-react-char">👏</span></button>
+                <button type="button" class="tg-react-quick-btn" data-react="😁" title="Tabassum"><span class="tg-react-char">😁</span></button>
+              </div>
+              <div class="tg-context-menu" id="tgContextMenuCard">
+                <button type="button" class="chat-dots-item" data-ctx="reply">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+                  <span>Javob berish</span>
+                </button>
+                <button type="button" class="chat-dots-item" data-ctx="copy">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span>Nusxa olish</span>
+                </button>
+                <button type="button" class="chat-dots-item" data-ctx="pin">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+                  <span>Qadash</span>
+                </button>
+                <button type="button" class="chat-dots-item" data-ctx="forward">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg>
+                  <span>Boshqaga yuborish</span>
+                </button>
+                <button type="button" class="chat-dots-item" data-ctx="select">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span>Tanlash</span>
+                </button>
+                <button type="button" class="chat-dots-item danger" data-ctx="delete" style="color:#EF4444;">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+                  <span>O'chirish</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 9-RASM: CHAP RO'YXATDAGI CHAT YOKI YUMALOQ AVATAR USTIDA O'NG TUGMA BOSILGANDA OCHILADIGAN MENYU -->
+            <div id="chatItemContextMenu" class="tg-context-menu">
+              <button type="button" class="chat-dots-item" data-chctx="pin">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>
+                <span id="ctxPinChatLabel">Qadab qo'yish</span>
+              </button>
+              <button type="button" class="chat-dots-item" data-chctx="unread">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><circle cx="18" cy="6" r="3"/></svg>
+                <span id="ctxUnreadChatLabel">O'qilmagan deb belgilash</span>
+              </button>
+              <button type="button" class="chat-dots-item" data-chctx="mute">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+                <span id="ctxMuteChatLabel">Ovozni o'chirish</span>
+              </button>
+              <button type="button" class="chat-dots-item" data-chctx="folder">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+                <span>Bo'limni sozlash</span>
+              </button>
+              <button type="button" class="chat-dots-item" data-chctx="clear">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/></svg>
+                <span>Tarixni tozalash</span>
+              </button>
+              <button type="button" class="chat-dots-item danger" data-chctx="delete">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+                <span>Chatni o'chirish</span>
+              </button>
+            </div>
+
+            <!-- 2) TO'LIQ OYNADA OCHILADIGAN GURUH MA'LUMOTLARI YOKI PROFIL -->
+            <div class="chat-full-profile-view" id="chatFullProfileView"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 7-BO'LIM: REYTING VA ANALITIKA (3 TA GRAFIK + USTOZLAR REYTINGI SHU YERDA) ==================== -->
+      <section class="screen-view" id="screen-ranking">
+        <div class="section-header-bar">
+          <div>
+            <h1 class="page-h1">Reyting va Analitika (Ranking &amp; Stats)</h1>
+            <div class="page-subtitle">Darsdan bo'sh vaqtda tahlil qilish uchun guruhlar o'zlashtirish dinamikasi, davomat intizomi, 5 ta ko'nikma va ustozlar reytingi</div>
+          </div>
+          <div class="day-filter-pills" id="rankingLeagueTabs">
+            <button class="day-pill-btn active" data-league="A">Katta Ustozlar (A Liga)</button>
+            <button class="day-pill-btn" data-league="B">Asosiy Ustozlar (B Liga)</button>
+            <button class="day-pill-btn" data-league="S">Yordamchi Ustozlar</button>
+          </div>
+        </div>
+
+        <!-- 3 TA ANALITIK GRAFIK (BOSH SAHIFADAN SHU YERGA KO'CHIRILDI) -->
+        <div class="charts-grid-3" style="margin-bottom:22px;">
+          <div class="card-box">
+            <div class="chart-card-header">
+              <div>
+                <div class="chart-card-title">Guruhlar o'zlashtirish dinamikasi</div>
+                <div class="page-subtitle" id="areaChartSubLabel">Barcha 7 ta guruh bo'yicha haftalik o'sish</div>
+              </div>
+              <select id="homeChartGroupFilter" class="btn btn-outline btn-sm">
+                <option value="all">Barcha guruhlarim (7)</option>
+                <option value="ENG-253">09:00 • ENG-253 (Dush-Chor-Jum)</option>
+                <option value="GEN-210">10:30 • GEN-210 (Sesh-Pay-Shan)</option>
+                <option value="ENG-512">14:00 • ENG-512 (Dush-Chor-Jum)</option>
+                <option value="ENG-754">15:30 • ENG-754 (Dush-Chor-Jum)</option>
+                <option value="KIDS-105">16:00 • KIDS-105 (Har kuni)</option>
+                <option value="IELTS-104">17:00 • IELTS-104 (Dush-Chor-Jum)</option>
+              </select>
+            </div>
+            <div id="areaChartContainer"></div>
+          </div>
+
+          <div class="card-box">
+            <div class="chart-card-header">
+              <div>
+                <div class="chart-card-title">Davomat va vazifa intizomi</div>
+                <div class="page-subtitle" id="donutChartSubLabel">Guruhning davomat va vazifa intizomi balansi</div>
+              </div>
+            </div>
+            <div class="donut-wrap" id="homeDonutContainer"></div>
+          </div>
+
+          <div class="card-box">
+            <div class="chart-card-header">
+              <div>
+                <div class="chart-card-title">5 ta ko'nikma bo'yicha o'zlashtirish</div>
+                <div class="page-subtitle">Ko'nikma ustiga bosib tegishli o'quvchilar ro'yxatini ko'ring</div>
+              </div>
+            </div>
+            <div class="skill-bars-list" id="homeSkillBarsList"></div>
+          </div>
+        </div>
+
+        <div class="ranking-podium-wrap" id="rankingPodiumContainer"></div>
+
+        <div class="card-box">
+          <div class="gradebook-scroll-wrap">
+            <table class="gradebook-table" style="min-width:760px;">
+              <thead>
+                <tr>
+                  <th>O'rin</th>
+                  <th>Ustoz F.I.Sh.</th>
+                  <th>Daraja va Yo'nalish</th>
+                  <th>Faol o'quvchilar</th>
+                  <th>Umumiy Natija (%)</th>
+                </tr>
+              </thead>
+              <tbody id="rankingTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 8-BO'LIM: USTOZ SHAXSIY KABINETI VA MOLIYA (ASOSIY EKRANDA FULL-PAGE) ==================== -->
+      <section class="screen-view" id="screen-cabinet">
+        <div class="section-header-bar">
+          <div>
+            <button class="btn btn-outline btn-sm" id="btnBackFromCabinet" style="margin-bottom:8px;">
+              ← Boshqaruv paneliga qaytish
+            </button>
+            <h1 class="page-h1">Shaxsiy kabinet va Moliya</h1>
+            <div class="page-subtitle">Ustoz shaxsiy ma'lumotlari, xalqaro sertifikatlar va joriy oylik hisoblangan ulush tahlili</div>
+          </div>
+        </div>
+        <div id="teacherCabinetFullContent"></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<nav class="mobile-bottom-nav">
+  <button class="mob-nav-btn active" data-screen="home"><span>Bosh sahifa</span></button>
+  <button class="mob-nav-btn" data-screen="marks"><span>Jurnal</span></button>
+  <button class="mob-nav-btn" data-screen="students"><span>Moliya</span></button>
+  <button class="mob-nav-btn" data-screen="messages"><span>Chat</span></button>
+  <button class="mob-nav-btn" data-screen="ranking"><span>Reyting</span></button>
+</nav>
+
+<div class="overlay-backdrop" id="universalModalBackdrop">
+  <div class="modal-window !bg-[#181D2B] !text-slate-100 !border !border-slate-700/80 !max-w-lg !w-full !rounded-2xl !shadow-2xl" id="universalModalWindow">
+    <div class="modal-header !border-b !border-slate-700/80 !bg-[#131722] !px-5 !py-3.5">
+      <h3 class="text-base font-extrabold text-slate-100" id="universalModalTitle">Ma'lumot</h3>
+      <button class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center font-bold cursor-pointer" id="btnCloseUniversalModal">✕</button>
+    </div>
+    <div class="modal-body !p-5 !bg-[#181D2B] !text-slate-100" id="universalModalBody"></div>
+  </div>
+</div>
+
+<div class="overlay-backdrop" id="universalDrawerBackdrop" style="justify-content:flex-end;padding:0;">
+  <div class="slide-drawer open" id="universalSlideDrawer">
+    <div class="modal-header">
+      <h3 style="font-size:18px;font-weight:800;" id="universalDrawerTitle">Tafsilotlar</h3>
+      <button class="icon-action-btn" id="btnCloseUniversalDrawer" style="width:34px;height:34px;">✕</button>
+    </div>
+    <div class="modal-body" id="universalDrawerBody"></div>
+  </div>
+</div>
+
+<div class="overlay-backdrop" id="fullscreenBookReaderBackdrop" style="padding:0;">
+  <div class="fullscreen-reader-shell" id="fullscreenReaderShell"></div>
+</div>
+
+<input type="file" id="hiddenTeacherAvatarInput" accept="image/*" style="display:none;">
+<div class="toast-stack" id="toastStack"></div>
+
+<script src="app.js?v=17"></script>
+<script src="extra_features.js?v=1"></script>
+</body>
+</html>
+
+

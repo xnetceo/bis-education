@@ -1,0 +1,119 @@
+# ============================================================
+# BIS TEACHER LMS/CRM — .gitignore
+# ============================================================
+
+# --- Dependencies ---
+node_modules/
+.pnp
+.pnp.js
+
+# --- Build Output ---
+dist/
+dist-ssr/
+build/
+out/
+
+# --- Vite ---
+*.local
+.vite/
+
+# --- Environment Variables (MAXFIY — hech qachon pushlamang!) ---
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env.*.local
+
+# --- Supabase ---
+.supabase/
+supabase/.temp/
+
+# --- Logs ---
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# --- OS Fayllar ---
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# --- Editor / IDE ---
+.vscode/settings.json
+.vscode/launch.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+*.swo
+
+# --- TypeScript ---
+*.tsbuildinfo
+
+# --- Testing ---
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+e2e/screenshots/
+
+# --- Cache ---
+.cache/
+.parcel-cache/
+.eslintcache
+.stylelintcache
+
+# --- Package Manager Locks (birini tanlang) ---
+# yarn.lock
+# pnpm-lock.yaml
+
+# --- Deployment / Secrets ---
+*.pem
+*.key
+*.cert
+*.pfx
+*.p12
+deploy.bat
+start_platform.bat
+online_tunnel.bat
+mcp_config.json
+
+# --- Backup Fayllar ---
+backup_*/
+archive/
+*.backup
+*.bak
+*.orig
+
+# --- Temporary Files ---
+tmp/
+temp/
+*.tmp
+*.temp
+
+# --- Stitch / Google API Keys ---
+# API kalitlarni HECH QACHON commitlamang
+# .env fayliga saqlang va .env ni .gitignore ga qo'shing
+
+
+node_modules/
+server/node_modules/
+dist/
+.env
+
+.agents/
+.cline/
+.roo/

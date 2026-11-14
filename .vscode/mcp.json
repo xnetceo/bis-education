@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "Figma": {
+      "command": "cmd.exe",
+      "args": [
+        "/c",
+        "npx",
+        "-y",
+        "figma-developer-mcp",
+        "--figma-api-key=figd_sR21yfhWBg7CTHWhGj4pwOwC39k9WkrCB1LEf0AL",
+        "--stdio"
+      ],
+      "env": {
+        "FIGMA_API_KEY": "figd_sR21yfhWBg7CTHWhGj4pwOwC39k9WkrCB1LEf0AL"
+      },
+      "disabled": false,
+      "autoApprove": []
+    }
+  }
+}
