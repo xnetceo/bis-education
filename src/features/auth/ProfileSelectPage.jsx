@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Loader2 } from 'lucide-react';
-import { useAuth } from './AuthContext';
 
 export default function ProfileSelectPage() {
     const navigate = useNavigate();
-    const { quickDemoLogin } = useAuth();
     const [selectedProfile, setSelectedProfile] = useState('staff');
     const [isLoading, setIsLoading] = useState(false);
 
@@ -15,13 +13,11 @@ export default function ProfileSelectPage() {
 
         setTimeout(() => {
             if (selectedProfile === 'staff') {
-                quickDemoLogin('staff');
-                navigate('/app/home');
+                navigate('/login');
             } else {
-                alert("O'quvchi mobil ilovasi tez orada ishga tushadi!");
                 setIsLoading(false);
             }
-        }, 300);
+        }, 200);
     };
 
     return (
@@ -34,19 +30,7 @@ export default function ProfileSelectPage() {
                     <div className="flex items-center justify-between mb-8 lg:mb-12">
                         {/* Logo */}
                         <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-full bg-slate-950 flex items-center justify-center text-white font-black text-sm tracking-tighter">
-                                <svg viewBox="0 0 24 24" className="w-6 h-6 fill-current">
-                                    <circle cx="12" cy="12" r="3" />
-                                    <circle cx="12" cy="4" r="1.5" />
-                                    <circle cx="12" cy="20" r="1.5" />
-                                    <circle cx="4" cy="12" r="1.5" />
-                                    <circle cx="20" cy="12" r="1.5" />
-                                    <circle cx="6.34" cy="6.34" r="1.2" />
-                                    <circle cx="17.66" cy="17.66" r="1.2" />
-                                    <circle cx="6.34" cy="17.66" r="1.2" />
-                                    <circle cx="17.66" cy="6.34" r="1.2" />
-                                </svg>
-                            </div>
+                            <img src="/bis-owl-navy.png" alt="BIS Logo" className="w-10 h-10 object-contain shrink-0" />
                             <div className="leading-none">
                                 <span className="block text-xl font-extrabold text-slate-900 tracking-tight">BIS</span>
                                 <span className="block text-xs font-semibold text-slate-500 tracking-normal mt-0.5">English school</span>

@@ -42,16 +42,16 @@ export default function RankingScreen() {
     <section className="screen-view active" id="screen-ranking">
       <div className="section-header-bar">
         <div>
-          <h1 className="page-h1">Reyting va Analitika (Ranking &amp; Stats)</h1>
+          <h1 className="page-h1">Reyting</h1>
           <div className="page-subtitle">
-            Darsdan bo'sh vaqtda tahlil qilish uchun guruhlar o'zlashtirish dinamikasi, davomat intizomi, 5 ta ko'nikma va ustozlar reytingi
+            Guruhlar o'zlashtirish dinamikasi, davomat intizomi va ustozlar reytingi
           </div>
         </div>
         <div className="day-filter-pills" id="rankingLeagueTabs">
           {[
-            { id: 'A', label: 'Katta Ustozlar (A Liga)' },
-            { id: 'B', label: 'Asosiy Ustozlar (B Liga)' },
-            { id: 'S', label: 'Yordamchi Ustozlar' },
+            { id: 'A', label: 'A Liga • Katta ustozlar' },
+            { id: 'B', label: 'B Liga • Asosiy ustozlar' },
+            { id: 'S', label: 'Yordamchi ustozlar' },
           ].map((l) => (
             <button
               key={l.id}
@@ -74,25 +74,25 @@ export default function RankingScreen() {
               <div className="chart-card-title">Guruhlar o'zlashtirish dinamikasi</div>
               <div className="page-subtitle">
                 {selectedGrp
-                  ? `${selectedGrp.time} • ${selectedGrp.name} (${selectedGrp.daysUz}) guruhining 4 haftalik o'sishi`
-                  : "Barcha 7 ta guruh bo'yicha haftalik o'sish (nuqtalar ustiga sichqonchani olib boring)"}
+                  ? `${selectedGrp.time} • ${selectedGrp.name} • ${selectedGrp.daysUz}`
+                  : "Barcha 7 ta guruh bo'yicha haftalik o'sish"}
               </div>
             </div>
             <select
               value={chartGroup}
               onChange={(e) => {
                 setChartGroup(e.target.value);
-                showToast(`Grafik va ko'nikmalar yangilandi: ${e.target.options[e.target.selectedIndex].text}`);
+                showToast(`Grafik yangilandi: ${e.target.options[e.target.selectedIndex].text}`);
               }}
               className="btn btn-outline btn-sm"
             >
-              <option value="all">Barcha guruhlarim (7)</option>
-              <option value="ENG-253">09:00 • ENG-253 (Dush-Chor-Jum)</option>
-              <option value="GEN-210">10:30 • GEN-210 (Sesh-Pay-Shan)</option>
-              <option value="ENG-512">14:00 • ENG-512 (Dush-Chor-Jum)</option>
-              <option value="ENG-754">15:30 • ENG-754 (Dush-Chor-Jum)</option>
-              <option value="KIDS-105">16:00 • KIDS-105 (Har kuni)</option>
-              <option value="IELTS-104">17:00 • IELTS-104 (Dush-Chor-Jum)</option>
+              <option value="all">Barcha guruhlar • 7</option>
+              <option value="ENG-253">09:00 • ENG-253</option>
+              <option value="GEN-210">10:30 • GEN-210</option>
+              <option value="ENG-512">14:00 • ENG-512</option>
+              <option value="ENG-754">15:30 • ENG-754</option>
+              <option value="KIDS-105">16:00 • KIDS-105</option>
+              <option value="IELTS-104">17:00 • IELTS-104</option>
             </select>
           </div>
 
@@ -101,8 +101,9 @@ export default function RankingScreen() {
               padding: '7px 12px',
               marginBottom: 8,
               borderRadius: 10,
-              background: hoverWeek ? '#312E81' : '#EEF2FF',
-              color: hoverWeek ? '#FFFFFF' : '#312E81',
+              background: hoverWeek ? '#4F46E5' : 'var(--bg-subtle)',
+              color: hoverWeek ? '#FFFFFF' : 'var(--text-main)',
+              border: '1px solid var(--border)',
               fontSize: 12.5,
               fontWeight: 700,
               display: 'flex',
@@ -110,10 +111,10 @@ export default function RankingScreen() {
               transition: 'all 0.2s ease',
             }}
           >
-            <span>{hoverWeek ? `Tanlangan davr: ${hoverWeek.w}` : "Ko'rsatkich: 4-hafta (Joriy natija)"}</span>
+            <span>{hoverWeek ? `Tanlangan davr: ${hoverWeek.w}` : "Ko'rsatkich: 4-hafta"}</span>
             <span>
               {hoverWeek
-                ? `O'rtacha o'zlashtirish: ${hoverWeek.val}% • Uy vazifasi: ${hwPct}%`
+                ? `O'rtacha: ${hoverWeek.val}% • Vazifa: ${hwPct}%`
                 : `O'zlashtirish: ${pts[3]}% • Davomat: ${attPct}%`}
             </span>
           </div>

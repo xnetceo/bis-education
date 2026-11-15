@@ -23,9 +23,9 @@ class SocketService {
     private isConnecting = false;
     private checkConnectionTimer: ReturnType<typeof setInterval> | null = null;
 
-    connect(serverUrl: string = import.meta.env.VITE_SOCKET_URL || 'http://localhost:4000'): Promise<void> {
+    connect(serverUrl: string = import.meta.env.VITE_SOCKET_URL || ''): Promise<void> {
         return new Promise((resolve) => {
-            if (this.socket?.connected) {
+            if (!serverUrl || this.socket?.connected) {
                 resolve();
                 return;
             }

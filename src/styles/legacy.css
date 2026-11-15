@@ -956,8 +956,8 @@ body.theme-dark .gradebook-table td {
 /* ==========================================================================
    2-RASMDAGI ASL YORQIN CHUQUR BINAFSHA-INDIGO TUGMALAR VA INTER NATION BENTO ISH STOLI
    ========================================================================== */
-body, .workspace-wrap, .main-stage {
-  background-color: #F8FAFC !important;
+body:not(.theme-dark), body:not(.theme-dark) .workspace-wrap, body:not(.theme-dark) .main-stage {
+  background-color: #F4F5F7 !important;
   background-image: none !important;
 }
 
@@ -1127,17 +1127,19 @@ body, .workspace-wrap, .main-stage {
 .score-bubble.sb-red { background: #F43F5E; }
 .score-bubble.sb-empty { background: #F1F5F9; color: #64748B; border: 1px dashed #CBD5E1; }
 
-.card-box, .status-card, .group-overview-card {
+body:not(.theme-dark) .card-box,
+body:not(.theme-dark) .status-card,
+body:not(.theme-dark) .group-overview-card {
   background: #FFFFFF !important;
-  border: 1px solid #E2E8F0 !important;
+  border: 1.5px solid #D8DEE9 !important;
   border-radius: 16px !important;
 }
 
-.status-card:hover {
-  transform: translateY(-3px) !important;
-  border-color: rgba(79, 70, 229, 0.45) !important;
+body:not(.theme-dark) .status-card:hover {
+  transform: translateY(-2px) !important;
+  border-color: #4F46E5 !important;
   background: #FFFFFF !important;
-  box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.04) !important;
+  box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.14), 0 4px 10px -2px rgba(15, 23, 42, 0.05) !important;
 }
 
 /* USTOZ SHAXSIY KABINETI (ASOSIY EKRANDA 2 USTUNLI VA PREMIUM BANK KARTASI BILAN) */

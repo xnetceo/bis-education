@@ -1,15 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   CheckCircle2,
-  Copy,
-  Edit3,
   Eye,
   Forward,
+  Image as ImageIcon,
   Mail,
+  Pencil,
   Pin,
   Reply,
   Search,
+  Send,
   Trash2,
   Volume2,
   VolumeX,
@@ -17,7 +18,7 @@ import {
 } from 'lucide-react';
 import { QUICK_REACTIONS, getInitials } from '../messengerConstants';
 
-function clampMenuPos(x, y, width = 260, height = 340) {
+function clampMenuPos(x, y, width = 260, height = 360) {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   return {
@@ -26,13 +27,22 @@ function clampMenuPos(x, y, width = 260, height = 340) {
   };
 }
 
+/**
+ * Xabar (matn, rasm, video, fayl) ustiga bosganda chiqadigan kontekst menyu
+ * Screenshot 6 uslubida:
+ * - Javob yozish
+ * - Tahrirlash (rasm/fayl tagidagi yozuvni yoki xabar matnini tahrirlaydi; "Bu rasmni tahrirlash" YO'Q)
+ * - Qadash
+ * - Uzatish
+ * - Tanlash
+ * - O'chirish
+ */
 export function MessageContextMenu({
   context,
   isPinned,
   onReact,
   onReply,
   onEdit,
-  onCopy,
   onPin,
   onForward,
   onSelect,
@@ -40,7 +50,12 @@ export function MessageContextMenu({
 }) {
   if (!context) return null;
   const { x, y, idx, msg } = context;
-  const posStyle = clampMenuPos(x, y, 290, 360);
+  const posStyle = clampMenuPos(x, y, 270, 340);
+
+  // Tahrirlash: matn, rasm, video va hujjat xabarlarida (tagidagi yozuvni tahrirlash uchun) chiqadi
+  const canEditTextOrCaption = Boolean(
+    msg && (msg.text || msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName || msg.mine)
+  );
 
   return (
     <div
@@ -65,31 +80,24 @@ export function MessageContextMenu({
       <div className="tg-context-menu">
         <button type="button" className="chat-dots-item" onClick={() => onReply(idx, msg)}>
           <Reply size={16} />
-          <span>Javob berish</span>
+          <span>Javob yozish</span>
         </button>
 
-        {msg?.mine && msg?.text && (
+        {canEditTextOrCaption && (
           <button type="button" className="chat-dots-item" onClick={() => onEdit(idx, msg)}>
-            <Edit3 size={16} />
+            <Pencil size={16} />
             <span>Tahrirlash</span>
-          </button>
-        )}
-
-        {msg?.text && (
-          <button type="button" className="chat-dots-item" onClick={() => onCopy(msg.text)}>
-            <Copy size={16} />
-            <span>Nusxa olish</span>
           </button>
         )}
 
         <button type="button" className="chat-dots-item" onClick={() => onPin(idx, msg)}>
           <Pin size={16} />
-          <span>{isPinned ? 'Qadashdan olish' : 'Qadash (Pin)'}</span>
+          <span>{isPinned ? 'Qadashdan olish' : 'Qadash'}</span>
         </button>
 
         <button type="button" className="chat-dots-item" onClick={() => onForward(msg)}>
           <Forward size={16} />
-          <span>Boshqaga yuborish</span>
+          <span>Uzatish</span>
         </button>
 
         <button type="button" className="chat-dots-item" onClick={() => onSelect(idx)}>
@@ -108,6 +116,126 @@ export function MessageContextMenu({
           <span>O&apos;chirish</span>
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Telegram uslubida rasm yoki video yuborishdan oldin ko'rish va izoh qo'shish oynasi
+ */
+export function MediaUploadPreviewModal({
+  pendingMedia,
+  onCancel,
+  onConfirmSend,
+  onReplaceFile,
+}) {
+  const [caption, setCaption] = useState('');
+
+  useEffect(() => {
+    setCaption(pendingMedia?.initialCaption || '');
+  }, [pendingMedia]);
+
+  if (!pendingMedia) return null;
+
+  const handleSubmit = (e) => {
+    e?.preventDefault();
+    onConfirmSend(caption.trim());
+  };
+
+  return (
+    <div
+      id="tgMediaUploadModalBackdrop"
+      className="tg-confirm-backdrop"
+      onClick={onCancel}
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="tg-media-upload-card"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2 pb-3">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#8774E1]/20 text-[#8774E1]">
+              <ImageIcon size={18} />
+            </span>
+            <div>
+              <div className="text-[15px] font-bold">
+                {pendingMedia.isVideo ? 'Video yuborish' : 'Rasm yuborish'}
+              </div>
+              <div className="text-[11.5px] opacity-65">
+                {pendingMedia.name} • {pendingMedia.sizeLabel}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCancel}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/10"
+            aria-label="Yopish"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="tg-media-upload-preview-box">
+          {pendingMedia.isVideo ? (
+            <video
+              src={pendingMedia.dataUrl}
+              controls
+              className="max-h-[320px] w-full rounded-xl object-contain"
+            />
+          ) : (
+            <img
+              src={pendingMedia.dataUrl}
+              alt={pendingMedia.name}
+              className="max-h-[320px] w-full rounded-xl object-contain"
+            />
+          )}
+        </div>
+
+        <div className="mt-3">
+          <input
+            type="text"
+            value={caption}
+            onChange={(e) => setCaption(e.target.value)}
+            placeholder="Rasm tagiga yozuv (izoh) qo'shish..."
+            autoFocus
+            className="w-full rounded-xl border border-slate-500/30 bg-black/20 px-3.5 py-2.5 text-[13.5px] outline-none focus:border-[#8774E1]"
+          />
+        </div>
+
+        <div className="mt-4 flex items-center justify-between gap-2">
+          {onReplaceFile ? (
+            <button
+              type="button"
+              onClick={onReplaceFile}
+              className="rounded-xl px-3 py-2 text-[12.5px] font-bold text-[#8774E1] hover:bg-[#8774E1]/15"
+            >
+              Boshqa rasm tanlash
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="rounded-xl px-3.5 py-2 text-[13px] font-bold opacity-80 hover:bg-white/10"
+            >
+              Bekor qilish
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#8774E1] px-4 py-2 text-[13px] font-bold text-white shadow hover:bg-[#7562D5]"
+            >
+              <Send size={14} />
+              <span>Yuborish</span>
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 }
@@ -156,14 +284,16 @@ export function ChatItemContextMenu({
           <Trash2 size={16} />
           <span>Tarixni tozalash</span>
         </button>
-        <button
-          type="button"
-          className="chat-dots-item danger"
-          onClick={() => onDeleteChat(context.id, context.folderKey)}
-        >
-          <Trash2 size={16} />
-          <span>Chatni o&apos;chirish</span>
-        </button>
+        {context.id !== 'saved' && (
+          <button
+            type="button"
+            className="chat-dots-item danger"
+            onClick={() => onDeleteChat(context.id, context.folderKey)}
+          >
+            <Trash2 size={16} />
+            <span>Chatni o&apos;chirish</span>
+          </button>
+        )}
       </div>
     </div>
   );
@@ -182,6 +312,7 @@ export function ForwardModal({
   const filteredTargets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return targets.filter((t) => {
+      if (t.id === 'saved') return false;
       if (tab === 'groups' && t.category !== 'groups') return false;
       if (tab === 'direct' && t.category === 'groups') return false;
       if (q && !t.title.toLowerCase().includes(q) && !t.sub.toLowerCase().includes(q)) {
@@ -206,7 +337,7 @@ export function ForwardModal({
               <Forward size={18} />
             </span>
             <div>
-              <div className="text-[14px] font-bold text-white">Boshqaga yuborish</div>
+              <div className="text-[14px] font-bold text-white">Uzatish</div>
               <div className="text-[11.5px] text-slate-400">
                 {messages.length} ta xabar tanlandi
               </div>
@@ -243,7 +374,7 @@ export function ForwardModal({
           </span>
           <div className="min-w-0 flex-1 text-left">
             <div className="text-[13.5px] font-bold text-white">Saqlangan xabarlar</div>
-            <div className="text-[11px] text-slate-400">Saved Messages (Shaxsiy arxiv)</div>
+            <div className="text-[11px] text-slate-400">Shaxsiy xotira va saqlangan xabarlar</div>
           </div>
         </button>
 
@@ -323,7 +454,7 @@ export function PinDialog({ dialog, onCancel, onConfirm }) {
   return (
     <div id="tgPinDialogBackdrop" className="tg-confirm-backdrop" onClick={onCancel}>
       <div className="tg-confirm-card" onClick={(e) => e.stopPropagation()}>
-        <div className="text-[16px] font-bold">Xabarni qadash (Pin)</div>
+        <div className="text-[16px] font-bold">Xabarni qadash</div>
         <p className="mt-2 text-[13.5px] leading-relaxed text-slate-300">
           Ushbu xabar chatning yuqori qismida ko&apos;rinib turishi uchun qadalsinmi?
         </p>
@@ -344,4 +475,3 @@ export function PinDialog({ dialog, onCancel, onConfirm }) {
     </div>
   );
 }
-

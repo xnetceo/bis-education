@@ -76,8 +76,10 @@ function AppRoutes() {
         <Route path="home" element={<HomeScreen />} />
         <Route path="journal" element={<JournalScreen />} />
         <Route path="marks" element={<Navigate to="/app/journal" replace />} />
-        <Route path="finance" element={<FinanceScreen />} />
-        <Route path="students" element={<Navigate to="/app/finance" replace />} />
+        <Route path="finance" element={<Navigate to="/app/finance/paid" replace />} />
+        <Route path="finance/:sectionKey" element={<FinanceScreen />} />
+        <Route path="students" element={<Navigate to="/app/students/list" replace />} />
+        <Route path="students/:sectionKey" element={<FinanceScreen />} />
         <Route path="lessons" element={<LessonsScreen />} />
         <Route path="timetable" element={<TimetableScreen />} />
         <Route path="messages" element={<MessengerScreen />} />
@@ -92,7 +94,7 @@ function AppRoutes() {
 
 export default function AppRouter() {
   return (
-    <BrowserRouter>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <ThemeProvider>
         <ToastProvider>
           <PrivacyProvider>

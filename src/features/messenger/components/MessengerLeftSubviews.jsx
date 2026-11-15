@@ -1,9 +1,54 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Check, Palette, RotateCcw, Sliders, Sparkles } from 'lucide-react';
-import { DEFAULT_CHAT_SETTINGS } from '../messengerConstants';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  Palette,
+  Pipette,
+  Sparkles,
+  Star,
+} from 'lucide-react';
+import {
+  COLOR_THEMES,
+  DEFAULT_CHAT_SETTINGS,
+  SOLID_COLOR_PRESETS,
+  WALLPAPER_PRESETS,
+} from '../messengerConstants';
+
+function hexToRgbString(hex) {
+  const clean = String(hex || '#b1e0fa').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return '177, 224, 250';
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `${r}, ${g}, ${b}`;
+}
+
+function hslToHex(h, s, l) {
+  const sNorm = s / 100;
+  const lNorm = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = sNorm * Math.min(lNorm, 1 - lNorm);
+  const f = (n) =>
+    lNorm - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const toHex = (x) =>
+    Math.round(255 * x)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
+}
 
 /**
- * Chap panel ichida ochiladigan Chat sozlamalari oynasi (#leftPanelSubView)
+ * Chap panel ichida ochiladigan Umumiy sozlamalar / Chat fon rasmi / Rang tanlash oynasi
+ * (Screenshots 4, 5, 6, 7, 8 uslubida)
  */
 export function ChatSettingsSubview({
   settings,
@@ -13,163 +58,487 @@ export function ChatSettingsSubview({
   onBack,
   onToast,
 }) {
-  const safeFont = settings?.fontSize ?? 15;
+  const [subScreen, setSubScreen] = useState('main'); // 'main' | 'wallpaper' | 'colorPicker'
+  const [hue, setHue] = useState(202);
+  const [satPos, setSatPos] = useState({ x: 82, y: 12 }); // % inside 2D picker
+  const [hexInput, setHexInput] = useState(settings?.customHex || '#b1e0fa');
+  const [rgbInput, setRgbInput] = useState(() => hexToRgbString(settings?.customHex || '#b1e0fa'));
 
-  const handleResetColors = () => {
+  const wpFileInputRef = useRef(null);
+  const satBoxRef = useRef(null);
+
+  const safeFont = settings?.fontSize ?? 15;
+  const activeColorThemeId =
+    settings?.colorThemeId || (chatTheme === 'day' ? 'diamond_day' : 'classic_dark');
+  const activeRadio =
+    settings?.themeRadioMode || (chatTheme === 'day' ? 'kun' : 'system');
+
+  useEffect(() => {
+    const hVal = settings?.customHex || '#b1e0fa';
+    setHexInput(hVal);
+    setRgbInput(hexToRgbString(hVal));
+  }, [settings?.customHex]);
+
+  const applyVisualTheme = (themeObj, customRadio) => {
+    if (!themeObj) return;
+    onChangeChatTheme(themeObj.mode === 'day' ? 'day' : 'slate');
+    onUpdateSettings({
+      ...settings,
+      colorThemeId: themeObj.id,
+      themeRadioMode: customRadio || themeObj.radioGroup || (themeObj.mode === 'day' ? 'kun' : 'tun'),
+      wallpaperType: 'theme',
+      wallpaperValue: themeObj.wallpaper,
+      bubbleMine: themeObj.bubbleMine,
+      bubbleMineText: themeObj.bubbleMineText,
+      bubbleTheirs: themeObj.bubbleTheirs,
+      bubbleTheirsText: themeObj.bubbleTheirsText,
+      headerBg: themeObj.headerBg,
+      inputBg: themeObj.inputBg,
+      accentColor: themeObj.accent,
+    });
+  };
+
+  const handleSelectRadioMode = (radioKey) => {
+    let targetTheme = COLOR_THEMES.find((t) => t.id === activeColorThemeId);
+    if (radioKey === 'kun') {
+      targetTheme = COLOR_THEMES.find((t) => t.id === 'diamond_day') || COLOR_THEMES[4];
+    } else if (radioKey === 'day') {
+      targetTheme = COLOR_THEMES.find((t) => t.id === 'sky_day') || COLOR_THEMES[3];
+    } else if (radioKey === 'tun') {
+      targetTheme = COLOR_THEMES.find((t) => t.id === 'duck_dark') || COLOR_THEMES[1];
+    } else if (radioKey === 'dark' || radioKey === 'system') {
+      targetTheme = COLOR_THEMES.find((t) => t.id === 'classic_dark') || COLOR_THEMES[0];
+    }
+    applyVisualTheme(targetTheme, radioKey);
+  };
+
+  const handleUploadWallpaperFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      onToast?.('Faqat rasm faylini tanlang');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateSettings({
+          ...settings,
+          wallpaperType: 'custom',
+          wallpaperValue: `url("${reader.result}") center / cover no-repeat`,
+        });
+        onToast?.("Yangi chat fon rasmi o'rnatildi");
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleResetWallpaper = () => {
+    const defaultTheme =
+      COLOR_THEMES.find((t) => t.id === activeColorThemeId) || COLOR_THEMES[0];
     onUpdateSettings({
       ...DEFAULT_CHAT_SETTINGS,
       fontSize: safeFont,
-      powerSaving: settings?.powerSaving ?? false,
+      colorThemeId: defaultTheme.id,
+      wallpaperType: 'theme',
+      wallpaperValue: defaultTheme.wallpaper,
+      blurWallpaper: false,
     });
-    onToast?.('Barcha chat ranglari asl holatiga qaytarildi');
+    onToast?.('Chat fon rasmi asliga qaytarildi');
   };
 
+  const applyCustomHexColor = (hexVal) => {
+    const cleanHex = hexVal.startsWith('#') ? hexVal : `#${hexVal}`;
+    setHexInput(cleanHex);
+    setRgbInput(hexToRgbString(cleanHex));
+    onUpdateSettings({
+      ...settings,
+      customHex: cleanHex,
+      wallpaperType: 'solid',
+      wallpaperValue: cleanHex,
+    });
+  };
+
+  const handlePickFrom2DBox = (clientX, clientY) => {
+    const box = satBoxRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    const xPct = Math.max(0, Math.min(100, Math.round(((clientX - rect.left) / rect.width) * 100)));
+    const yPct = Math.max(0, Math.min(100, Math.round(((clientY - rect.top) / rect.height) * 100)));
+    setSatPos({ x: xPct, y: yPct });
+    const lightness = Math.max(12, Math.min(92, Math.round(92 - yPct * 0.78)));
+    const saturation = Math.max(15, Math.min(96, xPct));
+    const computedHex = hslToHex(hue, saturation, lightness);
+    applyCustomHexColor(computedHex);
+  };
+
+  // ==================== 2-EKRAN: CHAT FON RASMI (Screenshot 4) ====================
+  if (subScreen === 'wallpaper') {
+    return (
+      <div id="leftPanelSubView" className="left-panel-subview open tg-settings-panel">
+        <div className="tg-settings-topbar">
+          <button
+            type="button"
+            className="tg-settings-back-btn"
+            onClick={() => setSubScreen('main')}
+            aria-label="Orqaga"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <h3 className="tg-settings-top-title">Chat fon rasmi</h3>
+        </div>
+
+        <div className="tg-settings-scroll">
+          <div className="tg-settings-card">
+            <button
+              type="button"
+              onClick={() => wpFileInputRef.current?.click()}
+              className="tg-wp-action-row"
+            >
+              <Camera size={20} className="tg-wp-action-icon" />
+              <span>Fon rasmi yuklash</span>
+            </button>
+            <input
+              ref={wpFileInputRef}
+              type="file"
+              accept=".jpg,.jpeg,.png,.webp,.gif,image/*"
+              className="hidden"
+              onChange={handleUploadWallpaperFile}
+            />
+
+            <button
+              type="button"
+              onClick={() => setSubScreen('colorPicker')}
+              className="tg-wp-action-row"
+            >
+              <Pipette size={20} className="tg-wp-action-icon" />
+              <span>Rang tanlash</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetWallpaper}
+              className="tg-wp-action-row"
+            >
+              <Star size={20} className="tg-wp-action-icon" />
+              <span>Asliga qaytarish</span>
+            </button>
+
+            <label className="tg-wp-action-row justify-between">
+              <span className="opacity-75">Fon rasmini xiralashtirish</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings?.blurWallpaper)}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ...settings,
+                    blurWallpaper: e.target.checked,
+                  })
+                }
+                className="tg-ios-switch"
+              />
+            </label>
+          </div>
+
+          {/* 3 ustunli Fon rasmlari setkasi (Screenshot 4) */}
+          <div className="tg-wp-presets-grid">
+            {WALLPAPER_PRESETS.map((wp) => {
+              const isSelected =
+                settings?.wallpaperType === 'preset' && settings?.wallpaperValue === wp.css;
+              return (
+                <button
+                  key={wp.id}
+                  type="button"
+                  onClick={() => {
+                    onUpdateSettings({
+                      ...settings,
+                      wallpaperType: 'preset',
+                      wallpaperValue: wp.css,
+                    });
+                  }}
+                  style={{ background: wp.css }}
+                  className={`tg-wp-preset-tile ${isSelected ? 'active' : ''}`}
+                  title={wp.label}
+                >
+                  <span className="tg-wp-doodle-overlay" />
+                  {isSelected && (
+                    <span className="tg-wp-check-badge">
+                      <Check size={14} strokeWidth={3} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 3-EKRAN: RANG TANLASH (Screenshot 5) ====================
+  if (subScreen === 'colorPicker') {
+    return (
+      <div id="leftPanelSubView" className="left-panel-subview open tg-settings-panel">
+        <div className="tg-settings-topbar">
+          <button
+            type="button"
+            className="tg-settings-back-btn"
+            onClick={() => setSubScreen('wallpaper')}
+            aria-label="Orqaga"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <h3 className="tg-settings-top-title">Rang tanlash</h3>
+        </div>
+
+        <div className="tg-settings-scroll">
+          <div className="tg-settings-card p-3.5">
+            {/* 2D Saturation / Value Box */}
+            <div
+              ref={satBoxRef}
+              onClick={(e) => handlePickFrom2DBox(e.clientX, e.clientY)}
+              style={{
+                background: `linear-gradient(to bottom, transparent, #000000), linear-gradient(to right, #ffffff, hsl(${hue}, 100%, 50%))`,
+              }}
+              className="tg-color-2d-spectrum"
+            >
+              <span
+                style={{
+                  left: `${satPos.x}%`,
+                  top: `${satPos.y}%`,
+                  backgroundColor: hexInput,
+                }}
+                className="tg-color-2d-thumb"
+              />
+            </div>
+
+            {/* Rainbow Hue Slider */}
+            <div className="mt-4">
+              <input
+                type="range"
+                min={0}
+                max={360}
+                value={hue}
+                onChange={(e) => {
+                  const nextHue = Number(e.target.value);
+                  setHue(nextHue);
+                  const lightness = Math.max(12, Math.min(92, Math.round(92 - satPos.y * 0.78)));
+                  const saturation = Math.max(15, Math.min(96, satPos.x));
+                  applyCustomHexColor(hslToHex(nextHue, saturation, lightness));
+                }}
+                className="tg-hue-rainbow-slider"
+              />
+            </div>
+
+            {/* O'n oltilik & RGB inputs */}
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <div className="tg-color-field-box">
+                <span className="tg-color-field-label">O&apos;n oltilik</span>
+                <input
+                  type="text"
+                  value={hexInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setHexInput(val);
+                    if (/^#?[0-9A-Fa-f]{6}$/.test(val.trim())) {
+                      applyCustomHexColor(val.trim());
+                    }
+                  }}
+                  className="tg-color-field-input"
+                />
+              </div>
+
+              <div className="tg-color-field-box">
+                <span className="tg-color-field-label">RGB</span>
+                <input
+                  type="text"
+                  value={rgbInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setRgbInput(val);
+                    const parts = val.split(',').map((n) => parseInt(n.trim(), 10));
+                    if (
+                      parts.length === 3 &&
+                      parts.every((n) => !Number.isNaN(n) && n >= 0 && n <= 255)
+                    ) {
+                      const hex = `#${parts
+                        .map((n) => n.toString(16).padStart(2, '0'))
+                        .join('')}`;
+                      applyCustomHexColor(hex);
+                    }
+                  }}
+                  className="tg-color-field-input"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 3 ustunli tayyor ranglar setkasi (Screenshot 5) */}
+          <div className="tg-solid-colors-grid">
+            {SOLID_COLOR_PRESETS.map((colorHex) => {
+              const isSelected =
+                settings?.wallpaperType === 'solid' &&
+                String(settings?.wallpaperValue).toLowerCase() === colorHex.toLowerCase();
+              return (
+                <button
+                  key={colorHex}
+                  type="button"
+                  onClick={() => applyCustomHexColor(colorHex)}
+                  style={{ backgroundColor: colorHex }}
+                  className={`tg-solid-color-tile ${isSelected ? 'active' : ''}`}
+                >
+                  {isSelected && (
+                    <span className="tg-wp-check-badge">
+                      <Check size={14} strokeWidth={3} />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 1-EKRAN: UMUMIY SOZLAMALAR (Screenshots 6, 7, 8) ====================
   return (
-    <div id="leftPanelSubView" className="left-panel-subview open">
-      <div className="left-subview-header">
+    <div id="leftPanelSubView" className="left-panel-subview open tg-settings-panel">
+      <div className="tg-settings-topbar">
         <button
           type="button"
-          className="left-back-arrow-btn"
+          className="tg-settings-back-btn"
           onClick={onBack}
           title="Orqaga"
           aria-label="Orqaga"
         >
-          <ArrowLeft size={17} />
+          <ArrowLeft size={20} />
         </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-bold">Chat sozlamalari</div>
-          <div className="text-[11px] opacity-65">Ko'rinish, shrift va ranglar</div>
-        </div>
+        <h3 className="tg-settings-top-title">Umumiy sozlamalar</h3>
       </div>
 
-      <div className="flex flex-col gap-4 p-4">
-        {/* Mavzu tanlash */}
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider opacity-70">
-            <Sparkles size={13} />
-            <span>Mavzu (Theme)</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => onChangeChatTheme('slate')}
-              className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-[12.5px] font-bold transition ${
-                chatTheme === 'slate'
-                  ? 'border-[#8774E1] bg-[#8774E1]/20 text-white'
-                  : 'border-slate-500/25 bg-transparent opacity-80 hover:opacity-100'
-              }`}
-            >
-              <span>Tungi (Slate)</span>
-              {chatTheme === 'slate' && <Check size={14} className="text-[#8774E1]" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeChatTheme('day')}
-              className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-[12.5px] font-bold transition ${
-                chatTheme === 'day'
-                  ? 'border-[#3390EC] bg-[#3390EC]/15 text-[#3390EC]'
-                  : 'border-slate-500/25 bg-transparent opacity-80 hover:opacity-100'
-              }`}
-            >
-              <span>Kunduzgi (Day)</span>
-              {chatTheme === 'day' && <Check size={14} className="text-[#3390EC]" />}
-            </button>
-          </div>
-        </div>
+      <div className="tg-settings-scroll">
+        {/* 1-KARTA: Sozlamalar */}
+        <div className="tg-settings-card p-4">
+          <div className="tg-settings-section-heading">Sozlamalar</div>
 
-        {/* Matn o'lchami */}
-        <div className="flex flex-col gap-2 rounded-xl border border-slate-500/20 p-3">
-          <div className="flex items-center justify-between text-[12px] font-bold">
-            <span className="flex items-center gap-1.5">
-              <Sliders size={13} />
-              <span>Matn hajmi</span>
+          {/* Xabar matni o'lchami */}
+          <div className="mt-3 mb-3">
+            <div className="flex items-center justify-between text-[14.5px] font-medium">
+              <span>Xabar matni o&apos;lchami</span>
+              <span className="font-bold opacity-70">{safeFont}</span>
+            </div>
+            <input
+              type="range"
+              min={12}
+              max={20}
+              value={safeFont}
+              onChange={(e) =>
+                onUpdateSettings({ ...settings, fontSize: Number(e.target.value) })
+              }
+              className="tg-font-range-slider mt-3 w-full cursor-pointer"
+            />
+          </div>
+
+          {/* Chat fon rasmi */}
+          <button
+            type="button"
+            onClick={() => setSubScreen('wallpaper')}
+            className="tg-settings-menu-row"
+          >
+            <span className="tg-settings-circle-icon bg-[#F59E0B]">
+              <Palette size={18} className="text-white" />
             </span>
-            <span className="text-[#8774E1]">{safeFont}px</span>
-          </div>
-          <input
-            type="range"
-            min={12}
-            max={20}
-            value={safeFont}
-            onChange={(e) => onUpdateSettings({ ...settings, fontSize: Number(e.target.value) })}
-            className="w-full accent-[#8774E1] cursor-pointer"
-          />
-          <div className="grid grid-cols-4 gap-1.5 pt-1">
-            {[
-              { label: '13px', val: 13 },
-              { label: '15px', val: 15 },
-              { label: '17px', val: 17 },
-              { label: '19px', val: 19 },
-            ].map((item) => (
-              <button
-                key={item.val}
-                type="button"
-                onClick={() => onUpdateSettings({ ...settings, fontSize: item.val })}
-                className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
-                  safeFont === item.val
-                    ? 'bg-[#8774E1] text-white'
-                    : 'bg-slate-500/15 opacity-80 hover:opacity-100'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
+            <span className="flex-1 text-left text-[14.5px] font-medium">
+              Chat fon rasmi
+            </span>
+          </button>
 
-        {/* Energiyani tejash */}
-        <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-500/20 p-3">
-          <div>
-            <div className="text-[12.5px] font-bold">Energiyani tejash</div>
-            <div className="text-[11px] opacity-65">Animatsiya va blur effektini kamaytirish</div>
-          </div>
-          <input
-            type="checkbox"
-            checked={Boolean(settings?.powerSaving)}
-            onChange={(e) =>
+          {/* Quvvat tejash */}
+          <button
+            type="button"
+            onClick={() => {
+              const nextPower = !settings?.powerSaving;
               onUpdateSettings({
                 ...settings,
-                powerSaving: e.target.checked,
-                animations: !e.target.checked,
-              })
-            }
-            className="h-4 w-4 accent-[#8774E1]"
-          />
-        </label>
-
-        {/* Maxsus ranglar */}
-        <div className="flex flex-col gap-2.5 rounded-xl border border-slate-500/20 p-3">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-[12px] font-bold">
-              <Palette size={13} />
-              <span>Maxsus pufak ranglari</span>
+                powerSaving: nextPower,
+                animations: !nextPower,
+              });
+              onToast?.(
+                nextPower ? 'Quvvat tejash rejimi yoqildi' : "Quvvat tejash rejimi o'chirildi"
+              );
+            }}
+            className="tg-settings-menu-row"
+          >
+            <span className="tg-settings-circle-icon bg-[#8B5CF6]">
+              <Sparkles size={18} className="text-white" />
             </span>
-            <button
-              type="button"
-              onClick={handleResetColors}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold text-[#8774E1] hover:bg-[#8774E1]/15"
-            >
-              <RotateCcw size={12} />
-              <span>Tiklash</span>
-            </button>
+            <span className="min-w-0 flex-1 truncate text-left text-[14.5px] font-medium">
+              Quvvat tejash
+            </span>
+            <span className="shrink-0 text-[13.5px] opacity-55">
+              {settings?.powerSaving ? 'Yoqilgan' : 'Faolsizlantirilgan'}
+            </span>
+          </button>
+        </div>
+
+        {/* 2-KARTA: Rangli mavzu (Vizual kartochkalar + Radio tugmalar) */}
+        <div className="tg-settings-card p-4">
+          <div className="tg-settings-section-heading">Rangli mavzu</div>
+
+          {/* Gorizontal suriladigan vizual mini-chat kartochkalari */}
+          <div className="tg-theme-cards-strip">
+            {COLOR_THEMES.map((themeItem) => {
+              const isSelected = activeColorThemeId === themeItem.id;
+              return (
+                <button
+                  key={themeItem.id}
+                  type="button"
+                  onClick={() => applyVisualTheme(themeItem)}
+                  style={{ background: themeItem.previewBg }}
+                  className={`tg-mini-theme-card ${isSelected ? 'active' : ''}`}
+                  title={themeItem.name}
+                >
+                  <span
+                    style={{ background: themeItem.bubbleMine }}
+                    className="tg-mini-bubble-mine"
+                  />
+                  <span
+                    style={{ background: themeItem.bubbleTheirs }}
+                    className="tg-mini-bubble-theirs"
+                  />
+                  <span className="tg-mini-theme-emoji">{themeItem.emoji}</span>
+                </button>
+              );
+            })}
           </div>
 
-          {[
-            { key: 'bubbleMine', label: 'Mening xabarim', fallback: '#766AC8' },
-            { key: 'bubbleTheirs', label: 'Boshqalar xabari', fallback: '#212121' },
-            { key: 'headerBg', label: 'Yuqori panel', fallback: '#212121' },
-            { key: 'inputBg', label: 'Yozish maydoni', fallback: '#212121' },
-          ].map((row) => (
-            <div key={row.key} className="flex items-center justify-between gap-2 text-[12px]">
-              <span className="opacity-85">{row.label}</span>
-              <input
-                type="color"
-                value={settings?.[row.key] || row.fallback}
-                onChange={(e) => onUpdateSettings({ ...settings, [row.key]: e.target.value })}
-                className="h-7 w-10 cursor-pointer rounded border border-slate-500/30 bg-transparent p-0.5"
-              />
-            </div>
-          ))}
+          {/* 5 ta Radio tanlov qatori (Kun, Tun, Day, Dark, Standart tizim) */}
+          <div className="mt-3 flex flex-col gap-1">
+            {[
+              { id: 'kun', label: 'Kun' },
+              { id: 'tun', label: 'Tun' },
+              { id: 'day', label: 'Day' },
+              { id: 'dark', label: 'Dark' },
+              { id: 'system', label: 'Standart tizim' },
+            ].map((item) => {
+              const checked = activeRadio === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectRadioMode(item.id)}
+                  className={`tg-theme-radio-row ${checked ? 'active' : ''}`}
+                >
+                  <span className={`tg-radio-circle ${checked ? 'checked' : ''}`}>
+                    {checked && <span className="tg-radio-dot" />}
+                  </span>
+                  <span className="text-[14.5px] font-medium">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </div>
@@ -207,21 +576,18 @@ export function FolderEditSubview({
   };
 
   return (
-    <div id="leftPanelSubView" className="left-panel-subview open">
-      <div className="left-subview-header">
+    <div id="leftPanelSubView" className="left-panel-subview open tg-settings-panel">
+      <div className="tg-settings-topbar">
         <button
           type="button"
-          className="left-back-arrow-btn"
+          className="tg-settings-back-btn"
           onClick={onBack}
           title="Orqaga"
           aria-label="Orqaga"
         >
-          <ArrowLeft size={17} />
+          <ArrowLeft size={20} />
         </button>
-        <div className="min-w-0 flex-1">
-          <div className="text-[14px] font-bold">Bo&apos;limni tahrirlash</div>
-          <div className="text-[11px] opacity-65">Nomi va ko&apos;rinadigan chatlar</div>
-        </div>
+        <h3 className="tg-settings-top-title">Bo&apos;limni tahrirlash</h3>
       </div>
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-3 p-4">
@@ -283,4 +649,3 @@ export function FolderEditSubview({
     </div>
   );
 }
-

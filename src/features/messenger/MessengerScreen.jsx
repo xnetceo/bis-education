@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   Bold,
+  Bookmark,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -13,7 +14,6 @@ import {
   Forward,
   Image as ImageIcon,
   Italic,
-  Maximize2,
   Mic,
   Minimize2,
   MoreVertical,
@@ -29,7 +29,6 @@ import {
   Smile,
   Trash2,
   Undo2,
-  Users,
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
@@ -40,12 +39,14 @@ import {
   ChatItemContextMenu,
   ConfirmDialog,
   ForwardModal,
+  MediaUploadPreviewModal,
   MessageContextMenu,
   PinDialog,
 } from './components/MessengerDialogs';
 import MessengerFullProfile from './components/MessengerFullProfile';
 import {
   AUTO_DELETE_OPTIONS,
+  COLOR_THEMES,
   EMOJI_CATEGORIES,
   formatVoiceClock,
   getInitials,
@@ -57,31 +58,71 @@ import { getNowTimeStr } from '../../shared/utils/format';
 function buildChatDirectory({
   groups,
   allChatStudents,
+  customPeers,
   chatHistory,
   chatMeta,
   groupPhotosMap,
 }) {
   const map = {};
 
+  map.saved = {
+    id: 'saved',
+    type: 'saved',
+    folder: 'direct',
+    title: 'Saqlangan xabarlar',
+    sub: 'Shaxsiy xotira va saqlangan fayllar',
+    avatar: '',
+    online: true,
+    lastSeen: 'Shaxsiy xotira',
+    unreadCount: 0,
+    lastMessageTime: chatMeta.saved?.lastMessageTime || 9999999999999,
+    lastText:
+      (chatHistory.saved && chatHistory.saved.length > 0
+        ? chatHistory.saved[chatHistory.saved.length - 1]?.text || 'Saqlangan media'
+        : null) ||
+      chatMeta.saved?.lastText ||
+      'Muhim xabarlar va fayllar arxivi',
+  };
+
   (groups || []).forEach((g) => {
     const msgs = chatHistory[g.id] || [];
     const lastMsg = msgs[msgs.length - 1];
     const meta = chatMeta[g.id] || {};
-    const rosterCount = GROUP_ROSTERS_BY_ID[g.id]?.length || 0;
+    const baseRoster = GROUP_ROSTERS_BY_ID[g.id] || [];
+    const extraStudents = (allChatStudents || []).filter(
+      (s) => s.group === g.id && !baseRoster.some((r) => r.id === s.id || r.name === s.name)
+    );
+    const combinedRoster = [...baseRoster, ...extraStudents];
+    const rosterCount = Math.max(combinedRoster.length, Number(g.students) || 12);
+    const rawOnline = combinedRoster.filter((m) => m.online).length;
+    const onlineCount = Math.max(
+      rawOnline,
+      Math.min(rosterCount, Math.max(3, Math.round(rosterCount * 0.45)))
+    );
+
     map[g.id] = {
       id: g.id,
       type: 'group',
       folder: 'channels',
       title: g.id,
-      sub: `${g.name} • ${g.room} • ${rosterCount} a'zo`,
+      sub: `${g.name} • ${g.room} • ${g.sched || g.daysUz || 'Toq'} ${g.time || ''}`.trim(),
       avatar: groupPhotosMap[g.id] || '',
-      online: Boolean(g.isLive),
-      lastSeen: g.isLive ? 'Dars jonli ketmoqda' : `${g.sched || g.daysUz || ''} • ${g.time}`,
+      online: true,
+      memberCount: rosterCount,
+      onlineCount,
+      rosterList: combinedRoster,
+      lastSeen: `${rosterCount} ta a'zo, ${onlineCount} tasi onlayn`,
       unreadCount: meta.unreadCount ?? 0,
       lastMessageTime: meta.lastMessageTime || 0,
       lastText:
         lastMsg?.text ||
-        (lastMsg?.isVoice ? 'Ovozli xabar' : lastMsg?.isPhoto ? 'Foto' : lastMsg?.docName) ||
+        (lastMsg?.isVoice
+          ? 'Ovozli xabar'
+          : lastMsg?.isVideo
+          ? 'Video'
+          : lastMsg?.isPhoto
+          ? 'Rasm'
+          : lastMsg?.docName) ||
         meta.lastText ||
         `${g.name} guruh chati`,
     };
@@ -98,13 +139,22 @@ function buildChatDirectory({
       title: st.name,
       sub: `${st.group} • ${st.level}`,
       avatar: st.avatar,
+      phone: st.phone || '+998 90 123 45 67',
+      telegram:
+        st.telegram || `@${st.name.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 14)}`,
       online: Boolean(st.online),
-      lastSeen: st.lastSeen || 'Yaqinda onlayn edi',
+      lastSeen: st.online ? 'Hozir onlayn' : st.lastSeen || 'yaqinda onlayn edi',
       unreadCount: meta.unreadCount ?? 0,
       lastMessageTime: meta.lastMessageTime || 0,
       lastText:
         lastMsg?.text ||
-        (lastMsg?.isVoice ? 'Ovozli xabar' : lastMsg?.isPhoto ? 'Foto' : lastMsg?.docName) ||
+        (lastMsg?.isVoice
+          ? 'Ovozli xabar'
+          : lastMsg?.isVideo
+          ? 'Video'
+          : lastMsg?.isPhoto
+          ? 'Rasm'
+          : lastMsg?.docName) ||
         meta.lastText ||
         st.origin ||
         "O'quvchi bilan shaxsiy chat",
@@ -122,31 +172,49 @@ function buildChatDirectory({
       title: stf.name,
       sub: stf.role,
       avatar: stf.avatar,
+      phone: stf.phone || '+998 90 380 01 30',
+      telegram: stf.telegram || `@${stf.id.toLowerCase().replace('-', '_')}`,
       online: Boolean(stf.online),
-      lastSeen: stf.lastSeen || 'Bugun onlayn',
+      lastSeen: stf.online ? 'Hozir onlayn' : stf.lastSeen || 'yaqinda onlayn edi',
       unreadCount: meta.unreadCount ?? 0,
       lastMessageTime: meta.lastMessageTime || 0,
       lastText:
         lastMsg?.text ||
-        (lastMsg?.isVoice ? 'Ovozli xabar' : lastMsg?.isPhoto ? 'Foto' : lastMsg?.docName) ||
+        (lastMsg?.isVoice
+          ? 'Ovozli xabar'
+          : lastMsg?.isVideo
+          ? 'Video'
+          : lastMsg?.isPhoto
+          ? 'Rasm'
+          : lastMsg?.docName) ||
         meta.lastText ||
         stf.role,
     };
   });
 
-  map.saved = {
-    id: 'saved',
-    type: 'saved',
-    folder: 'staff',
-    title: 'Saqlangan xabarlar',
-    sub: 'Shaxsiy arxiv • Saved Messages',
-    avatar: '',
-    online: true,
-    lastSeen: 'Shaxsiy xotira',
-    unreadCount: 0,
-    lastMessageTime: chatMeta.saved?.lastMessageTime || 0,
-    lastText: chatMeta.saved?.lastText || 'Muhim xabarlar va fayllar arxivi',
-  };
+  Object.values(customPeers || {}).forEach((peer) => {
+    if (!peer?.id || map[peer.id]) return;
+    const msgs = chatHistory[peer.id] || [];
+    const lastMsg = msgs[msgs.length - 1];
+    const meta = chatMeta[peer.id] || {};
+    map[peer.id] = {
+      ...peer,
+      unreadCount: meta.unreadCount ?? 0,
+      lastMessageTime: meta.lastMessageTime || Date.now(),
+      lastText:
+        lastMsg?.text ||
+        (lastMsg?.isVoice
+          ? 'Ovozli xabar'
+          : lastMsg?.isVideo
+          ? 'Video'
+          : lastMsg?.isPhoto
+          ? 'Rasm'
+          : lastMsg?.docName) ||
+        meta.lastText ||
+        peer.sub ||
+        'Shaxsiy muloqot',
+    };
+  });
 
   return map;
 }
@@ -196,12 +264,16 @@ export default function MessengerScreen() {
     saveChatSettings(next);
   }, []);
 
+  // Custom peers created when clicking any sender in group chat
+  const [customPeers, setCustomPeers] = useState({});
+
   // Layout & Navigation state
   const [leftColWidth, setLeftColWidth] = useState(330);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [leftSubView, setLeftSubView] = useState(null); // null | 'settings' | 'folderEdit'
   const [editingFolderKey, setEditingFolderKey] = useState('channels');
   const [fullProfileOpen, setFullProfileOpen] = useState(false);
+  const [viewedSenderProfile, setViewedSenderProfile] = useState(null); // Specific sender profile object
 
   // Search & Filter state
   const [localSearch, setLocalSearch] = useState('');
@@ -217,6 +289,7 @@ export default function MessengerScreen() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [emojiMenuOpen, setEmojiMenuOpen] = useState(false);
   const [emojiCat, setEmojiCat] = useState('popular');
+  const [pendingMediaUpload, setPendingMediaUpload] = useState(null); // { isVideo, dataUrl, name, sizeLabel, initialCaption }
 
   // Message actions (Pin, Reply, Edit, Select, Forward, Confirm)
   const [pinnedMsgMap, setPinnedMsgMap] = useState({}); // Record<chatId, { idx, sender, text }>
@@ -238,7 +311,9 @@ export default function MessengerScreen() {
 
   const [isRecording, setIsRecording] = useState(false);
   const [isRecPaused, setIsRecPaused] = useState(false);
+  const [isRecPreviewPlaying, setIsRecPreviewPlaying] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
+  const [recCentis, setRecCentis] = useState(0);
 
   // Refs for DOM & cleanup
   const streamRef = useRef(null);
@@ -247,16 +322,51 @@ export default function MessengerScreen() {
   const fileInputRef = useRef(null);
   const highlightTimerRef = useRef(null);
   const recTimerRef = useRef(null);
+  const recStartTimeRef = useRef(0);
+  const recAccumMsRef = useRef(0);
   const mediaRecorderRef = useRef(null);
   const mediaStreamRef = useRef(null);
   const mediaChunksRef = useRef([]);
-  const createdAudioUrlsRef = useRef([]);
+  const recMimeTypeRef = useRef('audio/webm');
+  const recPreviewAudioRef = useRef(null);
+  const recPreviewUrlRef = useRef(null);
 
-  // Cleanup all timers, audio URLs, and recording streams on unmount
+  const clearVoicePreviewAudio = useCallback(() => {
+    if (recPreviewAudioRef.current) {
+      try {
+        recPreviewAudioRef.current.pause();
+        recPreviewAudioRef.current.src = '';
+      } catch {
+        // Ignore audio reset error
+      }
+      recPreviewAudioRef.current = null;
+    }
+    if (recPreviewUrlRef.current) {
+      try {
+        URL.revokeObjectURL(recPreviewUrlRef.current);
+      } catch {
+        // Ignore revoke error
+      }
+      recPreviewUrlRef.current = null;
+    }
+    setIsRecPreviewPlaying(false);
+  }, []);
+
+  // Sync chat dark theme with body so mobile bottom nav never stays light in dark chat
+  useEffect(() => {
+    const isDarkChat = chatTheme !== 'day';
+    document.body.classList.toggle('in-chat-dark', isDarkChat);
+    return () => {
+      document.body.classList.remove('in-chat-dark');
+    };
+  }, [chatTheme]);
+
+  // Cleanup all timers and recording streams on unmount
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
       if (recTimerRef.current) clearInterval(recTimerRef.current);
+      clearVoicePreviewAudio();
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
           mediaRecorderRef.current.stop();
@@ -267,10 +377,8 @@ export default function MessengerScreen() {
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       }
-      createdAudioUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      createdAudioUrlsRef.current = [];
     };
-  }, []);
+  }, [clearVoicePreviewAudio]);
 
   // Close menus on outside click / Escape
   useEffect(() => {
@@ -288,6 +396,7 @@ export default function MessengerScreen() {
         setForwardMessages(null);
         setConfirmDialog(null);
         setPinDialog(null);
+        setPendingMediaUpload(null);
         if (selectMode) {
           setSelectMode(false);
           setSelectedIndices([]);
@@ -308,28 +417,38 @@ export default function MessengerScreen() {
       buildChatDirectory({
         groups,
         allChatStudents,
+        customPeers,
         chatHistory,
         chatMeta,
         groupPhotosMap,
       }),
-    [groups, allChatStudents, chatHistory, chatMeta, groupPhotosMap]
+    [groups, allChatStudents, customPeers, chatHistory, chatMeta, groupPhotosMap]
   );
 
-  const folderRawLists = useMemo(
-    () => ({
+  const folderRawLists = useMemo(() => {
+    const customDirectList = Object.values(customPeers).filter((p) => p.folder === 'direct');
+    const customStaffList = Object.values(customPeers).filter((p) => p.folder === 'staff');
+    return {
       channels: (groups || []).map((g) => chatDirectory[g.id]).filter(Boolean),
-      direct: (allChatStudents || []).map((s) => chatDirectory[s.id]).filter(Boolean),
-      staff: CENTER_STAFF_LIST.map((stf) => chatDirectory[stf.id]).filter(Boolean),
-    }),
-    [groups, allChatStudents, chatDirectory]
-  );
+      direct: [
+        chatDirectory.saved,
+        ...(allChatStudents || []).map((s) => chatDirectory[s.id]).filter(Boolean),
+        ...customDirectList.map((p) => chatDirectory[p.id]).filter(Boolean),
+      ].filter(Boolean),
+      staff: [
+        chatDirectory.saved,
+        ...CENTER_STAFF_LIST.map((stf) => chatDirectory[stf.id]).filter(Boolean),
+        ...customStaffList.map((p) => chatDirectory[p.id]).filter(Boolean),
+      ].filter(Boolean),
+    };
+  }, [groups, allChatStudents, customPeers, chatDirectory]);
 
   const folderUnreadBadges = useMemo(() => {
     const counts = { channels: 0, direct: 0, staff: 0 };
     (['channels', 'direct', 'staff']).forEach((key) => {
       const excluded = chatFolders[key]?.excluded || [];
       counts[key] = folderRawLists[key]
-        .filter((item) => !excluded.includes(item.id))
+        .filter((item) => item.id !== 'saved' && !excluded.includes(item.id))
         .reduce((sum, item) => sum + (item.unreadCount || 0), 0);
     });
     return counts;
@@ -349,6 +468,8 @@ export default function MessengerScreen() {
         return true;
       })
       .sort((a, b) => {
+        if (a.id === 'saved') return -1;
+        if (b.id === 'saved') return 1;
         const pinA = chatPinnedMap[a.id] ? 1 : 0;
         const pinB = chatPinnedMap[b.id] ? 1 : 0;
         if (pinA !== pinB) return pinB - pinA;
@@ -373,7 +494,7 @@ export default function MessengerScreen() {
           role: activeChat.sub,
           avatar: activeChat.avatar,
           mine: false,
-          date: 'Bugun, 24-Oktyabr',
+          date: '15-noyabr',
           time: '13:55',
           text: chatMeta[activeChat.id].lastText,
         },
@@ -407,6 +528,7 @@ export default function MessengerScreen() {
     setReplyTarget(null);
     setEditTarget(null);
     setFullProfileOpen(false);
+    setViewedSenderProfile(null);
     setInChatSearchOpen(false);
     setInChatSearchQuery('');
   }, [activeChatId, scrollToBottom]);
@@ -440,6 +562,7 @@ export default function MessengerScreen() {
       setActiveChatId(chatId);
       setMobileChatOpen(true);
       setFullProfileOpen(false);
+      setViewedSenderProfile(null);
       setManualUnreadChatId((prev) => (prev === chatId ? null : prev));
       setChatMeta((prev) => ({
         ...prev,
@@ -447,6 +570,153 @@ export default function MessengerScreen() {
       }));
     },
     [setActiveChatId, setManualUnreadChatId, setChatMeta]
+  );
+
+  // Open Saved Messages directly
+  const handleOpenSavedMessages = useCallback(() => {
+    setMsgTabType('direct');
+    handleSelectChat('saved');
+  }, [setMsgTabType, handleSelectChat]);
+
+  // Save a single message directly to Saved Messages
+  const handleSaveToSavedMessages = useCallback(
+    (msg) => {
+      if (!msg) return;
+      sendMessageToChat('saved', {
+        text: msg.text,
+        isPhoto: msg.isPhoto,
+        photoUrl: msg.photoUrl,
+        photoTitle: msg.photoTitle,
+        isVideo: msg.isVideo,
+        videoUrl: msg.videoUrl,
+        videoTitle: msg.videoTitle,
+        isDoc: msg.isDoc,
+        docName: msg.docName,
+        docSize: msg.docSize,
+        isVoice: msg.isVoice,
+        voiceDur: msg.voiceDur,
+        voiceSeconds: msg.voiceSeconds,
+        voiceSrc: msg.voiceSrc,
+        forwardedFrom: msg.sender || activeChat?.title || 'Chat',
+      });
+      setMsgContextMenu(null);
+      showToast('Xabar «Saqlangan xabarlar» ga saqlandi');
+    },
+    [sendMessageToChat, activeChat, showToast]
+  );
+
+  // Resolve any clicked message sender or group member into a profile object & open their profile
+  const handleOpenSenderProfile = useCallback(
+    (msgOrMember) => {
+      if (!msgOrMember) return;
+      const targetName = String(msgOrMember.name || msgOrMember.sender || '').trim();
+      if (!targetName) return;
+
+      // 1. Check allChatStudents
+      const matchedStudent = (allChatStudents || []).find(
+        (s) =>
+          s.id === msgOrMember.id ||
+          s.name.toLowerCase() === targetName.toLowerCase() ||
+          targetName.toLowerCase().includes(s.name.toLowerCase())
+      );
+      if (matchedStudent && chatDirectory[matchedStudent.id]) {
+        setViewedSenderProfile({
+          ...chatDirectory[matchedStudent.id],
+          isExternalSenderProfile: true,
+        });
+        setFullProfileOpen(true);
+        return;
+      }
+
+      // 2. Check CENTER_STAFF_LIST
+      const matchedStaff = CENTER_STAFF_LIST.find(
+        (stf) =>
+          stf.id === msgOrMember.id ||
+          stf.name.toLowerCase() === targetName.toLowerCase() ||
+          targetName.toLowerCase().includes(stf.name.toLowerCase())
+      );
+      if (matchedStaff && chatDirectory[matchedStaff.id]) {
+        setViewedSenderProfile({
+          ...chatDirectory[matchedStaff.id],
+          isExternalSenderProfile: true,
+        });
+        setFullProfileOpen(true);
+        return;
+      }
+
+      // 3. Check all group rosters
+      let rosterMatch = null;
+      Object.entries(GROUP_ROSTERS_BY_ID).some(([grpId, list]) => {
+        const found = (list || []).find(
+          (m) =>
+            m.id === msgOrMember.id ||
+            m.name.toLowerCase() === targetName.toLowerCase()
+        );
+        if (found) {
+          rosterMatch = { ...found, group: grpId };
+          return true;
+        }
+        return false;
+      });
+
+      const syntheticId =
+        rosterMatch?.id ||
+        msgOrMember.id ||
+        `PEER-${targetName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
+      const isTeacherOrAdmin =
+        String(msgOrMember.role || '').toLowerCase().includes('ustoz') ||
+        String(msgOrMember.role || '').toLowerCase().includes('teacher') ||
+        String(msgOrMember.role || '').toLowerCase().includes('admin') ||
+        String(msgOrMember.role || '').toLowerCase().includes('kassir') ||
+        String(msgOrMember.role || '').toLowerCase().includes('menejer');
+
+      const peerObj = {
+        id: syntheticId,
+        type: isTeacherOrAdmin ? 'staff' : 'direct',
+        folder: isTeacherOrAdmin ? 'staff' : 'direct',
+        title: rosterMatch?.name || targetName,
+        sub:
+          msgOrMember.role ||
+          (rosterMatch ? `${rosterMatch.group} • ${rosterMatch.level}` : "BIS O'quv markazi a'zosi"),
+        avatar: rosterMatch?.avatar || msgOrMember.avatar || '',
+        phone: rosterMatch?.phone || msgOrMember.phone || '+998 90 380 01 30',
+        telegram:
+          rosterMatch?.telegram ||
+          `@${targetName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 15)}`,
+        online: rosterMatch?.online ?? true,
+        lastSeen: rosterMatch?.online ? 'Hozir onlayn' : 'yaqinda onlayn edi',
+        isExternalSenderProfile: true,
+      };
+
+      setCustomPeers((prev) => ({ ...prev, [syntheticId]: peerObj }));
+      setViewedSenderProfile(peerObj);
+      setFullProfileOpen(true);
+    },
+    [allChatStudents, chatDirectory]
+  );
+
+  // Open 1-on-1 direct chat with a person from their profile
+  const handleStartDirectChatWithPerson = useCallback(
+    (peerId, peerObj) => {
+      if (!peerId) return;
+      if (peerObj && !chatDirectory[peerId]) {
+        setCustomPeers((prev) => ({
+          ...prev,
+          [peerId]: {
+            ...peerObj,
+            id: peerId,
+            folder: peerObj.type === 'staff' ? 'staff' : 'direct',
+          },
+        }));
+      }
+      const targetFolder =
+        peerObj?.type === 'staff' || String(peerId).startsWith('STF-') ? 'staff' : 'direct';
+      setMsgTabType(targetFolder);
+      setViewedSenderProfile(null);
+      setFullProfileOpen(false);
+      handleSelectChat(peerId);
+    },
+    [chatDirectory, setMsgTabType, handleSelectChat]
   );
 
   // Left panel horizontal drag resizer
@@ -533,12 +803,14 @@ export default function MessengerScreen() {
     e?.preventDefault();
     if (!activeChat) return;
     const trimmed = draftText.trim();
-    if (!trimmed) return;
 
     if (editTarget) {
+      if (!trimmed && !editTarget.isMediaOrDoc) return;
       editMessageInChat(activeChat.id, editTarget.idx, trimmed);
       setEditTarget(null);
+      showToast(editTarget.isMediaOrDoc ? 'Rasm/fayl ostidagi yozuv saqlandi' : 'Xabar tahrirlandi');
     } else {
+      if (!trimmed) return;
       const payload = { text: trimmed };
       if (replyTarget) {
         payload.replyTo = replyTarget;
@@ -553,7 +825,7 @@ export default function MessengerScreen() {
     setEmojiMenuOpen(false);
   };
 
-  // Voice recording controls
+  // ==================== HAQIQIY OVOZ YOZISH (REAL MICROPHONE AUDIO) ====================
   const stopVoiceHardware = () => {
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
@@ -565,63 +837,172 @@ export default function MessengerScreen() {
     }
   };
 
+  const startVoiceTimerLoop = () => {
+    if (recTimerRef.current) clearInterval(recTimerRef.current);
+    recTimerRef.current = setInterval(() => {
+      const totalMs =
+        recAccumMsRef.current + Math.max(0, Date.now() - recStartTimeRef.current);
+      setRecSeconds(Math.floor(totalMs / 1000));
+      setRecCentis(Math.floor((totalMs % 1000) / 10));
+    }, 45);
+  };
+
   const startVoiceRecording = async () => {
-    setIsRecording(true);
-    setIsRecPaused(false);
-    setRecSeconds(0);
+    clearVoicePreviewAudio();
     mediaChunksRef.current = [];
+    recAccumMsRef.current = 0;
+    recStartTimeRef.current = Date.now();
+    setRecSeconds(0);
+    setRecCentis(0);
+    setIsRecPaused(false);
+    setIsRecording(true);
+    startVoiceTimerLoop();
 
     if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
         mediaStreamRef.current = stream;
-        const recorder = new MediaRecorder(stream);
+
+        const preferredMimeTypes = [
+          'audio/webm;codecs=opus',
+          'audio/webm',
+          'audio/mp4',
+          'audio/ogg;codecs=opus',
+          '',
+        ];
+        const supportedMime =
+          preferredMimeTypes.find(
+            (type) =>
+              !type ||
+              (typeof MediaRecorder.isTypeSupported === 'function' &&
+                MediaRecorder.isTypeSupported(type))
+          ) || '';
+
+        const recorder = supportedMime
+          ? new MediaRecorder(stream, { mimeType: supportedMime })
+          : new MediaRecorder(stream);
+
+        recMimeTypeRef.current = recorder.mimeType || supportedMime || 'audio/webm';
+
         recorder.ondataavailable = (ev) => {
-          if (ev.data?.size > 0) mediaChunksRef.current.push(ev.data);
+          if (ev.data && ev.data.size > 0) {
+            mediaChunksRef.current.push(ev.data);
+          }
         };
+
         mediaRecorderRef.current = recorder;
-        recorder.start(250);
+        recorder.start(100);
       } catch {
-        // Fallback timer mode when mic permission unavailable
+        showToast("Mikrofonga ruxsat berilmadi — brauzerda mikrofon ruxsatini yoqing");
       }
     }
-
-    recTimerRef.current = setInterval(() => {
-      setRecSeconds((prev) => prev + 1);
-    }, 1000);
   };
 
-  const toggleVoicePause = () => {
-    setIsRecPaused((prev) => {
-      const next = !prev;
-      if (next) {
-        if (recTimerRef.current) clearInterval(recTimerRef.current);
-        if (mediaRecorderRef.current?.state === 'recording') {
-          try {
-            mediaRecorderRef.current.pause();
-          } catch {
-            // Ignore pause error
-          }
+  const buildVoicePreviewUrl = () => {
+    if (recPreviewUrlRef.current) return recPreviewUrlRef.current;
+    if (!mediaChunksRef.current || mediaChunksRef.current.length === 0) return null;
+    const blob = new Blob(mediaChunksRef.current, {
+      type: recMimeTypeRef.current || 'audio/webm',
+    });
+    if (blob.size <= 0) return null;
+    const url = URL.createObjectURL(blob);
+    recPreviewUrlRef.current = url;
+    return url;
+  };
+
+  const pauseVoiceRecording = () => {
+    if (isRecPaused) return;
+    clearVoicePreviewAudio();
+    recAccumMsRef.current += Math.max(0, Date.now() - recStartTimeRef.current);
+    if (recTimerRef.current) {
+      clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    setIsRecPaused(true);
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state === 'recording') {
+      try {
+        if (typeof recorder.requestData === 'function') {
+          recorder.requestData();
         }
-      } else {
-        recTimerRef.current = setInterval(() => {
-          setRecSeconds((s) => s + 1);
-        }, 1000);
-        if (mediaRecorderRef.current?.state === 'paused') {
-          try {
-            mediaRecorderRef.current.resume();
-          } catch {
-            // Ignore resume error
-          }
+        recorder.pause();
+      } catch {
+        // Ignore pause error
+      }
+      setTimeout(() => {
+        buildVoicePreviewUrl();
+      }, 90);
+    }
+  };
+
+  const resumeVoiceRecording = () => {
+    if (!isRecPaused) return;
+    clearVoicePreviewAudio();
+    setIsRecPaused(false);
+    recStartTimeRef.current = Date.now();
+    startVoiceTimerLoop();
+    if (mediaRecorderRef.current?.state === 'paused') {
+      try {
+        mediaRecorderRef.current.resume();
+      } catch {
+        // Ignore resume error
+      }
+    }
+  };
+
+  const toggleVoicePreviewPlayback = () => {
+    if (!isRecPaused) return;
+    if (isRecPreviewPlaying && recPreviewAudioRef.current) {
+      recPreviewAudioRef.current.pause();
+      setIsRecPreviewPlaying(false);
+      return;
+    }
+
+    const previewUrl = buildVoicePreviewUrl();
+    if (!previewUrl) {
+      showToast("Eshitish uchun ovoz hali yozilmagan");
+      return;
+    }
+
+    let audio = recPreviewAudioRef.current;
+    if (!audio || audio.src !== previewUrl) {
+      if (audio) {
+        try {
+          audio.pause();
+        } catch {
+          // Ignore
         }
       }
-      return next;
-    });
+      audio = new Audio(previewUrl);
+      audio.onended = () => setIsRecPreviewPlaying(false);
+      audio.onerror = () => {
+        setIsRecPreviewPlaying(false);
+        showToast("Ovozni tinglashda xatolik yuz berdi");
+      };
+      recPreviewAudioRef.current = audio;
+    }
+
+    const playPromise = audio.play();
+    setIsRecPreviewPlaying(true);
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        setIsRecPreviewPlaying(false);
+      });
+    }
   };
 
   const cancelVoiceRecording = () => {
+    clearVoicePreviewAudio();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
+        mediaRecorderRef.current.onstop = null;
         mediaRecorderRef.current.stop();
       } catch {
         // Ignore stop race
@@ -629,30 +1010,36 @@ export default function MessengerScreen() {
     }
     mediaRecorderRef.current = null;
     mediaChunksRef.current = [];
+    recAccumMsRef.current = 0;
     stopVoiceHardware();
     setIsRecording(false);
     setIsRecPaused(false);
     setRecSeconds(0);
+    setRecCentis(0);
   };
 
   const sendVoiceRecording = () => {
     if (!activeChat) return;
-    const finalSec = Math.max(1, recSeconds);
-    const durStr = formatVoiceClock(finalSec);
+    clearVoicePreviewAudio();
+    const totalMs = isRecPaused
+      ? recAccumMsRef.current
+      : recAccumMsRef.current + Math.max(0, Date.now() - recStartTimeRef.current);
+    const elapsedRealSec = Math.max(1, recSeconds || Math.round(totalMs / 1000));
+    const durStr = formatVoiceClock(elapsedRealSec);
     const chatTargetId = activeChat.id;
 
-    const finalizeMessage = (voiceSrc) => {
+    const finalizeVoiceMessage = (voiceDataUrl) => {
       sendMessageToChat(chatTargetId, {
         isVoice: true,
         voiceDur: durStr,
-        voiceSeconds: finalSec,
-        voiceSrc: voiceSrc || undefined,
+        voiceSeconds: elapsedRealSec,
+        voiceSrc: voiceDataUrl || undefined,
       });
       setChatSharedMedia((prev) => [
         {
           type: 'voice',
           title: `${teacher.name} — Ovozli xabar (${durStr})`,
-          size: `${Math.max(48, finalSec * 16)} KB`,
+          size: `${Math.max(48, elapsedRealSec * 16)} KB`,
           date: `Bugun, ${getNowTimeStr()}`,
         },
         ...prev,
@@ -663,60 +1050,123 @@ export default function MessengerScreen() {
 
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
+      const mimeType = recorder.mimeType || recMimeTypeRef.current || 'audio/webm';
       recorder.onstop = () => {
-        const blob = new Blob(mediaChunksRef.current, { type: 'audio/webm' });
-        let url = '';
-        if (blob.size > 0) {
-          url = URL.createObjectURL(blob);
-          createdAudioUrlsRef.current.push(url);
+        const chunks = [...mediaChunksRef.current];
+        mediaChunksRef.current = [];
+        stopVoiceHardware();
+
+        if (chunks.length > 0) {
+          const blob = new Blob(chunks, { type: mimeType });
+          if (blob.size > 0) {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+                finalizeVoiceMessage(reader.result);
+              } else {
+                finalizeVoiceMessage(URL.createObjectURL(blob));
+              }
+            };
+            reader.onerror = () => {
+              finalizeVoiceMessage(URL.createObjectURL(blob));
+            };
+            reader.readAsDataURL(blob);
+            return;
+          }
         }
-        finalizeMessage(url);
+        finalizeVoiceMessage('');
       };
+
       try {
+        if (recorder.state === 'recording' && typeof recorder.requestData === 'function') {
+          recorder.requestData();
+        }
         recorder.stop();
       } catch {
-        finalizeMessage('');
+        stopVoiceHardware();
+        finalizeVoiceMessage('');
       }
     } else {
-      finalizeMessage('');
+      stopVoiceHardware();
+      finalizeVoiceMessage('');
     }
 
     mediaRecorderRef.current = null;
-    stopVoiceHardware();
+    recAccumMsRef.current = 0;
     setIsRecording(false);
     setIsRecPaused(false);
     setRecSeconds(0);
+    setRecCentis(0);
   };
 
-  // File / Photo upload
-  const handlePhotoUpload = (e) => {
+  // ==================== RASM VA VIDEO YUKLASH (TELEGRAM PREVIEW MODAL BILAN) ====================
+  const handlePhotoOrVideoSelect = (e) => {
     const file = e.target.files?.[0];
     if (!file || !activeChat) return;
+
+    const isImage = file.type.startsWith('image/');
+    const isVideo = file.type.startsWith('video/');
+    if (!isImage && !isVideo) {
+      showToast('Faqat rasm yoki video fayl tanlang!');
+      e.target.value = '';
+      return;
+    }
+
+    const sizeLabel =
+      file.size >= 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        sendMessageToChat(activeChat.id, {
-          isPhoto: true,
-          photoUrl: reader.result,
-          photoTitle: file.name,
-          text: draftText.trim() || undefined,
+        setPendingMediaUpload({
+          isVideo,
+          dataUrl: reader.result,
+          name: file.name,
+          sizeLabel,
+          initialCaption: draftText.trim(),
         });
-        setChatSharedMedia((prev) => [
-          {
-            type: 'photo',
-            title: file.name,
-            url: reader.result,
-            date: `Bugun, ${getNowTimeStr()}`,
-          },
-          ...prev,
-        ]);
-        if (draftText.trim()) pushDraftChange('');
-        setTimeout(() => scrollToBottom(true), 40);
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
     setAttachMenuOpen(false);
+  };
+
+  const handleConfirmSendPendingMedia = (captionText) => {
+    if (!pendingMediaUpload || !activeChat) return;
+    if (pendingMediaUpload.isVideo) {
+      sendMessageToChat(activeChat.id, {
+        isVideo: true,
+        videoUrl: pendingMediaUpload.dataUrl,
+        videoTitle: pendingMediaUpload.name,
+        text: captionText || undefined,
+      });
+    } else {
+      sendMessageToChat(activeChat.id, {
+        isPhoto: true,
+        photoUrl: pendingMediaUpload.dataUrl,
+        photoTitle: pendingMediaUpload.name,
+        text: captionText || undefined,
+      });
+    }
+
+    setChatSharedMedia((prev) => [
+      {
+        type: 'photo',
+        title: pendingMediaUpload.name,
+        url: pendingMediaUpload.dataUrl,
+        isVideo: pendingMediaUpload.isVideo,
+        date: `Bugun, ${getNowTimeStr()}`,
+      },
+      ...prev,
+    ]);
+
+    if (draftText.trim()) pushDraftChange('');
+    setPendingMediaUpload(null);
+    showToast(pendingMediaUpload.isVideo ? 'Video yuborildi' : 'Rasm yuborildi');
+    setTimeout(() => scrollToBottom(true), 40);
   };
 
   const handleFileUpload = (e) => {
@@ -726,32 +1176,40 @@ export default function MessengerScreen() {
       file.size >= 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-    sendMessageToChat(activeChat.id, {
-      isDoc: true,
-      docName: file.name,
-      docSize: sizeLabel,
-    });
-    setChatSharedMedia((prev) => [
-      {
-        type: 'file',
-        title: file.name,
-        size: sizeLabel,
-        date: `Bugun, ${getNowTimeStr()}`,
-      },
-      ...prev,
-    ]);
+    const reader = new FileReader();
+    reader.onload = () => {
+      sendMessageToChat(activeChat.id, {
+        isDoc: true,
+        docName: file.name,
+        docSize: sizeLabel,
+        docUrl: typeof reader.result === 'string' ? reader.result : undefined,
+      });
+      setChatSharedMedia((prev) => [
+        {
+          type: 'file',
+          title: file.name,
+          size: sizeLabel,
+          date: `Bugun, ${getNowTimeStr()}`,
+        },
+        ...prev,
+      ]);
+      showToast(`Hujjat yuborildi: ${file.name}`);
+      setTimeout(() => scrollToBottom(true), 40);
+    };
+    reader.readAsDataURL(file);
     e.target.value = '';
     setAttachMenuOpen(false);
-    setTimeout(() => scrollToBottom(true), 40);
   };
 
   // Forward targets list
   const forwardTargets = useMemo(() => {
     const grp = folderRawLists.channels.map((item) => ({ ...item, category: 'groups' }));
-    const dm = [...folderRawLists.direct, ...folderRawLists.staff].map((item) => ({
-      ...item,
-      category: 'direct',
-    }));
+    const dm = [...folderRawLists.direct, ...folderRawLists.staff]
+      .filter((item, idx, arr) => arr.findIndex((x) => x.id === item.id) === idx)
+      .map((item) => ({
+        ...item,
+        category: 'direct',
+      }));
     return [...grp, ...dm];
   }, [folderRawLists]);
 
@@ -763,6 +1221,9 @@ export default function MessengerScreen() {
         isPhoto: m.isPhoto,
         photoUrl: m.photoUrl,
         photoTitle: m.photoTitle,
+        isVideo: m.isVideo,
+        videoUrl: m.videoUrl,
+        videoTitle: m.videoTitle,
         isDoc: m.isDoc,
         docName: m.docName,
         docSize: m.docSize,
@@ -783,19 +1244,46 @@ export default function MessengerScreen() {
   const activeAutoDelete = activeChat ? autoDeleteMap[activeChat.id] || "O'chirilgan" : "O'chirilgan";
   const isSendMode = draftText.trim().length > 0 || Boolean(editTarget);
 
-  // Build custom appearance inline style tokens
+  // Build custom appearance inline style tokens & wallpaper
+  const activeThemeObj = useMemo(() => {
+    const fallbackId = chatTheme === 'day' ? 'diamond_day' : 'classic_dark';
+    return (
+      COLOR_THEMES.find((t) => t.id === (chatSettings.colorThemeId || fallbackId)) ||
+      COLOR_THEMES[0]
+    );
+  }, [chatSettings.colorThemeId, chatTheme]);
+
   const shellCustomVars = useMemo(() => {
     const vars = {
       '--chat-font-size': `${chatSettings.fontSize || 15}px`,
+      '--custom-chat-bubble-mine': chatSettings.bubbleMine || activeThemeObj.bubbleMine,
+      '--custom-chat-bubble-mine-text':
+        chatSettings.bubbleMineText || activeThemeObj.bubbleMineText || '#FFFFFF',
+      '--custom-chat-bubble-theirs': chatSettings.bubbleTheirs || activeThemeObj.bubbleTheirs,
+      '--custom-chat-bubble-theirs-text':
+        chatSettings.bubbleTheirsText || activeThemeObj.bubbleTheirsText || '#F8FAFC',
+      '--custom-chat-header-bg': chatSettings.headerBg || activeThemeObj.headerBg,
+      '--custom-chat-input-bg': chatSettings.inputBg || activeThemeObj.inputBg,
+      '--custom-chat-accent': chatSettings.accentColor || activeThemeObj.accent || '#8774E1',
     };
-    if (chatSettings.bubbleMine) vars['--custom-chat-bubble-mine'] = chatSettings.bubbleMine;
-    if (chatSettings.bubbleTheirs) vars['--custom-chat-bubble-theirs'] = chatSettings.bubbleTheirs;
-    if (chatSettings.headerBg) vars['--custom-chat-header-bg'] = chatSettings.headerBg;
-    if (chatSettings.inputBg) vars['--custom-chat-input-bg'] = chatSettings.inputBg;
     return vars;
-  }, [chatSettings]);
+  }, [chatSettings, activeThemeObj]);
 
-  const showExpandCornerBtn = draftText.length >= 42 || draftText.includes('\n');
+  const centerWallpaperStyle = useMemo(() => {
+    let bg = activeThemeObj.wallpaper;
+    if (chatSettings.wallpaperType === 'preset' && chatSettings.wallpaperValue) {
+      bg = chatSettings.wallpaperValue;
+    } else if (chatSettings.wallpaperType === 'solid' && chatSettings.wallpaperValue) {
+      bg = chatSettings.wallpaperValue;
+    } else if (chatSettings.wallpaperType === 'custom' && chatSettings.wallpaperValue) {
+      bg = chatSettings.wallpaperValue;
+    }
+    return {
+      background: bg,
+    };
+  }, [chatSettings.wallpaperType, chatSettings.wallpaperValue, activeThemeObj]);
+
+  const currentProfileTarget = viewedSenderProfile || activeChat;
 
   return (
     <section className="screen-view active" id="screen-messages">
@@ -804,7 +1292,9 @@ export default function MessengerScreen() {
         style={shellCustomVars}
         className={`qimmat-chat-shell ${
           chatTheme === 'day' ? 'theme-chat-day' : 'theme-chat-slate'
-        } ${mobileChatOpen ? 'mobile-chat-open' : ''}`}
+        } ${mobileChatOpen ? 'mobile-chat-open' : ''} ${
+          chatSettings.blurWallpaper ? 'has-wallpaper-blur' : ''
+        }`}
       >
         {/* ================= CHAP USTUN (CHATLAR RO'YXATI / SOZLAMALAR) ================= */}
         <aside
@@ -840,9 +1330,22 @@ export default function MessengerScreen() {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      id="btnOpenSavedMessagesChat"
+                      onClick={handleOpenSavedMessages}
+                      title="Saqlangan xabarlar"
+                      className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition ${
+                        activeChat?.id === 'saved'
+                          ? 'border-[#8774E1] bg-[#8774E1] text-white'
+                          : 'border-slate-500/20 text-slate-400 hover:border-[#8774E1] hover:text-[#8774E1]'
+                      }`}
+                    >
+                      <Bookmark size={15} />
+                    </button>
+                    <button
+                      type="button"
                       id="btnOpenChatSettingsModal"
                       onClick={() => setLeftSubView('settings')}
-                      title="Chat sozlamalari"
+                      title="Umumiy sozlamalar"
                       className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-500/20 text-slate-400 transition hover:border-[#8774E1] hover:text-[#8774E1]"
                     >
                       <Settings size={16} />
@@ -870,7 +1373,7 @@ export default function MessengerScreen() {
                   )}
                 </div>
 
-                {/* 3 ta Folder tab (o'ng tugma bilan sozlash mumkin) */}
+                {/* 3 ta Folder tab */}
                 <div id="msgTypeSwitch" className="chat-tabs-bar relative">
                   {(['channels', 'direct', 'staff']).map((key) => {
                     const isActive = msgTabType === key;
@@ -961,7 +1464,7 @@ export default function MessengerScreen() {
               <div id="msgChannelsList" className="chat-channels-scroll px-2 pb-4">
                 {visibleChats.map((item) => {
                   const isActive = activeChat?.id === item.id;
-                  const isPinned = Boolean(chatPinnedMap[item.id]);
+                  const isPinned = Boolean(chatPinnedMap[item.id] || item.id === 'saved');
                   const isMuted = Boolean(chatMutedMap[item.id]);
                   return (
                     <div
@@ -990,12 +1493,14 @@ export default function MessengerScreen() {
                       }`}
                     >
                       <div className="chat-avatar-circle">
-                        {item.avatar ? (
+                        {item.id === 'saved' ? (
+                          <Bookmark size={18} />
+                        ) : item.avatar ? (
                           <img src={item.avatar} alt={item.title} />
                         ) : (
                           getInitials(item.title)
                         )}
-                        {item.online && <span className="chat-online-dot" />}
+                        {item.online && item.id !== 'saved' && <span className="chat-online-dot" />}
                       </div>
 
                       <div className="min-w-0 flex-1">
@@ -1009,7 +1514,11 @@ export default function MessengerScreen() {
                           {isPinned && <Pin size={12} className="shrink-0 text-[#8774E1]" />}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <span className="truncate text-[12px] opacity-70">{item.lastText}</span>
+                          <span className="truncate text-[12px] opacity-75">
+                            {item.type === 'group'
+                              ? `${item.memberCount} a'zo (${item.onlineCount} onlayn) • ${item.lastText}`
+                              : item.lastText}
+                          </span>
                           {item.unreadCount > 0 && (
                             <span className="chat-unread-badge inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#8774E1] px-1.5 text-[11px] font-bold text-white">
                               {item.unreadCount}
@@ -1040,190 +1549,205 @@ export default function MessengerScreen() {
         />
 
         {/* ================= MARKAZIY OYNA (SUHBAT / PROFIL) ================= */}
-        <main id="msgColCenter" className="msg-col-center relative overflow-hidden">
+        <main
+          id="msgColCenter"
+          style={centerWallpaperStyle}
+          className="msg-col-center relative overflow-hidden"
+        >
           {activeChat ? (
             <>
-              {/* Suzib turuvchi yuqori kapsula */}
-              <header id="chatTopHeaderBar" className="chat-center-header">
-                <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMobileChatOpen(false);
-                    }}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-slate-500/20 md:hidden"
-                    aria-label="Ro'yxatga qaytish"
-                  >
-                    <ArrowLeft size={17} />
-                  </button>
+              {/* Profil ochiq bo'lganda yuqoridagi #chatTopHeaderBar YASHIRILADI (Screenshot 1 muammosi hal qilindi) */}
+              {!fullProfileOpen && (
+                <header id="chatTopHeaderBar" className="chat-center-header">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMobileChatOpen(false);
+                      }}
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full hover:bg-slate-500/20 md:hidden"
+                      aria-label="Ro'yxatga qaytish"
+                    >
+                      <ArrowLeft size={17} />
+                    </button>
 
-                  <div
-                    id="chatTopHeaderClickable"
-                    onClick={() => setFullProfileOpen((prev) => !prev)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5"
-                  >
-                    <div id="activeChatAvatarBox" className="chat-avatar-circle !h-9 !w-9 !text-[12px]">
-                      {activeChat.avatar ? (
-                        <img src={activeChat.avatar} alt={activeChat.title} />
-                      ) : (
-                        getInitials(activeChat.title)
-                      )}
-                      {activeChat.online && <span className="chat-online-dot !h-2.5 !w-2.5" />}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span id="activeChatTitle" className="truncate text-[14px] font-bold">
-                          {activeChat.title}
-                        </span>
-                        {chatMutedMap[activeChat.id] && (
-                          <BellOff size={13} className="shrink-0 opacity-60" />
+                    <div
+                      id="chatTopHeaderClickable"
+                      onClick={() => {
+                        setViewedSenderProfile(null);
+                        setFullProfileOpen(true);
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5"
+                    >
+                      <div
+                        id="activeChatAvatarBox"
+                        className="chat-avatar-circle !h-9 !w-9 !text-[12px]"
+                      >
+                        {activeChat.id === 'saved' ? (
+                          <Bookmark size={17} />
+                        ) : activeChat.avatar ? (
+                          <img src={activeChat.avatar} alt={activeChat.title} />
+                        ) : (
+                          getInitials(activeChat.title)
+                        )}
+                        {activeChat.online && activeChat.id !== 'saved' && (
+                          <span className="chat-online-dot !h-2.5 !w-2.5" />
                         )}
                       </div>
-                      <div id="activeChatSub" className="chat-header-sub truncate">
-                        <span>{activeChat.online ? activeChat.lastSeen : activeChat.sub}</span>
-                        {activeAutoDelete !== "O'chirilgan" && (
-                          <span className="rounded-full bg-[#8774E1]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#A5B4FC]">
-                            {activeAutoDelete}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span id="activeChatTitle" className="truncate text-[14px] font-bold">
+                            {activeChat.title}
                           </span>
-                        )}
+                          {chatMutedMap[activeChat.id] && (
+                            <BellOff size={13} className="shrink-0 opacity-60" />
+                          )}
+                        </div>
+                        <div id="activeChatSub" className="chat-header-sub truncate">
+                          <span>{activeChat.lastSeen || activeChat.sub}</span>
+                          {activeAutoDelete !== "O'chirilgan" && (
+                            <span className="rounded-full bg-[#8774E1]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#A5B4FC]">
+                              {activeAutoDelete}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {/* O'ng tugmalar */}
-                <div className="relative flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    onClick={() => setInChatSearchOpen((prev) => !prev)}
-                    className="chat-header-dots-btn"
-                    title="Chat ichida qidirish"
+                  {/* O'ng tugmalar (Faqat Qidiruv va 3-nuqta — qo'ng'iroq tugmasi yo'q) */}
+                  <div
+                    className="relative flex items-center gap-1"
+                    onClick={(e) => e.stopPropagation()}
                   >
-                    <Search size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFullProfileOpen((prev) => !prev)}
-                    className="chat-header-dots-btn"
-                    title="Ma'lumotlar va a'zolar"
-                  >
-                    <Users size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    id="btnChatHeaderDots"
-                    onClick={() => setDotsMenuOpen((prev) => !prev)}
-                    className="chat-header-dots-btn"
-                    title="Chat menyusi"
-                  >
-                    <MoreVertical size={17} />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setInChatSearchOpen((prev) => !prev)}
+                      className="chat-header-dots-btn"
+                      title="Chat ichida qidirish"
+                    >
+                      <Search size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      id="btnChatHeaderDots"
+                      onClick={() => setDotsMenuOpen((prev) => !prev)}
+                      className="chat-header-dots-btn"
+                      title="Chat menyusi"
+                    >
+                      <MoreVertical size={17} />
+                    </button>
 
-                  {/* 3-nuqta ochiladigan menyu */}
-                  {dotsMenuOpen && (
-                    <div className="chat-dots-dropdown open">
-                      <button
-                        type="button"
-                        className="chat-dots-item"
-                        onClick={() => {
-                          toggleChatMute(activeChat.id);
-                          setDotsMenuOpen(false);
-                        }}
-                      >
-                        {chatMutedMap[activeChat.id] ? <Bell size={15} /> : <BellOff size={15} />}
-                        <span>
-                          {chatMutedMap[activeChat.id] ? 'Ovozni yoqish' : "Ovozni o'chirish"}
-                        </span>
-                      </button>
-
-                      {/* Avto-o'chirish hover submenu */}
-                      <div id="autoDeleteMenuWrap" className="relative">
+                    {/* 3-nuqta ochiladigan menyu (Profil va media hamda Saqlangan xabarlar olib tashlandi) */}
+                    {dotsMenuOpen && (
+                      <div className="chat-dots-dropdown open">
                         <button
                           type="button"
-                          className="chat-dots-item justify-between"
-                          onClick={(e) => e.stopPropagation()}
+                          className="chat-dots-item"
+                          onClick={() => {
+                            toggleChatMute(activeChat.id);
+                            setDotsMenuOpen(false);
+                          }}
                         >
-                          <span className="flex items-center gap-2">
-                            <Clock size={15} />
-                            <span>Avto-o&apos;chirish</span>
+                          {chatMutedMap[activeChat.id] ? (
+                            <Bell size={15} />
+                          ) : (
+                            <BellOff size={15} />
+                          )}
+                          <span>
+                            {chatMutedMap[activeChat.id] ? 'Ovozni yoqish' : 'Sukut qilish'}
                           </span>
-                          <ChevronLeft size={14} className="opacity-65" />
                         </button>
-                        <div className="auto-delete-flyout">
-                          {AUTO_DELETE_OPTIONS.map((opt) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              className="chat-dots-item justify-between"
-                              onClick={() => {
-                                setAutoDeleteForChat(activeChat.id, opt);
-                                setDotsMenuOpen(false);
-                              }}
-                            >
-                              <span>{opt}</span>
-                              {activeAutoDelete === opt && (
-                                <span className="h-2 w-2 rounded-full bg-[#8774E1]" />
-                              )}
-                            </button>
-                          ))}
+
+                        {/* Avto-o'chirish hover submenu */}
+                        <div id="autoDeleteMenuWrap" className="relative">
+                          <button
+                            type="button"
+                            className="chat-dots-item justify-between"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span className="flex items-center gap-2">
+                              <Clock size={15} />
+                              <span>Avto-o&apos;chirish</span>
+                            </span>
+                            <ChevronLeft size={14} className="opacity-65" />
+                          </button>
+                          <div className="auto-delete-flyout">
+                            {AUTO_DELETE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                className="chat-dots-item justify-between"
+                                onClick={() => {
+                                  setAutoDeleteForChat(activeChat.id, opt);
+                                  setDotsMenuOpen(false);
+                                }}
+                              >
+                                <span>{opt}</span>
+                                {activeAutoDelete === opt && (
+                                  <span className="h-2 w-2 rounded-full bg-[#8774E1]" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                      </div>
 
-                      <button
-                        type="button"
-                        className="chat-dots-item"
-                        onClick={() => {
-                          setSelectMode(true);
-                          setDotsMenuOpen(false);
-                        }}
-                      >
-                        <ChevronRight size={15} />
-                        <span>Xabarlarni tanlash</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="chat-dots-item"
-                        onClick={() => {
-                          setDotsMenuOpen(false);
-                          setConfirmDialog({
-                            type: 'clear',
-                            chatId: activeChat.id,
-                            title: 'Tarixni tozalash',
-                            message: `«${activeChat.title}» chatidagi barcha xabarlar tozalansinmi?`,
-                            confirmLabel: 'Tozalash',
-                          });
-                        }}
-                      >
-                        <Trash2 size={15} />
-                        <span>Tarixni tozalash</span>
-                      </button>
-
-                      {activeChat.id !== 'saved' && (
                         <button
                           type="button"
-                          className="chat-dots-item danger"
+                          className="chat-dots-item"
+                          onClick={() => {
+                            setSelectMode(true);
+                            setDotsMenuOpen(false);
+                          }}
+                        >
+                          <ChevronRight size={15} />
+                          <span>Xabarlarni tanlash</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="chat-dots-item"
                           onClick={() => {
                             setDotsMenuOpen(false);
                             setConfirmDialog({
-                              type: 'deleteChat',
+                              type: 'clear',
                               chatId: activeChat.id,
-                              folderKey: activeChat.folder || msgTabType,
-                              title: "Chatni o'chirish",
-                              message: `«${activeChat.title}» chati ro'yxatdan o'chirilsinmi?`,
-                              confirmLabel: "O'chirish",
+                              title: 'Tarixni tozalash',
+                              message: `«${activeChat.title}» chatidagi barcha xabarlar tozalansinmi?`,
+                              confirmLabel: 'Tozalash',
                             });
                           }}
                         >
                           <Trash2 size={15} />
-                          <span>Chatni o&apos;chirish</span>
+                          <span>Tarixni tozalash</span>
                         </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </header>
+
+                        {activeChat.id !== 'saved' && (
+                          <button
+                            type="button"
+                            className="chat-dots-item danger"
+                            onClick={() => {
+                              setDotsMenuOpen(false);
+                              setConfirmDialog({
+                                type: 'deleteChat',
+                                chatId: activeChat.id,
+                                folderKey: activeChat.folder || msgTabType,
+                                title: "Chatni o'chirish",
+                                message: `«${activeChat.title}» chati ro'yxatdan o'chirilsinmi?`,
+                                confirmLabel: "O'chirish",
+                              });
+                            }}
+                          >
+                            <Trash2 size={15} />
+                            <span>Chatni o&apos;chirish</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </header>
+              )}
 
               {/* In-chat Search bar */}
               {inChatSearchOpen && !fullProfileOpen && (
@@ -1261,7 +1785,9 @@ export default function MessengerScreen() {
                     <Pin size={15} />
                   </span>
                   <div className="tg-pinned-text">
-                    <div className="tg-pinned-label">Qadalgan xabar • {activePinnedMsg.sender}</div>
+                    <div className="tg-pinned-label">
+                      Qadalgan xabar • {activePinnedMsg.sender}
+                    </div>
                     <div className="tg-pinned-preview">{activePinnedMsg.text}</div>
                   </div>
                   <button
@@ -1284,13 +1810,17 @@ export default function MessengerScreen() {
               )}
 
               {/* To'liq profil ko'rinishi YOKI xabarlar oqimi */}
-              {fullProfileOpen ? (
+              {fullProfileOpen && currentProfileTarget ? (
                 <MessengerFullProfile
-                  chat={activeChat}
-                  isMuted={Boolean(chatMutedMap[activeChat.id])}
+                  chat={currentProfileTarget}
+                  isMuted={Boolean(chatMutedMap[currentProfileTarget.id])}
                   sharedMedia={chatSharedMedia}
-                  messages={activeMessages}
-                  onClose={() => setFullProfileOpen(false)}
+                  messages={chatHistory[currentProfileTarget.id] || activeMessages}
+                  savedMessages={chatHistory.saved || []}
+                  onClose={() => {
+                    setViewedSenderProfile(null);
+                    setFullProfileOpen(false);
+                  }}
                   onToggleMute={toggleChatMute}
                   onRequestClearHistory={(chatId) =>
                     setConfirmDialog({
@@ -1306,10 +1836,10 @@ export default function MessengerScreen() {
                     showToast('Guruh rasmi yangilandi');
                   }}
                   onOpenImage={openImagePreviewModal}
-                  onSelectDirectChat={(studentId) => {
-                    setMsgTabType('direct');
-                    handleSelectChat(studentId);
-                  }}
+                  onSelectDirectChat={handleStartDirectChatWithPerson}
+                  onOpenMemberProfile={handleOpenSenderProfile}
+                  onOpenSavedChat={handleOpenSavedMessages}
+                  onToast={showToast}
                 />
               ) : (
                 <>
@@ -1319,9 +1849,7 @@ export default function MessengerScreen() {
                     ref={streamRef}
                     onScroll={handleStreamScroll}
                     className="chat-messages-stream"
-                    style={
-                      activePinnedMsg ? { paddingTop: '14px' } : undefined
-                    }
+                    style={activePinnedMsg ? { paddingTop: '14px' } : undefined}
                   >
                     {displayedMessages.map(({ msg, idx }, arrayPos) => {
                       const prevDate =
@@ -1356,14 +1884,27 @@ export default function MessengerScreen() {
                             toggleReactionInChat(activeChat.id, rowIdx, emoji)
                           }
                           onOpenImage={openImagePreviewModal}
+                          onOpenSenderProfile={handleOpenSenderProfile}
+                          onDeleteMessage={(rowIdx) =>
+                            setConfirmDialog({
+                              type: 'deleteMsgs',
+                              chatId: activeChat.id,
+                              indices: [rowIdx],
+                              title: "Xabarni o'chirish",
+                              message: "Ushbu xabarni o'chirishni tasdiqlaysizmi?",
+                              confirmLabel: "O'chirish",
+                            })
+                          }
                         />
                       );
                     })}
 
                     {displayedMessages.length === 0 && (
-                      <div className="my-auto py-16 text-center text-[13px] opacity-60">
+                      <div className="my-auto py-16 text-center text-[13px] opacity-70">
                         {inChatSearchOpen && inChatSearchQuery
                           ? "Qidiruv bo'yicha xabar topilmadi"
+                          : activeChat.id === 'saved'
+                          ? "Saqlangan xabarlar bo'sh. Istalgan xabar ustiga o'ng tugmani bosib «Saqlanganlarga yuborish» ni tanlang yoki shu yerga yozing."
                           : "Hozircha xabar yo'q. Suhbatni boshlash uchun pastga yozing."}
                       </div>
                     )}
@@ -1383,59 +1924,58 @@ export default function MessengerScreen() {
                   {/* Tanlash paneli YOKI Xabar yozish maydoni */}
                   {selectMode ? (
                     <div id="chatSelectActionBar" className="tg-select-floating-bar">
-                      <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={selectedIndices.length === 0}
+                        onClick={() => {
+                          setConfirmDialog({
+                            type: 'deleteMsgs',
+                            chatId: activeChat.id,
+                            indices: selectedIndices,
+                            title: "Xabarlarni o'chirish",
+                            message: `Tanlangan ${selectedIndices.length} ta xabar o'chirilsinmi?`,
+                            confirmLabel: "O'chirish",
+                          });
+                        }}
+                        className="tg-select-icon-btn danger disabled:opacity-35"
+                        title="Tanlangan xabarlarni o'chirish"
+                      >
+                        <Trash2 size={19} />
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-bold text-white">
+                          {selectedIndices.length} ta xabar
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
                             setSelectMode(false);
                             setSelectedIndices([]);
                           }}
-                          className="tg-select-close-btn"
-                          aria-label="Tanlashni yopish"
+                          className="tg-select-close-mini"
+                          title="Tanlash rejimidan chiqish"
                         >
-                          <X size={18} />
+                          <X size={15} />
                         </button>
-                        <span className="text-[13.5px] font-bold text-white">
-                          {selectedIndices.length} ta tanlandi
-                        </span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={selectedIndices.length === 0}
-                          onClick={() => {
-                            const msgs = selectedIndices
-                              .slice()
-                              .sort((a, b) => a - b)
-                              .map((i) => activeMessages[i])
-                              .filter(Boolean);
-                            if (msgs.length > 0) setForwardMessages(msgs);
-                          }}
-                          className="tg-select-action-btn disabled:opacity-40"
-                        >
-                          <Forward size={16} />
-                          <span>Yuborish</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={selectedIndices.length === 0}
-                          onClick={() => {
-                            setConfirmDialog({
-                              type: 'deleteMsgs',
-                              chatId: activeChat.id,
-                              indices: selectedIndices,
-                              title: "Xabarlarni o'chirish",
-                              message: `Tanlangan ${selectedIndices.length} ta xabar o'chirilsinmi?`,
-                              confirmLabel: "O'chirish",
-                            });
-                          }}
-                          className="tg-select-action-btn danger disabled:opacity-40"
-                        >
-                          <Trash2 size={16} />
-                          <span>O&apos;chirish</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={selectedIndices.length === 0}
+                        onClick={() => {
+                          const msgs = selectedIndices
+                            .slice()
+                            .sort((a, b) => a - b)
+                            .map((i) => activeMessages[i])
+                            .filter(Boolean);
+                          if (msgs.length > 0) setForwardMessages(msgs);
+                        }}
+                        className="tg-select-icon-btn disabled:opacity-35"
+                        title="Boshqa chatga yuborish"
+                      >
+                        <Forward size={19} />
+                      </button>
                     </div>
                   ) : (
                     <>
@@ -1452,11 +1992,15 @@ export default function MessengerScreen() {
                           <div className="tg-reply-content-box">
                             <div className="tg-reply-title">
                               {editTarget
-                                ? 'Xabarni tahrirlash'
+                                ? editTarget.isMediaOrDoc
+                                  ? 'Rasm/fayl ostidagi yozuvni tahrirlash'
+                                  : 'Xabarni tahrirlash'
                                 : `${replyTarget.sender} ga javob`}
                             </div>
                             <div className="tg-reply-preview">
-                              {editTarget ? editTarget.text : replyTarget.text}
+                              {editTarget
+                                ? editTarget.text || editTarget.mediaLabel || 'Yozuv kiriting...'
+                                : replyTarget.text}
                             </div>
                           </div>
                           <button
@@ -1476,62 +2020,110 @@ export default function MessengerScreen() {
                         </div>
                       )}
 
-                      {/* COMPOSER YOKI OVOZ YOZISH PANELI */}
+                      {/* COMPOSER YOKI OVOZ YOZISH PANELI (Screenshot 3 — Bitta Yagona Kapsula) */}
                       {isRecording ? (
                         <div className="chat-input-bar">
-                          <div id="chatVoiceRecorderBar" className="tg-voice-recorder-bar flex-1">
+                          <div id="chatVoiceRecorderBar" className="tg-voice-unified-capsule">
                             <button
                               type="button"
                               onClick={cancelVoiceRecording}
                               className="tg-voice-trash-btn"
-                              title="Bekor qilish"
+                              title="Ovozli xabarni o'chirish"
                             >
-                              <Trash2 size={18} />
+                              <Trash2 size={20} />
                             </button>
 
-                            <div className="tg-voice-center-capsule">
-                              <span
-                                className="tg-voice-rec-dot"
-                                style={isRecPaused ? { animationPlayState: 'paused' } : undefined}
-                              />
-                              <div className="tg-voice-rec-waves">
-                                {Array.from({ length: 12 }).map((_, i) => (
+                            <div className="tg-voice-inner-track">
+                              {isRecPaused ? (
+                                <button
+                                  type="button"
+                                  id="btnVoicePreviewPlay"
+                                  onClick={toggleVoicePreviewPlayback}
+                                  className="tg-voice-track-play-btn"
+                                  title={
+                                    isRecPreviewPlaying
+                                      ? "Eshitishni to'xtatish"
+                                      : 'Yozilgan ovozni eshitish'
+                                  }
+                                >
+                                  {isRecPreviewPlaying ? (
+                                    <Pause size={14} className="fill-current" />
+                                  ) : (
+                                    <Play size={14} className="ml-0.5 fill-current" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span
+                                  className="tg-voice-live-rec-dot"
+                                  aria-label="Ovoz yozilmoqda"
+                                />
+                              )}
+
+                              <div className="tg-voice-track-waveform">
+                                {[
+                                  3, 3, 3, 3, 3, 3, 4, 3, 12, 5, 24, 11, 5, 3, 3, 3, 3, 3, 3,
+                                  3, 3, 3, 12, 3, 3, 3, 3, 3, 3, 3, 11, 16, 4, 4, 11, 8, 9,
+                                  3, 3, 3, 3, 3, 3, 3,
+                                ].map((baseH, i) => (
                                   <span
                                     key={i}
-                                    className="wave-bar"
-                                    style={
-                                      isRecPaused ? { animationPlayState: 'paused' } : undefined
-                                    }
+                                    className={`tg-voice-track-dot ${baseH > 4 ? 'is-peak' : ''}`}
+                                    style={{
+                                      height: `${baseH}px`,
+                                      animationDelay: `${(i % 9) * 90}ms`,
+                                      animationPlayState:
+                                        !isRecPaused || isRecPreviewPlaying ? 'running' : 'paused',
+                                    }}
                                   />
                                 ))}
                               </div>
-                              <span className="tg-voice-rec-timer">
-                                {formatVoiceClock(recSeconds)}
+
+                              <span className="tg-voice-track-timer">
+                                {Math.floor(recSeconds / 60)}:
+                                {String(recSeconds % 60).padStart(2, '0')},
+                                {String(recCentis).padStart(2, '0')}
                               </span>
                             </div>
 
+                            {isRecPaused ? (
+                              <button
+                                type="button"
+                                id="btnVoiceResumeMic"
+                                onClick={resumeVoiceRecording}
+                                className="tg-voice-capsule-mic"
+                                title="Yozishni davom ettirish"
+                              >
+                                <Mic size={20} />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                id="btnVoicePauseRec"
+                                onClick={pauseVoiceRecording}
+                                className="tg-voice-capsule-mic is-pause"
+                                title="Yozishni pauza qilish"
+                              >
+                                <Pause size={18} />
+                              </button>
+                            )}
+
                             <button
                               type="button"
-                              onClick={toggleVoicePause}
-                              className="tg-voice-pause-btn"
-                              title={isRecPaused ? 'Davom ettirish' : 'Pauza'}
+                              onClick={sendVoiceRecording}
+                              className="tg-circle-send-btn inside-capsule mode-send"
+                              title="Ovozli xabarni yuborish"
                             >
-                              {isRecPaused ? <Play size={16} /> : <Pause size={16} />}
+                              <Send id="iconSendPlaneSvg" size={18} />
+                              <Mic id="iconMicSvg" size={19} />
                             </button>
                           </div>
-
-                          <button
-                            type="button"
-                            onClick={sendVoiceRecording}
-                            className="tg-circle-send-btn mode-send"
-                            title="Ovozli xabarni yuborish"
-                          >
-                            <Send id="iconSendPlaneSvg" size={19} />
-                            <Mic id="iconMicSvg" size={20} />
-                          </button>
                         </div>
                       ) : (
-                        <form id="chatSendForm" onSubmit={handleSendTextMessage} className="chat-input-bar">
+                        <form
+                          id="chatSendForm"
+                          onSubmit={handleSendTextMessage}
+                          className="chat-input-bar"
+                        >
                           <div className="flex min-w-0 flex-1 flex-col">
                             {/* Kengaytirilgan muharrir tepasi */}
                             <div
@@ -1567,13 +2159,13 @@ export default function MessengerScreen() {
                               </button>
                             </div>
 
-                            {/* Asosiy kapsula */}
+                            {/* Asosiy kapsula (Chapda Skrepka, O'rtada Xabar, O'ngda Emoji — Screenshots 2, 3, 7, 8) */}
                             <div
                               className={`composer-main-capsule relative ${
                                 isExpandedComposer ? 'expanded-mode' : ''
                               }`}
                             >
-                              {/* Fayl biriktirish */}
+                              {/* Fayl biriktirish (chap tomonda kapsula ichida) */}
                               <div className="relative" onClick={(e) => e.stopPropagation()}>
                                 <button
                                   type="button"
@@ -1583,28 +2175,28 @@ export default function MessengerScreen() {
                                     setEmojiMenuOpen(false);
                                   }}
                                   className="chat-attach-btn"
-                                  title="Fayl yoki rasm biriktirish"
+                                  title="Rasm, video yoki hujjat biriktirish"
                                 >
-                                  <Paperclip size={18} />
+                                  <Paperclip size={19} />
                                 </button>
 
                                 {attachMenuOpen && (
-                                  <div className="chat-attach-popup open">
+                                  <div className="chat-attach-popup open attach-popup-left">
                                     <button
                                       type="button"
                                       onClick={() => photoInputRef.current?.click()}
                                       className="chat-dots-item"
                                     >
-                                      <ImageIcon size={15} />
-                                      <span>Foto yoki Video</span>
+                                      <ImageIcon size={17} />
+                                      <span>Rasm yoki video</span>
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => fileInputRef.current?.click()}
                                       className="chat-dots-item"
                                     >
-                                      <FileText size={15} />
-                                      <span>Hujjat / Fayl</span>
+                                      <FileText size={17} />
+                                      <span>Hujjat</span>
                                     </button>
                                   </div>
                                 )}
@@ -1612,19 +2204,20 @@ export default function MessengerScreen() {
                                 <input
                                   ref={photoInputRef}
                                   type="file"
-                                  accept="image/*"
+                                  accept=".jpg,.jpeg,.png,.gif,.webp,.bmp,.svg,.mp4,.webm,.mov,image/*,video/*"
                                   className="hidden"
-                                  onChange={handlePhotoUpload}
+                                  onChange={handlePhotoOrVideoSelect}
                                 />
                                 <input
                                   ref={fileInputRef}
                                   type="file"
+                                  accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.zip,.rar"
                                   className="hidden"
                                   onChange={handleFileUpload}
                                 />
                               </div>
 
-                              {/* Yozish maydoni */}
+                              {/* Yozish maydoni (Screenshot 4 — hech qanday ko'k hoshiya yoki nuqtasiz) */}
                               <div className="composer-textarea-wrap">
                                 <textarea
                                   id="chatMessageInput"
@@ -1638,25 +2231,11 @@ export default function MessengerScreen() {
                                       handleSendTextMessage();
                                     }
                                   }}
-                                  placeholder="Xabar yozing..."
+                                  placeholder="Xabar"
                                 />
-                                <button
-                                  type="button"
-                                  onClick={() => setIsExpandedComposer((prev) => !prev)}
-                                  className={`composer-expand-corner-btn ${
-                                    showExpandCornerBtn || isExpandedComposer ? 'show' : ''
-                                  }`}
-                                  title={isExpandedComposer ? 'Yig\'ish' : 'Kengaytirish'}
-                                >
-                                  {isExpandedComposer ? (
-                                    <Minimize2 size={12} />
-                                  ) : (
-                                    <Maximize2 size={12} />
-                                  )}
-                                </button>
                               </div>
 
-                              {/* Emoji picker */}
+                              {/* Emoji picker (o'ng tomonda kapsula ichida) */}
                               <div className="relative" onClick={(e) => e.stopPropagation()}>
                                 <button
                                   type="button"
@@ -1668,11 +2247,14 @@ export default function MessengerScreen() {
                                   className="composer-emoji-btn"
                                   title="Emoji qo'shish"
                                 >
-                                  <Smile size={19} />
+                                  <Smile size={20} />
                                 </button>
 
                                 {emojiMenuOpen && (
-                                  <div id="chatEmojiPopupMenu" className="chat-emoji-popup open">
+                                  <div
+                                    id="chatEmojiPopupMenu"
+                                    className="chat-emoji-popup open emoji-popup-right"
+                                  >
                                     <div className="tg-emoji-tabs">
                                       {[
                                         { id: 'popular', label: '⭐' },
@@ -1707,6 +2289,20 @@ export default function MessengerScreen() {
                                   </div>
                                 )}
                               </div>
+
+                              {/* Yagona kapsula ichidagi Dumaloq Mic / Send tugmasi (Screenshot 3) */}
+                              <button
+                                id="btnMainSendOrMic"
+                                type={isSendMode ? 'submit' : 'button'}
+                                onClick={isSendMode ? undefined : startVoiceRecording}
+                                className={`tg-circle-send-btn inside-capsule ${
+                                  isSendMode ? 'mode-send' : 'mode-mic'
+                                }`}
+                                title={isSendMode ? 'Yuborish' : 'Ovozli xabar yozish'}
+                              >
+                                <Send id="iconSendPlaneSvg" size={18} />
+                                <Mic id="iconMicSvg" size={19} />
+                              </button>
                             </div>
 
                             {/* Kengaytirilgan formatlash paneli */}
@@ -1747,20 +2343,6 @@ export default function MessengerScreen() {
                               </span>
                             </div>
                           </div>
-
-                          {/* Dinamik Dumaloq Send / Mic tugmasi */}
-                          <button
-                            id="btnMainSendOrMic"
-                            type={isSendMode ? 'submit' : 'button'}
-                            onClick={isSendMode ? undefined : startVoiceRecording}
-                            className={`tg-circle-send-btn ${
-                              isSendMode ? 'mode-send' : 'mode-mic'
-                            }`}
-                            title={isSendMode ? 'Yuborish' : 'Ovozli xabar yozish'}
-                          >
-                            <Send id="iconSendPlaneSvg" size={19} />
-                            <Mic id="iconMicSvg" size={20} />
-                          </button>
                         </form>
                       )}
                     </>
@@ -1801,7 +2383,16 @@ export default function MessengerScreen() {
           }}
           onEdit={(idx, msg) => {
             setReplyTarget(null);
-            setEditTarget({ idx, text: msg.text || '' });
+            const isMediaOrDoc = Boolean(
+              msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName
+            );
+            setEditTarget({
+              idx,
+              text: msg.text || '',
+              isMediaOrDoc,
+              mediaLabel:
+                msg.photoTitle || msg.videoTitle || msg.docName || 'Media ostidagi yozuv',
+            });
             pushDraftChange(msg.text || '');
             setMsgContextMenu(null);
             requestAnimationFrame(() => inputRef.current?.focus());
@@ -1825,6 +2416,7 @@ export default function MessengerScreen() {
               setPinDialog({ idx, msg });
             }
           }}
+          onSaveToSaved={handleSaveToSavedMessages}
           onForward={(msg) => {
             setMsgContextMenu(null);
             setForwardMessages([msg]);
@@ -1893,6 +2485,13 @@ export default function MessengerScreen() {
           }}
         />
 
+        <MediaUploadPreviewModal
+          pendingMedia={pendingMediaUpload}
+          onCancel={() => setPendingMediaUpload(null)}
+          onConfirmSend={handleConfirmSendPendingMedia}
+          onReplaceFile={() => photoInputRef.current?.click()}
+        />
+
         <ForwardModal
           open={Boolean(forwardMessages)}
           messages={forwardMessages || []}
@@ -1918,7 +2517,7 @@ export default function MessengerScreen() {
                       : pinDialog.msg.docName || 'Media xabar'),
                 },
               }));
-              showToast('Xabar yuqoriga qadab qo\'yildi');
+              showToast("Xabar yuqoriga qadab qo'yildi");
             }
             setPinDialog(null);
           }}

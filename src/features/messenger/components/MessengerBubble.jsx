@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, FileText, Forward, Pause, Play } from 'lucide-react';
+import { Check, Download, FileText, Forward, Pause, Play, Trash2 } from 'lucide-react';
 import { AVT } from '../../platform/mockData';
 import { formatVoiceClock } from '../messengerConstants';
 
@@ -30,97 +30,265 @@ function renderFormattedText(text) {
   });
 }
 
-function VoiceMessageContent({ msg }) {
+const WAVEFORM_BARS = [
+  5, 13, 4, 15, 19, 8, 14, 21, 11, 6, 17, 20, 9, 15, 22, 13, 7, 16, 12, 5, 14, 18, 9, 11, 5, 7, 4, 6,
+];
+
+/**
+ * Agar demo ovozli xabarda haqiqiy audio blob bo'lmasa, Web Audio API orqali yumshoq tovush hosil qiladi
+ */
+function startFallbackVoiceTone(durationSec = 5) {
+  const stopHandles = { stopped: false, ctx: null, timers: [] };
+
+  try {
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext || window.webkitAudioContext
+        : null;
+    if (!AudioCtx) return () => {};
+
+    const ctx = new AudioCtx();
+    stopHandles.ctx = ctx;
+
+    const totalMs = Math.max(1, durationSec) * 1000;
+    const syllables = Math.max(6, Math.min(28, Math.round(durationSec * 3.8)));
+    const stepMs = totalMs / syllables;
+    const baseFreqs = [195, 220, 246, 208, 233, 185, 225, 212];
+
+    for (let i = 0; i < syllables; i += 1) {
+      const t = setTimeout(() => {
+        if (stopHandles.stopped || ctx.state === 'closed') return;
+        try {
+          const now = ctx.currentTime;
+          const osc = ctx.createOscillator();
+          const formant = ctx.createBiquadFilter();
+          const gain = ctx.createGain();
+
+          const f0 = baseFreqs[i % baseFreqs.length];
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f0, now);
+          osc.frequency.exponentialRampToValueAtTime(f0 * 0.92, now + 0.16);
+
+          formant.type = 'bandpass';
+          formant.frequency.setValueAtTime(520 + (i % 4) * 140, now);
+          formant.Q.setValueAtTime(2.2, now);
+
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.14, now + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.008, now + 0.18);
+
+          osc.connect(formant);
+          formant.connect(gain);
+          gain.connect(ctx.destination);
+
+          osc.start(now);
+          osc.stop(now + 0.19);
+        } catch {
+          // ignore oscillator scheduling race
+        }
+      }, i * stepMs);
+      stopHandles.timers.push(t);
+    }
+  } catch {
+    // ignore WebAudio restrictions
+  }
+
+  return () => {
+    stopHandles.stopped = true;
+    stopHandles.timers.forEach((t) => clearTimeout(t));
+    if (stopHandles.ctx && stopHandles.ctx.state !== 'closed') {
+      stopHandles.ctx.close().catch(() => {});
+    }
+  };
+}
+
+function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [actualDuration, setActualDuration] = useState(() =>
+    Math.max(1, Number(msg.voiceSeconds) || 5)
+  );
   const audioRef = useRef(null);
+  const synthStopRef = useRef(null);
   const timerRef = useRef(null);
 
-  const totalSec = msg.voiceSeconds || 4;
+  const totalSec = Math.max(1, actualDuration || Number(msg.voiceSeconds) || 5);
   const displayDur = msg.voiceDur || formatVoiceClock(totalSec);
+
+  const stopAllPlayback = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (audioRef.current) {
+      try {
+        audioRef.current.onended = null;
+        audioRef.current.ontimeupdate = null;
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      audioRef.current = null;
+    }
+    if (synthStopRef.current) {
+      synthStopRef.current();
+      synthStopRef.current = null;
+    }
+  };
 
   useEffect(() => {
     return () => {
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current = null;
-      }
+      stopAllPlayback();
     };
   }, []);
 
   const togglePlay = (e) => {
     e.stopPropagation();
     if (playing) {
+      stopAllPlayback();
       setPlaying(false);
-      if (timerRef.current) clearInterval(timerRef.current);
-      if (audioRef.current) audioRef.current.pause();
+      setElapsed(0);
       return;
     }
 
+    // Agar foydalanuvchi mikrofondan haqiqiy ovoz yozgan bo'lsa (msg.voiceSrc mavjud)
     if (msg.voiceSrc) {
       try {
-        if (!audioRef.current) {
-          const audio = new Audio(msg.voiceSrc);
-          audio.onended = () => {
-            setPlaying(false);
-            setElapsed(0);
-          };
-          audioRef.current = audio;
-        }
-        audioRef.current.play().catch(() => {});
+        const audio = new Audio(msg.voiceSrc);
+        audio.preload = 'auto';
+        audioRef.current = audio;
+
+        audio.onloadedmetadata = () => {
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            setActualDuration(Math.max(1, Math.round(audio.duration)));
+          }
+        };
+
+        audio.ontimeupdate = () => {
+          if (Number.isFinite(audio.currentTime)) {
+            setElapsed(audio.currentTime);
+          }
+        };
+
+        audio.onended = () => {
+          stopAllPlayback();
+          setPlaying(false);
+          setElapsed(0);
+        };
+
+        audio.onerror = () => {
+          // Faqat audio fayl o'qilmasa fallback
+          synthStopRef.current = startFallbackVoiceTone(totalSec);
+        };
+
+        setPlaying(true);
+        setElapsed(0);
+        audio.play().catch(() => {
+          synthStopRef.current = startFallbackVoiceTone(totalSec);
+        });
+        return;
       } catch {
-        // Fallback below handles progress indicator
+        // Fallback pastda
       }
     }
 
+    // Demo xabar uchun (voiceSrc yo'q bo'lsa)
+    synthStopRef.current = startFallbackVoiceTone(totalSec);
     setPlaying(true);
     setElapsed(0);
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
       setElapsed((prev) => {
-        if (prev + 1 >= totalSec) {
-          clearInterval(timerRef.current);
+        if (prev + 0.25 >= totalSec) {
+          stopAllPlayback();
           setPlaying(false);
           return 0;
         }
-        return prev + 1;
+        return prev + 0.25;
       });
-    }, 1000);
+    }, 250);
   };
 
   return (
-    <div className="my-1 flex min-w-[210px] items-center gap-2.5">
-      <button
-        type="button"
-        onClick={togglePlay}
-        className="tg-voice-preview-play-btn"
-        aria-label={playing ? "To'xtatish" : 'Tinglash'}
-      >
-        {playing ? <Pause size={15} /> : <Play size={15} className="ml-0.5" />}
-      </button>
-      <div className="flex flex-1 flex-col gap-1">
-        <div className="flex h-5 items-center gap-[2px]">
-          {[8, 14, 18, 11, 16, 20, 13, 17, 10, 15, 19, 12, 9, 14].map((h, i) => {
-            const pct = totalSec > 0 ? elapsed / totalSec : 0;
-            const filled = playing && i / 14 <= pct;
-            return (
-              <span
-                key={i}
-                style={{ height: `${h}px` }}
-                className={`w-[3px] rounded-full transition-colors ${
-                  filled ? 'bg-white' : 'bg-white/45'
-                }`}
-              />
-            );
-          })}
+    <div className="tg-voice-bubble-wrap">
+      <div className="tg-voice-main-row">
+        <button
+          type="button"
+          onClick={togglePlay}
+          className={`tg-voice-play-circle ${isMine ? 'mine' : ''}`}
+          aria-label={playing ? "To'xtatish" : 'Tinglash'}
+        >
+          {playing ? (
+            <Pause size={18} strokeWidth={2.6} />
+          ) : (
+            <Play size={18} strokeWidth={2.6} className="ml-0.5" />
+          )}
+        </button>
+
+        <div className="tg-voice-center-col">
+          <div className="tg-voice-bars-row">
+            <div className="tg-voice-waveform-bars">
+              {WAVEFORM_BARS.map((h, i) => {
+                const pct = totalSec > 0 ? elapsed / totalSec : 0;
+                const filled = playing ? i / WAVEFORM_BARS.length <= pct : false;
+                return (
+                  <span
+                    key={i}
+                    style={{ height: `${h}px` }}
+                    className={`tg-voice-wbar ${filled ? 'is-played' : ''}`}
+                  />
+                );
+              })}
+            </div>
+
+            {onRequestDelete && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  stopAllPlayback();
+                  setPlaying(false);
+                  onRequestDelete();
+                }}
+                className="tg-voice-del-mini-btn"
+                title="Ovozli xabarni o'chirish"
+                aria-label="Ovozli xabarni o'chirish"
+              >
+                <Trash2 size={13} />
+              </button>
+            )}
+          </div>
+
+          <div className="tg-voice-time-sub">
+            {playing ? formatVoiceClock(Math.floor(elapsed)) : displayDur}
+          </div>
         </div>
-        <span className="text-[11px] font-semibold opacity-80">
-          {playing ? formatVoiceClock(elapsed) : displayDur} • Ovozli xabar
-        </span>
       </div>
     </div>
   );
+}
+
+function getNormalizedReactions(msg) {
+  if (Array.isArray(msg.reactions) && msg.reactions.length > 0) {
+    return msg.reactions.filter((r) => r && r.emoji && Array.isArray(r.users) && r.users.length > 0);
+  }
+  if (msg.reaction?.emoji) {
+    return [
+      {
+        emoji: msg.reaction.emoji,
+        users: [
+          {
+            id: msg.reaction.isMine ? 'me' : 'peer',
+            name: msg.reaction.user || 'Foydalanuvchi',
+            avatar: msg.reaction.avatar || AVT[0],
+            isMine: Boolean(msg.reaction.isMine),
+          },
+        ],
+      },
+    ];
+  }
+  return [];
 }
 
 /**
@@ -139,7 +307,10 @@ export default function MessengerBubble({
   onScrollToMessage,
   onToggleReaction,
   onOpenImage,
+  onOpenSenderProfile,
+  onDeleteMessage,
 }) {
+  const [photoRevealed, setPhotoRevealed] = useState(() => Boolean(msg?.photoRevealed));
   const showDatePill = Boolean(msg.date && msg.date !== prevDate);
 
   if (msg.isSystem) {
@@ -159,6 +330,26 @@ export default function MessengerBubble({
 
   const isMine = Boolean(msg.mine);
   const avatarSrc = msg.avatar || AVT[0];
+  const reactionsList = getNormalizedReactions(msg);
+  const hasMediaOrDoc = Boolean(msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName);
+  const isPurePhoto = Boolean(
+    msg.isPhoto && msg.photoUrl && !msg.text && !msg.isVoice && !msg.isDoc && reactionsList.length === 0
+  );
+
+  const handlePhotoAction = (e) => {
+    e.stopPropagation();
+    if (!photoRevealed) {
+      setPhotoRevealed(true);
+      return;
+    }
+    if (!msg.photoUrl) return;
+    const link = document.createElement('a');
+    link.href = msg.photoUrl;
+    link.download = msg.photoTitle || `bis-photo-${idx + 1}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   return (
     <>
@@ -177,7 +368,7 @@ export default function MessengerBubble({
           e.preventDefault();
           onContextMenu(e, idx, msg);
         }}
-        className={`chat-msg-row ${isMine ? 'mine' : ''} ${
+        className={`chat-msg-row ${isMine ? 'mine' : 'theirs'} ${
           selectMode ? 'selectable-row' : ''
         } ${isSelected ? 'selected-row' : ''} ${
           isHighlighted ? 'msg-target-highlight' : ''
@@ -190,27 +381,49 @@ export default function MessengerBubble({
         )}
 
         {!isMine && (
-          <img
-            src={avatarSrc}
-            alt={msg.sender || 'Avatar'}
-            className="chat-msg-avatar"
-          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenSenderProfile?.(msg);
+            }}
+            title={`${msg.sender || 'Foydalanuvchi'} profilini ko'rish`}
+            className="chat-msg-avatar-btn shrink-0"
+          >
+            <img
+              src={avatarSrc}
+              alt={msg.sender || 'Avatar'}
+              className="chat-msg-avatar"
+            />
+          </button>
         )}
 
-        <div className={`chat-bubble-card ${isMine ? 'mine' : ''}`}>
-          {!isMine && isGroupChat && msg.sender && (
-            <div className="bubble-sender-name mb-0.5 flex items-center gap-1.5 text-[12px] font-bold">
+        <div
+          className={`chat-bubble-card ${isMine ? 'mine' : 'theirs'} ${
+            isPurePhoto ? 'is-photo-only' : ''
+          }`}
+        >
+          {!isMine && msg.sender && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenSenderProfile?.(msg);
+              }}
+              className="bubble-sender-name mb-0.5 flex items-center gap-1.5 text-left text-[12px] font-bold hover:underline"
+              title={`${msg.sender} profilini ochish`}
+            >
               <span>{msg.sender}</span>
               {msg.role && (
                 <span className="text-[10px] font-semibold opacity-70">
                   {msg.role}
                 </span>
               )}
-            </div>
+            </button>
           )}
 
           {msg.forwardedFrom && (
-            <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-[#A5B4FC]">
+            <div className="mb-1 flex items-center gap-1 text-[11px] font-semibold opacity-85">
               <Forward size={11} />
               <span>Uzatilgan: {msg.forwardedFrom}</span>
             </div>
@@ -225,12 +438,12 @@ export default function MessengerBubble({
               }}
               className="chat-bubble-reply-quote mb-1.5 flex w-full items-stretch gap-2 rounded-lg bg-black/15 px-2.5 py-1.5 text-left opacity-90"
             >
-              <span className="w-[3px] shrink-0 rounded-full bg-[#8774E1]" />
+              <span className="w-[3px] shrink-0 rounded-full bg-current opacity-80" />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[11px] font-bold text-[#A5B4FC]">
+                <span className="block truncate text-[11px] font-bold">
                   {msg.replyTo.sender}
                 </span>
-                <span className="block truncate text-[11.5px] opacity-80">
+                <span className="block truncate text-[11.5px] opacity-85">
                   {msg.replyTo.text}
                 </span>
               </span>
@@ -238,15 +451,46 @@ export default function MessengerBubble({
           )}
 
           {msg.isPhoto && msg.photoUrl && (
-            <div className="mb-1.5 overflow-hidden rounded-lg">
+            <div className="chat-photo-frame group relative overflow-hidden rounded-xl">
               <img
                 src={msg.photoUrl}
                 alt={msg.photoTitle || 'Foto'}
-                className="chat-photo-msg"
+                className={`chat-photo-msg ${!photoRevealed ? 'is-blurred' : ''}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (!photoRevealed) {
+                    setPhotoRevealed(true);
+                    return;
+                  }
                   onOpenImage(msg.photoTitle || 'Rasm', msg.photoUrl);
                 }}
+              />
+              <button
+                type="button"
+                onClick={handlePhotoAction}
+                title={!photoRevealed ? 'Rasmni yuklash va ochish' : 'Rasmni saqlab olish'}
+                className={`tg-photo-center-download-btn ${
+                  !photoRevealed ? 'always-visible' : ''
+                }`}
+              >
+                <Download size={22} strokeWidth={2.4} />
+              </button>
+              {isPurePhoto && (
+                <span className="chat-photo-time-badge">
+                  <span>{msg.time || '11:20'}</span>
+                  {isMine && <span className="font-bold">✓✓</span>}
+                </span>
+              )}
+            </div>
+          )}
+
+          {msg.isVideo && msg.videoUrl && (
+            <div className="mb-1.5 overflow-hidden rounded-xl">
+              <video
+                src={msg.videoUrl}
+                controls
+                className="max-h-[280px] w-full rounded-xl bg-black object-cover"
+                onClick={(e) => e.stopPropagation()}
               />
             </div>
           )}
@@ -261,55 +505,77 @@ export default function MessengerBubble({
               }}
               className="my-1 flex items-center gap-2.5 rounded-xl bg-black/15 px-3 py-2 text-left hover:bg-black/25"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#8774E1] text-white">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20 text-current">
                 <FileText size={17} />
               </span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[12.5px] font-bold">
                   {msg.docName || 'Hujjat'}
                 </span>
-                <span className="block text-[10.5px] opacity-70">
+                <span className="block text-[10.5px] opacity-75">
                   {msg.docSize || 'Fayl'}
                 </span>
               </span>
             </a>
           )}
 
-          {msg.isVoice && <VoiceMessageContent msg={msg} />}
-
-          {msg.text && (
-            <span className="chat-msg-text">{renderFormattedText(msg.text)}</span>
+          {msg.isVoice && (
+            <VoiceMessageContent
+              msg={msg}
+              isMine={isMine}
+              onRequestDelete={onDeleteMessage ? () => onDeleteMessage(idx) : undefined}
+            />
           )}
 
-          <span className="bubble-meta-float">
-            {msg.edited && <span>tahrirlandi •</span>}
-            <span>{msg.time || '14:00'}</span>
-            {isMine && <span className="font-bold">✓✓</span>}
-          </span>
+          {msg.text && (
+            <div className={`chat-msg-text ${hasMediaOrDoc ? 'mt-1.5 px-1' : ''}`}>
+              {renderFormattedText(msg.text)}
+            </div>
+          )}
 
-          <div className="clear-both" />
+          {!isPurePhoto && (
+            <div
+              className={`chat-bubble-bottom-row ${
+                reactionsList.length > 0 ? 'has-reactions' : ''
+              }`}
+            >
+              {reactionsList.length > 0 && (
+                <div className="chat-msg-reactions-wrap">
+                  {reactionsList.map((r) => {
+                    const hasMine = r.users.some((u) => u.isMine || u.id === 'me');
+                    return (
+                      <button
+                        key={r.emoji}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleReaction(idx, r.emoji);
+                        }}
+                        className={`chat-msg-reaction-pill ${hasMine ? 'active-mine' : ''}`}
+                        title={r.users.map((u) => u.name).join(', ')}
+                      >
+                        <span className="react-emoji">{r.emoji}</span>
+                        <span className="react-avatars-stack">
+                          {r.users.slice(0, 3).map((u, uIdx) => (
+                            <img
+                              key={`${u.id || uIdx}`}
+                              src={u.avatar || AVT[0]}
+                              alt={u.name || 'User'}
+                              className="react-avatar"
+                            />
+                          ))}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-          {msg.reaction?.emoji && (
-            <div className="chat-msg-reactions-wrap">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleReaction(idx, msg.reaction.emoji);
-                }}
-                className={`chat-msg-reaction-pill ${
-                  msg.reaction.isMine ? 'mine' : ''
-                }`}
-              >
-                <span className="react-emoji">{msg.reaction.emoji}</span>
-                {msg.reaction.avatar && (
-                  <img
-                    src={msg.reaction.avatar}
-                    alt={msg.reaction.user || 'User'}
-                    className="react-avatar"
-                  />
-                )}
-              </button>
+              <span className="bubble-meta-float">
+                {msg.edited && <span>tahrirlandi •</span>}
+                <span>{msg.time || '14:00'}</span>
+                {isMine && <span className="font-bold tracking-tighter">✓✓</span>}
+              </span>
             </div>
           )}
         </div>
@@ -317,4 +583,3 @@ export default function MessengerBubble({
     </>
   );
 }
-

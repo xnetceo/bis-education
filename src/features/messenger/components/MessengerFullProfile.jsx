@@ -1,50 +1,82 @@
 import React, { useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
+  Bookmark,
   Camera,
   FileText,
-  Image as ImageIcon,
   Link2,
+  MessageCircle,
   Mic,
   Trash2,
-  Users,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { GROUP_ROSTERS_BY_ID } from '../../platform/mockData';
 import { getInitials } from '../messengerConstants';
 
 /**
  * To'liq markaziy oynada ochiladigan guruh / foydalanuvchi profili (#chatFullProfileView)
+ * - Yuqorida "Saqlangan xabarlar" tugmasi olib tashlandi
+ * - Foydalanuvchi nomi (@username) va Telefon raqami olib tashlandi
  */
 export default function MessengerFullProfile({
   chat,
   isMuted,
   sharedMedia,
   messages,
+  savedMessages = [],
   onClose,
   onToggleMute,
   onRequestClearHistory,
   onUpdateGroupPhoto,
   onOpenImage,
   onSelectDirectChat,
+  onOpenMemberProfile,
 }) {
-  const [activeTab, setActiveTab] = useState('members');
+  const [activeTab, setActiveTab] = useState(chat?.type === 'group' ? 'members' : 'media');
   const photoInputRef = useRef(null);
 
   if (!chat) return null;
 
-  const roster = chat.type === 'group' ? GROUP_ROSTERS_BY_ID[chat.id] || [] : [];
+  const roster =
+    chat.type === 'group'
+      ? chat.rosterList?.length
+        ? chat.rosterList
+        : GROUP_ROSTERS_BY_ID[chat.id] || []
+      : [];
+  const totalMembers =
+    chat.type === 'group' ? chat.memberCount || roster.length || 12 : 0;
+  const onlineMembers =
+    chat.type === 'group'
+      ? chat.onlineCount ||
+        roster.filter((m) => m.online).length ||
+        Math.max(3, Math.ceil(totalMembers * 0.4))
+      : 0;
+
+  const statusSubtitle =
+    chat.type === 'group'
+      ? `${totalMembers} ta a'zo, ${onlineMembers} tasi onlayn`
+      : chat.online
+      ? 'Hozir onlayn'
+      : chat.lastSeen || 'yaqinda onlayn edi';
 
   const photos = [
     ...messages
-      .filter((m) => m.isPhoto && m.photoUrl)
+      .filter((m) => (m.isPhoto && m.photoUrl) || (m.isVideo && m.videoUrl))
       .map((m) => ({
-        title: m.photoTitle || 'Yuborilgan rasm',
-        url: m.photoUrl,
+        title: m.photoTitle || m.videoTitle || 'Yuborilgan media',
+        url: m.photoUrl || m.videoUrl,
+        isVideo: Boolean(m.isVideo),
         date: m.time || 'Bugun',
       })),
     ...sharedMedia.filter((m) => m.type === 'photo'),
+  ];
+
+  const combinedSaved = [
+    ...(savedMessages || []),
+    ...messages.filter(
+      (m) => (m.reactions && m.reactions.length > 0) || m.isDoc || m.isPhoto
+    ),
   ];
 
   const files = [
@@ -64,8 +96,8 @@ export default function MessengerFullProfile({
     ...messages
       .filter((m) => m.isVoice)
       .map((m) => ({
-        title: `${m.sender} — Ovozli xabar (${m.voiceDur || '0:04'})`,
-        size: m.voiceDur || '0:04',
+        title: `${m.sender || chat.title} — Ovozli xabar (${m.voiceDur || '0:05'})`,
+        size: m.voiceDur || '0:05',
         date: m.time || 'Bugun',
       })),
     ...sharedMedia.filter((m) => m.type === 'voice'),
@@ -85,43 +117,27 @@ export default function MessengerFullProfile({
   };
 
   return (
-    <div id="chatFullProfileView" className="chat-full-profile-view open">
-      <div className="mx-auto w-full max-w-[680px] px-4 pb-10">
-        <div className="mb-4 flex items-center justify-between">
+    <div id="chatFullProfileView" className="chat-full-profile-view open !pt-4">
+      <div className="mx-auto w-full max-w-[660px] px-4 pb-12 pt-1">
+        {/* Orqaga qaytish satri (Saqlangan xabarlar tugmasi olib tashlandi) */}
+        <div className="mb-3 flex items-center justify-start">
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-500/25 px-3 py-2 text-[13px] font-bold hover:border-[#8774E1] hover:text-[#8774E1]"
+            className="tg-prof-back-btn"
           >
-            <ArrowLeft size={16} />
-            <span>Chatga qaytish</span>
+            <ArrowLeft size={17} />
+            <span>Suhbatga qaytish</span>
           </button>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onToggleMute(chat.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-500/25 px-3 py-2 text-[12.5px] font-bold hover:border-[#8774E1]"
-            >
-              {isMuted ? <Volume2 size={15} /> : <VolumeX size={15} />}
-              <span>{isMuted ? 'Ovozni yoqish' : "Ovozni o'chirish"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onRequestClearHistory(chat.id)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-[12.5px] font-bold text-rose-400 hover:bg-rose-500/15"
-            >
-              <Trash2 size={15} />
-              <span>Tozalash</span>
-            </button>
-          </div>
         </div>
 
-        {/* Asosiy profil kartasi */}
-        <div className="mb-5 flex flex-col items-center rounded-2xl border border-slate-500/20 bg-slate-500/5 p-6 text-center">
+        {/* Markaziy Avatar + Ism + Onlayn/A'zolar soni */}
+        <div className="tg-prof-hero">
           <div className="relative mb-3">
-            <div className="chat-avatar-circle !h-20 !w-20 !text-[22px]">
-              {chat.avatar ? (
+            <div className="tg-prof-avatar-circle">
+              {chat.id === 'saved' ? (
+                <Bookmark size={36} />
+              ) : chat.avatar ? (
                 <img src={chat.avatar} alt={chat.title} />
               ) : (
                 getInitials(chat.title)
@@ -133,14 +149,14 @@ export default function MessengerFullProfile({
                   type="button"
                   onClick={() => photoInputRef.current?.click()}
                   title="Guruh rasmini o'zgartirish"
-                  className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full bg-[#8774E1] text-white shadow-md hover:bg-[#7663D7]"
+                  className="tg-prof-cam-badge"
                 >
                   <Camera size={14} />
                 </button>
                 <input
                   ref={photoInputRef}
                   type="file"
-                  accept="image/*"
+                  accept=".jpg,.jpeg,.png,.webp,image/*"
                   className="hidden"
                   onChange={handlePhotoChange}
                 />
@@ -148,102 +164,174 @@ export default function MessengerFullProfile({
             )}
           </div>
 
-          <h2 className="text-[19px] font-extrabold">{chat.title}</h2>
-          <p className="mt-1 text-[13px] opacity-75">{chat.sub}</p>
+          <h2 className="tg-prof-name">{chat.title}</h2>
+          <p className="tg-prof-status">{statusSubtitle}</p>
         </div>
 
-        {/* Profil tablari */}
-        <div className="profile-media-tabs mb-4">
+        {/* Amal tugmalari qatori — Qo'ng'iroq / Video tugmalarisiz */}
+        <div className="tg-prof-actions-grid">
+          <button
+            type="button"
+            onClick={() => {
+              if (chat.isExternalSenderProfile && onSelectDirectChat) {
+                onSelectDirectChat(chat.id, chat);
+              } else {
+                onClose();
+              }
+            }}
+            className="tg-prof-action-tile"
+          >
+            <MessageCircle size={20} />
+            <span>Xabar yozish</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onToggleMute(chat.id)}
+            className={`tg-prof-action-tile ${isMuted ? 'is-active' : ''}`}
+          >
+            {isMuted ? <BellOff size={20} /> : <Bell size={20} />}
+            <span>{isMuted ? 'Ovozni yoqish' : 'Sukut qilish'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onRequestClearHistory(chat.id)}
+            className="tg-prof-action-tile is-danger"
+          >
+            <Trash2 size={20} />
+            <span>Tozalash</span>
+          </button>
+        </div>
+
+        {/* Faqat Guruh / Daraja ma'lumoti (Telefon raqami va @username olib tashlandi) */}
+        {chat.sub && (
+          <div className="tg-prof-info-card">
+            <div className="tg-prof-info-row is-static">
+              <div className="min-w-0 flex-1 text-left">
+                <div className="tg-prof-info-val">{chat.sub}</div>
+                <div className="tg-prof-info-sub">
+                  {chat.type === 'staff'
+                    ? "Lavozim va bo'lim ma'lumoti"
+                    : chat.type === 'group'
+                    ? `Guruh jadvali • ${totalMembers} ta o'quvchi (${onlineMembers} tasi onlayn)`
+                    : "Guruh va daraja ma'lumoti"}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Kapsula Tablar */}
+        <div className="tg-prof-tabs-capsule">
           {[
-            {
-              id: 'members',
-              label: chat.type === 'group' ? `A'zolar (${roster.length})` : "Ma'lumot",
-              icon: <Users size={14} />,
-            },
-            { id: 'media', label: `Media (${photos.length})`, icon: <ImageIcon size={14} /> },
-            { id: 'files', label: `Fayllar (${files.length})`, icon: <FileText size={14} /> },
-            { id: 'links', label: `Havolalar (${links.length})`, icon: <Link2 size={14} /> },
-            { id: 'voice', label: `Ovozli (${voices.length})`, icon: <Mic size={14} /> },
+            ...(chat.type === 'group'
+              ? [{ id: 'members', label: `A'zolar (${totalMembers})` }]
+              : []),
+            { id: 'media', label: 'Media' },
+            { id: 'saved', label: 'Saqlangan' },
+            { id: 'files', label: 'Fayllar' },
+            { id: 'links', label: 'Havolalar' },
+            { id: 'voice', label: 'Ovozli' },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`profile-tab-btn inline-flex items-center gap-1.5 ${
-                activeTab === tab.id ? 'active' : ''
-              }`}
+              className={`tg-prof-tab-pill ${activeTab === tab.id ? 'active' : ''}`}
             >
-              {tab.icon}
-              <span>{tab.label}</span>
+              {tab.label}
             </button>
           ))}
         </div>
 
         {/* Tab tarkibi */}
-        {activeTab === 'members' && (
-          <div>
-            {chat.type === 'group' ? (
-              roster.map((member) => (
-                <div key={member.id} className="member-row-card">
-                  <div className="flex items-center gap-3">
-                    <div className="chat-avatar-circle !h-10 !w-10">
-                      <img src={member.avatar} alt={member.name} />
-                      {member.online && <span className="chat-online-dot" />}
-                    </div>
-                    <div>
-                      <div className="text-[13.5px] font-bold">{member.name}</div>
-                      <div className="text-[11.5px] opacity-70">
-                        {member.level} • {member.origin}
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectDirectChat(member.id)}
-                    className="chat-header-action-btn"
-                  >
-                    Yozish
-                  </button>
-                </div>
-              ))
-            ) : (
-              <div className="member-row-card">
-                <div>
-                  <div className="text-[13px] font-bold">Holat va ma&apos;lumot</div>
-                  <div className="mt-1 text-[12.5px] opacity-75">
-                    {chat.sub} • Oxirgi faollik: {chat.lastSeen || 'Bugun'}
-                  </div>
-                </div>
-                <span className="rounded-full bg-[#8774E1]/20 px-3 py-1 text-[11.5px] font-bold text-[#8774E1]">
-                  {chat.online ? 'Onlayn' : 'Oflayn'}
-                </span>
+        {activeTab === 'media' && (
+          <div className="tg-prof-media-grid">
+            {photos.map((p, idx) => (
+              <button
+                key={`${p.title}-${idx}`}
+                type="button"
+                onClick={() => !p.isVideo && onOpenImage(p.title, p.url)}
+                className="tg-prof-media-tile group"
+              >
+                {p.isVideo ? (
+                  <video src={p.url} className="h-full w-full object-cover" muted />
+                ) : (
+                  <img
+                    src={p.url}
+                    alt={p.title}
+                    className="h-full w-full object-cover transition duration-200 group-hover:scale-105"
+                  />
+                )}
+              </button>
+            ))}
+            {photos.length === 0 && (
+              <div className="col-span-full py-10 text-center text-[13px] opacity-65">
+                Hozircha media fayllar yo&apos;q
               </div>
             )}
           </div>
         )}
 
-        {activeTab === 'media' && (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {photos.map((p, idx) => (
-              <button
-                key={`${p.title}-${idx}`}
-                type="button"
-                onClick={() => onOpenImage(p.title, p.url)}
-                className="group overflow-hidden rounded-xl border border-slate-500/20 text-left"
-              >
-                <img
-                  src={p.url}
-                  alt={p.title}
-                  className="h-32 w-full object-cover transition group-hover:scale-105"
-                />
-                <div className="truncate p-2 text-[11.5px] font-semibold">{p.title}</div>
-              </button>
+        {activeTab === 'saved' && (
+          <div className="flex flex-col gap-2">
+            {combinedSaved.map((m, idx) => (
+              <div key={idx} className="member-row-card">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#8774E1]/20 text-[#8774E1]">
+                    <Bookmark size={18} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-bold">
+                      {m.text || m.photoTitle || m.docName || 'Saqlangan xabar'}
+                    </div>
+                    <div className="text-[11px] opacity-65">
+                      {m.sender || chat.title} • {m.time || 'Bugun'}
+                    </div>
+                  </div>
+                </div>
+              </div>
             ))}
-            {photos.length === 0 && (
-              <div className="col-span-full py-8 text-center text-[13px] opacity-65">
-                Hozircha media fayllar yo&apos;q
+            {combinedSaved.length === 0 && (
+              <div className="py-8 text-center text-[13px] opacity-65">
+                Hozircha saqlangan xabarlar yo&apos;q
               </div>
             )}
+          </div>
+        )}
+
+        {activeTab === 'members' && (
+          <div className="flex flex-col gap-2">
+            {roster.map((member) => (
+              <div key={member.id} className="member-row-card">
+                <button
+                  type="button"
+                  onClick={() => onOpenMemberProfile?.(member)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                >
+                  <div className="chat-avatar-circle !h-10 !w-10">
+                    <img src={member.avatar} alt={member.name} />
+                    {member.online && <span className="chat-online-dot" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13.5px] font-bold hover:underline">
+                      {member.name}
+                    </div>
+                    <div className="truncate text-[11.5px] opacity-70">
+                      {member.online ? 'Hozir onlayn' : 'yaqinda onlayn edi'} • {member.level}
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectDirectChat(member.id, member)}
+                  className="chat-header-action-btn shrink-0"
+                >
+                  Yozish
+                </button>
+              </div>
+            ))}
           </div>
         )}
 
@@ -329,4 +417,3 @@ export default function MessengerFullProfile({
     </div>
   );
 }
-

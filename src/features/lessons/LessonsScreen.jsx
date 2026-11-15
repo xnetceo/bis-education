@@ -29,7 +29,18 @@ export default function LessonsScreen() {
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [audioSpeed, setAudioSpeed] = useState('1.0x');
 
-  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2] || groups[0];
+  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2] || groups[0] || null;
+  if (!currGroup) {
+    return (
+      <section className="screen-view active" id="screen-lessons">
+        <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center' }}>
+          <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
+            Darsliklar yuklanmoqda...
+          </div>
+        </div>
+      </section>
+    );
+  }
   const cleanGroupName = currGroup.id;
   const syl = GROUP_SYLLABUS_MAP[currGroup.id] || GROUP_SYLLABUS_MAP['ENG-512'];
   const assignedBook = LIBRARY_BOOKS_CATALOG.find((b) => b.id === syl.bookId) || LIBRARY_BOOKS_CATALOG[4];
@@ -309,9 +320,9 @@ export default function LessonsScreen() {
     <section className="screen-view active" id="screen-lessons">
       <div className="section-header-bar">
         <div>
-          <h1 className="page-h1">Raqamli Darsliklar, Kutubxona va Doska</h1>
+          <h1 className="page-h1">Darsliklar</h1>
           <div className="page-subtitle">
-            Guruhni tanlang: Admin biriktirgan darslikni 1-klikda katta ekranga (TV) chiqaring yoki o'quvchilarga uyga vazifa qilib yuboring
+            Guruh darsligini TV doskada oching yoki o'quvchilarga uy vazifasi sifatida yuboring
           </div>
         </div>
       </div>

@@ -1,81 +1,151 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META, UNITS_LIST } from '../platform/mockData';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
 import { getNowTimeStr } from '../../shared/utils/format';
+import {
+  computeHomeKpiCounts,
+  evaluateLessonStartEligibility,
+  evaluateAttendanceEligibility,
+} from '../finance/financeUtils';
+import {
+  Users,
+  Home,
+  ChevronLeft,
+  ChevronRight,
+  Coins,
+  Layers,
+  Play,
+  Square,
+  Check,
+  Lock,
+  AlertCircle,
+  AlertTriangle,
+} from 'lucide-react';
 
-function StatusCardSvg({ statusKey }) {
-  switch (statusKey) {
-    case 'active':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <polyline points="17 11 19 13 23 9" />
-        </svg>
-      );
-    case 'new_trial':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <line x1="20" y1="8" x2="20" y2="14" />
-          <line x1="23" y1="11" x2="17" y2="11" />
-        </svg>
-      );
-    case 'green_list':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <circle cx="12" cy="8" r="6" />
-          <path d="M15.477 12.89L17 22l-5-3-5 3 1.523-9.11" />
-        </svg>
-      );
-    case 'potential_fail':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-          <line x1="12" y1="9" x2="12" y2="13" />
-          <line x1="12" y1="17" x2="12.01" y2="17" />
-        </svg>
-      );
-    case 'red_list':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <circle cx="12" cy="12" r="10" />
-          <line x1="12" y1="8" x2="12" y2="12" />
-          <line x1="12" y1="16" x2="12.01" y2="16" />
-        </svg>
-      );
-    case 'absent':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <line x1="18" y1="8" x2="23" y2="13" />
-          <line x1="23" y1="8" x2="18" y2="13" />
-        </svg>
-      );
-    case 'black_list':
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-        </svg>
-      );
-    default:
-      return (
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="8.5" cy="7" r="4" />
-          <line x1="23" y1="11" x2="17" y2="11" />
-        </svg>
-      );
-  }
+const MONTHS_UZ = ['Sentyabr 2026', 'Oktyabr 2026', 'Noyabr 2026'];
+
+const MONTH_CALENDAR_COLS = [
+  [
+    { date: '04 Sen', label: '8.1', type: 'single', scoreIdx: 0 },
+    { date: '11 Sen', leftLabel: 'Test', rightLabel: '9.1', type: 'pair', scoreIdx: 1 },
+    { date: '14 Sen', label: '9.2', mergedLabel: '9.3', type: 'mergeable', scoreIdx: 2 },
+    { date: '16 Sen', label: 'Bayram', type: 'holiday' },
+    { date: '19 Sen', label: '9.4', type: 'active', scoreIdx: 3 },
+    { date: '22 Sen', label: 'Mock', type: 'mock', scoreIdx: 4 },
+    { date: '25 Sen', label: 'Main', type: 'main', scoreIdx: 4 },
+  ],
+  [
+    { date: '03 Okt', label: '10.1', type: 'single', scoreIdx: 0 },
+    { date: '10 Okt', leftLabel: 'Test', rightLabel: '11.1', type: 'pair', scoreIdx: 1 },
+    { date: '14 Okt', label: '11.2', mergedLabel: '11.3', type: 'mergeable', scoreIdx: 2 },
+    { date: '17 Okt', label: 'Bayram', type: 'holiday' },
+    { date: '19 Okt', label: '12.1', type: 'active', scoreIdx: 3 },
+    { date: '21 Okt', label: 'Mock', type: 'mock', scoreIdx: 4 },
+    { date: '24 Okt', label: 'Main', type: 'main', scoreIdx: 4 },
+  ],
+  [
+    { date: '04 Noy', label: '12.3', type: 'single', scoreIdx: 0 },
+    { date: '09 Noy', leftLabel: 'Test', rightLabel: '13.1', type: 'pair', scoreIdx: 1 },
+    { date: '13 Noy', label: '13.2', mergedLabel: '13.3', type: 'mergeable', scoreIdx: 2 },
+    { date: '18 Noy', label: 'Bayram', type: 'holiday' },
+    { date: '21 Noy', label: '14.1', type: 'active', scoreIdx: 3 },
+    { date: '24 Noy', label: 'Mock', type: 'mock', scoreIdx: 4 },
+    { date: '28 Noy', label: 'Main', type: 'main', scoreIdx: 4 },
+  ],
+];
+
+function StatusCardStudentIcon({ statusKey }) {
+  const shirtMap = {
+    total: '#2563EB',
+    active: '#059669',
+    new_trial: '#FACC15',
+    green_list: '#3B82F6',
+    potential_fail: '#0284C7',
+    absent: '#EF4444',
+    red_list: '#64748B',
+    black_list: '#334155',
+  };
+  const hairMap = {
+    total: '#3B2F2F',
+    active: '#1F2937',
+    new_trial: '#4B3621',
+    green_list: '#292524',
+    potential_fail: '#3F2E26',
+    absent: '#6B3E26',
+    red_list: '#1E293B',
+    black_list: '#111827',
+  };
+
+  const shirt = shirtMap[statusKey] || '#2563EB';
+  const hair = hairMap[statusKey] || '#3B2F2F';
+  const hasHalo = statusKey === 'red_list' || statusKey === 'black_list';
+  const hasGradCap = statusKey === 'total' || statusKey === 'green_list';
+
+  return (
+    <div className={`sc-avatar-badge sc-avatar-${statusKey}`} aria-hidden="true">
+      <svg width="34" height="34" viewBox="0 0 36 36" fill="none">
+        {hasHalo && (
+          <circle
+            cx="18"
+            cy="18"
+            r="14.5"
+            fill={statusKey === 'red_list' ? '#FFE4E6' : '#CBD5E1'}
+            stroke={statusKey === 'red_list' ? '#F43F5E' : '#0F172A'}
+            strokeWidth="2"
+          />
+        )}
+        <path
+          d="M8.5 30.5C8.5 25.5 12.6 22.8 18 22.8C23.4 22.8 27.5 25.5 27.5 30.5H8.5Z"
+          fill={shirt}
+        />
+        <path d="M15.2 22.9L18 26.8L20.8 22.9H15.2Z" fill="#FFFFFF" />
+        <rect x="16" y="19.6" width="4" height="3.8" rx="1.5" fill="#F6C8A8" />
+        <ellipse cx="18" cy="14.8" rx="5.2" ry="5.8" fill="#FAD4B8" />
+        <path
+          d="M12.6 14.3C12.6 10.6 14.9 8.4 18 8.4C21.1 8.4 23.4 10.6 23.4 14.3C22.4 12.2 20.5 11.4 18 11.4C15.5 11.4 13.6 12.2 12.6 14.3Z"
+          fill={hair}
+        />
+        {hasGradCap && (
+          <g>
+            <path d="M10.5 9.2L18 6L25.5 9.2L18 12.4L10.5 9.2Z" fill="#1E293B" />
+            <path d="M13.5 10.7V13.2C13.5 14 15.5 14.8 18 14.8C20.5 14.8 22.5 14 22.5 13.2V10.7" fill="#334155" />
+            <path d="M11.6 9.8V14.2" stroke="#FACC15" strokeWidth="1.3" strokeLinecap="round" />
+            <circle cx="11.6" cy="14.6" r="1" fill="#FACC15" />
+          </g>
+        )}
+        {statusKey === 'active' && (
+          <g>
+            <circle cx="27" cy="27" r="5" fill="#10B981" stroke="#FFFFFF" strokeWidth="1.5" />
+            <path d="M24.8 27L26.3 28.5L29.3 25.5" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </g>
+        )}
+        {statusKey === 'green_list' && (
+          <g>
+            <circle cx="27" cy="27" r="5" fill="#F59E0B" stroke="#FFFFFF" strokeWidth="1.5" />
+            <path d="M27 24.3L27.7 25.9L29.4 26.1L28.1 27.2L28.5 28.9L27 28L25.5 28.9L25.9 27.2L24.6 26.1L26.3 25.9L27 24.3Z" fill="#FFFFFF" />
+          </g>
+        )}
+        {statusKey === 'potential_fail' && (
+          <g>
+            <circle cx="26.5" cy="25.5" r="5" fill="#F43F5E" stroke="#FFFFFF" strokeWidth="1.5" />
+            <path d="M26.5 23.2V26" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
+            <circle cx="26.5" cy="27.8" r="0.9" fill="#FFFFFF" />
+          </g>
+        )}
+        {statusKey === 'red_list' && (
+          <g>
+            <circle cx="27" cy="9" r="4.6" fill="#F43F5E" stroke="#FFFFFF" strokeWidth="1.5" />
+            <path d="M27 6.8V9.5" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="27" cy="11.2" r="0.8" fill="#FFFFFF" />
+          </g>
+        )}
+      </svg>
+    </div>
+  );
 }
 
 export default function HomeScreen() {
-  const navigate = useNavigate();
   const {
     groups,
     students,
@@ -90,25 +160,26 @@ export default function HomeScreen() {
     toggleGroupLiveMode,
     setStudentAttendance,
     markAllPresentInGroup,
+    toggleStudentRiskFlag,
     openStatusListModal,
     openStudentProfileDrawer,
-    openMiniChatDrawer,
     openCoinRewardModal,
     openAttendanceReasonModal,
     openScoreXrayModal,
     openMergeUnitsModal,
-    openPresentationMode,
     showToast,
   } = usePlatform();
 
-  const [homeBentoSched, setHomeBentoSched] = useState('today');
+  const [homeBentoSched, setHomeBentoSched] = useState('all');
+  const [monthIdx, setMonthIdx] = useState(1);
 
-  const todayRaw = WEEKDAYS_UZ[new Date().getDay()];
-  const todayName = todayRaw === 'Yakshanba' ? 'Juma' : todayRaw;
+  const todayName = WEEKDAYS_UZ[new Date().getDay()];
 
-  const sortedGroups = [...groups].sort((a, b) => a.sortMin - b.sortMin);
+  const sortedGroups = [...groups].sort(
+    (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || (a.sortMin || 0) - (b.sortMin || 0)
+  );
   const filteredGroups = sortedGroups.filter((g) => {
-    if (homeBentoSched === 'today') return g.daysList.includes(todayName) || g.isLive;
+    if (homeBentoSched === 'today') return (g.daysList || []).includes(todayName) || g.isLive;
     if (homeBentoSched === 'odd') return g.sched === 'odd';
     if (homeBentoSched === 'even') return g.sched === 'even';
     if (homeBentoSched === 'daily') return g.sched === 'daily';
@@ -119,103 +190,95 @@ export default function HomeScreen() {
     ? activeGroupId
     : filteredGroups[0]?.id || activeGroupId;
 
-  const currGroup = groups.find((g) => g.id === homeGroupId) || groups[2] || groups[0];
+  const currGroup = groups.find((g) => g.id === homeGroupId) || groups[2] || groups[0] || null;
   const currUnit = UNITS_LIST[unitIndex] || UNITS_LIST[2];
   const isLessonLive = Boolean(currGroup?.isLive);
+  const lessonEligibility = evaluateLessonStartEligibility(currGroup);
+  const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
 
-  let groupStudents = students.filter((s) => s.group === currGroup.id);
-  if (groupStudents.length < 5) groupStudents = students.slice(0, 7);
-  if (journalOnlyNotDone) groupStudents = groupStudents.filter((s) => !s.hwDone);
+  const rankedGroupIds = [...groups]
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0))
+    .map((g) => g.id);
+  const groupRank = currGroup ? Math.max(1, rankedGroupIds.indexOf(currGroup.id) + 1) : 1;
 
-  const totalGrpCount = currGroup.paidCount + currGroup.unpaidCount;
-  const hwDoneCount = Math.round(totalGrpCount * (currGroup.hwPct / 100));
-  const hwNotDoneCount = Math.max(1, totalGrpCount - hwDoneCount);
-  const notDonePct = Math.max(1, 100 - currGroup.hwPct);
+  const currentGroupOnlyStudents = currGroup
+    ? students.filter((s) => s.group === currGroup.id)
+    : [];
+  const matrixStudents = journalOnlyNotDone
+    ? currentGroupOnlyStudents.filter((s) => !s.hwDone)
+    : currentGroupOnlyStudents;
 
-  const scoreCls = (v) => (v >= 80 ? 'sb-green' : v >= 60 ? 'sb-yellow' : 'sb-red');
+  const totalGrpCount = currentGroupOnlyStudents.length;
+  const hwDoneCount = currentGroupOnlyStudents.filter((s) => s.hwDone).length;
+  const hwNotDoneCount = Math.max(0, totalGrpCount - hwDoneCount);
+  const donePct = totalGrpCount > 0 ? Math.round((hwDoneCount / totalGrpCount) * 100) : 0;
+  const notDonePct = totalGrpCount > 0 ? 100 - donePct : 0;
+
+  const dynamicStatusCounts = computeHomeKpiCounts(students);
+  const calendarCols = MONTH_CALENDAR_COLS[monthIdx] || MONTH_CALENDAR_COLS[1];
+  const isMergedActive = Boolean(mergedUnitsText);
+
+  const getScoreForMonth = (baseVal) => {
+    if (baseVal === 0) return 0;
+    if (monthIdx === 0) return Math.max(40, baseVal - 4);
+    if (monthIdx === 2) return Math.min(100, baseVal + 2);
+    return baseVal;
+  };
+
+  const getBubbleCls = (sc) => (sc >= 80 ? 'sb-green' : sc >= 60 ? 'sb-yellow' : 'sb-red');
 
   return (
     <section className="screen-view active" id="screen-home">
-      <div className="section-header-bar">
-        <div>
-          <h1 className="page-h1">Bosh sahifa</h1>
-          <div className="page-subtitle" id="homeDynamicSubtitle">
-            Guruhni tanlang (ezganda shu joyda ochiladi): dars vaqti boshlanganda «Keldi / Kelmadi» ochiladi, ungacha o'quvchilar tahlili va baholar tarixi ko'rinadi
+      {/* 8 KPI STATUS CARDS IN ONE COMPACT ROW */}
+      <div className="status-cards-grid" id="home8StatusCards">
+        {STATUS_CARDS_META.map((c) => {
+          const liveCount = dynamicStatusCounts[c.key] ?? 0;
+          return (
+            <button
+              key={c.key}
+              type="button"
+              className="status-card"
+              onClick={() => openStatusListModal(c.key)}
+            >
+              <StatusCardStudentIcon statusKey={c.key} />
+              <div className="sc-bottom-row">
+                <span className="sc-label-compact" title={c.label}>
+                  {c.label}
+                </span>
+                <span className="sc-num-compact">{liveCount}</span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {!currGroup ? (
+        <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center', marginTop: 16 }}>
+          <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
+            Guruhlar ma'lumotlari yuklanmoqda...
+          </div>
+          <div className="page-subtitle" style={{ marginTop: 6 }}>
+            Hozircha sizga biriktirilgan guruhlar topilmadi.
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-outline btn-sm"
-            id="btnOpenBoardFromHome"
-            onClick={() => navigate('/app/lessons')}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
-              <rect x="2" y="3" width="20" height="14" rx="2" />
-              <line x1="8" y1="21" x2="16" y2="21" />
-              <line x1="12" y1="17" x2="12" y2="21" />
-            </svg>
-            <span>Darslik va Doska</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-indigo btn-sm"
-            id="btnActivateNextHwHome"
-            onClick={() => showToast(`Keyingi dars uy vazifasi barcha o'quvchilar ilovasiga yuborildi (${getNowTimeStr()})`)}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M9 11l3 3L22 4" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-            </svg>
-            <span>Keyingi dars vazifasini yuborish</span>
-          </button>
-        </div>
-      </div>
-
-      {/* 8 KPI STATUS CARDS */}
-      <div className="status-cards-grid" id="home8StatusCards">
-        {STATUS_CARDS_META.map((c) => (
-          <button
-            key={c.key}
-            type="button"
-            className="status-card"
-            onClick={() => openStatusListModal(c.key)}
-          >
-            <div className="sc-top">
-              <div>
-                <div className="sc-label">{c.label}</div>
-                <div className="sc-sub">{c.sub}</div>
-              </div>
-              <div className="sc-icon" style={{ background: c.bg, color: c.color }}>
-                <StatusCardSvg statusKey={c.key} />
-              </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: 6 }}>
-              <div className="sc-num">
-                {c.count} <span style={{ fontSize: 13, fontWeight: 600, color: '#64748B' }}>nafar</span>
-              </div>
-              <span className="sc-hover-link">Ro'yxat ↗</span>
-            </div>
-          </button>
-        ))}
-      </div>
-
-      {/* INTER NATION WORKSPACE */}
+      ) : (
       <div id="homeInterNationWorkspace">
+        {/* TIER 2: Day Filter Pills */}
         <div className="in-day-switcher-row">
-          <div className="in-day-pills-box" style={{ flexWrap: 'wrap', justifyContent: 'center' }}>
+          <div className="in-day-pills-box">
             {[
-              { id: 'today', label: `Bugungi darslarim (${todayName})` },
+              { id: 'today', label: `Bugun • ${todayName}` },
               { id: 'odd', label: 'Dush • Chor • Jum' },
               { id: 'even', label: 'Sesh • Pay • Shan' },
-              { id: 'daily', label: 'Har kuni (Dush–Jum)' },
-              { id: 'all', label: `Barcha Guruhlar (${groups.length})` },
+              { id: 'daily', label: 'Har kuni' },
             ].map((pill) => (
               <button
                 key={pill.id}
                 type="button"
                 className={`in-day-pill ${homeBentoSched === pill.id ? 'active' : ''}`}
-                onClick={() => setHomeBentoSched(pill.id)}
+                onClick={() =>
+                  setHomeBentoSched((prev) => (prev === pill.id ? 'all' : pill.id))
+                }
               >
                 {pill.label}
               </button>
@@ -223,151 +286,280 @@ export default function HomeScreen() {
           </div>
         </div>
 
+        {/* TIER 2: Group Selection Tabs (Group name + start time only) */}
         <div className="in-group-tabs-bar">
-          {filteredGroups.map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              className={`in-group-tab ${g.id === currGroup.id ? 'active' : ''}`}
-              onClick={() => setActiveGroupId(g.id)}
-            >
-              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
-              <div style={{ textAlign: 'left' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span>{g.name}</span>
-                  {g.isLive && <span className="in-group-tab-live-dot" title="Hozir dars vaqti" />}
-                </div>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 600 }}>
-                  {g.time} • {g.room}
-                </div>
-              </div>
-            </button>
-          ))}
+          {filteredGroups.length === 0 ? (
+            <div className="in-group-empty-pill">
+              Bugun ({todayName}) ushbu filtrda dars yo'q
+            </div>
+          ) : (
+            filteredGroups.map((g) => {
+              const startTime = (g.time || '').split(/[–-]/)[0].trim();
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={`in-group-tab ${g.id === currGroup.id ? 'active' : ''}`}
+                  onClick={() => setActiveGroupId(g.id)}
+                >
+                  <Users size={16} strokeWidth={2.2} />
+                  <div style={{ textAlign: 'left', lineHeight: 1.25 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <span>{g.name}</span>
+                      {g.isLive && <span className="in-group-tab-live-dot" title="Jonli dars faol" />}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--text-secondary)',
+                        fontWeight: 700,
+                        marginTop: 2,
+                      }}
+                    >
+                      {startTime}
+                    </div>
+                  </div>
+                </button>
+              );
+            })
+          )}
         </div>
 
+        {/* 4 BENTO CARDS */}
         <div className="in-bento-4-grid">
-          <div className="in-bento-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <button type="button" className="in-unit-nav-btn" onClick={prevUnit} title="Oldingi mavzu">
-                &lt;
-              </button>
-              <div style={{ textAlign: 'center', flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 11, color: '#64748B', fontWeight: 700 }}>
-                  {currGroup.level} • {currGroup.daysUz}
-                </div>
-                <div style={{ fontSize: 14.5, fontWeight: 800, marginTop: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {mergedUnitsText || currUnit.title}
-                </div>
+          <div
+            className="in-bento-card"
+            style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+          >
+            <button
+              type="button"
+              className="in-unit-nav-btn"
+              onClick={prevUnit}
+              title="Oldingi mavzu"
+            >
+              <ChevronLeft size={16} strokeWidth={2.4} />
+            </button>
+            <div style={{ textAlign: 'center', flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)',
+                  fontWeight: 800,
+                }}
+              >
+                {currGroup.level} • {currGroup.daysUz}
               </div>
-              <button type="button" className="in-unit-nav-btn" onClick={nextUnit} title="Keyingi mavzu">
-                &gt;
-              </button>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 800,
+                  marginTop: 4,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {mergedUnitsText || currUnit.title}
+              </div>
             </div>
             <button
               type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => openPresentationMode(unitIndex)}
-              style={{
-                width: '100%',
-                padding: '5px 10px',
-                fontSize: 11.5,
-                borderColor: '#C7D2FE',
-                color: '#4338CA',
-                background: '#EEF2FF',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-              }}
+              className="in-unit-nav-btn"
+              onClick={nextUnit}
+              title="Keyingi mavzu"
             >
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="7" width="20" height="15" rx="2" ry="2" />
-                <polyline points="17 2 12 7 7 2" />
-              </svg>
-              <span>Kitobni TV Ekranda ochish ({currUnit.code})</span>
+              <ChevronRight size={16} strokeWidth={2.4} />
             </button>
           </div>
 
           <div
             className="in-bento-card"
-            style={{ cursor: 'pointer' }}
+            id="bentoCardDone"
+            style={{
+              cursor: 'pointer',
+              flexDirection: 'column',
+              alignItems: 'stretch',
+              justifyContent: 'space-between',
+              gap: 8,
+              ...(!journalOnlyNotDone ? { borderColor: '#10B981' } : {}),
+            }}
             onClick={() => setJournalOnlyNotDone(false)}
           >
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>Vazifa bajarganlar</span>
-                <span className="fin-capsule fin-paid" style={{ padding: '2px 8px', fontSize: 11 }}>
-                  {currGroup.hwPct}%
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                Bajarganlar
+              </span>
+              <span
+                className="fin-capsule fin-shield"
+                style={{ padding: '2px 8px', fontSize: 11, flexShrink: 0 }}
+              >
+                {donePct}%
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
+              <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.1 }}>
+                {hwDoneCount}{' '}
+                <span
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  / {totalGrpCount} ta
                 </span>
               </div>
-              <div style={{ fontSize: 23, fontWeight: 800, marginTop: 4 }}>
-                {hwDoneCount} <span style={{ fontSize: 12.5, fontWeight: 600, color: '#64748B' }}>/ {totalGrpCount} nafar</span>
-              </div>
-              <div style={{ height: 5, background: '#F1F5F9', borderRadius: 99, marginTop: 6, overflow: 'hidden' }}>
-                <div style={{ width: `${currGroup.hwPct}%`, height: '100%', background: '#10B981', borderRadius: 99 }} />
+              <div className="in-house-badge in-house-badge-green">
+                <Home size={18} strokeWidth={2.2} />
               </div>
             </div>
-            <div className="in-house-badge" style={{ background: '#10B981' }}>
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                <polyline points="9 22 9 12 15 12 15 22" />
-              </svg>
+
+            <div
+              style={{
+                height: 6,
+                background: 'var(--border)',
+                borderRadius: 99,
+                overflow: 'hidden',
+                width: '100%',
+              }}
+            >
+              <div
+                style={{
+                  width: `${donePct}%`,
+                  height: '100%',
+                  background: '#10B981',
+                  borderRadius: 99,
+                }}
+              />
             </div>
           </div>
 
           <div
             className="in-bento-card"
+            id="bentoCardNotDone"
             style={{
               cursor: 'pointer',
-              ...(journalOnlyNotDone ? { borderColor: '#F43F5E', background: '#FFF1F2' } : {}),
+              flexDirection: 'column',
+              alignItems: 'stretch',
+              justifyContent: 'space-between',
+              gap: 8,
+              ...(journalOnlyNotDone ? { borderColor: '#E11D48' } : {}),
             }}
             onClick={() => setJournalOnlyNotDone((p) => !p)}
           >
-            <div style={{ flex: 1 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>Bajarmaganlar</span>
-                <span className="fin-capsule fin-unpaid" style={{ padding: '2px 8px', fontSize: 11 }}>
-                  {notDonePct}%
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+              <span
+                style={{
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                Bajarmaganlar
+              </span>
+              <span
+                className="fin-capsule fin-shield"
+                style={{ padding: '2px 8px', fontSize: 11, flexShrink: 0 }}
+              >
+                {notDonePct}%
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
+              <div style={{ fontSize: 22, fontWeight: 800, lineHeight: 1.1 }}>
+                {hwNotDoneCount}{' '}
+                <span
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  ta
                 </span>
               </div>
-              <div style={{ fontSize: 23, fontWeight: 800, marginTop: 4 }}>
-                {hwNotDoneCount} <span style={{ fontSize: 12.5, fontWeight: 600, color: '#E11D48' }}>nafar (Ajratish)</span>
-              </div>
-              <div style={{ height: 5, background: '#F1F5F9', borderRadius: 99, marginTop: 6, overflow: 'hidden' }}>
-                <div style={{ width: `${notDonePct}%`, height: '100%', background: '#F43F5E', borderRadius: 99 }} />
+              <div className="in-house-badge in-house-badge-red">
+                <Home size={18} strokeWidth={2.2} />
               </div>
             </div>
-            <div className="in-house-badge" style={{ background: '#F43F5E' }}>
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2.2">
-                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                <line x1="9" y1="14" x2="15" y2="14" />
-              </svg>
+
+            <div
+              style={{
+                height: 6,
+                background: 'var(--border)',
+                borderRadius: 99,
+                overflow: 'hidden',
+                width: '100%',
+              }}
+            >
+              <div
+                style={{
+                  width: `${notDonePct}%`,
+                  height: '100%',
+                  background: '#E11D48',
+                  borderRadius: 99,
+                }}
+              />
             </div>
           </div>
 
           <div className="in-bento-card">
             <div>
-              <div style={{ fontSize: 12, color: '#64748B', fontWeight: 600 }}>Guruh o'zlashtirishi (KPI)</div>
-              <div style={{ fontSize: 23, fontWeight: 800, marginTop: 3 }}>
-                {currGroup.rating}% <span style={{ fontSize: 12, color: '#059669', fontWeight: 800 }}>+4.2% ▲</span>
+              <div
+                style={{
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  fontWeight: 700,
+                }}
+              >
+                Guruh natijasi
               </div>
-              <div style={{ fontSize: 11, color: '#64748B', marginTop: 3, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <span>
-                  Davomat: <strong>{currGroup.attPct}%</strong> • AI Tekshiruv
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  marginTop: 3,
+                }}
+              >
+                <span style={{ fontSize: 23, fontWeight: 800 }}>{currGroup.rating}%</span>
+                <span className="group-rank-pill" title="Guruhlar reytingidagi o'rni">
+                  {groupRank} R
                 </span>
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
+              </div>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--text-secondary)',
+                  marginTop: 3,
+                  fontWeight: 700,
+                }}
+              >
+                Davomat: <strong>{currGroup.attPct}%</strong>
               </div>
             </div>
             <svg width="52" height="52" viewBox="0 0 42 42" style={{ flexShrink: 0 }}>
-              <circle cx="21" cy="21" r="15.915" fill="transparent" stroke="#F1F5F9" strokeWidth="4" />
+              <circle
+                cx="21"
+                cy="21"
+                r="15.915"
+                fill="transparent"
+                stroke="var(--border)"
+                strokeWidth="4"
+              />
               <circle
                 cx="21"
                 cy="21"
@@ -379,250 +571,603 @@ export default function HomeScreen() {
                 strokeDasharray={`${currGroup.rating} ${100 - currGroup.rating}`}
                 strokeDashoffset="25"
               />
-              <text x="21" y="23.5" textAnchor="middle" fontSize="9.5" fontWeight="800" fill="currentColor">
+              <text
+                x="21"
+                y="23.5"
+                textAnchor="middle"
+                fontSize="9.5"
+                fontWeight="800"
+                fill="currentColor"
+              >
                 {currGroup.rating}%
               </text>
             </svg>
           </div>
         </div>
 
-        {/* MATRIX TABLE */}
+        {/* FULL MATRIX TABLE */}
         <div className="card-box" style={{ padding: '16px 18px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, background: 'var(--bg-subtle)', border: '1px solid var(--border)', padding: '6px 12px', borderRadius: 10, fontWeight: 700, fontSize: 13 }}>
-                <span>&lt;</span>
-                <span>Oktyabr 2026</span>
-                <span>&gt;</span>
-              </div>
-              {isLessonLive ? (
-                <span className="fin-capsule fin-paid">
-                  ● Hozir dars vaqti ({currGroup.time}) — «Keldi / Kelmadi» yo'qlamasi ochiq
-                </span>
-              ) : (
-                <span
-                  className="fin-capsule"
-                  style={{ background: '#EEF2FF', color: '#4338CA', border: '1px solid #C7D2FE' }}
-                >
-                  🕒 Dars vaqti: {currGroup.time} ({currGroup.daysUz}) — Darsgacha o'quvchilar tahlili
-                </span>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div className="matrix-toolbar-row">
+            <div className="matrix-month-pill">
               <button
                 type="button"
-                className={`btn ${isLessonLive ? 'btn-outline' : 'btn-indigo'} btn-sm`}
-                onClick={() => toggleGroupLiveMode(currGroup.id)}
+                id="btnPrevMonth"
+                className="matrix-month-arrow"
+                aria-label="Oldingi oy"
+                onClick={() =>
+                  setMonthIdx((prev) => (prev - 1 + MONTHS_UZ.length) % MONTHS_UZ.length)
+                }
               >
-                {isLessonLive ? "Darsgacha ko'rinishga o'tish" : "Dars vaqti boshlandi (Yo'qlamani ochish)"}
+                <ChevronLeft size={14} strokeWidth={2.4} />
               </button>
-              {isLessonLive && (
+              <span className="matrix-month-label">{MONTHS_UZ[monthIdx]}</span>
+              <button
+                type="button"
+                id="btnNextMonth"
+                className="matrix-month-arrow"
+                aria-label="Keyingi oy"
+                onClick={() => setMonthIdx((prev) => (prev + 1) % MONTHS_UZ.length)}
+              >
+                <ChevronRight size={14} strokeWidth={2.4} />
+              </button>
+            </div>
+
+            <div className="matrix-toolbar-right">
+              <span
+                className={`matrix-sched-badge ${
+                  isLessonLive ? 'is-live' : lessonEligibility.allowed ? 'is-ready' : 'is-locked'
+                }`}
+                title={lessonEligibility.message}
+              >
+                {lessonEligibility.shortHint}
+              </span>
+              <button
+                type="button"
+                id="btnMergeUnits"
+                className={`matrix-merge-btn ${isMergedActive ? 'is-active' : ''}`}
+                onClick={openMergeUnitsModal}
+              >
+                <Layers size={14} strokeWidth={2.1} />
+                <span>{isMergedActive ? 'Mavzu birlashgan' : 'Mavzu biriktirish'}</span>
+              </button>
+
+              <div className="matrix-quick-actions">
                 <button
                   type="button"
-                  className="btn btn-green btn-sm"
-                  onClick={() => markAllPresentInGroup(currGroup.id)}
+                  id="btnToggleLessonHome"
+                  className={`matrix-circle-btn ${
+                    isLessonLive
+                      ? 'is-live'
+                      : lessonEligibility.allowed
+                      ? 'is-start'
+                      : 'is-locked'
+                  }`}
+                  onClick={() => toggleGroupLiveMode(currGroup.id)}
+                  title={
+                    isLessonLive
+                      ? 'Darsni yakunlash'
+                      : lessonEligibility.allowed
+                      ? 'Darsni boshlash'
+                      : lessonEligibility.message
+                  }
+                  aria-label={isLessonLive ? 'Darsni yakunlash' : 'Darsni boshlash'}
                 >
-                  Barchasini «Keldi» qilish
+                  {isLessonLive ? (
+                    <Square size={12} strokeWidth={2.5} fill="currentColor" />
+                  ) : lessonEligibility.allowed ? (
+                    <Play size={13} strokeWidth={2.4} fill="currentColor" />
+                  ) : (
+                    <Lock size={12} strokeWidth={2.4} />
+                  )}
                 </button>
-              )}
-              <button type="button" className="btn btn-outline btn-sm" onClick={openMergeUnitsModal}>
-                Mavzularni qo'shish (Merge units)
-              </button>
+                <button
+                  type="button"
+                  id="btnMarkAllPresentHome"
+                  className={`matrix-circle-btn is-check ${!isLessonLive ? 'is-locked' : ''}`}
+                  onClick={() => markAllPresentInGroup(currGroup.id)}
+                  title={
+                    isLessonLive
+                      ? 'Barchasi keldi'
+                      : attendanceEligibility.message
+                  }
+                  aria-label="Barchasi keldi"
+                >
+                  <Check size={14} strokeWidth={2.6} />
+                </button>
+              </div>
             </div>
           </div>
 
+          <div className="home-desktop-matrix">
           <div className="gradebook-scroll-wrap">
-            <table className="gradebook-table" style={{ minWidth: 940 }}>
+            <table className="gradebook-table" style={{ minWidth: isLessonLive ? 980 : 820 }}>
               <thead>
                 <tr>
-                  <th style={{ width: 220 }}>👥 O'quvchilar ({groupStudents.length})</th>
-                  {isLessonLive ? (
+                  <th style={{ width: 215 }}>O'quvchi ({matrixStudents.length})</th>
+                  <th className="matrix-flag-th" style={{ width: 54, textAlign: 'center' }}>
+                    <div className="matrix-flag-th-inner">
+                      <span className="matrix-flag-badge flag-xavf">
+                        <AlertCircle size={13} strokeWidth={2.5} />
+                      </span>
+                      <span>Xavf</span>
+                    </div>
+                  </th>
+                  <th className="matrix-flag-th" style={{ width: 58, textAlign: 'center' }}>
+                    <div className="matrix-flag-th-inner">
+                      <span className="matrix-flag-badge flag-nazorat">
+                        <AlertTriangle size={13} strokeWidth={2.5} />
+                      </span>
+                      <span>Nazorat</span>
+                    </div>
+                  </th>
+                  {isLessonLive && (
                     <>
-                      <th style={{ width: 230 }}>Bugungi Davomat (Keldi / Ketdi)</th>
-                      <th style={{ width: 120 }}>Faollik va Tanga</th>
+                      <th style={{ width: 210 }}>Davomat</th>
+                      <th style={{ width: 76 }}>Tanga</th>
                     </>
-                  ) : (
-                    <th style={{ width: 350 }}>O'quvchi haqida ma'lumot va Zaif nuqtasi (Darsgacha)</th>
                   )}
-                  <th style={{ textAlign: 'center', background: '#1E293B', color: '#FFFFFF', borderRadius: '8px 0 0 0' }}>
-                    03-Okt<div style={{ fontSize: 10, opacity: 0.8 }}>10.1</div>
-                  </th>
-                  <th style={{ textAlign: 'center', background: '#1E293B', color: '#FFFFFF' }}>
-                    10-Okt<div style={{ fontSize: 10, opacity: 0.8 }}>11.1</div>
-                  </th>
-                  <th style={{ textAlign: 'center', background: '#1E293B', color: '#FFFFFF' }}>
-                    14-Okt<div style={{ fontSize: 10, opacity: 0.8 }}>11.2</div>
-                  </th>
-                  <th style={{ textAlign: 'center', background: '#1E293B', color: '#FFFFFF' }}>
-                    19-Okt<div style={{ fontSize: 10, opacity: 0.8 }}>12.1</div>
-                  </th>
-                  <th style={{ textAlign: 'center', background: '#EA580C', color: '#FFFFFF', borderRadius: '0 8px 0 0' }}>
-                    22-Okt<div style={{ fontSize: 10 }}>12.3</div>
-                  </th>
+                  {calendarCols.map((col, idx) => {
+                    const isFirst = idx === 0;
+                    const isLast = idx === calendarCols.length - 1;
+                    const thCls =
+                      col.type === 'holiday'
+                        ? 'matrix-date-th matrix-holiday-th'
+                        : col.type === 'active'
+                        ? 'matrix-date-th matrix-active-th'
+                        : col.type === 'main'
+                        ? 'matrix-date-th matrix-main-th'
+                        : col.type === 'mock'
+                        ? 'matrix-date-th matrix-mock-th'
+                        : 'matrix-date-th';
+
+                    return (
+                      <th
+                        key={col.date}
+                        className={thCls}
+                        style={{
+                          textAlign: 'center',
+                          ...(isFirst ? { borderRadius: '8px 0 0 0' } : {}),
+                          ...(isLast ? { borderRadius: '0 8px 0 0' } : {}),
+                        }}
+                      >
+                        <div style={{ fontSize: 10.5, fontWeight: 800, whiteSpace: 'nowrap' }}>
+                          {col.date}
+                        </div>
+                        {col.type === 'pair' ? (
+                          <div className="matrix-subcol-labels">
+                            <span>{col.leftLabel}</span>
+                            <span>{col.rightLabel}</span>
+                          </div>
+                        ) : col.type === 'mergeable' && isMergedActive ? (
+                          <div className="matrix-subcol-labels">
+                            <span>{col.label}</span>
+                            <span>{col.mergedLabel}</span>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 10, opacity: 0.88, marginTop: 2 }}>
+                            {col.label}
+                          </div>
+                        )}
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {groupStudents.map((s, idx) => {
-                  const s1 = Math.min(100, Math.max(40, s.rating - 6));
-                  const s2 = Math.min(100, Math.max(45, s.rating - 3));
-                  const s3 = Math.min(100, Math.max(38, s.rating - 4));
-                  const s4 = Math.min(100, Math.max(42, s.rating - 2));
-                  const s5 = s.hwDone ? s.rating : 0;
+                {matrixStudents.map((s, idx) => {
+                  const rowScores =
+                    Array.isArray(s.scores) && s.scores.length === 5
+                      ? s.scores
+                      : [
+                          Math.min(100, Math.max(40, s.rating - 6)),
+                          Math.min(100, Math.max(45, s.rating - 3)),
+                          Math.min(100, Math.max(38, s.rating - 4)),
+                          Math.min(100, Math.max(42, s.rating - 2)),
+                          s.hwDone ? s.rating : 0,
+                        ];
 
                   return (
                     <tr key={s.id}>
                       <td>
                         <div
                           onClick={() => openStudentProfileDrawer(s.id)}
-                          style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            cursor: 'pointer',
+                          }}
                         >
-                          <span style={{ fontWeight: 800, color: '#64748B', width: 18 }}>{idx + 1}</span>
+                          <span
+                            style={{
+                              fontWeight: 800,
+                              color: 'var(--text-secondary)',
+                              width: 16,
+                              fontSize: 12,
+                            }}
+                          >
+                            {idx + 1}
+                          </span>
                           <img
                             src={s.avatar}
                             alt={s.name}
                             style={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: '50%',
+                              width: 34,
+                              height: 34,
+                              borderRadius: 10,
                               objectFit: 'cover',
-                              border: `2px solid ${s.rating >= 80 ? '#10B981' : s.rating >= 60 ? '#F59E0B' : '#F43F5E'}`,
+                              border: '1.5px solid var(--border)',
                             }}
                           />
-                          <div>
-                            <div style={{ fontWeight: 800, fontSize: 13 }}>{s.name}</div>
-                            <div style={{ fontSize: 11, color: '#64748B' }}>
-                              {s.id} • {s.phone}
+                          <div style={{ minWidth: 0 }}>
+                            <div
+                              style={{
+                                fontWeight: 800,
+                                fontSize: 13,
+                                color: 'var(--text-main)',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {s.name}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--text-secondary)',
+                                fontWeight: 600,
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {s.phone || '—'}
                             </div>
                           </div>
                         </div>
                       </td>
 
-                      {isLessonLive ? (
+                      {/* Xavf (!) column */}
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          id={`btn-xavf-${s.id}`}
+                          aria-label={`${s.name} Xavf guruhi`}
+                          aria-pressed={Boolean(s.isPotentialFail)}
+                          className={`matrix-risk-btn ${s.isPotentialFail ? 'is-xavf-on' : ''}`}
+                          onClick={() => toggleStudentRiskFlag(s.id, 'xavf')}
+                          title="Xavf guruhiga belgilash"
+                        >
+                          <AlertCircle size={15} strokeWidth={2.2} />
+                        </button>
+                      </td>
+
+                      {/* Nazorat (⚠) column */}
+                      <td style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          id={`btn-nazorat-${s.id}`}
+                          aria-label={`${s.name} Nazorat`}
+                          aria-pressed={Boolean(s.isWatchlist)}
+                          className={`matrix-risk-btn ${s.isWatchlist ? 'is-nazorat-on' : ''}`}
+                          onClick={() => toggleStudentRiskFlag(s.id, 'nazorat')}
+                          title="Nazorat ostiga olish"
+                        >
+                          <AlertTriangle size={15} strokeWidth={2.2} />
+                        </button>
+                      </td>
+
+                      {isLessonLive && (
                         <>
                           <td>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                               <div className="att-segment-group">
                                 <button
                                   type="button"
-                                  className={`att-seg-btn seg-present ${s.att === 'present' ? 'active' : ''}`}
+                                  className={`att-seg-btn seg-present ${
+                                    s.att === 'present' ? 'active' : ''
+                                  }`}
                                   onClick={() => {
-                                    setStudentAttendance(s.id, 'present', '');
-                                    showToast(`${s.name}: Keldi (${getNowTimeStr()})`);
+                                    if (setStudentAttendance(s.id, 'present', '')) {
+                                      showToast(`${s.name}: Keldi (${getNowTimeStr()})`);
+                                    }
                                   }}
                                 >
                                   Keldi
                                 </button>
                                 <button
                                   type="button"
-                                  className={`att-seg-btn seg-late ${s.att === 'late' ? 'active' : ''}`}
-                                  onClick={() => openAttendanceReasonModal(s.id, 'late')}
-                                >
-                                  Kechikdi
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`att-seg-btn ${s.att === 'excused' ? 'active' : ''}`}
-                                  style={s.att === 'excused' ? { background: '#4338CA', color: '#FFF' } : {}}
-                                  onClick={() => openAttendanceReasonModal(s.id, 'excused')}
-                                >
-                                  Sababli
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`att-seg-btn seg-absent ${s.att === 'absent' ? 'active' : ''}`}
+                                  className={`att-seg-btn seg-late ${
+                                    s.att === 'late' ? 'active' : ''
+                                  }`}
                                   onClick={() => {
-                                    setStudentAttendance(s.id, 'absent', '🚨 Kelmadi — Qabulxona ogohlantirildi!');
-                                    showToast(`🚨 ${s.name} kelmadi: Qabulxonaga tezkor xabar yuborildi!`);
+                                    if (!isLessonLive) {
+                                      showToast(attendanceEligibility.message);
+                                      return;
+                                    }
+                                    openAttendanceReasonModal(s.id, 'late');
                                   }}
                                 >
-                                  Kelmadi
+                                  Kech
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`att-seg-btn ${
+                                    s.att === 'excused' ? 'active' : ''
+                                  }`}
+                                  style={
+                                    s.att === 'excused'
+                                      ? { background: '#4338CA', color: '#FFF' }
+                                      : {}
+                                  }
+                                  onClick={() => {
+                                    if (!isLessonLive) {
+                                      showToast(attendanceEligibility.message);
+                                      return;
+                                    }
+                                    openAttendanceReasonModal(s.id, 'excused');
+                                  }}
+                                >
+                                  Sabab
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`att-seg-btn seg-absent ${
+                                    s.att === 'absent' ? 'active' : ''
+                                  }`}
+                                  onClick={() => {
+                                    if (
+                                      setStudentAttendance(
+                                        s.id,
+                                        'absent',
+                                        'Kelmadi — Qabulxonaga yuborildi'
+                                      )
+                                    ) {
+                                      showToast(`${s.name} kelmadi: Qabulxonaga yuborildi`);
+                                    }
+                                  }}
+                                >
+                                  Yo'q
                                 </button>
                               </div>
                               {s.attReason && (
-                                <div style={{ fontSize: 11, fontWeight: 700, color: s.att === 'absent' ? '#E11D48' : '#4338CA' }}>
+                                <div
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                >
                                   {s.attReason}
                                 </div>
                               )}
                             </div>
                           </td>
                           <td>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <button
-                                type="button"
-                                className="act-svg-btn"
-                                onClick={() => openCoinRewardModal(s.id)}
-                                title="Tanga berish"
-                              >
-                                +{s.coins}
-                              </button>
-                              <button
-                                type="button"
-                                className="act-svg-btn"
-                                onClick={() => openMiniChatDrawer(s.id)}
-                                title="Xabar yozish"
-                              >
-                                Chat
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              className="act-svg-btn"
+                              onClick={() => openCoinRewardModal(s.id)}
+                              title="Tanga berish"
+                            >
+                              <Coins size={12} strokeWidth={2.2} />
+                              <span>+{s.coins}</span>
+                            </button>
                           </td>
                         </>
-                      ) : (
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <div>
-                              <div style={{ fontSize: 12.5, fontWeight: 700, color: s.rating < 60 ? '#E11D48' : 'inherit' }}>
-                                {s.weak}
-                              </div>
-                              <div style={{ fontSize: 11, color: '#64748B' }}>
-                                O'rtacha: <strong>{s.rating}%</strong> • Vazifa: <strong>{s.hwDone ? 'Bajarilgan' : 'Topshirmagan'}</strong>
-                                {s.attReason && (
-                                  <>
-                                    {' '}• <span style={{ color: '#4338CA' }}>{s.attReason}</span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', gap: 4 }}>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                style={{ padding: '4px 8px', fontSize: 11 }}
-                                onClick={() => openStudentProfileDrawer(s.id)}
-                              >
-                                Profil
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-outline btn-sm"
-                                style={{ padding: '4px 8px', fontSize: 11 }}
-                                onClick={() => openMiniChatDrawer(s.id)}
-                              >
-                                Chat
-                              </button>
-                            </div>
-                          </div>
-                        </td>
                       )}
 
-                      {[s1, s2, s3, s4, s5].map((sc, k) => (
-                        <td key={k} style={{ textAlign: 'center' }}>
-                          <span
-                            className={`score-bubble ${scoreCls(sc)}`}
-                            onClick={() => openScoreXrayModal(s.id, sc)}
-                          >
-                            {sc}
-                          </span>
-                        </td>
-                      ))}
+                      {calendarCols.map((col) => {
+                        if (col.type === 'holiday') {
+                          return (
+                            <td
+                              key={col.date}
+                              className="matrix-holiday-td"
+                              style={{ textAlign: 'center' }}
+                              title="Bayram / dam olish kuni"
+                            >
+                              <span className="matrix-holiday-dash">—</span>
+                            </td>
+                          );
+                        }
+
+                        const rawSc = rowScores[col.scoreIdx ?? 0] ?? s.rating;
+                        const sc = getScoreForMonth(rawSc);
+
+                        if (col.type === 'pair') {
+                          const testSc = sc > 0 ? Math.max(40, Math.min(100, sc - 4)) : 0;
+                          return (
+                            <td key={col.date} style={{ textAlign: 'center' }}>
+                              <div className="matrix-pair-bubbles">
+                                <span
+                                  className={`score-bubble ${getBubbleCls(testSc)}`}
+                                  onClick={() => openScoreXrayModal(s.id, testSc)}
+                                >
+                                  {testSc}
+                                </span>
+                                <span
+                                  className={`score-bubble ${getBubbleCls(sc)}`}
+                                  onClick={() => openScoreXrayModal(s.id, sc)}
+                                >
+                                  {sc}
+                                </span>
+                              </div>
+                            </td>
+                          );
+                        }
+
+                        if (col.type === 'mergeable' && isMergedActive) {
+                          const secondSc = sc > 0 ? Math.min(100, sc + 3) : 0;
+                          return (
+                            <td key={col.date} style={{ textAlign: 'center' }}>
+                              <div className="matrix-pair-bubbles is-merged-ring">
+                                <span
+                                  className={`score-bubble ${getBubbleCls(sc)}`}
+                                  onClick={() => openScoreXrayModal(s.id, sc)}
+                                >
+                                  {sc}
+                                </span>
+                                <span
+                                  className={`score-bubble ${getBubbleCls(secondSc)}`}
+                                  onClick={() => openScoreXrayModal(s.id, secondSc)}
+                                >
+                                  {secondSc}
+                                </span>
+                              </div>
+                            </td>
+                          );
+                        }
+
+                        if (col.type === 'active') {
+                          const hasRiskRing = Boolean(s.isWatchlist || s.isPotentialFail);
+                          return (
+                            <td key={col.date} style={{ textAlign: 'center' }}>
+                              <div className="matrix-active-cell">
+                                <span
+                                  className={`score-bubble ${getBubbleCls(sc)} ${
+                                    hasRiskRing ? 'sb-ring-warn' : ''
+                                  }`}
+                                  onClick={() => openScoreXrayModal(s.id, sc)}
+                                >
+                                  {sc}
+                                </span>
+                                {s.appeal && (
+                                  <span
+                                    className="score-appeal-dot"
+                                    title="Qayta tekshirish / izoh mavjud"
+                                  />
+                                )}
+                              </div>
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td key={col.date} style={{ textAlign: 'center' }}>
+                            <span
+                              className={`score-bubble ${getBubbleCls(sc)}`}
+                              onClick={() => openScoreXrayModal(s.id, sc)}
+                            >
+                              {sc}
+                            </span>
+                          </td>
+                        );
+                      })}
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          </div>
+
+          <div className="home-mobile-roster">
+            {!isLessonLive && (
+              <div className="mob-home-sched-banner">
+                <Lock size={14} style={{ flexShrink: 0 }} />
+                <span>
+                  {lessonEligibility.allowed
+                    ? `Yo'qlama uchun darsni boshlang (${currGroup.time})`
+                    : lessonEligibility.message}
+                </span>
+              </div>
+            )}
+
+            <div className="mob-home-cards-list">
+              {matrixStudents.map((s) => {
+                const bubbleCls = getBubbleCls(s.rating);
+                return (
+                  <div key={`mob-home-${s.id}`} className="mob-home-student-card">
+                    <div className="mob-home-card-top">
+                      <button
+                        type="button"
+                        className="mob-home-student-trigger"
+                        onClick={() => openStudentProfileDrawer(s.id)}
+                      >
+                        <img src={s.avatar} alt={s.name} className="mob-home-avatar" />
+                        <div className="mob-home-student-info">
+                          <div className="mob-home-student-name">{s.name}</div>
+                          <div className="mob-home-student-sub">
+                            {s.hwDone ? 'Vazifa bor' : 'Topshirmagan'} • {s.coins || 0} tanga
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="mob-home-card-actions">
+                        <button
+                          type="button"
+                          aria-label={`${s.name} Xavf`}
+                          className={`matrix-risk-btn ${s.isPotentialFail ? 'is-xavf-on' : ''}`}
+                          onClick={() => toggleStudentRiskFlag(s.id, 'xavf')}
+                        >
+                          <AlertCircle size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${s.name} Nazorat`}
+                          className={`matrix-risk-btn ${s.isWatchlist ? 'is-nazorat-on' : ''}`}
+                          onClick={() => toggleStudentRiskFlag(s.id, 'nazorat')}
+                        >
+                          <AlertTriangle size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`score-bubble ${bubbleCls}`}
+                          onClick={() => openScoreXrayModal(s.id, s.rating)}
+                          title="Natijani ko'rish"
+                        >
+                          {s.rating}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className={`mob-home-att-bar ${!isLessonLive ? 'is-locked' : ''}`}>
+                      {[
+                        { key: 'present', label: 'Keldi', cls: 'seg-present' },
+                        { key: 'late', label: 'Kech', cls: 'seg-late' },
+                        { key: 'excused', label: 'Sabab', cls: 'seg-excused' },
+                        { key: 'absent', label: "Yo'q", cls: 'seg-absent' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          className={`mob-home-att-btn ${opt.cls} ${s.att === opt.key ? 'active' : ''}`}
+                          onClick={() => {
+                            if (!isLessonLive) {
+                              showToast(attendanceEligibility.message);
+                              return;
+                            }
+                            if (opt.key === 'present') {
+                              if (setStudentAttendance(s.id, 'present', '')) {
+                                showToast(`${s.name}: Keldi (${getNowTimeStr()})`);
+                              }
+                            } else if (opt.key === 'absent') {
+                              if (setStudentAttendance(s.id, 'absent', 'Kelmadi — Qabulxonaga yuborildi')) {
+                                showToast(`${s.name} kelmadi: Qabulxonaga yuborildi`);
+                              }
+                            } else {
+                              openAttendanceReasonModal(s.id, opt.key);
+                            }
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="mob-home-coin-btn"
+                        onClick={() => openCoinRewardModal(s.id)}
+                        aria-label={`${s.name} ga tanga berish`}
+                      >
+                        <Coins size={13} />
+                        <span>+{s.coins || 0}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
+      )}
     </section>
   );
 }

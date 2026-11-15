@@ -1,0 +1,10 @@
+{
+  "name": "BIS Ustoz Platformasi",
+  "description": "BIS English School — O'qituvchi boshqaruv tizimi, guruhlar, jurnal, moliya va muloqot platformasi",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

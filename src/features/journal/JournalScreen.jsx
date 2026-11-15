@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { UNITS_LIST } from '../platform/mockData';
 import { getNowTimeStr } from '../../shared/utils/format';
+import {
+  evaluateLessonStartEligibility,
+  evaluateAttendanceEligibility,
+} from '../finance/financeUtils';
+import { Play, Square, Lock, Check } from 'lucide-react';
 
 export default function JournalScreen() {
-  const navigate = useNavigate();
   const {
     groups,
     students,
@@ -18,6 +21,7 @@ export default function JournalScreen() {
     setMergedUnitsText,
     journalOnlyNotDone,
     setJournalOnlyNotDone,
+    toggleGroupLiveMode,
     setStudentAttendance,
     markAllPresentInGroup,
     setStudentActivity,
@@ -28,45 +32,62 @@ export default function JournalScreen() {
     openSupportBookingModal,
     openScoreXrayModal,
     openChatInMessenger,
-    formatMoney,
-    formatSharePct,
     showToast,
   } = usePlatform();
 
   const [schedFilter, setSchedFilter] = useState('all');
+  const [showAllStudentsInJournal, setShowAllStudentsInJournal] = useState(false);
 
-  const sortedGroups = [...groups].sort((a, b) => a.sortMin - b.sortMin);
+  const sortedGroups = [...groups].sort(
+    (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || (a.sortMin || 0) - (b.sortMin || 0)
+  );
   const visibleGroups = sortedGroups.filter(
     (g) => schedFilter === 'all' || g.sched === schedFilter || g.id === activeGroupId
   );
 
-  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2] || groups[0];
+  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2] || groups[0] || null;
   const currUnit = UNITS_LIST[unitIndex] || UNITS_LIST[2];
+  const isLessonLive = Boolean(currGroup?.isLive);
+  const lessonEligibility = evaluateLessonStartEligibility(currGroup);
+  const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
 
-  const paidSum = currGroup.paidCount * currGroup.price;
-  const shareSum = Math.round(paidSum * 0.52);
+  if (!currGroup) {
+    return (
+      <section className="screen-view active" id="screen-marks">
+        <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center' }}>
+          <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
+            Jurnal uchun guruhlar yuklanmoqda...
+          </div>
+        </div>
+      </section>
+    );
+  }
 
-  let rows = students.filter((s) => s.group === activeGroupId || activeGroupId === 'ENG-512');
+  const currGroupStudents = students.filter((s) => s.group === currGroup.id);
+
+  let rows = showAllStudentsInJournal ? students : currGroupStudents;
   if (journalOnlyNotDone) rows = rows.filter((s) => !s.hwDone);
 
-  const totalGrp = currGroup.paidCount + currGroup.unpaidCount;
-  const hwDoneCount = Math.round(totalGrp * (currGroup.hwPct / 100));
-  const hwNotDoneCount = Math.max(1, totalGrp - hwDoneCount);
+  const totalGrp = currGroupStudents.length;
+  const hwDoneCount = currGroupStudents.filter((s) => s.hwDone).length;
+  const hwNotDoneCount = Math.max(0, totalGrp - hwDoneCount);
 
   return (
     <section className="screen-view active" id="screen-marks">
       <div className="section-header-bar">
         <div>
-          <h1 className="page-h1">Bugungi Dars Jurnali va Davomat</h1>
-          <div className="page-subtitle">Guruhlar dars boshlanish vaqti (09:00 dan 18:30 gacha) ketma-ketligida joylashgan</div>
+          <h1 className="page-h1">Jurnal</h1>
+          <div className="page-subtitle">
+            {groups.length} ta guruh • {students.length} nafar o&apos;quvchi
+          </div>
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
           <div className="day-filter-pills" id="marksScheduleDayFilter">
             {[
-              { id: 'all', label: 'Barcha guruhlar (7)' },
-              { id: 'odd', label: 'Dushanba – Chorshanba – Juma' },
-              { id: 'even', label: 'Seshanba – Payshanba – Shanba' },
-              { id: 'daily', label: 'Har kuni (Dush–Juma)' },
+              { id: 'all', label: `Barcha guruhlar • ${groups.length}` },
+              { id: 'odd', label: 'Dush – Chor – Jum' },
+              { id: 'even', label: 'Sesh – Pay – Shan' },
+              { id: 'daily', label: 'Har kuni' },
             ].map((f) => (
               <button
                 key={f.id}
@@ -81,9 +102,9 @@ export default function JournalScreen() {
           <button
             type="button"
             className="btn btn-indigo"
-            onClick={() => showToast(`${currGroup.id} guruhi uchun keyingi dars vazifasi yuborildi (${getNowTimeStr()})`)}
+            onClick={() => showToast(`${currGroup.id} guruhi uchun keyingi dars vazifasi yuborildi`)}
           >
-            Keyingi dars vazifasini yuborish
+            Vazifani yuborish
           </button>
         </div>
       </div>
@@ -94,31 +115,36 @@ export default function JournalScreen() {
           <button
             key={g.id}
             type="button"
-            onClick={() => setActiveGroupId(g.id)}
-            className={`group-tab-btn ${g.id === activeGroupId ? 'active' : ''}`}
+            onClick={() => {
+              setActiveGroupId(g.id);
+              setShowAllStudentsInJournal(false);
+            }}
+            className={`group-tab-btn ${g.id === activeGroupId && !showAllStudentsInJournal ? 'active' : ''}`}
           >
             <span style={{ opacity: 0.85, fontWeight: 800 }}>{g.time.split('–')[0].trim()}</span>
             <span>• {g.name}</span>
-            {g.isLive && (
-              <span className="fin-capsule fin-paid" style={{ padding: '2px 7px', fontSize: 10 }}>
-                Hozir dars
-              </span>
-            )}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => setShowAllStudentsInJournal(true)}
+          className={`group-tab-btn ${showAllStudentsInJournal ? 'active' : ''}`}
+        >
+          <span>Barcha {students.length} o'quvchi</span>
+        </button>
       </div>
 
-      {/* 4 X-Ray Summary Widgets */}
+      {/* 4 Summary Widgets */}
       <div className="xray-widgets-grid">
         <div className="xray-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="page-subtitle">Bugungi o'tilayotgan mavzu</span>
+            <span className="page-subtitle">Bugungi mavzu</span>
             <button
               type="button"
               className="btn btn-outline btn-sm"
               onClick={() => {
-                setMergedUnitsText('Pre-Intermediate • Unit 12.3 + Unit 12.4 (Birlashtirilgan)');
-                showToast(`Unit 12.3 va Unit 12.4 birlashtirildi (${getNowTimeStr()})`);
+                setMergedUnitsText('Pre-Intermediate • Unit 12.3 + Unit 12.4');
+                showToast(`Unit 12.3 va Unit 12.4 birlashtirildi`);
               }}
             >
               Mavzularni qo'shish
@@ -128,7 +154,7 @@ export default function JournalScreen() {
             <button type="button" className="act-svg-btn" onClick={prevUnit} title="Oldingi mavzu">
               &lt;
             </button>
-            <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--indigo-900)', textAlign: 'center' }}>
+            <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--text-main)', textAlign: 'center' }}>
               {mergedUnitsText || currUnit.title}
             </div>
             <button type="button" className="act-svg-btn" onClick={nextUnit} title="Keyingi mavzu">
@@ -145,47 +171,41 @@ export default function JournalScreen() {
           onClick={() => openStatusListModal('green_list')}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 800, color: 'var(--emerald-600)' }}>Uy vazifasini bajarganlar</span>
-            <span className="fin-capsule fin-paid">{currGroup.hwPct}%</span>
+            <span style={{ fontWeight: 800, color: 'var(--text-main)' }}>Vazifa bajarganlar</span>
+            <span className="fin-capsule fin-shield">{currGroup.hwPct}%</span>
           </div>
           <div style={{ fontSize: 24, fontWeight: 800 }}>
             {hwDoneCount} / {totalGrp} o'quvchi
           </div>
-          <div className="page-subtitle">Bosib bajarganlar ro'yxatini ko'ring</div>
+          <div className="page-subtitle">Ro'yxatni ko'rish</div>
         </div>
 
         <div
           className="xray-card clickable-xray"
-          style={{ borderColor: '#FECDD3', background: 'var(--rose-50)' }}
           onClick={() => setJournalOnlyNotDone((p) => !p)}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 800, color: 'var(--rose-600)' }}>Ko'p xato qilingan mashq</span>
-            <span className="fin-capsule fin-unpaid">{hwNotDoneCount} nafar bajarmagan</span>
+            <span style={{ fontWeight: 800, color: 'var(--text-main)' }}>Vazifa bajarmaganlar</span>
+            <span className="fin-capsule fin-shield">{hwNotDoneCount} nafar</span>
           </div>
           <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--text-main)' }}>
             4-mashq: Past Continuous so'roq shakli
           </div>
-          <div style={{ fontSize: 12, color: 'var(--indigo-700)', fontWeight: 700 }}>
-            {journalOnlyNotDone ? 'Barcha o‘quvchilarni ko‘rsatish ➔' : "Vazifa bajarmaganlarni ajratish ➔"}
+          <div style={{ fontSize: 12, color: 'var(--accent-primary)', fontWeight: 700 }}>
+            {journalOnlyNotDone ? "Barchasini ko'rsatish ➔" : 'Bajarmaganlarni ajratish ➔'}
           </div>
         </div>
 
-        <div
-          className="xray-card clickable-xray"
-          onClick={() => navigate('/app/finance')}
-        >
+        <div className="xray-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 800 }}>Guruh to'lovlari va Ulush</span>
-            <span className="fin-capsule fin-paid">
-              {currGroup.paidCount} to'lagan / {currGroup.unpaidCount} qarzdor
-            </span>
+            <span style={{ fontWeight: 800, color: 'var(--text-main)' }}>Guruh o&apos;zlashtirishi</span>
+            <span className="fin-capsule fin-shield">Davomat: {currGroup.attPct}%</span>
           </div>
-          <div style={{ fontSize: 21, fontWeight: 800, color: 'var(--indigo-900)' }}>
-            Ulush: {formatMoney(shareSum)}
+          <div style={{ fontSize: 22, fontWeight: 800, color: 'var(--text-main)' }}>
+            O&apos;rtacha: {currGroup.rating}%
           </div>
           <div className="page-subtitle">
-            Guruh tushumi: {formatMoney(paidSum)} ({formatSharePct()} ulush)
+            {currGroup.level} • {totalGrp} nafar o&apos;quvchi
           </div>
         </div>
       </div>
@@ -193,12 +213,14 @@ export default function JournalScreen() {
       {/* Gradebook Table */}
       <div className="gradebook-card">
         <div className="gradebook-toolbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: 15 }}>
-              {currGroup.time} • {currGroup.name} ({currGroup.level}) • {currGroup.daysUz} • {currGroup.room}
+              {showAllStudentsInJournal
+                ? `Barcha guruhlar (${students.length} nafar o'quvchi)`
+                : `${currGroup.name} • ${currGroup.time}`}
             </strong>
             {journalOnlyNotDone && (
-              <span className="fin-capsule fin-unpaid">
+              <span className="fin-capsule fin-shield">
                 Faqat vazifa bajarmaganlar{' '}
                 <button
                   type="button"
@@ -213,10 +235,41 @@ export default function JournalScreen() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="btn btn-green btn-sm"
-              onClick={() => markAllPresentInGroup(currGroup.id)}
+              id="btnToggleLessonJournal"
+              className={`btn btn-sm ${
+                isLessonLive
+                  ? 'btn-red'
+                  : lessonEligibility.allowed
+                  ? 'btn-indigo'
+                  : 'btn-outline'
+              }`}
+              onClick={() => toggleGroupLiveMode(currGroup.id)}
+              title={lessonEligibility.message}
             >
-              Barchasini «Keldi» deb belgilash
+              {isLessonLive ? (
+                <Square size={13} fill="currentColor" />
+              ) : lessonEligibility.allowed ? (
+                <Play size={13} fill="currentColor" />
+              ) : (
+                <Lock size={13} />
+              )}
+              <span>
+                {isLessonLive
+                  ? 'Darsni yakunlash'
+                  : lessonEligibility.allowed
+                  ? 'Darsni boshlash'
+                  : lessonEligibility.shortHint}
+              </span>
+            </button>
+            <button
+              type="button"
+              id="btnMarkAllPresentJournal"
+              className={`btn btn-sm ${isLessonLive ? 'btn-green' : 'btn-outline'}`}
+              onClick={() => markAllPresentInGroup(showAllStudentsInJournal ? 'all' : currGroup.id)}
+              title={attendanceEligibility.message}
+            >
+              <Check size={14} />
+              <span>Barchasi keldi</span>
             </button>
             <button
               type="button"
@@ -228,29 +281,32 @@ export default function JournalScreen() {
           </div>
         </div>
 
+        <div className="journal-desktop-table">
         <div className="gradebook-scroll-wrap">
           <table className="gradebook-table">
             <thead>
               <tr>
-                <th># • O'quvchi F.I.Sh. va ID</th>
-                <th>To'lov holati va Summa</th>
-                <th>Bugungi Davomat (Keldi / Ketdi)</th>
-                <th>Darsdagi Faollik (1–5)</th>
-                <th>Bugungi Uy Vazifasi</th>
-                <th>Tezkor amallar (Xabar • Tanga • Ko'mak • Tarix)</th>
+                <th># • O&apos;quvchi</th>
+                <th>Bugungi davomat</th>
+                <th>Faollik 1–5</th>
+                <th>Uy vazifasi</th>
+                <th>O&apos;zlashtirish</th>
+                <th>Amallar</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((s, idx) => {
                 const isBlack = s.finance === 'black';
                 return (
-                  <tr key={s.id} className={isBlack ? 'row-blacklist' : ''}>
+                  <tr key={s.id}>
                     <td>
                       <div
                         onClick={() => openStudentProfileDrawer(s.id)}
                         style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
                       >
-                        <span style={{ fontWeight: 800, width: 20, color: 'var(--text-muted)' }}>{idx + 1}</span>
+                        <span style={{ fontWeight: 800, width: 20, color: 'var(--text-muted)' }}>
+                          {idx + 1}
+                        </span>
                         <img
                           src={s.avatar}
                           alt={s.name}
@@ -259,73 +315,52 @@ export default function JournalScreen() {
                             height: 40,
                             borderRadius: 10,
                             objectFit: 'cover',
-                            border: `2px solid ${isBlack ? '#E11D48' : s.rating >= 80 ? '#10B981' : '#F59E0B'}`,
+                            border: '1.5px solid var(--border)',
                           }}
                         />
                         <div>
                           <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)' }}>
-                            {s.name}
-                            {s.isNew && (
-                              <span className="fin-capsule fin-shield" style={{ padding: '1px 6px', fontSize: 10, marginLeft: 4 }}>
-                                Sinov darsi
-                              </span>
-                            )}
+                            {s.name}{' '}
+                            <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                              ({s.group})
+                            </span>
                           </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {s.id} • {s.phone}
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: 'var(--text-secondary)',
+                              fontWeight: 600,
+                            }}
+                          >
+                            {s.phone || '—'}
                           </div>
                         </div>
                       </div>
                     </td>
 
                     <td>
-                      {s.finance === 'paid' ? (
-                        <span className="fin-capsule fin-paid">To'langan • {formatMoney(s.price)}</span>
-                      ) : s.finance === 'pending' ? (
-                        <span className="fin-capsule fin-pending">Muddati yaqin • {formatMoney(s.price)}</span>
-                      ) : s.finance === 'shield' ? (
-                        <span className="fin-capsule fin-shield">Qabulxona tasdiqlagan</span>
-                      ) : (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span className="fin-capsule fin-unpaid">Qarzdor • {formatMoney(s.price)}</span>
+                      <div className={`att-segment-group ${!isLessonLive ? 'is-locked' : ''}`}>
+                        {[
+                          { key: 'present', label: 'Keldi', cls: 'seg-present' },
+                          { key: 'late', label: 'Kechikdi', cls: 'seg-late' },
+                          { key: 'absent', label: 'Kelmadi', cls: 'seg-absent' },
+                        ].map((seg) => (
                           <button
+                            key={seg.key}
                             type="button"
-                            className="btn btn-red btn-sm"
-                            style={{ padding: '4px 8px', fontSize: 11 }}
-                            onClick={() =>
-                              showToast(`Qabulxonaga xabar yuborildi (${getNowTimeStr()}): ${s.name} to'lov muddati o'tgan.`)
-                            }
+                            onClick={() => {
+                              if (setStudentAttendance(s.id, seg.key)) {
+                                showToast(
+                                  `${s.name}: bugungi davomat «${seg.label}» deb saqlandi (${getNowTimeStr()})`
+                                );
+                              }
+                            }}
+                            className={`att-seg-btn ${seg.cls} ${s.att === seg.key ? 'active' : ''}`}
                           >
-                            Qabulxonaga aytish
+                            {seg.label}
                           </button>
-                        </div>
-                      )}
-                    </td>
-
-                    <td>
-                      {isBlack ? (
-                        <span className="fin-capsule fin-unpaid">To'lov qilinmagani sababli cheklangan</span>
-                      ) : (
-                        <div className="att-segment-group">
-                          {[
-                            { key: 'present', label: 'Keldi', cls: 'seg-present' },
-                            { key: 'late', label: 'Kechikdi', cls: 'seg-late' },
-                            { key: 'absent', label: 'Kelmadi', cls: 'seg-absent' },
-                          ].map((seg) => (
-                            <button
-                              key={seg.key}
-                              type="button"
-                              onClick={() => {
-                                setStudentAttendance(s.id, seg.key);
-                                showToast(`${s.name}: bugungi davomat «${seg.label}» deb saqlandi (${getNowTimeStr()})`);
-                              }}
-                              className={`att-seg-btn ${seg.cls} ${s.att === seg.key ? 'active' : ''}`}
-                            >
-                              {seg.label}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                        ))}
+                      </div>
                     </td>
 
                     <td>
@@ -351,10 +386,22 @@ export default function JournalScreen() {
                       <button
                         type="button"
                         onClick={() => openScoreXrayModal(s.id, s.rating)}
-                        className={`fin-capsule ${s.hwDone ? 'fin-paid' : 'fin-unpaid'}`}
+                        className="fin-capsule fin-shield"
                       >
-                        {s.hwDone ? `Bajarilgan • ${s.rating}% (Ko'rish)` : `Xatolik bor • ${s.rating}% (Ko'rish)`}
+                        {s.hwDone ? 'Bajarilgan' : 'Topshirmagan'}
                       </button>
+                    </td>
+
+                    <td>
+                      <span
+                        className={`score-bubble ${
+                          s.rating >= 80 ? 'sb-green' : s.rating >= 60 ? 'sb-yellow' : 'sb-red'
+                        }`}
+                        onClick={() => openScoreXrayModal(s.id, s.rating)}
+                        title="Batafsil ko'rsatkichlar"
+                      >
+                        {s.rating}%
+                      </span>
                     </td>
 
                     <td>
@@ -363,11 +410,8 @@ export default function JournalScreen() {
                           type="button"
                           className="act-svg-btn"
                           onClick={() => openMiniChatDrawer(s.id)}
-                          title="O'quvchiga xabar va tushuntirish yozish"
+                          title="O'quvchiga xabar yozish"
                         >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2">
-                            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                          </svg>
                           <span>Xabar</span>
                         </button>
                         <button
@@ -376,9 +420,6 @@ export default function JournalScreen() {
                           onClick={() => openCoinRewardModal(s.id)}
                           title="Rag'batlantirish tangasi berish"
                         >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2">
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                          </svg>
                           <span>+{s.coins}</span>
                         </button>
                         <button
@@ -387,24 +428,15 @@ export default function JournalScreen() {
                           onClick={() => openSupportBookingModal(s.id)}
                           title="Yordamchi ustozga biriktirish"
                         >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2">
-                            <rect x="3" y="4" width="18" height="18" rx="2" />
-                            <line x1="12" y1="10" x2="12" y2="16" />
-                            <line x1="9" y1="13" x2="15" y2="13" />
-                          </svg>
                           <span>Ko'mak</span>
                         </button>
                         <button
                           type="button"
                           className="act-svg-btn"
                           onClick={() => openStudentProfileDrawer(s.id)}
-                          title="O'quvchi profili va o'tgan dars baholari"
+                          title="O'quvchi profili"
                         >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.2">
-                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                            <circle cx="12" cy="7" r="4" />
-                          </svg>
-                          <span>Tarix</span>
+                          <span>Profil</span>
                         </button>
                       </div>
                     </td>
@@ -413,6 +445,128 @@ export default function JournalScreen() {
               })}
             </tbody>
           </table>
+        </div>
+        </div>
+
+        <div className="journal-mobile-roster">
+          {!isLessonLive && (
+            <div className="mob-home-sched-banner">
+              <Lock size={14} style={{ flexShrink: 0 }} />
+              <span>
+                {lessonEligibility.allowed
+                  ? `Yo'qlama uchun darsni boshlang (${currGroup.time})`
+                  : lessonEligibility.message}
+              </span>
+            </div>
+          )}
+
+          <div className="mob-home-cards-list">
+            {rows.map((s) => {
+              const isBlack = s.finance === 'black';
+              return (
+                <div key={`mob-journal-${s.id}`} className="mob-home-student-card">
+                  <div className="mob-home-card-top">
+                    <button
+                      type="button"
+                      className="mob-home-student-trigger"
+                      onClick={() => openStudentProfileDrawer(s.id)}
+                    >
+                      <img src={s.avatar} alt={s.name} className="mob-home-avatar" />
+                      <div className="mob-home-student-info">
+                        <div className="mob-home-student-name">
+                          {s.name}{' '}
+                          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                            ({s.group})
+                          </span>
+                        </div>
+                        <div className="mob-home-student-sub">
+                          {s.hwDone ? 'Vazifa bajarilgan' : 'Topshirmagan'} • +{s.coins || 0} tanga
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="mob-home-card-actions">
+                      <button
+                        type="button"
+                        className="fin-capsule fin-shield"
+                        style={{ padding: '4px 8px', fontSize: 11.5 }}
+                        onClick={() => openScoreXrayModal(s.id, s.rating)}
+                        title="Vazifa va reyting"
+                      >
+                        {s.rating}%
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={`mob-home-att-bar ${!isLessonLive ? 'is-locked' : ''}`}>
+                    {[
+                      { key: 'present', label: 'Keldi', cls: 'seg-present' },
+                      { key: 'late', label: 'Kechikdi', cls: 'seg-late' },
+                      { key: 'absent', label: 'Kelmadi', cls: 'seg-absent' },
+                    ].map((seg) => (
+                      <button
+                        key={seg.key}
+                        type="button"
+                        onClick={() => {
+                          if (setStudentAttendance(s.id, seg.key)) {
+                            showToast(
+                              `${s.name}: bugungi davomat «${seg.label}» deb saqlandi (${getNowTimeStr()})`
+                            );
+                          }
+                        }}
+                        className={`mob-home-att-btn ${seg.cls} ${s.att === seg.key ? 'active' : ''}`}
+                      >
+                        {seg.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="mob-home-coin-btn"
+                      onClick={() => openCoinRewardModal(s.id)}
+                      aria-label={`${s.name} ga tanga berish`}
+                    >
+                      <span>+{s.coins || 0}</span>
+                    </button>
+                  </div>
+
+                  <div className="mob-journal-act-row">
+                    {!isBlack ? (
+                      <div className="act-pills-wrap">
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setStudentActivity(s.id, n)}
+                            className={`act-pill ${s.act === n ? 'active' : ''}`}
+                          >
+                            {n}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="page-subtitle">Faollik yopilgan</span>
+                    )}
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="act-svg-btn"
+                        onClick={() => openMiniChatDrawer(s.id)}
+                      >
+                        <span>Xabar</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="act-svg-btn"
+                        onClick={() => openSupportBookingModal(s.id)}
+                      >
+                        <span>Ko&apos;mak</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
     </section>

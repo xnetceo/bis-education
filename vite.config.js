@@ -1,6 +1,6 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import path from 'path'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
 
 export default defineConfig({
   plugins: [react()],
@@ -13,18 +13,8 @@ export default defineConfig({
     entries: ['index.html'],
   },
   server: {
-    port: 5173,
+    port: 3000,
     host: true,
-    proxy: {
-      '/api': {
-        target: 'http://localhost:4000',
-        changeOrigin: true,
-      },
-      '/socket.io': {
-        target: 'http://localhost:4000',
-        ws: true,
-      },
-    },
   },
   build: {
     outDir: 'dist',
@@ -33,10 +23,10 @@ export default defineConfig({
       input: path.resolve(__dirname, 'index.html'),
       output: {
         manualChunks: {
-          vendor: ['react', 'react-dom', 'lucide-react', 'socket.io-client'],
+          vendor: ['react', 'react-dom', 'lucide-react', 'socket.io-client', '@supabase/supabase-js'],
           ui: ['emoji-picker-react'],
         },
       },
     },
   },
-})
+});
