@@ -41,7 +41,7 @@ const NAV_ITEMS = [
   { id: 'journal', label: 'Jurnal', icon: ClipboardCheck, path: '/app/journal' },
   { id: 'students', label: "O'quvchilar", icon: Users, path: '/app/students', hasFlyout: true },
   { id: 'finance', label: 'Moliya', icon: Wallet, path: '/app/finance', hasFlyout: true },
-  { id: 'lessons', label: 'Darsliklar', icon: BookOpen, path: '/app/lessons' },
+  { id: 'lessons', label: 'Kutubxona', icon: BookOpen, path: '/app/lessons' },
   { id: 'timetable', label: 'Dars jadvali', icon: Calendar, path: '/app/timetable' },
   { id: 'messages', label: 'Xabarlar', icon: MessageSquare, path: '/app/messages' },
   { id: 'ranking', label: 'Reyting', icon: Trophy, path: '/app/ranking' },
@@ -53,14 +53,14 @@ const SCREEN_TITLES_MAP = {
   '/app/students': "O'quvchilar",
   '/app/students/groups': 'Guruhlar',
   '/app/students/list': "O'quvchilar",
-  '/app/students/top': "A'lochilar 70%+",
+  '/app/students/top': "A'lochilar",
   '/app/finance': 'Moliya',
   '/app/finance/paid': "To'laganlar",
   '/app/finance/debtors': 'Qarzdorlar',
   '/app/finance/salary': 'Oylik daromad',
   '/app/finance/groups': 'Guruhlar',
-  '/app/finance/top': "A'lochilar 70%+",
-  '/app/lessons': 'Darsliklar',
+  '/app/finance/top': "A'lochilar",
+  '/app/lessons': 'Kutubxona',
   '/app/timetable': 'Dars jadvali',
   '/app/messages': 'Xabarlar',
   '/app/ranking': 'Reyting',
@@ -74,6 +74,8 @@ export default function AppLayout() {
     groups,
     students,
     notifications,
+    chatMeta,
+    enableLessonNotifications,
     privacyMode,
     togglePrivacy,
     showToast,
@@ -95,6 +97,10 @@ export default function AppLayout() {
   const unreadNotifsCount = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read).length
     : 0;
+  const unreadMessagesCount = Object.values(chatMeta || {}).reduce(
+    (sum, meta) => sum + (Number(meta?.unreadCount ?? meta?.unread) || 0),
+    0
+  );
 
   // Active lesson: only shown in the top bar when a lesson is actively open/live
   const activeLiveGroup = groups.find((g) => g.isLive) || null;
@@ -115,7 +121,7 @@ export default function AppLayout() {
       },
       {
         key: 'top',
-        label: "A'lochilar 70%+",
+        label: "A'lochilar",
         count: `${topCount} ta`,
         icon: Award,
       },
@@ -329,6 +335,7 @@ export default function AppLayout() {
                   : location.pathname === item.path;
 
               const subItems = FLYOUT_MENUS[item.id] || [];
+              const isHighlighted = openFlyoutId ? isFlyoutOpen : active;
 
               return (
                 <li key={item.id} style={{ position: 'relative' }}>
@@ -344,7 +351,7 @@ export default function AppLayout() {
                         navigate(item.path);
                       }
                     }}
-                    className={`nav-btn ${active || isFlyoutOpen ? 'active' : ''}`}
+                    className={`nav-btn ${isHighlighted ? 'active' : ''}`}
                     title={item.label}
                   >
                     <IconComp size={20} strokeWidth={2.2} />
@@ -475,7 +482,9 @@ export default function AppLayout() {
             >
               <Bell size={18} strokeWidth={2.2} />
               {unreadNotifsCount > 0 && (
-                <span className="header-mini-badge">{unreadNotifsCount}</span>
+                <span className="header-mini-badge">
+                  {unreadNotifsCount > 9 ? '9+' : unreadNotifsCount}
+                </span>
               )}
             </button>
 
@@ -485,8 +494,14 @@ export default function AppLayout() {
               id="btnHeaderMessages"
               onClick={() => navigate('/app/messages')}
               title="Xabarlar"
+              style={{ position: 'relative' }}
             >
               <MessageSquare size={18} strokeWidth={2.2} />
+              {unreadMessagesCount > 0 && (
+                <span className="header-mini-badge" id="headerMessagesUnreadBadge">
+                  {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
+                </span>
+              )}
             </button>
 
             {location.pathname !== '/app/cabinet' && (
@@ -523,6 +538,53 @@ export default function AppLayout() {
             )}
           </div>
         </header>
+
+        {!teacher.notificationsEnabled && location.pathname !== '/app/messages' && (
+          <div
+            id="lessonNotificationOptInBar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '9px 18px',
+              background: 'var(--bg-card)',
+              borderBottom: '1px solid var(--border)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <span
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 8,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--text-main)',
+                  flexShrink: 0,
+                }}
+              >
+                <Bell size={15} strokeWidth={2.3} />
+              </span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-main)' }}>
+                Har bir dars boshlanishidan 10 daqiqa oldin va dars boshlanganda bildirishnoma yuborilsinmi?
+              </span>
+            </div>
+            <button
+              type="button"
+              id="btnEnableLessonNotifications"
+              className="btn btn-indigo btn-sm"
+              onClick={() => enableLessonNotifications(10)}
+              style={{ flexShrink: 0 }}
+            >
+              Yoqish
+            </button>
+          </div>
+        )}
 
         <main className="main-stage">
           <Outlet />

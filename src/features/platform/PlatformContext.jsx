@@ -530,7 +530,7 @@ export function PlatformProvider({ children }) {
   );
 
   const setStudentAttendance = useCallback(
-    (studentId, att, reason = '') => {
+    (studentId, att, reason = '', options = {}) => {
       const targetStudent = students.find((s) => s.id === studentId);
       const targetGroup = rawGroups.find((g) => g.id === targetStudent?.group);
       const attCheck = evaluateAttendanceEligibility(targetGroup);
@@ -539,22 +539,96 @@ export function PlatformProvider({ children }) {
         return false;
       }
 
+      const markedCount = Number(targetStudent?.attMarkedCount || 0);
+      if (markedCount >= 1 && !options?.confirmedOverride) {
+        setModalState({
+          type: 'confirmAttendanceChange',
+          payload: {
+            studentId,
+            studentName: targetStudent?.name || "O'quvchi",
+            studentAvatar: targetStudent?.avatar || '',
+            groupName: targetGroup?.name || targetStudent?.group || '',
+            currentAtt: targetStudent?.att || 'present',
+            nextAtt: att,
+            nextReason:
+              reason ||
+              (att === 'late'
+                ? "Yo'lda tirbandlik"
+                : att === 'excused'
+                ? 'Sababli'
+                : att === 'absent'
+                ? 'Kelmadi — Qabulxonaga yuborildi'
+                : ''),
+          },
+        });
+        return false;
+      }
+
       const prevSnapshot = targetStudent
-        ? { att: targetStudent.att, attReason: targetStudent.attReason, attTime: targetStudent.attTime }
+        ? {
+            att: targetStudent.att,
+            attReason: targetStudent.attReason,
+            attTime: targetStudent.attTime,
+            attMarkedCount: targetStudent.attMarkedCount || 0,
+          }
         : null;
       const timeNow = getNowTimeStr();
+      const nextMarkedCount = markedCount + 1;
       setStudents((prev) =>
         prev.map((s) =>
-          s.id === studentId ? { ...s, att, attReason: reason, attTime: timeNow } : s
+          s.id === studentId
+            ? {
+                ...s,
+                att,
+                attReason: reason,
+                attTime: timeNow,
+                attMarkedCount: nextMarkedCount,
+              }
+            : s
         )
       );
+      if (options?.confirmedOverride) {
+        const attLabels = {
+          present: 'Keldi',
+          late: 'Kechikdi',
+          excused: 'Sababli',
+          absent: 'Kelmadi',
+        };
+        showToast(
+          `${targetStudent?.name || "O'quvchi"}: davomat «${attLabels[att] || att}» ga o'zgartirildi va bazaga saqlandi`
+        );
+      }
       teacherFetch(`/api/students/${encodeURIComponent(studentId)}/attendance`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ att, reason }),
+        body: JSON.stringify({
+          att,
+          reason,
+          confirmedOverride: Boolean(options?.confirmedOverride),
+        }),
       })
         .then(async (r) => {
           const d = await r.json().catch(() => ({}));
+          if (r.status === 409 && d?.requiresConfirmation) {
+            if (prevSnapshot) {
+              setStudents((prev) =>
+                prev.map((s) => (s.id === studentId ? { ...s, ...prevSnapshot } : s))
+              );
+            }
+            setModalState({
+              type: 'confirmAttendanceChange',
+              payload: {
+                studentId,
+                studentName: targetStudent?.name || "O'quvchi",
+                studentAvatar: targetStudent?.avatar || '',
+                groupName: targetGroup?.name || targetStudent?.group || '',
+                currentAtt: d.currentAtt || targetStudent?.att || 'present',
+                nextAtt: d.requestedAtt || att,
+                nextReason: reason,
+              },
+            });
+            return;
+          }
           if (!r.ok) {
             if (prevSnapshot) {
               setStudents((prev) =>
@@ -1046,6 +1120,21 @@ export function PlatformProvider({ children }) {
           ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
         });
       }
+      if (typeof patch.avatar === 'string' && patch.avatar.startsWith('data:')) {
+        teacherFetch('/api/storage/avatar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ownerId: teacher?.uuid || teacher?.id || user?.id,
+            dataUrl: patch.avatar,
+          }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d?.state) applyBackendState(d.state);
+          })
+          .catch(() => {});
+      }
       teacherFetch('/api/teacher', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -1056,7 +1145,72 @@ export function PlatformProvider({ children }) {
         .catch(() => {});
       showToast("Kabinet ma'lumotlari saqlandi");
     },
-    [updateProfile, showToast, applyBackendState, teacherFetch]
+    [updateProfile, showToast, applyBackendState, teacherFetch, teacher?.uuid, teacher?.id, user?.id]
+  );
+
+  const enableLessonNotifications = useCallback(
+    async (leadMinutes = 10) => {
+      const safeLead = Number(leadMinutes) > 0 ? Number(leadMinutes) : 10;
+      try {
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+      } catch {
+        // ignore browser permission prompt error
+      }
+
+      setTeacher((prev) => ({
+        ...prev,
+        notificationsEnabled: true,
+        notifyBeforeMinutes: safeLead,
+      }));
+
+      const liveGroup = rawGroups.find((g) => g.isLive) || rawGroups[0];
+      const timeNow = getNowTimeStr();
+      if (liveGroup) {
+        setNotifications((prev) => {
+          const alreadyHasPre = prev.some((n) => String(n.id).startsWith('N-PRE-LESSON-'));
+          if (alreadyHasPre) return prev;
+          return [
+            {
+              id: `N-PRE-LESSON-${Date.now()}`,
+              name: `${liveGroup.name} (${liveGroup.level})`,
+              avatar: teacher.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80',
+              icon: '🔔',
+              tag: `Dars ogohlantiruvi • ${safeLead} daqiqa oldin`,
+              tagColor: '#1D4ED8',
+              time: timeNow,
+              read: false,
+              text: `${liveGroup.name} (${liveGroup.time}, 1-xona) darsi boshlanishidan ${safeLead} daqiqa oldin va dars boshlanganda bildirishnoma yuborish faollashtirildi.`,
+            },
+            ...prev,
+          ];
+        });
+      }
+
+      try {
+        const res = await teacherFetch('/api/teacher/notifications', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            enabled: true,
+            notifyBeforeMinutes: safeLead,
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.state) applyBackendState(data.state);
+        }
+      } catch {
+        // optimistic update kept
+      }
+
+      showToast(
+        `Dars ogohlantirishlari yoqildi (darsdan ${safeLead} daqiqa oldin va dars vaqtida xabar beriladi)`
+      );
+      return true;
+    },
+    [rawGroups, teacher.avatar, teacherFetch, applyBackendState, showToast]
   );
 
   const changeTeacherPassword = useCallback(
@@ -1402,8 +1556,31 @@ export function PlatformProvider({ children }) {
     []
   );
   const openAttendanceReasonModal = useCallback(
-    (studentId, attType) => setModalState({ type: 'attReason', payload: { studentId, attType } }),
-    []
+    (studentId, attType) => {
+      const targetStudent = students.find((s) => s.id === studentId);
+      const targetGroup = rawGroups.find((g) => g.id === targetStudent?.group);
+      const markedCount = Number(targetStudent?.attMarkedCount || 0);
+      if (markedCount >= 1) {
+        setModalState({
+          type: 'confirmAttendanceChange',
+          payload: {
+            studentId,
+            studentName: targetStudent?.name || "O'quvchi",
+            studentAvatar: targetStudent?.avatar || '',
+            groupName: targetGroup?.name || targetStudent?.group || '',
+            currentAtt: targetStudent?.att || 'present',
+            nextAtt: attType,
+            nextReason:
+              attType === 'late'
+                ? "Yo'lda tirbandlik — 10 daqiqa kechikdi"
+                : 'Ota-onasi oldindan ruxsat olgan',
+          },
+        });
+        return;
+      }
+      setModalState({ type: 'attReason', payload: { studentId, attType } });
+    },
+    [students, rawGroups]
   );
   const openScoreXrayModal = useCallback(
     (studentId, score) => setModalState({ type: 'scoreXray', payload: { studentId, score } }),
@@ -1457,9 +1634,15 @@ export function PlatformProvider({ children }) {
     []
   );
   const openMiniChatDrawer = useCallback(
-    (targetId, customTitle, customRole) =>
-      setDrawerState({ type: 'miniChat', payload: { targetId, customTitle, customRole } }),
-    []
+    (targetId, customTitle, customRole) => {
+      if (typeof window !== 'undefined' && window.innerWidth <= 900) {
+        const isGroup = rawGroups.some((g) => g.id === targetId);
+        openChatInMessenger(targetId, isGroup ? 'channels' : 'direct');
+        return;
+      }
+      setDrawerState({ type: 'miniChat', payload: { targetId, customTitle, customRole } });
+    },
+    [openChatInMessenger, rawGroups]
   );
   const openNotificationsDrawer = useCallback(
     () => setDrawerState({ type: 'notifications', payload: {} }),
@@ -1478,6 +1661,7 @@ export function PlatformProvider({ children }) {
   const value = {
     teacher,
     saveTeacherProfile,
+    enableLessonNotifications,
     changeTeacherPassword,
     appLanguage,
     updateAppLanguage,

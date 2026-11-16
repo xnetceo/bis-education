@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import { GoogleGenAI } from '@google/genai';
 import {
   loadDatabase,
@@ -34,14 +35,48 @@ import {
 } from './server/db.js';
 import {
   type DbUserRecord,
+  PRIMARY_TEACHER_UUID,
+  resolveCanonicalTeacherId,
   buildAiPlatformContextPrompt,
   answerFromPlatformData,
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
 } from './src/features/finance/financeUtils.js';
+import {
+  buildMultiRoleReceptionOverview,
+  getSupabaseLiveDiagnostics,
+  resolveSupabaseCredentials,
+  syncDatabaseToSupabase,
+  uploadAvatarDataUrlToSupabase,
+} from './server/supabaseBridge.js';
 
-const DEFAULT_NVIDIA_KEY =
-  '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';
+const GO_BACKEND_PORT = process.env.GO_PORT || '4080';
+
+function startGoBackendDaemon(): void {
+  const binPath = path.resolve(process.cwd(), 'backend/bin/bis-api');
+  if (!fs.existsSync(binPath)) {
+    return;
+  }
+  const creds = resolveSupabaseCredentials();
+  const child = spawn(binPath, [], {
+    cwd: path.resolve(process.cwd(), 'backend'),
+    env: {
+      ...process.env,
+      GO_PORT: GO_BACKEND_PORT,
+      PORT: GO_BACKEND_PORT,
+      SUPABASE_URL: creds.baseUrl || process.env.SUPABASE_URL || '',
+      SUPABASE_SERVICE_ROLE_KEY:
+        creds.serviceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+      SUPABASE_ANON_KEY: creds.anonKey || process.env.SUPABASE_ANON_KEY || '',
+      SUPABASE_JWT_SECRET:
+        process.env.SUPABASE_JWT_SECRET || 'bis-supabase-jwt-secret',
+    },
+    stdio: 'inherit',
+  });
+  child.on('error', (err) => {
+    console.error('[Go Backend] Failed to start:', err.message);
+  });
+}
 
 interface AuthenticatedRequest extends express.Request {
   teacherId?: string;
@@ -69,13 +104,13 @@ function requireAuth(
     return;
   }
   const authedReq = req as AuthenticatedRequest;
-  authedReq.teacherId = authUser.id;
+  authedReq.teacherId = resolveCanonicalTeacherId(authUser.id);
   authedReq.authUser = authUser;
   next();
 }
 
 function getReqTeacherId(req: express.Request): string {
-  return (req as AuthenticatedRequest).teacherId || '202601';
+  return resolveCanonicalTeacherId((req as AuthenticatedRequest).teacherId || '202601');
 }
 
 async function generateAiAnswerFromBackend(
@@ -124,54 +159,8 @@ async function generateAiAnswerFromBackend(
         return { reply: text, source: 'gemini' };
       }
     } catch {
-      // Fall through to NVIDIA or database engine
+      // Fall through to database engine
     }
-  }
-
-  const nvidiaKey = process.env.VITE_NVIDIA_API_KEY || DEFAULT_NVIDIA_KEY;
-  try {
-    const builtMessages = [
-      { role: 'system', content: systemInstruction },
-      ...historyMessages.slice(-8).map((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: String(m.content || ''),
-      })),
-    ];
-    if (
-      builtMessages.length === 1 ||
-      builtMessages[builtMessages.length - 1].content !== userPrompt
-    ) {
-      builtMessages.push({ role: 'user', content: userPrompt });
-    }
-
-    const upstream = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${nvidiaKey}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'meta/llama-3.1-70b-instruct',
-        messages: builtMessages,
-        temperature: 0.25,
-        top_p: 0.85,
-        max_tokens: 1024,
-        stream: false,
-      }),
-    });
-
-    if (upstream.ok) {
-      const data = (await upstream.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const text = data?.choices?.[0]?.message?.content?.trim();
-      if (text) {
-        return { reply: text, source: 'nvidia' };
-      }
-    }
-  } catch {
-    // Fall through to live database query engine
   }
 
   const dbReply = answerFromPlatformData(
@@ -184,8 +173,39 @@ async function generateAiAnswerFromBackend(
 }
 
 async function startServer() {
+  startGoBackendDaemon();
+
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
+
+  // Forward /api/v1/* requests to the standalone Go backend on port 8080
+  app.use('/api/v1', async (req, res) => {
+    const targetUrl = `http://127.0.0.1:${GO_BACKEND_PORT}/api/v1${req.url}`;
+    try {
+      const headers: Record<string, string> = {};
+      if (req.headers.authorization) {
+        headers['Authorization'] = String(req.headers.authorization);
+      }
+      if (req.headers['content-type']) {
+        headers['Content-Type'] = String(req.headers['content-type']);
+      }
+      const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+      const upstream = await fetch(targetUrl, {
+        method: req.method,
+        headers,
+        body: hasBody && req.body ? JSON.stringify(req.body) : undefined,
+      });
+      const text = await upstream.text();
+      res.status(upstream.status);
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json');
+      res.send(text);
+    } catch (err: any) {
+      res.status(502).json({
+        ok: false,
+        error: `Go backend unavailable: ${err?.message || 'connection refused'}`,
+      });
+    }
+  });
 
   // Ensure DB is loaded & migrated on startup
   loadDatabase();
@@ -323,7 +343,7 @@ async function startServer() {
     const db = loadDatabase();
     if (groupId === 'all') {
       const hasAnyLive = db.groups.some(
-        (g) => (g.teacherId || '202601') === teacherId && g.isLive
+        (g) => resolveCanonicalTeacherId(g.teacherId) === teacherId && g.isLive
       );
       if (!hasAnyLive) {
         res.status(400).json({
@@ -334,7 +354,7 @@ async function startServer() {
       }
     } else {
       const targetGroup = db.groups.find(
-        (g) => g.id === groupId && (g.teacherId || '202601') === teacherId
+        (g) => g.id === groupId && resolveCanonicalTeacherId(g.teacherId) === teacherId
       );
       const attCheck = evaluateAttendanceEligibility(targetGroup);
       if (!attCheck.allowed) {
@@ -358,7 +378,7 @@ async function startServer() {
     const teacherId = getReqTeacherId(req);
     const db = loadDatabase();
     const targetGroup = db.groups.find(
-      (g) => g.id === groupId && (g.teacherId || '202601') === teacherId
+      (g) => g.id === groupId && resolveCanonicalTeacherId(g.teacherId) === teacherId
     );
     const eligibility = evaluateLessonStartEligibility(targetGroup, new Date());
     if (!eligibility.allowed) {
@@ -450,14 +470,16 @@ async function startServer() {
   app.put('/api/students/:id/attendance', requireAuth, (req, res) => {
     const studentId = req.params.id;
     const teacherId = getReqTeacherId(req);
-    const { att, reason } = req.body || {};
+    const { att, reason, confirmedOverride } = req.body || {};
     const db = loadDatabase();
     const targetStudent = db.students.find(
-      (s) => s.id === studentId && (s.teacherId || '202601') === teacherId
+      (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === teacherId
     );
     const targetGroup = targetStudent
       ? db.groups.find(
-          (g) => g.id === targetStudent.group && (g.teacherId || '202601') === teacherId
+          (g) =>
+            g.id === targetStudent.group &&
+            resolveCanonicalTeacherId(g.teacherId) === teacherId
         )
       : undefined;
     const attCheck = evaluateAttendanceEligibility(targetGroup);
@@ -465,9 +487,31 @@ async function startServer() {
       res.status(400).json({ ok: false, message: attCheck.message });
       return;
     }
+
+    const nextAtt = String(att || 'present');
+    const markedCount = Number(targetStudent?.attMarkedCount || 0);
+    if (
+      targetStudent &&
+      markedCount >= 1 &&
+      targetStudent.att !== nextAtt &&
+      !confirmedOverride
+    ) {
+      res.status(409).json({
+        ok: false,
+        requiresConfirmation: true,
+        studentId,
+        currentAtt: targetStudent.att,
+        requestedAtt: nextAtt,
+        attMarkedCount: markedCount,
+        message:
+          "Siz davomatni o'zgartirmoqchimisiz? Ha, adashib bosibman — o'zgartirilsin deb tasdiqlang.",
+      });
+      return;
+    }
+
     updateStudentAttendanceInDb(
       studentId,
-      String(att || 'present'),
+      nextAtt,
       String(reason || ''),
       teacherId
     );
@@ -476,7 +520,7 @@ async function startServer() {
       actionType: 'write',
       entityType: 'attendance',
       entityId: studentId,
-      summary: `Davomat: ${att || 'present'}`,
+      summary: `Davomat: ${nextAtt}${confirmedOverride ? ' (tasdiqlab yangilandi)' : ''}`,
     });
     res.json({ ok: true, state });
   });
@@ -588,6 +632,76 @@ async function startServer() {
       summary: "Ustoz ma'lumotlari yangilandi",
     });
     res.json({ ok: true, state });
+  });
+
+  app.post('/api/teacher/notifications', requireAuth, (req, res) => {
+    const teacherId = getReqTeacherId(req);
+    const enabled = Boolean(req.body?.notificationsEnabled ?? req.body?.enabled ?? true);
+    const leadMinutes = Number(req.body?.notifyBeforeMinutes || 10);
+    saveTeacherProfileInDb(
+      {
+        notificationsEnabled: enabled,
+        notifyBeforeMinutes: leadMinutes,
+      },
+      teacherId
+    );
+    const state = recordTeacherActionInDb({
+      teacherId,
+      actionType: 'write',
+      entityType: 'teacher_notifications',
+      entityId: teacherId,
+      summary: enabled
+        ? `Dars ogohlantirishlari yoqildi (darsdan ${leadMinutes} daqiqa oldin)`
+        : "Dars ogohlantirishlari o'chirildi",
+    });
+    res.json({
+      ok: true,
+      notificationsEnabled: enabled,
+      notifyBeforeMinutes: leadMinutes,
+      state,
+    });
+  });
+
+  app.post('/api/storage/avatar', requireAuth, async (req, res) => {
+    const teacherId = getReqTeacherId(req);
+    const { dataUrl, targetUuid, ownerId } = req.body || {};
+    const ownerUuid =
+      typeof targetUuid === 'string' && targetUuid.trim()
+        ? targetUuid.trim()
+        : typeof ownerId === 'string' && ownerId.trim()
+        ? ownerId.trim()
+        : teacherId === '202601'
+        ? PRIMARY_TEACHER_UUID
+        : teacherId;
+    const publicUrl = await uploadAvatarDataUrlToSupabase(ownerUuid, String(dataUrl || ''));
+    saveTeacherProfileInDb({ avatar: publicUrl || String(dataUrl || '') }, teacherId);
+    const state = getDatabaseState(teacherId);
+    res.json({
+      ok: true,
+      uuid: ownerUuid,
+      avatarUrl: publicUrl || String(dataUrl || ''),
+      state,
+    });
+  });
+
+  app.get('/api/reception/overview', (_req, res) => {
+    const db = loadDatabase();
+    const overview = buildMultiRoleReceptionOverview(db);
+    res.json({ ok: true, overview });
+  });
+
+  app.get('/api/supabase/diagnostics', async (_req, res) => {
+    const db = loadDatabase();
+    await syncDatabaseToSupabase(db);
+    const diag = await getSupabaseLiveDiagnostics();
+    res.json(diag);
+  });
+
+  app.post('/api/supabase/sync', requireAuth, async (_req, res) => {
+    const db = loadDatabase();
+    await syncDatabaseToSupabase(db);
+    const diag = await getSupabaseLiveDiagnostics();
+    res.json({ ok: true, diag });
   });
 
   app.put('/api/students/:id/flags', requireAuth, (req, res) => {

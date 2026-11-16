@@ -40,12 +40,9 @@ export default function RankingScreen() {
 
   return (
     <section className="screen-view active" id="screen-ranking">
-      <div className="section-header-bar">
-        <div>
-          <h1 className="page-h1">Reyting</h1>
-          <div className="page-subtitle">
-            Guruhlar o'zlashtirish dinamikasi, davomat intizomi va ustozlar reytingi
-          </div>
+      <div className="section-header-bar" style={{ marginBottom: 14 }}>
+        <div className="page-subtitle">
+          Guruhlar o&apos;zlashtirish dinamikasi, davomat intizomi va ustozlar reytingi
         </div>
         <div className="day-filter-pills" id="rankingLeagueTabs">
           {[
@@ -281,7 +278,9 @@ export default function RankingScreen() {
             <div style={{ fontSize: 16, fontWeight: 800 }}>
               {t.isMe ? `${teacher.name} (Siz)` : t.name}
             </div>
-            <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>{t.role}</div>
+            <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>
+              {t.role} • {t.room || '1-xona'}
+            </div>
             <span className="fin-capsule fin-paid" style={{ fontSize: 14, padding: '5px 14px' }}>
               Natija: {t.score}%
             </span>
@@ -298,6 +297,7 @@ export default function RankingScreen() {
                 <th>O'rin</th>
                 <th>Ustoz F.I.Sh.</th>
                 <th>Daraja va Yo'nalish</th>
+                <th>Dars xonasi</th>
                 <th>Faol o'quvchilar</th>
                 <th>Umumiy Natija (%)</th>
               </tr>
@@ -323,6 +323,9 @@ export default function RankingScreen() {
                     </div>
                   </td>
                   <td>{t.role}</td>
+                  <td>
+                    <span className="fin-capsule fin-shield">{t.room || '1-xona'}</span>
+                  </td>
                   <td>{t.students} nafar faol o'quvchi</td>
                   <td>
                     <span className="fin-capsule fin-paid" style={{ fontSize: 13 }}>

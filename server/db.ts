@@ -15,6 +15,9 @@ import {
   type ReceptionGateAlert,
   type SupportDispatchTicket,
   STRICT_TEACHER_ID,
+  PRIMARY_TEACHER_UUID,
+  SECONDARY_TEACHER_UUID,
+  resolveCanonicalTeacherId,
   verifyUserCredentials,
   getTodayIsoDate,
   formatIsoToDisplayDate,
@@ -28,9 +31,15 @@ import {
   buildSupportDispatchTicket,
   syncAutoWeakTickets,
 } from '../src/features/finance/financeUtils.js';
+import {
+  syncDatabaseToSupabase,
+  uploadAvatarDataUrlToSupabase,
+  deterministicUuidFromKey,
+} from './supabaseBridge.js';
 
 export interface TeacherProfile {
   id: string;
+  uuid?: string;
   name: string;
   phone: string;
   role: string;
@@ -38,6 +47,9 @@ export interface TeacherProfile {
   telegram: string;
   bio: string;
   sharePct: number;
+  cardNumber?: string;
+  notificationsEnabled?: boolean;
+  notifyBeforeMinutes?: number;
   avatar: string;
 }
 
@@ -108,7 +120,7 @@ export interface ScopedPlatformState {
   updatedAt: string;
 }
 
-const DB_VERSION = 10;
+const DB_VERSION = 11;
 const LEGACY_STOCK_TEACHER_AVATAR =
   'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&auto=format&fit=crop&q=80';
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
@@ -116,7 +128,8 @@ const DB_FILE_PATH = path.join(DATA_DIR, 'bis_database.json');
 
 const SEED_USERS: DbUserRecord[] = [
   {
-    id: '202601',
+    id: STRICT_TEACHER_ID,
+    uuid: PRIMARY_TEACHER_UUID,
     password: 'Xalilulloh09@',
     name: 'Javohir Abdurasulov',
     phone: '+998 90 123 45 67',
@@ -127,6 +140,27 @@ const SEED_USERS: DbUserRecord[] = [
     telegram: DEFAULT_TEACHER_PROFILE.telegram,
     bio: DEFAULT_TEACHER_PROFILE.bio,
     sharePct: 50,
+    cardNumber: '8600 4924 7712 3821',
+    notificationsEnabled: false,
+    notifyBeforeMinutes: 10,
+    createdAt: '2024-01-01T00:00:00.000Z',
+  },
+  {
+    id: SECONDARY_TEACHER_UUID,
+    uuid: SECONDARY_TEACHER_UUID,
+    password: 'Xalilulloh09@',
+    name: 'Diyor Axunov',
+    phone: '+998 90 555 22 11',
+    role: 'staff',
+    email: 'diyor@bis-school.uz',
+    avatar: '',
+    branch: 'Chilonzor Bosh Filiali',
+    telegram: '@diyor_axunov_bis',
+    bio: 'General English & IELTS Instructor',
+    sharePct: 50,
+    cardNumber: '8600 5512 9081 4410',
+    notificationsEnabled: false,
+    notifyBeforeMinutes: 10,
     createdAt: '2024-01-01T00:00:00.000Z',
   },
 ];
@@ -151,6 +185,7 @@ function normalizeStudentPaymentFields(
     fatherPhone: student.fatherPhone || seed?.fatherPhone || '',
     motherName: student.motherName || seed?.motherName || '',
     motherPhone: student.motherPhone || seed?.motherPhone || '',
+    attMarkedCount: Number(student.attMarkedCount || 0),
   };
 
   const overdueOrUnpaid = isStudentDebtor(hydratedStudent, todayIso);
@@ -167,7 +202,7 @@ function normalizeStudentPaymentFields(
         : 'pending';
     return {
       ...hydratedStudent,
-      teacherId: hydratedStudent.teacherId || STRICT_TEACHER_ID,
+      teacherId: resolveCanonicalTeacherId(hydratedStudent.teacherId),
       finance: nextFin,
       paymentStatus: 'unpaid',
       debt: typeof hydratedStudent.debt === 'number' && hydratedStudent.debt > 0 ? hydratedStudent.debt : price,
@@ -178,7 +213,7 @@ function normalizeStudentPaymentFields(
 
   return {
     ...hydratedStudent,
-    teacherId: hydratedStudent.teacherId || STRICT_TEACHER_ID,
+    teacherId: resolveCanonicalTeacherId(hydratedStudent.teacherId),
     finance: hydratedStudent.finance === 'shield' ? 'shield' : 'paid',
     paymentStatus: 'paid',
     debt: 0,
@@ -190,8 +225,12 @@ function normalizeStudentPaymentFields(
 function buildTeacherProfileFromUser(user: DbUserRecord): TeacherProfile {
   const cleanAvatar =
     user.avatar === LEGACY_STOCK_TEACHER_AVATAR ? '' : (user.avatar ?? '');
+  const resolvedUuid =
+    user.uuid ||
+    (user.id === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : deterministicUuidFromKey(user.id));
   return {
     id: user.id,
+    uuid: resolvedUuid,
     name: user.name,
     phone: user.phone,
     role: "O'qituvchi",
@@ -199,6 +238,9 @@ function buildTeacherProfileFromUser(user: DbUserRecord): TeacherProfile {
     telegram: user.telegram || `@${user.id}_bis`,
     bio: user.bio || 'BIS English School',
     sharePct: user.sharePct || 50,
+    cardNumber: user.cardNumber || '8600 4924 7712 3821',
+    notificationsEnabled: Boolean(user.notificationsEnabled),
+    notifyBeforeMinutes: Number(user.notifyBeforeMinutes || 10),
     avatar: cleanAvatar,
   };
 }
@@ -206,7 +248,7 @@ function buildTeacherProfileFromUser(user: DbUserRecord): TeacherProfile {
 function createSeedDatabase(): DatabaseSchema {
   const teacherId = STRICT_TEACHER_ID;
   const students = (structuredClone(INITIAL_STUDENTS) as StudentRecord[]).map((s) =>
-    normalizeStudentPaymentFields({ ...s, teacherId })
+    normalizeStudentPaymentFields({ ...s, teacherId, attMarkedCount: 0 })
   );
   const groups = recomputeGroupsFromStudents(
     (structuredClone(INITIAL_GROUPS) as GroupRecord[]).map((g) => ({
@@ -215,7 +257,15 @@ function createSeedDatabase(): DatabaseSchema {
     })),
     students
   );
-  const teacher = { ...structuredClone(DEFAULT_TEACHER_PROFILE), id: teacherId };
+  const teacher: TeacherProfile = {
+    ...structuredClone(DEFAULT_TEACHER_PROFILE),
+    id: teacherId,
+    uuid: PRIMARY_TEACHER_UUID,
+    cardNumber: '8600 4924 7712 3821',
+    notificationsEnabled: false,
+    notifyBeforeMinutes: 10,
+  };
+  const secondaryTeacher = buildTeacherProfileFromUser(SEED_USERS[1]);
   const supportDispatchQueue = syncAutoWeakTickets(students, groups, teacher, []).map((t) => ({
     ...t,
     teacherId,
@@ -234,6 +284,8 @@ function createSeedDatabase(): DatabaseSchema {
     sessions: [],
     teachersById: {
       [teacherId]: teacher,
+      [PRIMARY_TEACHER_UUID]: teacher,
+      [SECONDARY_TEACHER_UUID]: secondaryTeacher,
     },
     teacher,
     groups,
@@ -313,20 +365,34 @@ function migrateLegacyV8Database(parsed: any): DatabaseSchema | null {
     };
   });
 
-  const users: DbUserRecord[] = (
+  const rawUsers: DbUserRecord[] =
     Array.isArray(parsed.users) && parsed.users.length > 0
       ? parsed.users
-      : structuredClone(SEED_USERS)
-  ).map((u: DbUserRecord) => ({
+      : structuredClone(SEED_USERS);
+
+  const users: DbUserRecord[] = rawUsers.map((u: DbUserRecord) => ({
     ...u,
+    uuid:
+      u.uuid ||
+      (u.id === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : deterministicUuidFromKey(u.id)),
+    cardNumber: u.cardNumber || '8600 4924 7712 3821',
+    notificationsEnabled: Boolean(u.notificationsEnabled),
+    notifyBeforeMinutes: Number(u.notifyBeforeMinutes || 10),
     avatar: u.avatar === LEGACY_STOCK_TEACHER_AVATAR ? '' : (u.avatar ?? ''),
   }));
+
+  for (const seedU of SEED_USERS) {
+    if (!users.some((u) => u.id === seedU.id || u.uuid === seedU.uuid)) {
+      users.push(structuredClone(seedU));
+    }
+  }
 
   const rawPrimaryAvatar = parsed.teacher?.avatar ?? '';
   const primaryTeacher: TeacherProfile = {
     ...DEFAULT_TEACHER_PROFILE,
     ...(parsed.teacher || {}),
-    id: parsed.teacher?.id || STRICT_TEACHER_ID,
+    id: STRICT_TEACHER_ID,
+    uuid: PRIMARY_TEACHER_UUID,
     role: "O'qituvchi",
     avatar:
       rawPrimaryAvatar === LEGACY_STOCK_TEACHER_AVATAR ? '' : rawPrimaryAvatar,
@@ -334,6 +400,9 @@ function migrateLegacyV8Database(parsed: any): DatabaseSchema | null {
       parsed.teacher?.sharePct === 52 || !parsed.teacher?.sharePct
         ? 50
         : parsed.teacher.sharePct,
+    cardNumber: parsed.teacher?.cardNumber || '8600 4924 7712 3821',
+    notificationsEnabled: Boolean(parsed.teacher?.notificationsEnabled),
+    notifyBeforeMinutes: Number(parsed.teacher?.notifyBeforeMinutes || 10),
     telegram:
       parsed.teacher?.telegram === '@javohir_ielts_bis'
         ? '@javohir_teacher_bis'
@@ -342,11 +411,15 @@ function migrateLegacyV8Database(parsed: any): DatabaseSchema | null {
 
   const teachersById: Record<string, TeacherProfile> = {
     ...(parsed.teachersById || {}),
-    [primaryTeacher.id]: primaryTeacher,
+    [STRICT_TEACHER_ID]: primaryTeacher,
+    [PRIMARY_TEACHER_UUID]: primaryTeacher,
   };
   for (const u of users) {
     if (!teachersById[u.id]) {
       teachersById[u.id] = buildTeacherProfileFromUser(u);
+    }
+    if (u.uuid && !teachersById[u.uuid]) {
+      teachersById[u.uuid] = teachersById[u.id];
     }
   }
 
@@ -354,23 +427,23 @@ function migrateLegacyV8Database(parsed: any): DatabaseSchema | null {
     Array.isArray(parsed.supportDispatchQueue)
       ? parsed.supportDispatchQueue
       : syncAutoWeakTickets(migratedStudents, migratedGroups, primaryTeacher, [])
-  ).map((t: any) => ({ ...t, teacherId: t.teacherId || STRICT_TEACHER_ID }));
+  ).map((t: any) => ({ ...t, teacherId: resolveCanonicalTeacherId(t.teacherId) }));
 
   const receptionGateAlerts = (
     Array.isArray(parsed.receptionGateAlerts) ? parsed.receptionGateAlerts : []
-  ).map((a: any) => ({ ...a, teacherId: a.teacherId || STRICT_TEACHER_ID }));
+  ).map((a: any) => ({ ...a, teacherId: resolveCanonicalTeacherId(a.teacherId) }));
 
   const notifications = (
     Array.isArray(parsed.notifications)
       ? parsed.notifications
       : structuredClone(INITIAL_NOTIFICATIONS)
-  ).map((n: any) => ({ ...n, teacherId: n.teacherId || STRICT_TEACHER_ID }));
+  ).map((n: any) => ({ ...n, teacherId: resolveCanonicalTeacherId(n.teacherId) }));
 
   const coinsLog = (
     Array.isArray(parsed.coinsLog)
       ? parsed.coinsLog
       : structuredClone(INITIAL_COINS_LOG)
-  ).map((c: any) => ({ ...c, teacherId: c.teacherId || STRICT_TEACHER_ID }));
+  ).map((c: any) => ({ ...c, teacherId: resolveCanonicalTeacherId(c.teacherId) }));
 
   const teacherAuditLog: TeacherAuditEntry[] = Array.isArray(parsed.teacherAuditLog)
     ? parsed.teacherAuditLog
@@ -422,6 +495,7 @@ export function loadDatabase(): DatabaseSchema {
           return saveDatabase(migrated);
         }
         cachedDb = migrated;
+        syncDatabaseToSupabase(cachedDb).catch(() => {});
         return cachedDb;
       }
     }
@@ -447,6 +521,7 @@ export function saveDatabase(db: DatabaseSchema): DatabaseSchema {
   } catch {
     // ignore fs errors on read-only mounts
   }
+  syncDatabaseToSupabase(db).catch(() => {});
   return db;
 }
 
@@ -454,9 +529,18 @@ export function getTeacherProfileFromDb(
   db: DatabaseSchema,
   teacherId: string
 ): TeacherProfile {
-  const tid = (teacherId || STRICT_TEACHER_ID).trim() || STRICT_TEACHER_ID;
-  if (db.teachersById?.[tid]) return db.teachersById[tid];
-  const matchedUser = db.users.find((u) => u.id === tid);
+  const tid = resolveCanonicalTeacherId(teacherId);
+  if (db.teachersById?.[tid]) {
+    return {
+      ...db.teachersById[tid],
+      uuid:
+        db.teachersById[tid].uuid ||
+        (tid === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : deterministicUuidFromKey(tid)),
+    };
+  }
+  const matchedUser = db.users.find(
+    (u) => u.id === tid || u.uuid?.toLowerCase() === tid.toLowerCase()
+  );
   if (matchedUser) {
     const profile = buildTeacherProfileFromUser(matchedUser);
     db.teachersById[tid] = profile;
@@ -465,7 +549,11 @@ export function getTeacherProfileFromDb(
   return {
     ...DEFAULT_TEACHER_PROFILE,
     id: tid,
+    uuid: tid === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : deterministicUuidFromKey(tid),
     name: `Ustoz ${tid}`,
+    cardNumber: '8600 4924 7712 3821',
+    notificationsEnabled: false,
+    notifyBeforeMinutes: 10,
   };
 }
 
@@ -473,11 +561,13 @@ export function getScopedStateForTeacher(
   teacherId = STRICT_TEACHER_ID
 ): ScopedPlatformState {
   const db = loadDatabase();
-  const tid = (teacherId || STRICT_TEACHER_ID).trim() || STRICT_TEACHER_ID;
+  const tid = resolveCanonicalTeacherId(teacherId);
   const teacher = getTeacherProfileFromDb(db, tid);
-  const students = db.students.filter((s) => (s.teacherId || STRICT_TEACHER_ID) === tid);
+  const students = db.students.filter(
+    (s) => resolveCanonicalTeacherId(s.teacherId) === tid
+  );
   const groups = recomputeGroupsFromStudents(
-    db.groups.filter((g) => (g.teacherId || STRICT_TEACHER_ID) === tid),
+    db.groups.filter((g) => resolveCanonicalTeacherId(g.teacherId) === tid),
     students
   );
 
@@ -486,15 +576,17 @@ export function getScopedStateForTeacher(
     groups,
     students,
     receptionGateAlerts: db.receptionGateAlerts.filter(
-      (a) => (a.teacherId || STRICT_TEACHER_ID) === tid
+      (a) => resolveCanonicalTeacherId(a.teacherId) === tid
     ),
     supportDispatchQueue: db.supportDispatchQueue.filter(
-      (t) => (t.teacherId || STRICT_TEACHER_ID) === tid
+      (t) => resolveCanonicalTeacherId(t.teacherId) === tid
     ),
     notifications: db.notifications.filter(
-      (n) => (n.teacherId || STRICT_TEACHER_ID) === tid
+      (n) => resolveCanonicalTeacherId(n.teacherId) === tid
     ),
-    coinsLog: db.coinsLog.filter((c) => (c.teacherId || STRICT_TEACHER_ID) === tid),
+    coinsLog: db.coinsLog.filter(
+      (c) => resolveCanonicalTeacherId(c.teacherId) === tid
+    ),
     updatedAt: db.updatedAt,
   };
 }
@@ -517,6 +609,7 @@ export function authenticateTeacherInDb(
   const safeUser = verifyUserCredentials(db.users, identifier, password);
   if (!safeUser) return null;
 
+  const canonicalTid = resolveCanonicalTeacherId(safeUser.id);
   const accessToken = `bis-tok-${crypto.randomBytes(24).toString('hex')}`;
   const refreshToken = `bis-ref-${crypto.randomBytes(24).toString('hex')}`;
   const now = Date.now();
@@ -526,20 +619,33 @@ export function authenticateTeacherInDb(
     ...db.sessions.filter((s) => s.expiresAt > new Date(now).toISOString()).slice(-50),
     {
       token: accessToken,
-      teacherId: safeUser.id,
+      teacherId: canonicalTid,
       createdAt: new Date(now).toISOString(),
       expiresAt,
     },
   ];
-  if (!db.teachersById[safeUser.id]) {
-    db.teachersById[safeUser.id] = buildTeacherProfileFromUser({
+  if (!db.teachersById[canonicalTid]) {
+    db.teachersById[canonicalTid] = buildTeacherProfileFromUser({
       ...safeUser,
+      id: canonicalTid,
       password: '',
     });
   }
   saveDatabase(db);
 
-  return { accessToken, refreshToken, user: safeUser };
+  return {
+    accessToken,
+    refreshToken,
+    user: {
+      ...safeUser,
+      id: canonicalTid,
+      uuid:
+        safeUser.uuid ||
+        (canonicalTid === STRICT_TEACHER_ID
+          ? PRIMARY_TEACHER_UUID
+          : deterministicUuidFromKey(canonicalTid)),
+    },
+  };
 }
 
 export function getUserBySessionTokenInDb(
@@ -550,15 +656,28 @@ export function getUserBySessionTokenInDb(
   const nowIso = new Date().toISOString();
   const session = db.sessions.find((s) => s.token === token && s.expiresAt > nowIso);
   if (!session) return null;
-  const user = db.users.find((u) => u.id === session.teacherId);
+  const canonicalTid = resolveCanonicalTeacherId(session.teacherId);
+  const user = db.users.find(
+    (u) => resolveCanonicalTeacherId(u.id) === canonicalTid
+  );
   if (!user) return null;
   const { password: _pwd, ...safeUser } = user;
-  const profile = db.teachersById[user.id];
+  const profile = db.teachersById[canonicalTid];
   if (profile) {
     safeUser.name = profile.name || safeUser.name;
     safeUser.phone = profile.phone || safeUser.phone;
     safeUser.avatar = profile.avatar || safeUser.avatar;
+    safeUser.cardNumber = profile.cardNumber || safeUser.cardNumber;
+    safeUser.notificationsEnabled =
+      profile.notificationsEnabled ?? safeUser.notificationsEnabled;
+    safeUser.notifyBeforeMinutes =
+      profile.notifyBeforeMinutes ?? safeUser.notifyBeforeMinutes;
   }
+  safeUser.uuid =
+    safeUser.uuid ||
+    (canonicalTid === STRICT_TEACHER_ID
+      ? PRIMARY_TEACHER_UUID
+      : deterministicUuidFromKey(canonicalTid));
   return safeUser;
 }
 
@@ -577,7 +696,7 @@ export function changeTeacherPasswordInDb(
   currentPassword: string,
   newPassword: string
 ): { ok: boolean; message: string } {
-  const tid = (teacherId || '').trim();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const cur = String(currentPassword || '');
   const next = String(newPassword || '');
 
@@ -589,7 +708,7 @@ export function changeTeacherPasswordInDb(
   }
 
   const db = loadDatabase();
-  const userIdx = db.users.findIndex((u) => u.id === tid);
+  const userIdx = db.users.findIndex((u) => resolveCanonicalTeacherId(u.id) === tid);
   if (userIdx === -1) {
     return { ok: false, message: 'Foydalanuvchi topilmadi.' };
   }
@@ -613,12 +732,13 @@ export function createGroupInDb(
   payload: Partial<GroupRecord>
 ): { db: DatabaseSchema; group: GroupRecord } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const id = (payload.id || payload.name || `GRP-${Date.now().toString().slice(-4)}`)
     .trim()
     .toUpperCase();
   const newGroup: GroupRecord = {
     id,
-    teacherId,
+    teacherId: tid,
     sortMin: Number(payload.sortMin) || 840,
     name: (payload.name || id).trim(),
     level: (payload.level || 'Pre-Intermediate').trim(),
@@ -651,8 +771,9 @@ export function updateGroupInDb(
   patch: Partial<GroupRecord>
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   db.groups = db.groups.map((g) => {
-    if (g.id !== groupId || (g.teacherId || STRICT_TEACHER_ID) !== teacherId) return g;
+    if (g.id !== groupId || resolveCanonicalTeacherId(g.teacherId) !== tid) return g;
     return {
       ...g,
       ...(patch.name !== undefined ? { name: String(patch.name).trim() } : {}),
@@ -672,8 +793,9 @@ export function updateGroupInDb(
 
 export function toggleGroupPinInDb(teacherId: string, groupId: string): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   db.groups = db.groups.map((g) =>
-    g.id === groupId && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+    g.id === groupId && resolveCanonicalTeacherId(g.teacherId) === tid
       ? { ...g, isPinned: !g.isPinned }
       : g
   );
@@ -682,8 +804,9 @@ export function toggleGroupPinInDb(teacherId: string, groupId: string): Database
 
 export function deleteGroupInDb(teacherId: string, groupId: string): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   db.groups = db.groups.filter(
-    (g) => !(g.id === groupId && (g.teacherId || STRICT_TEACHER_ID) === teacherId)
+    (g) => !(g.id === groupId && resolveCanonicalTeacherId(g.teacherId) === tid)
   );
   return saveDatabase(db);
 }
@@ -693,8 +816,9 @@ export function toggleGroupLiveInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   db.groups = db.groups.map((g) =>
-    g.id === groupId && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+    g.id === groupId && resolveCanonicalTeacherId(g.teacherId) === tid
       ? { ...g, isLive: !g.isLive }
       : g
   );
@@ -706,12 +830,13 @@ export function markGroupPresentInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const updatedAt = new Date().toISOString();
   const timeStr = nowTimeHHMM();
   const todayIso = getTodayIsoDate();
 
   db.students = db.students.map((s) => {
-    if ((s.teacherId || STRICT_TEACHER_ID) !== teacherId) return s;
+    if (resolveCanonicalTeacherId(s.teacherId) !== tid) return s;
     if ((s.group === groupId || groupId === 'all') && s.finance !== 'black') {
       const prevHist = Array.isArray(s.attendanceHistory) ? s.attendanceHistory : [];
       return {
@@ -720,6 +845,7 @@ export function markGroupPresentInDb(
         attReason: '',
         attTime: timeStr,
         attUpdatedAt: updatedAt,
+        attMarkedCount: Math.max(1, (s.attMarkedCount || 0) + 1),
         attendanceHistory: [
           { att: 'present', reason: '', time: timeStr, date: todayIso, updatedAt },
           ...prevHist,
@@ -738,6 +864,7 @@ export function createStudentInDb(
   payload: Partial<StudentRecord>
 ): { db: DatabaseSchema; student: StudentRecord } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const id = payload.id || `S-${Date.now().toString().slice(-4)}`;
   const price = Number(payload.price) || 500000;
   const dueIso = payload.dueDate || payload.nextPaymentDate || computeNextPaymentDateIso();
@@ -745,10 +872,13 @@ export function createStudentInDb(
 
   const newStudent: StudentRecord = normalizeStudentPaymentFields({
     id,
-    teacherId,
+    teacherId: tid,
     name: (payload.name || "Yangi o'quvchi").trim(),
     parentName: (payload.parentName || '').trim(),
-    group: payload.group || db.groups.find((g) => g.teacherId === teacherId)?.id || 'ENG-512',
+    group:
+      payload.group ||
+      db.groups.find((g) => resolveCanonicalTeacherId(g.teacherId) === tid)?.id ||
+      'ENG-512',
     phone: (payload.phone || '').trim(),
     parentPhone: (payload.parentPhone || '').trim(),
     parentTg: (payload.parentTg || '').trim(),
@@ -769,6 +899,7 @@ export function createStudentInDb(
     hwDone: Boolean(payload.hwDone ?? true),
     att: payload.att || 'present',
     attReason: '',
+    attMarkedCount: 0,
     act: Number(payload.act ?? 4),
     coins: Number(payload.coins ?? 0),
     isNew: Boolean(payload.isNew),
@@ -785,6 +916,7 @@ export function updateStudentInDb(
   patch: Partial<StudentRecord>
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const cleanTg =
     patch.parentTg !== undefined ? patch.parentTg.trim() : undefined;
   const formattedTg =
@@ -795,7 +927,7 @@ export function updateStudentInDb(
       : undefined;
 
   db.students = db.students.map((s) => {
-    if (s.id !== studentId || (s.teacherId || STRICT_TEACHER_ID) !== teacherId) return s;
+    if (s.id !== studentId || resolveCanonicalTeacherId(s.teacherId) !== tid) return s;
     const nextPrice = patch.price !== undefined ? Number(patch.price) || s.price : s.price;
     const updated: StudentRecord = {
       ...s,
@@ -865,14 +997,16 @@ export function updateStudentAttendanceInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const updatedAt = new Date().toISOString();
   const timeStr = nowTimeHHMM();
   const todayIso = getTodayIsoDate();
   const cleanReason = String(attReason || '').trim();
 
   db.students = db.students.map((s) => {
-    if (s.id !== studentId || (s.teacherId || STRICT_TEACHER_ID) !== teacherId) return s;
+    if (s.id !== studentId || resolveCanonicalTeacherId(s.teacherId) !== tid) return s;
     const prevHist = Array.isArray(s.attendanceHistory) ? s.attendanceHistory : [];
+    const nextCount = (s.attMarkedCount || 0) + 1;
     const entry = {
       att,
       reason: cleanReason,
@@ -886,6 +1020,7 @@ export function updateStudentAttendanceInDb(
       attReason: cleanReason,
       attTime: timeStr,
       attUpdatedAt: updatedAt,
+      attMarkedCount: nextCount,
       attendanceHistory: [entry, ...prevHist].slice(0, 30),
     };
   });
@@ -899,18 +1034,19 @@ export function updateStudentActivityInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const target = db.students.find(
-    (s) => s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
   );
   db.students = db.students.map((s) =>
-    s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
       ? { ...s, act, coins: act === 5 ? (s.coins || 0) + 5 : s.coins }
       : s
   );
   if (target && act === 5) {
     db.coinsLog = [
       {
-        teacherId,
+        teacherId: tid,
         name: target.name,
         group: target.group,
         amount: '+5',
@@ -931,18 +1067,19 @@ export function addStudentCoinsInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const target = db.students.find(
-    (s) => s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
   );
   db.students = db.students.map((s) =>
-    s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
       ? { ...s, coins: (s.coins || 0) + delta }
       : s
   );
   if (target) {
     db.coinsLog = [
       {
-        teacherId,
+        teacherId: tid,
         name: target.name,
         group: target.group,
         amount: `+${delta}`,
@@ -961,12 +1098,13 @@ export function recordStudentPaymentInDb(
   payload: { amount?: number; nextPaymentDate?: string } = {}
 ): { db: DatabaseSchema; student: StudentRecord | null } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const todayIso = getTodayIsoDate();
   const lastPaidDisplay = formatIsoToDisplayDate(todayIso);
 
   let updatedStudent: StudentRecord | null = null;
   db.students = db.students.map((s) => {
-    if (s.id !== studentId || (s.teacherId || STRICT_TEACHER_ID) !== teacherId) return s;
+    if (s.id !== studentId || resolveCanonicalTeacherId(s.teacherId) !== tid) return s;
     const paidPrice = Number(payload.amount) || s.price || 500000;
     const existingDueIso = parseDueDateIso(s);
     const nextDueIso =
@@ -993,7 +1131,7 @@ export function recordStudentPaymentInDb(
   if (updatedStudent) {
     // Automatically clear active reception gate alerts for this student once paid
     db.receptionGateAlerts = db.receptionGateAlerts.filter(
-      (a) => !(a.studentId === studentId && (a.teacherId || STRICT_TEACHER_ID) === teacherId)
+      (a) => !(a.studentId === studentId && resolveCanonicalTeacherId(a.teacherId) === tid)
     );
   }
 
@@ -1006,30 +1144,31 @@ export function createReceptionAlertInDb(
   teacherId = STRICT_TEACHER_ID
 ): { db: DatabaseSchema; alert: ReceptionGateAlert | null } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const student = db.students.find(
-    (s) => s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
   );
   if (!student) return { db, alert: null };
   const groupObj =
     db.groups.find(
-      (g) => g.id === student.group && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+      (g) => g.id === student.group && resolveCanonicalTeacherId(g.teacherId) === tid
     ) || db.groups[0];
   const alertObj = {
     ...buildReceptionGateAlert(student, groupObj, timeStr),
-    teacherId,
+    teacherId: tid,
   };
 
   db.receptionGateAlerts = [
     alertObj,
     ...db.receptionGateAlerts.filter(
-      (a) => !(a.studentId === student.id && (a.teacherId || STRICT_TEACHER_ID) === teacherId)
+      (a) => !(a.studentId === student.id && resolveCanonicalTeacherId(a.teacherId) === tid)
     ),
   ];
 
   db.notifications = [
     {
       id: `N-GATE-${Date.now()}`,
-      teacherId,
+      teacherId: tid,
       studentId: student.id,
       name: student.name,
       avatar: student.avatar,
@@ -1051,18 +1190,19 @@ export function createBatchReceptionAlertsInDb(
   teacherId = STRICT_TEACHER_ID
 ): { db: DatabaseSchema; alerts: ReceptionGateAlert[] } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const scopedStudents = db.students.filter(
-    (s) => (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => resolveCanonicalTeacherId(s.teacherId) === tid
   );
   const debtors = getDebtorStudents(scopedStudents);
   const createdAlerts = debtors.map((student) => {
     const groupObj =
       db.groups.find(
-        (g) => g.id === student.group && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+        (g) => g.id === student.group && resolveCanonicalTeacherId(g.teacherId) === tid
       ) || db.groups[0];
     return {
       ...buildReceptionGateAlert(student, groupObj, timeStr),
-      teacherId,
+      teacherId: tid,
     };
   });
   const existingIds = new Set(createdAlerts.map((a) => a.studentId));
@@ -1070,7 +1210,7 @@ export function createBatchReceptionAlertsInDb(
     ...createdAlerts,
     ...db.receptionGateAlerts.filter(
       (a) =>
-        !(existingIds.has(a.studentId) && (a.teacherId || STRICT_TEACHER_ID) === teacherId)
+        !(existingIds.has(a.studentId) && resolveCanonicalTeacherId(a.teacherId) === tid)
     ),
   ];
   return { db: saveDatabase(db), alerts: createdAlerts };
@@ -1081,29 +1221,44 @@ export function saveTeacherProfileInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
-  const current = getTeacherProfileFromDb(db, teacherId);
+  const tid = resolveCanonicalTeacherId(teacherId);
+  const current = getTeacherProfileFromDb(db, tid);
+  const resolvedUuid =
+    current.uuid ||
+    (tid === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : deterministicUuidFromKey(tid));
   const updated: TeacherProfile = {
     ...current,
     ...patch,
-    id: teacherId,
+    id: tid,
+    uuid: resolvedUuid,
   };
-  db.teachersById[teacherId] = updated;
-  if (teacherId === STRICT_TEACHER_ID) {
+  db.teachersById[tid] = updated;
+  db.teachersById[resolvedUuid] = updated;
+  if (tid === STRICT_TEACHER_ID) {
     db.teacher = updated;
   }
   db.users = db.users.map((u) =>
-    u.id === teacherId
+    resolveCanonicalTeacherId(u.id) === tid
       ? {
           ...u,
+          uuid: resolvedUuid,
           name: updated.name,
           phone: updated.phone,
           avatar: updated.avatar,
           branch: updated.branch,
           telegram: updated.telegram,
           bio: updated.bio,
+          cardNumber: updated.cardNumber,
+          notificationsEnabled: updated.notificationsEnabled,
+          notifyBeforeMinutes: updated.notifyBeforeMinutes,
         }
       : u
   );
+
+  if (patch.avatar && patch.avatar.startsWith('data:image/')) {
+    uploadAvatarDataUrlToSupabase(resolvedUuid, patch.avatar).catch(() => {});
+  }
+
   return saveDatabase(db);
 }
 
@@ -1114,12 +1269,13 @@ export function toggleStudentFlagInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const field = flagType === 'xavf' ? 'isPotentialFail' : 'isWatchlist';
   let toggledOn = false;
-  const teacherProfile = getTeacherProfileFromDb(db, teacherId);
+  const teacherProfile = getTeacherProfileFromDb(db, tid);
 
   db.students = db.students.map((s) => {
-    if (s.id !== studentId || (s.teacherId || STRICT_TEACHER_ID) !== teacherId) return s;
+    if (s.id !== studentId || resolveCanonicalTeacherId(s.teacherId) !== tid) return s;
     toggledOn = !Boolean(s[field]);
     return {
       ...s,
@@ -1129,16 +1285,16 @@ export function toggleStudentFlagInDb(
   });
 
   const target = db.students.find(
-    (s) => s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
   );
   if (target) {
     if (toggledOn) {
       const grp = db.groups.find(
-        (g) => g.id === target.group && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+        (g) => g.id === target.group && resolveCanonicalTeacherId(g.teacherId) === tid
       );
       const alreadyPending = db.supportDispatchQueue.some(
         (t) =>
-          (t.teacherId || STRICT_TEACHER_ID) === teacherId &&
+          resolveCanonicalTeacherId(t.teacherId) === tid &&
           t.studentId === target.id &&
           t.triggerType === flagType &&
           t.status !== 'resolved'
@@ -1153,7 +1309,7 @@ export function toggleStudentFlagInDb(
               triggerType: flagType,
               reason,
             }),
-            teacherId,
+            teacherId: tid,
           },
           ...db.supportDispatchQueue,
         ];
@@ -1162,7 +1318,7 @@ export function toggleStudentFlagInDb(
       db.supportDispatchQueue = db.supportDispatchQueue.filter(
         (t) =>
           !(
-            (t.teacherId || STRICT_TEACHER_ID) === teacherId &&
+            resolveCanonicalTeacherId(t.teacherId) === tid &&
             t.studentId === target.id &&
             t.triggerType === flagType &&
             t.status === 'pending'
@@ -1186,14 +1342,15 @@ export function dispatchSupportTicketInDb(
   teacherId = STRICT_TEACHER_ID
 ): { db: DatabaseSchema; ticket: SupportDispatchTicket | null } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const student = db.students.find(
-    (s) => s.id === payload.studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+    (s) => s.id === payload.studentId && resolveCanonicalTeacherId(s.teacherId) === tid
   );
   if (!student) return { db, ticket: null };
   const grp = db.groups.find(
-    (g) => g.id === student.group && (g.teacherId || STRICT_TEACHER_ID) === teacherId
+    (g) => g.id === student.group && resolveCanonicalTeacherId(g.teacherId) === tid
   );
-  const teacherProfile = getTeacherProfileFromDb(db, teacherId);
+  const teacherProfile = getTeacherProfileFromDb(db, tid);
   const ticket = {
     ...buildSupportDispatchTicket({
       student,
@@ -1205,7 +1362,7 @@ export function dispatchSupportTicketInDb(
       latestScore: payload.latestScore,
       assignedSlot: payload.assignedSlot,
     }),
-    teacherId,
+    teacherId: tid,
   };
   db.supportDispatchQueue = [ticket, ...db.supportDispatchQueue];
   return { db: saveDatabase(db), ticket };
@@ -1217,8 +1374,9 @@ export function updateSupportTicketStatusInDb(
   teacherId = STRICT_TEACHER_ID
 ): DatabaseSchema {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   db.supportDispatchQueue = db.supportDispatchQueue.map((t) =>
-    t.id === ticketId && (t.teacherId || STRICT_TEACHER_ID) === teacherId
+    t.id === ticketId && resolveCanonicalTeacherId(t.teacherId) === tid
       ? { ...t, status }
       : t
   );
@@ -1233,8 +1391,7 @@ export function recordTeacherActionInDb(params: {
   summary: string;
 }): ScopedPlatformState {
   const db = loadDatabase();
-  const resolvedTeacherId =
-    (params.teacherId || STRICT_TEACHER_ID).trim() || STRICT_TEACHER_ID;
+  const resolvedTeacherId = resolveCanonicalTeacherId(params.teacherId);
   const entry: TeacherAuditEntry = {
     id: `ACT-${Date.now()}`,
     teacherId: resolvedTeacherId,
@@ -1255,18 +1412,19 @@ export function deleteStudentFromDb(
   teacherId = STRICT_TEACHER_ID
 ): { state: ScopedPlatformState; removed: StudentRecord | null } {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   const target =
     db.students.find(
-      (s) => s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+      (s) => s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid
     ) || null;
-  if (!target) return { state: getScopedStateForTeacher(teacherId), removed: null };
+  if (!target) return { state: getScopedStateForTeacher(tid), removed: null };
   db.students = db.students.filter(
-    (s) => !(s.id === studentId && (s.teacherId || STRICT_TEACHER_ID) === teacherId)
+    (s) => !(s.id === studentId && resolveCanonicalTeacherId(s.teacherId) === tid)
   );
   db.supportDispatchQueue = db.supportDispatchQueue.filter(
     (t) =>
       !(
-        (t.teacherId || STRICT_TEACHER_ID) === teacherId &&
+        resolveCanonicalTeacherId(t.teacherId) === tid &&
         t.studentId === studentId &&
         t.status === 'pending'
       )
@@ -1274,7 +1432,7 @@ export function deleteStudentFromDb(
   saveDatabase(db);
   return {
     state: recordTeacherActionInDb({
-      teacherId,
+      teacherId: tid,
       actionType: 'delete',
       entityType: 'student',
       entityId: studentId,
@@ -1290,22 +1448,23 @@ export function restoreStudentInDb(
   teacherId = STRICT_TEACHER_ID
 ): ScopedPlatformState {
   const db = loadDatabase();
+  const tid = resolveCanonicalTeacherId(teacherId);
   if (
     !db.students.some(
-      (s) => s.id === student.id && (s.teacherId || STRICT_TEACHER_ID) === teacherId
+      (s) => s.id === student.id && resolveCanonicalTeacherId(s.teacherId) === tid
     )
   ) {
     const next = [...db.students];
     next.splice(
       Math.min(Math.max(0, index), next.length),
       0,
-      normalizeStudentPaymentFields({ ...student, teacherId })
+      normalizeStudentPaymentFields({ ...student, teacherId: tid })
     );
     db.students = next;
     saveDatabase(db);
   }
   return recordTeacherActionInDb({
-    teacherId,
+    teacherId: tid,
     actionType: 'write',
     entityType: 'student_restore',
     entityId: student.id,

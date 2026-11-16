@@ -9,6 +9,7 @@ import {
   GROUP_SYLLABUS_MAP,
   LIBRARY_BOOKS_CATALOG,
   INITIAL_STUDENTS,
+  INITIAL_TRIAL_STUDENTS,
   UNITS_LIST,
 } from './mockData';
 import { getNowTimeStr } from '../../shared/utils/format';
@@ -35,6 +36,13 @@ import {
   MoreHorizontal,
   Wallet,
   CalendarClock,
+  ArrowLeft,
+  MessageSquare,
+  AlertTriangle,
+  Sparkles,
+  Plus,
+  Users,
+  Check,
 } from 'lucide-react';
 
 export default function PlatformOverlays() {
@@ -49,6 +57,7 @@ export default function PlatformOverlays() {
     setJournalOnlyNotDone,
     setStudentAttendance,
     giveCoinToStudent,
+    createStudent,
     updateStudent,
     updateStudentContact,
     recordStudentPayment,
@@ -64,6 +73,8 @@ export default function PlatformOverlays() {
     jumpToJournalGroup,
     openChatInMessenger,
     sendResourceToGroupChat,
+    chatHistory,
+    sendMessageToChat,
     modalState,
     closeModal,
     drawerState,
@@ -103,6 +114,21 @@ export default function PlatformOverlays() {
     const { type, payload } = modalState;
     const [statusGroupFilter, setStatusGroupFilter] = useState('all');
     const [statusSubTab, setStatusSubTab] = useState(0);
+    const [selectedDiagnosticGroupId, setSelectedDiagnosticGroupId] = useState(null);
+    const [trialStudentsList, setTrialStudentsList] = useState(() => {
+      try {
+        const saved = localStorage.getItem('bis_trial_students_list');
+        return saved ? JSON.parse(saved) : INITIAL_TRIAL_STUDENTS;
+      } catch {
+        return INITIAL_TRIAL_STUDENTS;
+      }
+    });
+    const [addingTrial, setAddingTrial] = useState(false);
+    const [newTrialName, setNewTrialName] = useState('');
+    const [newTrialPhone, setNewTrialPhone] = useState('+998 ');
+    const [newTrialLevel, setNewTrialLevel] = useState('Pre-Intermediate (B1)');
+    const [newTrialGroup, setNewTrialGroup] = useState(groups[0]?.id || 'ENG-512');
+    const [newTrialNote, setNewTrialNote] = useState('');
     const [customReason, setCustomReason] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [appLang, setAppLang] = useState('uz');
@@ -125,6 +151,8 @@ export default function PlatformOverlays() {
     useEffect(() => {
       setStatusGroupFilter('all');
       setStatusSubTab(0);
+      setSelectedDiagnosticGroupId(null);
+      setAddingTrial(false);
       setIsSavingDebtorPayment(false);
       setIsSavingModalContact(false);
       if (type === 'attReason' && payload?.studentId) {
@@ -795,63 +823,445 @@ export default function PlatformOverlays() {
       ) : null;
     } else if (type === 'statusList') {
       const meta = STATUS_CARDS_META.find((m) => m.key === payload.statusKey) || STATUS_CARDS_META[0];
-      const allMatching = students.filter((s) => matchesStatusFilter(s, payload.statusKey));
-      title = `${meta.label} — ${allMatching.length} nafar`;
-      const filtered = allMatching.filter((s) => {
-        if (statusGroupFilter !== 'all' && s.group !== statusGroupFilter) return false;
-        return true;
-      });
+      const isTrialView = payload.statusKey === 'new_trial';
+      const isRiskOrRedView =
+        payload.statusKey === 'potential_fail' || payload.statusKey === 'red_list';
 
-      body = (
-        <>
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-            <div className="day-filter-pills">
-              {[
-                { id: 'all', label: 'Barcha guruhlar' },
-                ...groups.map((g) => ({
-                  id: g.id,
-                  label: `${(g.time || '').split(/[–-]/)[0].trim()} • ${g.name}`,
-                })),
-              ].map((gf) => (
-                <button
-                  key={gf.id}
-                  type="button"
-                  onClick={() => setStatusGroupFilter(gf.id)}
-                  className={`day-pill-btn ${statusGroupFilter === gf.id ? 'active' : ''}`}
-                >
-                  {gf.label}
-                </button>
-              ))}
+      if (isTrialView) {
+        title = `Sinov darsidagilar — ${trialStudentsList.length} nafar`;
+
+        const handleSaveTrialStudent = (e) => {
+          e.preventDefault();
+          const cleanName = newTrialName.trim();
+          if (!cleanName) {
+            showToast("O'quvchi ismini kiriting", 'error');
+            return;
+          }
+          const grpObj = groups.find((g) => g.id === newTrialGroup) || groups[0];
+          const newEntry = {
+            id: `TR-${Date.now()}`,
+            name: cleanName,
+            phone: newTrialPhone.trim() || '+998 90 000 00 00',
+            parentPhone: newTrialPhone.trim() || '+998 90 000 00 00',
+            level: newTrialLevel,
+            targetGroup: grpObj?.id || newTrialGroup,
+            trialTime: `Bugun • ${grpObj?.time || '14:00 – 15:30'}`,
+            placementScore: 'Placement belgilangan',
+            teacherNote:
+              newTrialNote.trim() || "Sinov darsiga qatnashdi, darajasi va qiziqishi baholanmoqda.",
+            avatar: INITIAL_TRIAL_STUDENTS[0]?.avatar || students[0]?.avatar,
+          };
+          const updated = [newEntry, ...trialStudentsList];
+          setTrialStudentsList(updated);
+          try {
+            localStorage.setItem('bis_trial_students_list', JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+          setAddingTrial(false);
+          setNewTrialName('');
+          setNewTrialPhone('+998 ');
+          setNewTrialNote('');
+          showToast(`«${cleanName}» sinov darsidagilar ro'yxatiga qo'shildi`);
+        };
+
+        const handleAdmitTrialStudent = async (tr) => {
+          await createStudent({
+            name: tr.name,
+            phone: tr.phone,
+            parentPhone: tr.parentPhone,
+            group: tr.targetGroup || groups[0]?.id,
+          });
+          const remaining = trialStudentsList.filter((item) => item.id !== tr.id);
+          setTrialStudentsList(remaining);
+          try {
+            localStorage.setItem('bis_trial_students_list', JSON.stringify(remaining));
+          } catch {
+            // ignore
+          }
+          showToast(`«${tr.name}» ${tr.targetGroup} guruhiga qabul qilindi!`);
+        };
+
+        body = (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span className="page-subtitle">
+                Sinov darsiga kelgan yangi o&apos;quvchilar, darajasi va ustoz xulosalari
+              </span>
+              <button
+                type="button"
+                id="btnToggleAddTrialStudent"
+                className="btn btn-indigo btn-sm"
+                onClick={() => setAddingTrial((p) => !p)}
+              >
+                <Plus size={14} />
+                <span>{addingTrial ? 'Bekor qilish' : "Sinov o'quvchisi qo'shish"}</span>
+              </button>
             </div>
-            <div className="day-filter-pills">
-              {meta.tabs.map((t, i) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setStatusSubTab(i)}
-                  className={`day-pill-btn ${i === statusSubTab ? 'active' : ''}`}
-                >
-                  {t}
-                </button>
-              ))}
+
+            {addingTrial && (
+              <form
+                onSubmit={handleSaveTrialStudent}
+                className="card-box"
+                style={{
+                  padding: 14,
+                  background: 'var(--bg-subtle)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label">O&apos;quvchi F.I.Sh.</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={newTrialName}
+                      onChange={(e) => setNewTrialName(e.target.value)}
+                      placeholder="Masalan: Jasmina Aliyeva"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label">Telefon raqami</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={newTrialPhone}
+                      onChange={(e) => setNewTrialPhone(e.target.value)}
+                      placeholder="+998 90 123 45 67"
+                    />
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label">Darajasi (Level)</label>
+                    <select
+                      className="form-input"
+                      value={newTrialLevel}
+                      onChange={(e) => setNewTrialLevel(e.target.value)}
+                    >
+                      <option value="Beginner (A1)">Beginner (A1)</option>
+                      <option value="Elementary (A2)">Elementary (A2)</option>
+                      <option value="Pre-Intermediate (B1)">Pre-Intermediate (B1)</option>
+                      <option value="Intermediate (B2)">Intermediate (B2)</option>
+                      <option value="IELTS Foundation (B2)">IELTS Foundation (B2)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label">Sinov guruhi</label>
+                    <select
+                      className="form-input"
+                      value={newTrialGroup}
+                      onChange={(e) => setNewTrialGroup(e.target.value)}
+                    >
+                      {groups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name} ({g.time})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="form-label">Ustoz xulosasi / Placement izohi</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={newTrialNote}
+                    onChange={(e) => setNewTrialNote(e.target.value)}
+                    placeholder="Masalan: Speaking yaxshi, Present Simple mustahkamlash kerak..."
+                  />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="submit" className="btn btn-indigo btn-sm">
+                    Saqlash
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {trialStudentsList.length === 0 ? (
+                <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
+                  Hozircha sinov darsidagi o&apos;quvchilar yo&apos;q.
+                </div>
+              ) : (
+                trialStudentsList.map((tr) => (
+                  <div
+                    key={tr.id}
+                    className="card-box"
+                    style={{
+                      padding: 14,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <img
+                          src={tr.avatar}
+                          alt={tr.name}
+                          style={{ width: 44, height: 44, borderRadius: 12, objectFit: 'cover' }}
+                        />
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
+                            {tr.name}
+                          </div>
+                          <div className="page-subtitle">
+                            {tr.targetGroup} • {tr.trialTime}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className="fin-capsule fin-shield">{tr.level}</span>
+                        <span className="fin-capsule fin-paid">{tr.placementScore}</span>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border)',
+                        fontSize: 12.5,
+                        color: 'var(--text-secondary)',
+                        fontWeight: 600,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <strong style={{ color: 'var(--text-main)' }}>Ustoz izohi:</strong> {tr.teacherNote}
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span className="contact-phone-pill">
+                        <Phone size={12} />
+                        <span>{tr.phone}</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-green btn-sm"
+                        onClick={() => handleAdmitTrialStudent(tr)}
+                      >
+                        <Check size={14} />
+                        <span>{tr.targetGroup} guruhiga qabul qilish</span>
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
+        );
+      } else if (isRiskOrRedView) {
+        const isRedList = payload.statusKey === 'red_list';
+        const allMatching = students.filter((s) => matchesStatusFilter(s, payload.statusKey));
+        const affectedGroups = groups
+          .map((g) => ({
+            group: g,
+            flaggedStudents: allMatching.filter((s) => s.group === g.id),
+            allGroupStudents: students.filter((s) => s.group === g.id),
+          }))
+          .filter((entry) => entry.flaggedStudents.length > 0);
 
-          <div>
-            {filtered.length ? (
-              filtered.map((s) => {
-                const gObj = groups.find((g) => g.id === s.group) || groups[0];
+        const activeDiagEntry = selectedDiagnosticGroupId
+          ? affectedGroups.find((e) => e.group.id === selectedDiagnosticGroupId) || null
+          : null;
+
+        title = activeDiagEntry
+          ? `${activeDiagEntry.group.name} — ${isRedList ? 'Red list tahlili' : 'Xavf guruhi diagnostikasi'}`
+          : `${meta.label} — ${affectedGroups.length} ta guruh (${allMatching.length} nafar)`;
+
+        const getGroupReasons = (entry) => {
+          const reasons = [];
+          const hwMissed = entry.flaggedStudents.filter((s) => !s.hwDone);
+          const lowScores = entry.flaggedStudents.filter((s) => s.rating < 65);
+          const absentOnes = entry.flaggedStudents.filter((s) => s.att === 'absent');
+          if (hwMissed.length > 0) {
+            reasons.push(
+              `Uy vazifasi muntazam bajarilmayapti (${hwMissed.map((x) => x.name).join(', ')})`
+            );
+          }
+          if (lowScores.length > 0) {
+            reasons.push(
+              `Oraliq test va mavzularni o'zlashtirish 65% dan past (${lowScores.map((x) => `${x.name} ${x.rating}%`).join(', ')})`
+            );
+          }
+          if (absentOnes.length > 0) {
+            reasons.push(
+              `Dars qoldirish tufayli guruh umumiy tempi orqaga tortilmoqda`
+            );
+          }
+          if (reasons.length === 0) {
+            reasons.push(
+              isRedList
+                ? "Individual qo'shimcha ko'mak darsi (Support) talab etiladi"
+                : "O'zlashtirish ko'rsatkichi ustoz nazoratiga olingan"
+            );
+          }
+          return reasons;
+        };
+
+        body = !activeDiagEntry ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <span className="page-subtitle">
+              {isRedList
+                ? "Avval Red list o'quvchilari bor guruhni tanlang, ichida batafsil sabablar va ko'mak jadvali ochiladi."
+                : "Avval muammoli guruhni tanlang, ichiga kirganda nima sababdan xavf ostida ekani va kim orqaga tortayotgani ko'rinadi."}
+            </span>
+
+            {affectedGroups.length === 0 ? (
+              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
+                Ushbu bo&apos;limda hozircha guruhlar yo&apos;q.
+              </div>
+            ) : (
+              affectedGroups.map((entry) => {
+                const { group: g, flaggedStudents, allGroupStudents } = entry;
+                const hwMissCount = flaggedStudents.filter((x) => !x.hwDone).length;
                 return (
-                  <div
-                    key={s.id}
+                  <button
+                    key={g.id}
+                    type="button"
+                    id={`diag-group-${g.id}`}
+                    onClick={() => setSelectedDiagnosticGroupId(g.id)}
                     className="card-box"
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '14px 16px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 12,
+                          background: isRedList ? 'rgba(225, 29, 72, 0.12)' : 'rgba(245, 158, 11, 0.14)',
+                          color: isRedList ? '#E11D48' : '#D97706',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Users size={20} />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 800, fontSize: 15.5, color: 'var(--text-main)' }}>
+                          {g.name} • {g.level}
+                        </div>
+                        <div className="page-subtitle" style={{ marginTop: 2 }}>
+                          {g.time} • {g.daysUz} • Jami {allGroupStudents.length} nafar
+                        </div>
+                        <div style={{ fontSize: 12, fontWeight: 700, color: isRedList ? '#E11D48' : '#B45309', marginTop: 4 }}>
+                          {flaggedStudents.length} nafar o&apos;quvchi • {hwMissCount > 0 ? `${hwMissCount} ta vazifa bajarmagan` : "Natija pasayishi"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      <span className="fin-capsule fin-unpaid">
+                        {g.rating}% reyting
+                      </span>
+                      <span className="btn btn-outline btn-sm">Ko&apos;rish →</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                id="btnBackToDiagGroups"
+                className="btn btn-outline btn-sm"
+                onClick={() => setSelectedDiagnosticGroupId(null)}
+              >
+                <ArrowLeft size={14} />
+                <span>Barcha guruhlar</span>
+              </button>
+              <span className="fin-capsule fin-shield">
+                {activeDiagEntry.group.time} • {activeDiagEntry.group.daysUz}
+              </span>
+            </div>
+
+            <div
+              className="card-box"
+              style={{
+                padding: 14,
+                background: isRedList ? 'rgba(225, 29, 72, 0.06)' : 'rgba(245, 158, 11, 0.08)',
+                border: isRedList ? '1.5px solid rgba(225, 29, 72, 0.25)' : '1.5px solid rgba(245, 158, 11, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 800, fontSize: 14, color: 'var(--text-main)' }}>
+                <AlertTriangle size={16} style={{ color: isRedList ? '#E11D48' : '#D97706' }} />
+                <span>Nima sababdan {activeDiagEntry.group.name} guruhi ushbu ro&apos;yxatda?</span>
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {getGroupReasons(activeDiagEntry).map((reason, idx) => (
+                  <li key={idx} style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {activeDiagEntry.flaggedStudents.map((s) => (
+                <div
+                  key={s.id}
+                  className="card-box"
+                  style={{
+                    padding: 14,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 12,
-                      padding: '12px 14px',
-                      marginBottom: 8,
                       flexWrap: 'wrap',
                     }}
                   >
@@ -862,27 +1272,25 @@ export default function PlatformOverlays() {
                       }}
                       style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
                     >
-                      <img src={s.avatar} alt={s.name} style={{ width: 42, height: 42, borderRadius: 10, objectFit: 'cover' }} />
+                      <img
+                        src={s.avatar}
+                        alt={s.name}
+                        style={{ width: 42, height: 42, borderRadius: 10, objectFit: 'cover' }}
+                      />
                       <div>
-                        <div style={{ fontWeight: 800, fontSize: 14 }}>
+                        <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--text-main)' }}>
                           {s.name}
                         </div>
                         <div className="page-subtitle">
-                          {gObj.time} • {gObj.name} • {gObj.daysUz}
+                          Natija: <strong>{s.rating}%</strong> • Vazifa:{' '}
+                          <strong style={{ color: s.hwDone ? '#059669' : '#E11D48' }}>
+                            {s.hwDone ? 'Bajarilgan' : 'Bajarilmagan'}
+                          </strong>
                         </div>
                       </div>
                     </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                      <span className={`fin-capsule ${s.rating >= 80 ? 'fin-paid' : s.rating >= 60 ? 'fin-pending' : 'fin-unpaid'}`}>
-                        Natija: {s.rating}%
-                      </span>
-                      <span className={`fin-capsule ${s.finance === 'paid' ? 'fin-paid' : s.finance === 'black' ? 'fin-unpaid' : 'fin-pending'}`}>
-                        {s.finance === 'paid' ? "To'langan" : s.finance === 'black' ? 'Qarzdor' : 'Kutilmoqda'} • {formatMoney(s.price)}
-                      </span>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         onClick={() => {
@@ -891,30 +1299,167 @@ export default function PlatformOverlays() {
                         }}
                         className="btn btn-outline btn-sm"
                       >
-                        Xabar
+                        <MessageSquare size={13} />
+                        <span>Xabar</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           closeModal();
-                          jumpToJournalGroup(s.group);
+                          openSupportBookingModal(s.id);
                         }}
                         className="btn btn-indigo btn-sm"
                       >
-                        Jurnal
+                        <Sparkles size={13} />
+                        <span>Ko&apos;makka yozish</span>
                       </button>
                     </div>
                   </div>
-                );
-              })
-            ) : (
-              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
-                Tanlangan filtrda o'quvchilar topilmadi.
-              </div>
-            )}
+
+                  <div
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border)',
+                      fontSize: 12.5,
+                      color: 'var(--text-secondary)',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <strong style={{ color: 'var(--text-main)' }}>Asosiy muammo:</strong>{' '}
+                    {s.watchlistReason || s.weak || "Mavzularni mustahkamlash kerak"}
+                    {Array.isArray(s.wrongAnswers) && s.wrongAnswers.length > 0
+                      ? ` • ${s.wrongAnswers.length} ta test xatosi aniqlangan`
+                      : ''}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
-        </>
-      );
+        );
+      } else {
+        const allMatching = students.filter((s) => matchesStatusFilter(s, payload.statusKey));
+        title = `${meta.label} — ${allMatching.length} nafar`;
+        const filtered = allMatching.filter((s) => {
+          if (statusGroupFilter !== 'all' && s.group !== statusGroupFilter) return false;
+          return true;
+        });
+
+        body = (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+              <div className="day-filter-pills">
+                {[
+                  { id: 'all', label: 'Barcha guruhlar' },
+                  ...groups.map((g) => ({
+                    id: g.id,
+                    label: `${(g.time || '').split(/[–-]/)[0].trim()} • ${g.name}`,
+                  })),
+                ].map((gf) => (
+                  <button
+                    key={gf.id}
+                    type="button"
+                    onClick={() => setStatusGroupFilter(gf.id)}
+                    className={`day-pill-btn ${statusGroupFilter === gf.id ? 'active' : ''}`}
+                  >
+                    {gf.label}
+                  </button>
+                ))}
+              </div>
+              <div className="day-filter-pills">
+                {meta.tabs.map((t, i) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setStatusSubTab(i)}
+                    className={`day-pill-btn ${i === statusSubTab ? 'active' : ''}`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              {filtered.length ? (
+                filtered.map((s) => {
+                  const gObj = groups.find((g) => g.id === s.group) || groups[0];
+                  return (
+                    <div
+                      key={s.id}
+                      className="card-box"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        padding: '12px 14px',
+                        marginBottom: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div
+                        onClick={() => {
+                          closeModal();
+                          openStudentProfileDrawer(s.id);
+                        }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}
+                      >
+                        <img src={s.avatar} alt={s.name} style={{ width: 42, height: 42, borderRadius: 10, objectFit: 'cover' }} />
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: 14 }}>
+                            {s.name}
+                          </div>
+                          <div className="page-subtitle">
+                            {gObj.time} • {gObj.name} • {gObj.daysUz}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <span className={`fin-capsule ${s.rating >= 80 ? 'fin-paid' : s.rating >= 60 ? 'fin-pending' : 'fin-unpaid'}`}>
+                          Natija: {s.rating}%
+                        </span>
+                        <span className={`fin-capsule ${s.finance === 'paid' ? 'fin-paid' : s.finance === 'black' ? 'fin-unpaid' : 'fin-pending'}`}>
+                          {s.finance === 'paid' ? "To'langan" : s.finance === 'black' ? 'Qarzdor' : 'Kutilmoqda'} • {formatMoney(s.price)}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeModal();
+                            openMiniChatDrawer(s.id);
+                          }}
+                          className="btn btn-outline btn-sm"
+                        >
+                          Xabar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeModal();
+                            jumpToJournalGroup(s.group);
+                          }}
+                          className="btn btn-indigo btn-sm"
+                        >
+                          Jurnal
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontWeight: 600 }}>
+                  Tanlangan filtrda o&apos;quvchilar topilmadi.
+                </div>
+              )}
+            </div>
+          </>
+        );
+      }
     } else if (type === 'coinReward') {
       const st = students.find((x) => x.id === payload.studentId) || students[0];
       title = `${st.name} — Bonus tanga berish`;
@@ -943,6 +1488,101 @@ export default function PlatformOverlays() {
               }}
             >
               +10 tanga — A'lo natija
+            </button>
+          </div>
+        </div>
+      );
+    } else if (type === 'confirmAttendanceChange') {
+      const s =
+        (payload?.studentId && students.find((x) => x.id === payload.studentId)) ||
+        students[0];
+      const attLabelMap = {
+        present: 'Keldi',
+        late: 'Kechikdi',
+        excused: 'Sababli',
+        absent: 'Kelmadi',
+      };
+      const currAtt = payload?.currentAtt || s?.att || 'present';
+      const nextAtt = payload?.nextAtt || 'absent';
+      const currLabel = attLabelMap[currAtt] || currAtt;
+      const nextLabel = attLabelMap[nextAtt] || nextAtt;
+
+      title = "Davomatni o'zgartirishni tasdiqlash";
+      body = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {s && (
+            <div
+              className="card-box"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+                padding: '12px 14px',
+                background: 'var(--bg-subtle)',
+              }}
+            >
+              <img
+                src={s.avatar}
+                alt={s.name}
+                style={{ width: 44, height: 44, borderRadius: 11, objectFit: 'cover' }}
+              />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
+                  {s.name}
+                </div>
+                <div className="page-subtitle">
+                  {payload?.groupName || s.group} • Hozirgi holat: <strong>{currLabel}</strong> ➔ Yangi holat: <strong>{nextLabel}</strong>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div
+            style={{
+              padding: '14px 16px',
+              borderRadius: 12,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ fontWeight: 800, fontSize: 15.5, color: 'var(--text-main)' }}>
+              Siz davomatni o&apos;zgartirmoqchimisiz?
+            </div>
+            <div className="page-subtitle" style={{ lineHeight: 1.5 }}>
+              Ushbu o&apos;quvchining bugungi davomati allaqachon 1 marta belgilangan ({currLabel}). Tasdiqlasangiz, yangi «{nextLabel}» holati asosiy ma&apos;lumotlar bazasiga (Supabase) yozib qo&apos;yiladi.
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              id="btnCancelAttendanceOverride"
+              className="btn btn-outline"
+              onClick={closeModal}
+            >
+              Bekor qilish
+            </button>
+            <button
+              type="button"
+              id="btnConfirmAttendanceOverride"
+              className="btn btn-indigo"
+              onClick={() => {
+                if (s) {
+                  setStudentAttendance(
+                    s.id,
+                    nextAtt,
+                    payload?.nextReason || '',
+                    { confirmedOverride: true }
+                  );
+                }
+                closeModal();
+              }}
+            >
+              <UserCheck size={16} />
+              <span>Ha, adashib bosibman — o&apos;zgartirilsin</span>
             </button>
           </div>
         </div>
@@ -1738,7 +2378,7 @@ export default function PlatformOverlays() {
                 {s.phone && (
                   <button
                     type="button"
-                    onClick={() => copyContactToClipboard(s.phone)}
+                    onClick={() => copyAloqaToClipboard(s.phone)}
                     style={{
                       marginTop: 5,
                       display: 'inline-flex',
@@ -2051,57 +2691,174 @@ export default function PlatformOverlays() {
       }
     } else if (type === 'miniChat') {
       const s = students.find((x) => x.id === payload.targetId);
+      const grpObj = s ? groups.find((g) => g.id === s.group) : null;
       const titleName = payload.customTitle || (s ? s.name : payload.targetId);
-      const subRole = payload.customRole || (s ? `${s.group} guruhi o'quvchisi` : "Markaz xodimi");
-      title = `Muloqot — ${titleName}`;
+      const subRole =
+        payload.customRole ||
+        (s ? `${s.group} • ${grpObj?.level || 'Pre-Intermediate'} (${s.rating}%)` : 'Markaz xodimi');
+      title = titleName;
 
       const appendMsg = (txt) => {
         if (!txt.trim()) return;
-        setMiniMessages((prev) => [...prev, { mine: true, sender: teacher.name, time: getNowTimeStr(), text: txt.trim() }]);
+        const cleanTxt = txt.trim();
+        setMiniMessages((prev) => [
+          ...prev,
+          { mine: true, sender: teacher.name, time: getNowTimeStr(), text: cleanTxt },
+        ]);
+        if (sendMessageToChat && payload?.targetId) {
+          sendMessageToChat(payload.targetId, {
+            sender: teacher.name,
+            role: 'Asosiy Ustoz',
+            roleCls: 'rt-main',
+            mine: true,
+            date: 'Bugun',
+            time: getNowTimeStr(),
+            text: cleanTxt,
+          });
+        }
       };
 
+      const quickTemplates = [
+        "Bugungi uy vazifasini o'z vaqtida yuboring",
+        "Ertaga qo'shimcha ko'mak darsiga keling",
+        'Barakalla, bugungi darsda faol qatnashdingiz!',
+      ];
+
       body = (
-        <div>
-          <div style={{ marginBottom: 10, fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
-            {subRole}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%' }}>
+          {/* Messenger Contact Header Card */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 12,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+              <div style={{ position: 'relative', flexShrink: 0 }}>
+                <img
+                  src={
+                    s?.avatar ||
+                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'
+                  }
+                  alt={titleName}
+                  style={{ width: 42, height: 42, borderRadius: '50%', objectFit: 'cover' }}
+                />
+                <span
+                  style={{
+                    position: 'absolute',
+                    right: 0,
+                    bottom: 0,
+                    width: 11,
+                    height: 11,
+                    borderRadius: '50%',
+                    background: '#10B981',
+                    border: '2px solid var(--bg-card)',
+                  }}
+                />
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-main)' }}>
+                  {titleName}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  {subRole} • Hozir onlayn
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => {
+                closeDrawer();
+                openChatInMessenger(payload.targetId, 'direct');
+              }}
+              title="Asosiy Xabarlar bo'limida ochish"
+            >
+              <MessageSquare size={14} />
+              <span>To&apos;liq chat</span>
+            </button>
           </div>
+
+          {/* Telegram/BIS Messenger Thread Box */}
           <div
             ref={chatBoxRef}
             style={{
               display: 'flex',
               flexDirection: 'column',
               gap: 10,
-              minHeight: 310,
-              maxHeight: 390,
+              minHeight: 340,
+              maxHeight: 430,
               overflowY: 'auto',
-              padding: 12,
+              padding: '14px 12px',
               background: 'var(--bg-subtle)',
-              borderRadius: 12,
+              borderRadius: 14,
               border: '1px solid var(--border)',
             }}
           >
             {miniMessages.map((m, i) => (
-              <div key={i} className={`chat-bubble-card ${m.mine ? 'mine' : ''}`}>
+              <div
+                key={i}
+                style={{
+                  alignSelf: m.mine ? 'flex-end' : 'flex-start',
+                  maxWidth: '84%',
+                  padding: '10px 13px',
+                  borderRadius: m.mine ? '16px 16px 4px 16px' : '16px 16px 16px 4px',
+                  background: m.mine ? 'var(--indigo-600)' : 'var(--bg-card)',
+                  color: m.mine ? '#FFFFFF' : 'var(--text-main)',
+                  border: m.mine ? 'none' : '1px solid var(--border)',
+                  boxShadow: '0 2px 6px rgba(15, 23, 42, 0.06)',
+                }}
+              >
                 <div
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
+                    alignItems: 'center',
                     gap: 10,
                     fontSize: 11,
                     fontWeight: 700,
-                    color: m.mine ? 'inherit' : 'var(--indigo-600)',
-                    opacity: m.mine ? 0.85 : 1,
+                    color: m.mine ? 'rgba(255,255,255,0.85)' : 'var(--indigo-600)',
                     marginBottom: 4,
                   }}
                 >
                   <span>{m.sender}</span>
                   <span>{m.time}</span>
                 </div>
-                <div>{m.text}</div>
+                <div style={{ fontSize: 13.5, lineHeight: 1.45 }}>{m.text}</div>
               </div>
             ))}
           </div>
 
+          {/* Quick Teacher Reply Chips */}
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {quickTemplates.map((tpl) => (
+              <button
+                key={tpl}
+                type="button"
+                onClick={() => appendMsg(tpl)}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 99,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                + {tpl}
+              </button>
+            ))}
+          </div>
+
+          {/* Sleek Composer Input */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -2109,17 +2866,38 @@ export default function PlatformOverlays() {
               appendMsg(miniInput);
               setMiniInput('');
             }}
-            style={{ display: 'flex', gap: 8, marginTop: 10 }}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 8px 6px 14px',
+              borderRadius: 99,
+              background: 'var(--bg-subtle)',
+              border: '1.5px solid var(--border)',
+            }}
           >
             <input
               type="text"
               value={miniInput}
               onChange={(e) => setMiniInput(e.target.value)}
               placeholder={`${titleName}ga xabar yozing...`}
-              style={{ flex: 1, padding: '10px 12px', border: '1.5px solid var(--border)', borderRadius: 10 }}
+              style={{
+                flex: 1,
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--text-main)',
+                fontSize: 13.5,
+                fontWeight: 600,
+                outline: 'none',
+              }}
             />
-            <button type="submit" className="btn btn-indigo">
-              Yuborish
+            <button
+              type="submit"
+              className="btn btn-indigo btn-sm"
+              style={{ borderRadius: 99, padding: '8px 14px' }}
+            >
+              <Send size={14} />
+              <span>Yuborish</span>
             </button>
           </form>
         </div>

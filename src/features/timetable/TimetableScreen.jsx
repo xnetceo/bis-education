@@ -194,7 +194,6 @@ export default function TimetableScreen() {
     <section className="screen-view active" id="screen-timetable">
       <div className="section-header-bar tt-header-bar">
         <div className="tt-header-copy">
-          <h1 className="page-h1">Dars jadvali</h1>
           <div className="page-subtitle tt-desktop-subtitle">
             Bo&apos;sh katakchani bosib o&apos;sha kun va vaqtga yangi guruh qo&apos;shishingiz mumkin
           </div>

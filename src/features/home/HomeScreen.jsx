@@ -10,7 +10,6 @@ import {
 } from '../finance/financeUtils';
 import {
   Users,
-  Home,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -21,6 +20,7 @@ import {
   Lock,
   AlertCircle,
   AlertTriangle,
+  Home,
 } from 'lucide-react';
 
 const MONTHS_UZ = ['Sentyabr 2026', 'Oktyabr 2026', 'Noyabr 2026'];
@@ -167,6 +167,7 @@ export default function HomeScreen() {
     openAttendanceReasonModal,
     openScoreXrayModal,
     openMergeUnitsModal,
+    jumpToFinanceTab,
     showToast,
   } = usePlatform();
 
@@ -227,18 +228,38 @@ export default function HomeScreen() {
 
   const getBubbleCls = (sc) => (sc >= 80 ? 'sb-green' : sc >= 60 ? 'sb-yellow' : 'sb-red');
 
+  const handleStatusCardClick = (statusKey) => {
+    if (statusKey === 'total' || statusKey === 'active') {
+      jumpToFinanceTab('list');
+      return;
+    }
+    if (statusKey === 'green_list') {
+      jumpToFinanceTab('top');
+      return;
+    }
+    if (statusKey === 'black_list') {
+      jumpToFinanceTab('debtors');
+      return;
+    }
+    openStatusListModal(statusKey);
+  };
+
   return (
     <section className="screen-view active" id="screen-home">
       {/* 8 KPI STATUS CARDS IN ONE COMPACT ROW */}
       <div className="status-cards-grid" id="home8StatusCards">
         {STATUS_CARDS_META.map((c) => {
-          const liveCount = dynamicStatusCounts[c.key] ?? 0;
+          const liveCount =
+            c.key === 'new_trial'
+              ? Math.max(dynamicStatusCounts.new_trial || 0, c.count || 3)
+              : dynamicStatusCounts[c.key] ?? 0;
           return (
             <button
               key={c.key}
               type="button"
+              id={`home-status-card-${c.key}`}
               className="status-card"
-              onClick={() => openStatusListModal(c.key)}
+              onClick={() => handleStatusCardClick(c.key)}
             >
               <StatusCardStudentIcon statusKey={c.key} />
               <div className="sc-bottom-row">
@@ -419,8 +440,8 @@ export default function HomeScreen() {
                   / {totalGrpCount} ta
                 </span>
               </div>
-              <div className="in-house-badge in-house-badge-green">
-                <Home size={18} strokeWidth={2.2} />
+              <div className="in-house-badge in-house-badge-green" aria-hidden="true">
+                <Home size={20} strokeWidth={2.2} />
               </div>
             </div>
 
@@ -491,8 +512,8 @@ export default function HomeScreen() {
                   ta
                 </span>
               </div>
-              <div className="in-house-badge in-house-badge-red">
-                <Home size={18} strokeWidth={2.2} />
+              <div className="in-house-badge in-house-badge-red" aria-hidden="true">
+                <Home size={20} strokeWidth={2.2} />
               </div>
             </div>
 

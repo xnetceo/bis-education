@@ -320,4 +320,50 @@ test('computeStudentPaymentLessonsMeta calculates remaining lessons (3x/wk = 12)
   assert.equal(metaDebtor.overdueLabel, "21 kun o'tib ketgan");
 });
 
+test('UUID teacher accounts resolve and authenticate with Xalilulloh09@ and canonical IDs', async () => {
+  const { PRIMARY_TEACHER_UUID, SECONDARY_TEACHER_UUID, resolveCanonicalTeacherId } = await import('./financeUtils');
+  assert.equal(PRIMARY_TEACHER_UUID, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11');
+  assert.equal(SECONDARY_TEACHER_UUID, 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22');
+  assert.equal(resolveCanonicalTeacherId('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'), '202601');
+  assert.equal(resolveCanonicalTeacherId('b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22'), SECONDARY_TEACHER_UUID);
+  assert.equal(resolveCanonicalTeacherId('202602'), SECONDARY_TEACHER_UUID);
+  assert.equal(resolveCanonicalTeacherId('202601'), '202601');
+
+  const users: DbUserRecord[] = [
+    {
+      id: '202601',
+      uuid: PRIMARY_TEACHER_UUID,
+      password: 'Xalilulloh09@',
+      name: 'Javohir Abdurasulov',
+      phone: '+998 90 123 45 67',
+      role: 'staff',
+      email: 'javohir@bis-school.uz',
+      avatar: '',
+      createdAt: '2024-01-01T00:00:00.000Z',
+    },
+    {
+      id: '202602',
+      uuid: SECONDARY_TEACHER_UUID,
+      password: 'Xalilulloh09@',
+      name: 'Diyor Axunov',
+      phone: '+998 90 555 22 11',
+      role: 'staff',
+      email: 'diyor@bis-school.uz',
+      avatar: '',
+      createdAt: '2024-01-01T00:00:00.000Z',
+    },
+  ];
+
+  const byUuid1 = verifyUserCredentials(users, PRIMARY_TEACHER_UUID, 'Xalilulloh09@');
+  assert.ok(byUuid1);
+  assert.equal(byUuid1.id, '202601');
+  assert.equal(byUuid1.uuid, PRIMARY_TEACHER_UUID);
+
+  const byUuid2 = verifyUserCredentials(users, SECONDARY_TEACHER_UUID, 'Xalilulloh09@');
+  assert.ok(byUuid2);
+  assert.equal(byUuid2.id, '202602');
+  assert.equal(byUuid2.uuid, SECONDARY_TEACHER_UUID);
+});
+
+
 

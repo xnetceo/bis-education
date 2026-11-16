@@ -57,10 +57,7 @@ export default function LoginPage() {
         <main className="v3-main-view">
           <div className="v3-decoration-grid" aria-hidden="true" />
 
-          <div className="v3-top-brand-fixed">
-            <img src="/bis-owl-navy.png" alt="BIS Logo" className="v3-top-brand-logo" />
-            <span>Bis Education</span>
-          </div>
+          <div className="v3-top-brand-fixed">BIS EDUCATION</div>
 
           <section className="v3-info-panel">
             <h1 className="v3-hero-title">

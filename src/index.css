@@ -333,6 +333,18 @@ body.theme-dark .moliya-group-pick-card.selected {
   margin-top: 3px;
 }
 
+.moliya-group-pick-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
 /* ==================== STUDENT & PARENT CONTACT PILLS ==================== */
 .contact-phone-pill {
   display: inline-flex;
@@ -441,12 +453,21 @@ body.theme-dark .reception-alert-mini-card {
   background: #2E1065 !important;
   color: #FFFFFF !important;
   font-weight: 800 !important;
-  border-bottom: none !important;
+  border-bottom: 1.5px solid #4C1D95 !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: none !important;
+}
+
+.gradebook-table thead th.matrix-date-th:last-child {
+  border-right: none !important;
 }
 
 body.theme-dark .gradebook-table thead th.matrix-date-th {
-  background: #1E293B !important;
-  color: #FFFFFF !important;
+  background: #1E2448 !important;
+  color: #F8FAFC !important;
+  border-bottom: 1.5px solid #312E81 !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
 }
 
 .score-bubble {
@@ -1044,21 +1065,23 @@ body.theme-dark .matrix-circle-btn.is-locked {
 .group-rank-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 3px;
   padding: 2px 8px;
-  border-radius: 8px;
-  background: #EEF2FF;
-  border: 1px solid #C7D2FE;
-  color: #3730A3;
+  border-radius: 7px;
+  background: #F1F5F9;
+  border: 1.5px solid #CBD5E1;
+  color: #0F172A;
   font-size: 11px;
   font-weight: 800;
   line-height: 1.3;
+  white-space: nowrap;
 }
 
 body.theme-dark .group-rank-pill {
-  background: rgba(99, 102, 241, 0.2);
-  border-color: rgba(129, 140, 248, 0.4);
-  color: #C7D2FE;
+  background: #1E293B;
+  border-color: #334155;
+  color: #F8FAFC;
 }
 
 /* ==================== XAVF & NAZORAT MATRIX COLUMNS ==================== */
@@ -1145,21 +1168,55 @@ body.theme-dark .matrix-risk-btn.is-nazorat-on {
 .gradebook-table thead th.matrix-holiday-th {
   background: #FACC15 !important;
   color: #0F172A !important;
+  border-bottom: 1.5px solid #CA8A04 !important;
+  border-right: 1px solid rgba(15, 23, 42, 0.1) !important;
 }
 
 .gradebook-table thead th.matrix-active-th {
   background: #EA580C !important;
   color: #FFFFFF !important;
+  border-bottom: 1.5px solid #C2410C !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.16) !important;
 }
 
 .gradebook-table thead th.matrix-mock-th {
   background: #334155 !important;
   color: #FFFFFF !important;
+  border-bottom: 1.5px solid #1E293B !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.14) !important;
 }
 
 .gradebook-table thead th.matrix-main-th {
   background: #EAB308 !important;
   color: #0F172A !important;
+  border-bottom: 1.5px solid #A16207 !important;
+}
+
+body.theme-dark .gradebook-table thead th.matrix-holiday-th {
+  background: #42310E !important;
+  color: #FDE68A !important;
+  border-bottom: 1.5px solid #A16207 !important;
+  border-right: 1px solid rgba(253, 230, 138, 0.14) !important;
+}
+
+body.theme-dark .gradebook-table thead th.matrix-active-th {
+  background: #5C2412 !important;
+  color: #FED7AA !important;
+  border-bottom: 1.5px solid #C2410C !important;
+  border-right: 1px solid rgba(254, 215, 170, 0.14) !important;
+}
+
+body.theme-dark .gradebook-table thead th.matrix-mock-th {
+  background: #243047 !important;
+  color: #E2E8F0 !important;
+  border-bottom: 1.5px solid #475569 !important;
+  border-right: 1px solid rgba(226, 232, 240, 0.1) !important;
+}
+
+body.theme-dark .gradebook-table thead th.matrix-main-th {
+  background: #3B3110 !important;
+  color: #FEF08A !important;
+  border-bottom: 1.5px solid #B45309 !important;
 }
 
 .matrix-subcol-labels {
@@ -1194,11 +1251,36 @@ body.theme-dark .matrix-risk-btn.is-nazorat-on {
 }
 
 .matrix-holiday-td {
-  background: rgba(250, 204, 21, 0.06) !important;
+  background: rgba(148, 163, 184, 0.08) !important;
 }
 
 body.theme-dark .matrix-holiday-td {
-  background: rgba(250, 204, 21, 0.05) !important;
+  background: rgba(30, 41, 59, 0.35) !important;
+}
+
+.form-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+}
+
+.form-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-primary);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: border-color 140ms ease;
+}
+
+.form-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
 }
 
 .matrix-holiday-dash {
@@ -1309,6 +1391,107 @@ body.theme-dark .header-teacher-role {
   .header-teacher-chip {
     padding: 3px;
   }
+}
+
+/* Restrained status & remaining-lessons pills (shared across desktop tables & mobile cards) */
+.mob-student-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.mob-student-pill.tone-green {
+  background: #DCFCE7;
+  color: #166534;
+}
+
+.mob-student-pill.tone-red {
+  background: #FFE4E6;
+  color: #BE123C;
+}
+
+.mob-student-pill.tone-amber {
+  background: #FEF3C7;
+  color: #B45309;
+}
+
+.mob-student-pill.tone-indigo {
+  background: #E0E7FF;
+  color: #3730A3;
+}
+
+body.theme-dark .mob-student-pill.tone-green {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6EE7B7;
+}
+
+body.theme-dark .mob-student-pill.tone-red {
+  background: rgba(244, 63, 94, 0.22);
+  color: #FDA4AF;
+}
+
+body.theme-dark .mob-student-pill.tone-amber {
+  background: rgba(245, 158, 11, 0.2);
+  color: #FCD34D;
+}
+
+body.theme-dark .mob-student-pill.tone-indigo {
+  background: rgba(99, 102, 241, 0.24);
+  color: #C7D2FE;
+}
+
+.lesson-rem-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.lesson-rem-pill.is-inline {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  margin-left: 2px;
+}
+
+.lesson-rem-pill.tone-green {
+  background: #DCFCE7;
+  color: #166534;
+}
+
+.lesson-rem-pill.tone-amber {
+  background: #FEF3C7;
+  color: #B45309;
+}
+
+.lesson-rem-pill.tone-red {
+  background: #FFE4E6;
+  color: #BE123C;
+}
+
+body.theme-dark .lesson-rem-pill.tone-green {
+  background: rgba(16, 185, 129, 0.18);
+  color: #6EE7B7;
+}
+
+body.theme-dark .lesson-rem-pill.tone-amber {
+  background: rgba(245, 158, 11, 0.2);
+  color: #FCD34D;
+}
+
+body.theme-dark .lesson-rem-pill.tone-red {
+  background: rgba(244, 63, 94, 0.22);
+  color: #FDA4AF;
 }
 
 /* ==================== MOBILE PROFILE, STUDENTS & NAVIGATION OVERRIDES (STRICTLY <= 900PX) ==================== */
@@ -1905,6 +2088,13 @@ body.theme-dark .header-teacher-role {
     border-radius: 999px;
     background: #E2E8F0;
     color: #0F172A;
+    flex-shrink: 0;
+  }
+
+  body.theme-dark .mob-sheet-pill {
+    background: #1E293B;
+    color: #F8FAFC;
+    border: 1px solid #334155;
   }
 
   .mob-sheet-info-box {
@@ -2199,107 +2389,9 @@ body.theme-dark .header-teacher-role {
     flex-shrink: 0;
   }
 
-  .mob-student-pill {
-    font-size: 11px;
-    font-weight: 800;
-    padding: 4px 8px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-
-  .mob-student-pill.tone-green {
-    background: #DCFCE7;
-    color: #166534;
-  }
-
-  .mob-student-pill.tone-red {
-    background: #FFE4E6;
-    color: #BE123C;
-  }
-
-  .mob-student-pill.tone-amber {
-    background: #FEF3C7;
-    color: #B45309;
-  }
-
-  .mob-student-pill.tone-indigo {
-    background: #E0E7FF;
-    color: #3730A3;
-  }
-
-  body.theme-dark .mob-student-pill.tone-green {
-    background: rgba(16, 185, 129, 0.2);
-    color: #6EE7B7;
-  }
-
-  body.theme-dark .mob-student-pill.tone-red {
-    background: rgba(244, 63, 94, 0.22);
-    color: #FDA4AF;
-  }
-
-  body.theme-dark .mob-student-pill.tone-amber {
-    background: rgba(245, 158, 11, 0.2);
-    color: #FCD34D;
-  }
-
-  body.theme-dark .mob-student-pill.tone-indigo {
-    background: rgba(99, 102, 241, 0.24);
-    color: #C7D2FE;
-  }
-
   .mob-student-chevron {
     color: var(--text-muted);
     flex-shrink: 0;
-  }
-
-  /* Restrained 3-tone remaining-lessons pill (desktop + inline mobile) */
-  .lesson-rem-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 4px 9px;
-    border-radius: 8px;
-    font-size: 11.5px;
-    font-weight: 800;
-    line-height: 1.15;
-    white-space: nowrap;
-  }
-
-  .lesson-rem-pill.is-inline {
-    padding: 2px 6px;
-    border-radius: 6px;
-    font-size: 10.5px;
-    margin-left: 2px;
-  }
-
-  .lesson-rem-pill.tone-green {
-    background: #DCFCE7;
-    color: #166534;
-  }
-
-  .lesson-rem-pill.tone-amber {
-    background: #FEF3C7;
-    color: #B45309;
-  }
-
-  .lesson-rem-pill.tone-red {
-    background: #FFE4E6;
-    color: #BE123C;
-  }
-
-  body.theme-dark .lesson-rem-pill.tone-green {
-    background: rgba(16, 185, 129, 0.18);
-    color: #6EE7B7;
-  }
-
-  body.theme-dark .lesson-rem-pill.tone-amber {
-    background: rgba(245, 158, 11, 0.2);
-    color: #FCD34D;
-  }
-
-  body.theme-dark .lesson-rem-pill.tone-red {
-    background: rgba(244, 63, 94, 0.22);
-    color: #FDA4AF;
   }
 
   .mob-salary-summary {
@@ -3206,27 +3298,13 @@ body.theme-dark .aloqa-number-val.is-tg {
 .v3-top-brand-fixed {
   position: absolute;
   top: 38px;
-  left: 96px;
+  right: 56px;
   z-index: 10;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   font-weight: 800;
-  font-size: 1.05rem;
-  letter-spacing: -0.02em;
-  text-transform: none;
-  color: var(--v3-ink);
-}
-
-.v3-top-brand-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 0;
-  object-fit: contain;
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  filter: brightness(0) saturate(100%) opacity(0.92);
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #4338CA;
 }
 
 .v3-wrapper {
@@ -3349,7 +3427,7 @@ body.theme-dark .aloqa-number-val.is-tg {
 }
 
 .v3-login-shell *:focus-visible {
-  outline: 2px solid #475569;
+  outline: 2px solid #6366F1;
   outline-offset: 2px;
   box-shadow: none;
 }
@@ -3358,8 +3436,8 @@ body.theme-dark .aloqa-number-val.is-tg {
 .v3-login-shell .v3-input-field input:focus-visible {
   outline: none;
   background: #FFFFFF;
-  border-color: #334155;
-  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.08);
+  border-color: #6366F1;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14);
 }
 
 .v3-password-input {
@@ -3441,7 +3519,8 @@ body.theme-dark .aloqa-number-val.is-tg {
 
   .v3-top-brand-fixed {
     top: 28px;
-    left: 40px;
+    right: 32px;
+    left: auto;
   }
 
   .v3-main-view {
@@ -3460,7 +3539,6 @@ body.theme-dark .aloqa-number-val.is-tg {
   .v3-top-brand-fixed {
     position: static;
     padding: 0 0 4px;
-    justify-content: flex-start;
     text-align: left;
   }
 

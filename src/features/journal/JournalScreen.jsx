@@ -74,41 +74,6 @@ export default function JournalScreen() {
 
   return (
     <section className="screen-view active" id="screen-marks">
-      <div className="section-header-bar">
-        <div>
-          <h1 className="page-h1">Jurnal</h1>
-          <div className="page-subtitle">
-            {groups.length} ta guruh • {students.length} nafar o&apos;quvchi
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div className="day-filter-pills" id="marksScheduleDayFilter">
-            {[
-              { id: 'all', label: `Barcha guruhlar • ${groups.length}` },
-              { id: 'odd', label: 'Dush – Chor – Jum' },
-              { id: 'even', label: 'Sesh – Pay – Shan' },
-              { id: 'daily', label: 'Har kuni' },
-            ].map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setSchedFilter(f.id)}
-                className={`day-pill-btn ${schedFilter === f.id ? 'active' : ''}`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="btn btn-indigo"
-            onClick={() => showToast(`${currGroup.id} guruhi uchun keyingi dars vazifasi yuborildi`)}
-          >
-            Vazifani yuborish
-          </button>
-        </div>
-      </div>
-
       {/* Group Tabs */}
       <div className="group-tabs-strip" id="marksGroupTabsStrip">
         {visibleGroups.map((g) => (

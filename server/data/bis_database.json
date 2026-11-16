@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "users": [
     {
       "id": "202601",
@@ -13,6 +13,28 @@
       "telegram": "@javohir_teacher_bis",
       "bio": "Cambridge & Interactive Smartboard",
       "sharePct": 50,
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "uuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "cardNumber": "8600 4924 7712 3821",
+      "notificationsEnabled": true,
+      "notifyBeforeMinutes": 10
+    },
+    {
+      "id": "b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22",
+      "uuid": "b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22",
+      "password": "Xalilulloh09@",
+      "name": "Diyor Axunov",
+      "phone": "+998 90 555 22 11",
+      "role": "staff",
+      "email": "diyor@bis-school.uz",
+      "avatar": "",
+      "branch": "Chilonzor Bosh Filiali",
+      "telegram": "@diyor_axunov_bis",
+      "bio": "General English & IELTS Instructor",
+      "sharePct": 50,
+      "cardNumber": "8600 5512 9081 4410",
+      "notificationsEnabled": false,
+      "notifyBeforeMinutes": 10,
       "createdAt": "2024-01-01T00:00:00.000Z"
     }
   ],
@@ -178,6 +200,78 @@
       "teacherId": "202601",
       "createdAt": "2026-11-15T18:56:51.640Z",
       "expiresAt": "2026-12-15T18:56:51.640Z"
+    },
+    {
+      "token": "bis-tok-facadceb4d403a332d905f647d32f79a9d1cb2851d6e2533",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T10:34:55.249Z",
+      "expiresAt": "2026-12-16T10:34:55.249Z"
+    },
+    {
+      "token": "bis-tok-8fd2d0e91731823b1c87cde92b5a89f381bd92e3ee539f36",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T10:38:51.205Z",
+      "expiresAt": "2026-12-16T10:38:51.205Z"
+    },
+    {
+      "token": "bis-tok-69c25334c63f8c342f89b0c81d5555537982a3a8c5e36fd2",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T10:39:19.546Z",
+      "expiresAt": "2026-12-16T10:39:19.546Z"
+    },
+    {
+      "token": "bis-tok-679fe2ff521f12a6cd50f3ab614659e12a51bc8ccb4d1959",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T16:33:35.104Z",
+      "expiresAt": "2026-12-16T16:33:35.104Z"
+    },
+    {
+      "token": "bis-tok-0cf32e348529b417be3242033a6ed4fb67099ffd53d834cc",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T16:50:56.189Z",
+      "expiresAt": "2026-12-16T16:50:56.189Z"
+    },
+    {
+      "token": "bis-tok-1704cf0f57db7fdfe11a922ca57f1a10560a9b0255e76d23",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:17:25.659Z",
+      "expiresAt": "2026-12-16T17:17:25.659Z"
+    },
+    {
+      "token": "bis-tok-d64b656001e9d216bf0db3b08394f2e914eba23b03db79c6",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:18:03.239Z",
+      "expiresAt": "2026-12-16T17:18:03.239Z"
+    },
+    {
+      "token": "bis-tok-2311b84c511d15614e865ee80dfa87cba3deb0dd6bbac4c2",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:18:42.781Z",
+      "expiresAt": "2026-12-16T17:18:42.781Z"
+    },
+    {
+      "token": "bis-tok-ea4bc5e0977e5d3685d045f738eae46affa295ca3e6678b9",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:20:23.514Z",
+      "expiresAt": "2026-12-16T17:20:23.514Z"
+    },
+    {
+      "token": "bis-tok-864e52d41b17490c3b0318db45e6c3312608d6ededbac73b",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:25:07.994Z",
+      "expiresAt": "2026-12-16T17:25:07.994Z"
+    },
+    {
+      "token": "bis-tok-a5124884171e93f85588889a01da09c4359c4531b994d804",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:37:21.639Z",
+      "expiresAt": "2026-12-16T17:37:21.639Z"
+    },
+    {
+      "token": "bis-tok-e389d1cef8bed649727ed14d63d9084b2846e5886b2d833e",
+      "teacherId": "202601",
+      "createdAt": "2026-11-16T17:38:45.866Z",
+      "expiresAt": "2026-12-16T17:38:45.866Z"
     }
   ],
   "teachersById": {
@@ -190,6 +284,40 @@
       "telegram": "@javohir_teacher_bis",
       "bio": "Cambridge & Interactive Smartboard",
       "sharePct": 50,
+      "avatar": "",
+      "uuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "cardNumber": "8600 4924 7712 3821",
+      "notificationsEnabled": true,
+      "notifyBeforeMinutes": 10
+    },
+    "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11": {
+      "id": "202601",
+      "name": "Axunov Diyorbek",
+      "phone": "+998 90 123 45 67",
+      "role": "O'qituvchi",
+      "branch": "Chilonzor Bosh Filiali",
+      "telegram": "@javohir_teacher_bis",
+      "bio": "Cambridge & Interactive Smartboard",
+      "sharePct": 50,
+      "avatar": "",
+      "uuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+      "cardNumber": "8600 4924 7712 3821",
+      "notificationsEnabled": true,
+      "notifyBeforeMinutes": 10
+    },
+    "b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22": {
+      "id": "b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22",
+      "uuid": "b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22",
+      "name": "Diyor Axunov",
+      "phone": "+998 90 555 22 11",
+      "role": "O'qituvchi",
+      "branch": "Chilonzor Bosh Filiali",
+      "telegram": "@diyor_axunov_bis",
+      "bio": "General English & IELTS Instructor",
+      "sharePct": 50,
+      "cardNumber": "8600 5512 9081 4410",
+      "notificationsEnabled": false,
+      "notifyBeforeMinutes": 10,
       "avatar": ""
     }
   },
@@ -202,7 +330,11 @@
     "telegram": "@javohir_teacher_bis",
     "bio": "Cambridge & Interactive Smartboard",
     "sharePct": 50,
-    "avatar": ""
+    "avatar": "",
+    "uuid": "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
+    "cardNumber": "8600 4924 7712 3821",
+    "notificationsEnabled": true,
+    "notifyBeforeMinutes": 10
   },
   "groups": [
     {
@@ -425,6 +557,43 @@
         88,
         86
       ]
+    },
+    {
+      "id": "ENG-663",
+      "teacherId": "202601",
+      "sortMin": 480,
+      "name": "ENG-663",
+      "level": "Pre-Intermediate",
+      "room": "1-xona",
+      "sched": "odd",
+      "daysList": [
+        "Dushanba",
+        "Chorshanba",
+        "Juma"
+      ],
+      "daysUz": "Dush • Chor • Jum",
+      "time": "08:00 – 09:30",
+      "price": 500000,
+      "paidCount": 0,
+      "unpaidCount": 0,
+      "rating": 0,
+      "attPct": 0,
+      "hwPct": 0,
+      "isLive": false,
+      "isPinned": false,
+      "chartPts": [
+        70,
+        72,
+        74,
+        75
+      ],
+      "skills": [
+        80,
+        78,
+        75,
+        72,
+        70
+      ]
     }
   ],
   "students": [
@@ -481,7 +650,8 @@
           "unit": "Unit 12.3",
           "score": 94
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-102",
@@ -549,7 +719,8 @@
           "score": 0
         }
       ],
-      "lastPaymentDate": "2026-11-15"
+      "lastPaymentDate": "2026-11-15",
+      "attMarkedCount": 0
     },
     {
       "id": "S-103",
@@ -604,7 +775,8 @@
           "unit": "Unit 6.2",
           "score": 88
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-104",
@@ -671,7 +843,8 @@
           "unit": "Unit 6.2",
           "score": 68
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-105",
@@ -746,7 +919,8 @@
           "date": "2026-11-15",
           "updatedAt": "2026-11-15T08:24:49.156Z"
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-106",
@@ -816,7 +990,8 @@
         }
       ],
       "attReason": "",
-      "isWatchlist": false
+      "isWatchlist": false,
+      "attMarkedCount": 0
     },
     {
       "id": "S-107",
@@ -871,7 +1046,8 @@
           "unit": "Unit 8.2",
           "score": 90
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-108",
@@ -938,7 +1114,8 @@
           "unit": "Unit 8.2",
           "score": 0
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-109",
@@ -1005,7 +1182,8 @@
           "date": "2026-11-15",
           "updatedAt": "2026-11-15T11:20:28.747Z"
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-110",
@@ -1072,7 +1250,8 @@
           "date": "2026-11-15",
           "updatedAt": "2026-11-15T11:20:28.747Z"
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-111",
@@ -1127,7 +1306,8 @@
           "unit": "IELTS Reading",
           "score": 96
         }
-      ]
+      ],
+      "attMarkedCount": 0
     },
     {
       "id": "S-112",
@@ -1182,7 +1362,8 @@
           "unit": "IELTS Reading",
           "score": 91
         }
-      ]
+      ],
+      "attMarkedCount": 0
     }
   ],
   "receptionGateAlerts": [],
@@ -1288,6 +1469,51 @@
     }
   ],
   "teacherAuditLog": [
+    {
+      "id": "ACT-1794850727491",
+      "teacherId": "202601",
+      "actionType": "write",
+      "entityType": "group_create",
+      "entityId": "ENG-663",
+      "summary": "ENG-663 guruhi yaratildi",
+      "createdAt": "2026-11-16T17:38:47.491Z"
+    },
+    {
+      "id": "ACT-1794850654248",
+      "teacherId": "202601",
+      "actionType": "write",
+      "entityType": "teacher_profile",
+      "entityId": "202601",
+      "summary": "Ustoz ma'lumotlari yangilandi",
+      "createdAt": "2026-11-16T17:37:34.248Z"
+    },
+    {
+      "id": "ACT-1794850650448",
+      "teacherId": "202601",
+      "actionType": "write",
+      "entityType": "teacher_profile",
+      "entityId": "202601",
+      "summary": "Ustoz ma'lumotlari yangilandi",
+      "createdAt": "2026-11-16T17:37:30.448Z"
+    },
+    {
+      "id": "ACT-1794850643626",
+      "teacherId": "202601",
+      "actionType": "write",
+      "entityType": "teacher_profile",
+      "entityId": "202601",
+      "summary": "Ustoz ma'lumotlari yangilandi",
+      "createdAt": "2026-11-16T17:37:23.626Z"
+    },
+    {
+      "id": "ACT-1794825299527",
+      "teacherId": "202601",
+      "actionType": "write",
+      "entityType": "teacher_notifications",
+      "entityId": "202601",
+      "summary": "Dars ogohlantirishlari yoqildi (darsdan 10 daqiqa oldin)",
+      "createdAt": "2026-11-16T10:34:59.527Z"
+    },
     {
       "id": "ACT-1794768749350",
       "teacherId": "202601",
@@ -1540,5 +1766,5 @@
       "teacherId": "202601"
     }
   ],
-  "updatedAt": "2026-11-15T18:56:51.640Z"
+  "updatedAt": "2026-11-16T17:38:47.491Z"
 }

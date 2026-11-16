@@ -40,6 +40,7 @@ export default function CabinetScreen() {
   const {
     teacher,
     saveTeacherProfile,
+    enableLessonNotifications,
     changeTeacherPassword,
     appLanguage,
     updateAppLanguage,
@@ -58,7 +59,18 @@ export default function CabinetScreen() {
   const [name, setName] = useState(teacher.name);
   const [phone, setPhone] = useState(teacher.phone);
   const [telegram, setTelegram] = useState(teacher.telegram);
-  const [bio, setBio] = useState(teacher.bio);
+  const [cardNumber, setCardNumber] = useState(teacher.cardNumber || '8600 4924 7712 3821');
+  const [extraCards, setExtraCards] = useState(() => {
+    try {
+      const saved = localStorage.getItem('bis_teacher_extra_cards');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [cardModalMode, setCardModalMode] = useState(null); // null | 'edit' | 'add'
+  const [modalCardNumber, setModalCardNumber] = useState('');
+  const [modalCardLabel, setModalCardLabel] = useState('UZCARD / HUMO');
   const [activeSheet, setActiveSheet] = useState(null);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
 
@@ -72,13 +84,18 @@ export default function CabinetScreen() {
 
   const fileInputRef = useRef(null);
 
+  const formatCardNumberDigitsOnly = (raw) => {
+    const digits = String(raw || '').replace(/\D/g, '').slice(0, 16);
+    return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+  };
+
   useEffect(() => {
     setName(teacher.name || '');
     setPhone(teacher.phone || '');
     setTelegram(teacher.telegram || '');
-    setBio(teacher.bio || '');
+    setCardNumber(formatCardNumberDigitsOnly(teacher.cardNumber || '8600 4924 7712 3821'));
     setAvatarLoadError(false);
-  }, [teacher.name, teacher.phone, teacher.telegram, teacher.bio, teacher.avatar]);
+  }, [teacher.name, teacher.phone, teacher.telegram, teacher.cardNumber, teacher.avatar]);
 
   let totalPaid = 0;
   groups.forEach((g) => {
@@ -119,20 +136,93 @@ export default function CabinetScreen() {
   };
 
   const handleSaveChanges = () => {
+    const formattedCard = formatCardNumberDigitsOnly(cardNumber) || '8600 4924 7712 3821';
+    setCardNumber(formattedCard);
     saveTeacherProfile({
       name: name.trim() || teacher.name,
       phone: phone.trim() || teacher.phone,
       telegram: telegram.trim() || teacher.telegram,
-      bio: bio.trim() || teacher.bio,
+      cardNumber: formattedCard,
     });
+  };
+
+  const openEditCardModal = () => {
+    setModalCardNumber(formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber || '8600 4924 7712 3821'));
+    setModalCardLabel('Asosiy karta');
+    setCardModalMode('edit');
+  };
+
+  const openAddCardModal = () => {
+    setModalCardNumber('');
+    setModalCardLabel("Qo'shimcha karta");
+    setCardModalMode('add');
+  };
+
+  const handleSaveCardModal = (e) => {
+    e.preventDefault();
+    const cleaned = formatCardNumberDigitsOnly(modalCardNumber);
+    const digitsCount = cleaned.replace(/\D/g, '').length;
+    if (digitsCount < 16) {
+      showToast("Karta raqami 16 ta raqamdan iborat bo'lishi kerak");
+      return;
+    }
+    if (cardModalMode === 'edit') {
+      setCardNumber(cleaned);
+      saveTeacherProfile({ cardNumber: cleaned });
+      showToast("Asosiy karta raqami yangilandi");
+    } else {
+      const nextCards = [
+        ...extraCards,
+        { id: `card-${Date.now()}`, number: cleaned, label: modalCardLabel || "Qo'shimcha karta" },
+      ];
+      setExtraCards(nextCards);
+      try {
+        localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(nextCards));
+      } catch {
+        // ignore storage errors
+      }
+      setCardNumber(cleaned);
+      saveTeacherProfile({ cardNumber: cleaned });
+      showToast("Yangi karta qo'shildi va asosiy karta sifatida belgilandi");
+    }
+    setCardModalMode(null);
+  };
+
+  const handleSelectExtraCardAsMain = (cardObj) => {
+    const prevMain = formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber);
+    const updatedExtras = extraCards
+      .filter((c) => c.id !== cardObj.id)
+      .concat(prevMain ? [{ id: `card-${Date.now()}`, number: prevMain, label: 'Zaxira karta' }] : []);
+    setExtraCards(updatedExtras);
+    try {
+      localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(updatedExtras));
+    } catch {
+      // ignore
+    }
+    setCardNumber(cardObj.number);
+    saveTeacherProfile({ cardNumber: cardObj.number });
+    showToast("Asosiy karta almashtirildi");
+  };
+
+  const handleDeleteExtraCard = (cardId) => {
+    const updated = extraCards.filter((c) => c.id !== cardId);
+    setExtraCards(updated);
+    try {
+      localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+    showToast("Qo'shimcha karta o'chirildi");
   };
 
   const handleSaveMobilePersonal = (e) => {
     e.preventDefault();
+    const formattedCard = formatCardNumberDigitsOnly(cardNumber) || teacher.cardNumber || '8600 4924 7712 3821';
+    setCardNumber(formattedCard);
     saveTeacherProfile({
       name: name.trim() || teacher.name,
       phone: phone.trim() || teacher.phone,
-      bio: bio.trim() || teacher.bio,
+      cardNumber: formattedCard,
     });
     setActiveSheet(null);
   };
@@ -190,8 +280,13 @@ export default function CabinetScreen() {
     appearance: "Ko'rinish va maxfiylik",
     branch: 'Filial ma’lumotlari',
     password: 'Parolni yangilash',
-    finance: 'Ish haqi, bonus va jarimalar',
+    finance: 'Ish haqi va karta ma’lumotlari',
   };
+
+  const displayedCardNumber = formatCardNumberDigitsOnly(
+    teacher.cardNumber || cardNumber || '8600 4924 7712 3821'
+  );
+  const cardNetworkLabel = displayedCardNumber.startsWith('9860') ? 'HUMO' : 'UZCARD';
 
   return (
     <section className="screen-view active" id="screen-cabinet">
@@ -203,20 +298,16 @@ export default function CabinetScreen() {
         style={{ display: 'none' }}
       />
 
-      {/* ==================== DESKTOP VIEW (> 900px) — UNCHANGED ==================== */}
+      {/* ==================== DESKTOP VIEW (> 900px) ==================== */}
       <div className="cabinet-desktop-view">
-        <div className="section-header-bar" style={{ alignItems: 'flex-start' }}>
-          <div>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => navigate('/app/home')}
-              style={{ marginBottom: 8 }}
-            >
-              ← Bosh sahifaga qaytish
-            </button>
-            <h1 className="page-h1">Kabinet</h1>
-          </div>
+        <div style={{ marginBottom: 14 }}>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={() => navigate('/app/home')}
+          >
+            ← Bosh sahifaga qaytish
+          </button>
         </div>
 
         <div className="cabinet-grid-2">
@@ -289,7 +380,7 @@ export default function CabinetScreen() {
 
             <div>
               <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-main)', marginBottom: 10 }}>
-                ✏️ Ustoz aloqa ma'lumotlari
+                Ustoz ma&apos;lumotlari
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                 <div>
@@ -320,74 +411,195 @@ export default function CabinetScreen() {
                   />
                 </div>
                 <div>
-                  <label className="page-subtitle">Dars uslubi:</label>
+                  <label className="page-subtitle">Plastik karta raqami (faqat raqam):</label>
                   <input
                     type="text"
-                    value={bio}
-                    onChange={(e) => setBio(e.target.value)}
-                    style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 600 }}
+                    inputMode="numeric"
+                    id="inputTeacherCardNumber"
+                    value={cardNumber}
+                    onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
+                    placeholder="8600 4924 7712 3821"
+                    maxLength={19}
+                    style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 700, fontFamily: 'var(--font-mono)', letterSpacing: '0.04em' }}
                   />
                 </div>
               </div>
-              <button
-                type="button"
-                className="btn btn-indigo"
-                onClick={handleSaveChanges}
-                style={{ marginTop: 16 }}
-              >
-                Saqlash
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-indigo"
+                  onClick={handleSaveChanges}
+                >
+                  Saqlash
+                </button>
+                {!teacher.notificationsEnabled && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => enableLessonNotifications(10)}
+                  >
+                    <Bell size={15} />
+                    <span>Dars ogohlantirishlarini yoqish</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Right: Premium Corporate Payroll Card & Per-group Share Breakdown */}
+          {/* Right: Monthly Earnings Summary + BIS PAYROLL Card + Group Share Breakdown */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div className="premium-bank-card">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+            <div className="premium-bank-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'rgba(255,255,255,0.78)' }}>
-                    BIS ENGLISH SCHOOL • O'QITUVCHI
+                  <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.78)' }}>
+                    BIS ENGLISH SCHOOL • O&apos;QITUVCHI
                   </div>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: '#FFFFFF', marginTop: 2 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 700, color: '#FFFFFF', marginTop: 4 }}>
                     Joriy oylik hisoblangan ulush • {formatSharePct()}
                   </div>
                 </div>
-                <svg viewBox="0 0 36 26" width="38" height="28" fill="none">
-                  <rect x="1" y="1" width="34" height="24" rx="5" fill="rgba(255,255,255,0.18)" stroke="rgba(255,255,255,0.45)" strokeWidth="1.4" />
+                <svg viewBox="0 0 36 26" width="38" height="26" fill="none" style={{ flexShrink: 0 }}>
+                  <rect x="1" y="1" width="34" height="24" rx="5" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.45)" strokeWidth="1.4" />
+                  <line x1="1" y1="10" x2="35" y2="10" stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" />
+                  <line x1="13" y1="10" x2="13" y2="25" stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" />
+                </svg>
+              </div>
+
+              <div style={{ margin: '18px 0 4px' }}>
+                <div style={{ fontSize: 32, fontWeight: 800, color: '#FFFFFF', lineHeight: 1.15 }}>
+                  {formatMoney(myShare)}
+                </div>
+                <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.85)', marginTop: 6, fontWeight: 600 }}>
+                  Guruhlarning to&apos;langan jami tushumi: <strong>{formatMoney(totalPaid)}</strong> • {groups.length} ta guruh
+                </div>
+              </div>
+            </div>
+
+            {/* Dedicated Bank Card & Management Actions */}
+            <div className="premium-bank-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: 196 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.12em', color: 'rgba(255,255,255,0.85)' }}>
+                  BIS PAYROLL • {cardNetworkLabel}
+                </span>
+                <svg viewBox="0 0 36 26" width="40" height="28" fill="none">
+                  <rect x="1" y="1" width="34" height="24" rx="5" fill="rgba(255,255,255,0.2)" stroke="rgba(255,255,255,0.5)" strokeWidth="1.4" />
                   <line x1="1" y1="10" x2="35" y2="10" stroke="rgba(255,255,255,0.4)" strokeWidth="1.2" />
                   <line x1="13" y1="10" x2="13" y2="25" stroke="rgba(255,255,255,0.4)" strokeWidth="1.2" />
                 </svg>
               </div>
-              <div style={{ fontSize: 32, fontWeight: 900, color: '#FFFFFF', letterSpacing: '-0.02em', marginBottom: 8 }}>
-                {formatMoney(myShare)}
+
+              <div
+                id="teacherBankCardNumberDisplay"
+                style={{
+                  fontSize: 25,
+                  fontWeight: 800,
+                  color: '#FFFFFF',
+                  fontFamily: 'var(--font-mono)',
+                  letterSpacing: '0.1em',
+                  margin: '20px 0 16px',
+                  textShadow: '0 2px 8px rgba(0,0,0,0.22)',
+                }}
+              >
+                {displayedCardNumber}
               </div>
-              <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.86)', fontWeight: 500, marginBottom: 18 }}>
-                Guruhlarning to'langan jami tushumi: <strong style={{ color: '#FFFFFF' }}>{formatMoney(totalPaid)}</strong> • {groups.length} ta guruh
-              </div>
+
               <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  paddingTop: 14,
+                  paddingTop: 12,
                   borderTop: '1px solid rgba(255,255,255,0.18)',
-                  fontSize: 12.5,
-                  color: 'rgba(255,255,255,0.9)',
+                  fontSize: 13,
+                  color: 'rgba(255,255,255,0.92)',
                 }}
               >
-                <span>UZCARD • 8600 49** **** 3821</span>
-                <span style={{ fontWeight: 800, color: '#A5F3FC' }}>● Tasdiqlangan • {formatSharePct()}</span>
+                <span style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+                  {teacher.name}
+                </span>
+                <span style={{ fontWeight: 800, color: '#A5F3FC' }}>Asosiy karta</span>
               </div>
             </div>
 
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                id="btnEditTeacherCard"
+                className="btn btn-outline btn-sm"
+                onClick={openEditCardModal}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <CreditCard size={14} />
+                <span>Kartani o&apos;zgartirish</span>
+              </button>
+              <button
+                type="button"
+                id="btnAddTeacherCard"
+                className="btn btn-indigo btn-sm"
+                onClick={openAddCardModal}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              >
+                <span>+ Yangi karta qo&apos;shish</span>
+              </button>
+            </div>
+
+            {extraCards.length > 0 && (
+              <div className="card-box" style={{ padding: '14px 16px' }}>
+                <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-main)', marginBottom: 8 }}>
+                  Qo&apos;shimcha kartalar ({extraCards.length})
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {extraCards.map((c) => (
+                    <div
+                      key={c.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        padding: '9px 12px',
+                        borderRadius: 10,
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)' }}>
+                          {c.number}
+                        </div>
+                        <div className="page-subtitle" style={{ fontSize: 11.5 }}>{c.label}</div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => handleSelectExtraCardAsMain(c)}
+                        >
+                          Asosiy qilish
+                        </button>
+                        <button
+                          type="button"
+                          className="act-svg-btn"
+                          onClick={() => handleDeleteExtraCard(c.id)}
+                          title="Kartani o'chirish"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="card-box">
-              <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--text-main)', marginBottom: 10 }}>
+              <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)', marginBottom: 12 }}>
                 Guruhlar kesimida oylik ulush
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {groups.map((g) => {
-                  const gPaid = g.paidCount * g.price;
-                  const gShare = Math.round(gPaid * shareRate);
+                  const grpPaid = (g.paidCount || 0) * (g.price || 0);
+                  const grpShare = Math.round(grpPaid * shareRate);
                   return (
                     <div
                       key={g.id}
@@ -395,20 +607,23 @@ export default function CabinetScreen() {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
-                        padding: '9px 12px',
-                        borderRadius: 10,
+                        gap: 10,
+                        padding: '10px 14px',
+                        borderRadius: 12,
                         background: 'var(--bg-subtle)',
                         border: '1px solid var(--border)',
-                        fontSize: 13,
                       }}
                     >
-                      <div>
-                        <strong style={{ color: 'var(--text-main)' }}>
-                          {g.time} • {g.name}
-                        </strong>{' '}
-                        <span className="page-subtitle">• {g.paidCount} nafar</span>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--text-main)' }}>
+                        <span>{g.time}</span>
+                        <span style={{ margin: '0 6px', color: 'var(--text-muted)' }}>•</span>
+                        <strong>{g.name}</strong>
+                        <span style={{ margin: '0 6px', color: 'var(--text-muted)' }}>•</span>
+                        <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>{g.paidCount} nafar</span>
                       </div>
-                      <div style={{ fontWeight: 800, color: 'var(--indigo-600)' }}>{formatMoney(gShare)}</div>
+                      <strong style={{ fontSize: 13.5, fontWeight: 800, color: '#4F46E5', whiteSpace: 'nowrap' }}>
+                        {formatMoney(grpShare)}
+                      </strong>
                     </div>
                   );
                 })}
@@ -756,12 +971,14 @@ export default function CabinetScreen() {
                   />
                 </label>
                 <label className="mob-sheet-field">
-                  <span>Dars uslubi / bio</span>
+                  <span>Plastik karta raqami (faqat raqam)</span>
                   <input
                     type="text"
-                    value={bio}
-                    onChange={(e) => setBio(e.target.value)}
-                    placeholder="Dars yo'nalishi"
+                    inputMode="numeric"
+                    value={cardNumber}
+                    onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
+                    placeholder="8600 4924 7712 3821"
+                    maxLength={19}
                   />
                 </label>
                 <button type="submit" className="mob-sheet-primary-btn">
@@ -962,35 +1179,47 @@ export default function CabinetScreen() {
             {activeSheet === 'finance' && (
               <div className="mob-sheet-body">
                 <div className="premium-bank-card" style={{ padding: 18 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.8 }}>
-                    HISOBLANGAN OYLIK ULUSH • {formatSharePct()}
+                  <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.85 }}>
+                    BIS PAYROLL • {cardNetworkLabel}
                   </div>
-                  <div style={{ fontSize: 28, fontWeight: 900, margin: '6px 0' }}>
-                    {formatMoney(myShare)}
+                  <div
+                    style={{
+                      fontSize: 21,
+                      fontWeight: 800,
+                      fontFamily: 'var(--font-mono)',
+                      letterSpacing: '0.08em',
+                      margin: '14px 0 10px',
+                    }}
+                  >
+                    {displayedCardNumber}
                   </div>
-                  <div style={{ fontSize: 12.5, opacity: 0.9 }}>
-                    Jami tushum: <strong>{formatMoney(totalPaid)}</strong> • {groups.length} ta guruh
-                  </div>
-                  <div style={{ fontSize: 11.5, marginTop: 10, opacity: 0.85 }}>
-                    UZCARD • 8600 49** **** 3821
+                  <div style={{ fontSize: 12.5, opacity: 0.9, display: 'flex', justifyContent: 'space-between' }}>
+                    <span>{teacher.name}</span>
+                    <strong>Asosiy karta</strong>
                   </div>
                 </div>
 
-                <div className="mob-sheet-info-box">
-                  <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 8 }}>
-                    Guruhlar kesimida ({formatSharePct()})
-                  </div>
-                  {groups.map((g) => {
-                    const gShare = Math.round(g.paidCount * g.price * shareRate);
-                    return (
-                      <div key={g.id} className="mob-sheet-info-row">
-                        <span>
-                          {g.name} ({g.paidCount} ta)
-                        </span>
-                        <strong style={{ color: '#1D4ED8' }}>{formatMoney(gShare)}</strong>
-                      </div>
-                    );
-                  })}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="mob-sheet-secondary-btn"
+                    onClick={() => {
+                      setActiveSheet(null);
+                      openEditCardModal();
+                    }}
+                  >
+                    Kartani o&apos;zgartirish
+                  </button>
+                  <button
+                    type="button"
+                    className="mob-sheet-primary-btn"
+                    onClick={() => {
+                      setActiveSheet(null);
+                      openAddCardModal();
+                    }}
+                  >
+                    + Yangi karta
+                  </button>
                 </div>
 
                 {Array.isArray(coinsLog) && coinsLog.length > 0 && (
@@ -1031,6 +1260,93 @@ export default function CabinetScreen() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== CARD EDIT / ADD MODAL ==================== */}
+      {cardModalMode && (
+        <div
+          className="overlay-backdrop open"
+          onClick={() => setCardModalMode(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="modal-window"
+            style={{ maxWidth: 440, width: '92%' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
+                {cardModalMode === 'edit' ? "Karta raqamini o'zgartirish" : "Yangi plastik karta qo'shish"}
+              </div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => setCardModalMode(null)}
+                aria-label="Yopish"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCardModal} style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <label className="page-subtitle">16 xonali karta raqami (faqat raqam):</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  id="inputModalCardNumber"
+                  value={modalCardNumber}
+                  onChange={(e) => setModalCardNumber(formatCardNumberDigitsOnly(e.target.value))}
+                  placeholder="8600 4924 7712 3821"
+                  maxLength={19}
+                  autoFocus
+                  style={{
+                    width: '100%',
+                    padding: '11px 14px',
+                    borderRadius: 10,
+                    border: '1px solid var(--border)',
+                    marginTop: 6,
+                    fontSize: 16,
+                    fontWeight: 800,
+                    fontFamily: 'var(--font-mono)',
+                    letterSpacing: '0.06em',
+                  }}
+                />
+              </div>
+              {cardModalMode === 'add' && (
+                <div>
+                  <label className="page-subtitle">Karta nomi / turi:</label>
+                  <input
+                    type="text"
+                    value={modalCardLabel}
+                    onChange={(e) => setModalCardLabel(e.target.value)}
+                    placeholder="Masalan: Asosiy UZCARD yoki HUMO"
+                    style={{
+                      width: '100%',
+                      padding: '10px 14px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      marginTop: 6,
+                      fontWeight: 600,
+                    }}
+                  />
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setCardModalMode(null)}
+                >
+                  Bekor qilish
+                </button>
+                <button type="submit" className="btn btn-indigo">
+                  Saqlash
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

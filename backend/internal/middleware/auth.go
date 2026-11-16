@@ -1,0 +1,254 @@
+package middleware
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"bis-backend/internal/models"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+type ctxKey string
+
+const userContextKey ctxKey = "authenticated_user"
+
+// AuthenticatedUser holds the verified identity and RBAC role injected into request context.
+type AuthenticatedUser struct {
+	UserID  string          `json:"user_id"`
+	AuthUID string          `json:"auth_uid"`
+	Role    models.UserRole `json:"role"`
+	Email   string          `json:"email"`
+}
+
+// UserResolver resolves a user from public.users by auth_uid, user_id, or email.
+type UserResolver interface {
+	ResolveUserForAuth(ctx context.Context, sub string, email string) (*models.User, error)
+}
+
+// WithAuthenticatedUser injects AuthenticatedUser into a context (also useful in tests).
+func WithAuthenticatedUser(ctx context.Context, u AuthenticatedUser) context.Context {
+	return context.WithValue(ctx, userContextKey, u)
+}
+
+// GetAuthenticatedUser retrieves the AuthenticatedUser from context.
+func GetAuthenticatedUser(ctx context.Context) (AuthenticatedUser, bool) {
+	u, ok := ctx.Value(userContextKey).(AuthenticatedUser)
+	return u, ok
+}
+
+type jwksKey struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+	Kid string `json:"kid"`
+	Alg string `json:"alg"`
+}
+
+type jwksResponse struct {
+	Keys []jwksKey `json:"keys"`
+}
+
+// Authenticator verifies Supabase JWT tokens (HS256 via SUPABASE_JWT_SECRET or ES256 via JWKS)
+// and resolves the corresponding row in public.users.
+type Authenticator struct {
+	jwtSecret   []byte
+	supabaseURL string
+	resolver    UserResolver
+	logger      *slog.Logger
+
+	mu       sync.RWMutex
+	ecKeys   map[string]*ecdsa.PublicKey
+	fetched  time.Time
+	httpCl   *http.Client
+}
+
+func NewAuthenticator(jwtSecret string, supabaseURL string, resolver UserResolver, logger *slog.Logger) *Authenticator {
+	return &Authenticator{
+		jwtSecret:   []byte(jwtSecret),
+		supabaseURL: strings.TrimRight(supabaseURL, "/"),
+		resolver:    resolver,
+		logger:      logger,
+		ecKeys:      make(map[string]*ecdsa.PublicKey),
+		httpCl:      &http.Client{Timeout: 8 * time.Second},
+	}
+}
+
+func (a *Authenticator) Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+		if authHeader == "" || !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
+			writeAuthError(w, http.StatusUnauthorized, "missing or invalid Authorization Bearer header")
+			return
+		}
+
+		rawToken := strings.TrimSpace(authHeader[7:])
+		if rawToken == "" {
+			writeAuthError(w, http.StatusUnauthorized, "empty Bearer token")
+			return
+		}
+
+		claims := jwt.MapClaims{}
+		token, err := jwt.ParseWithClaims(rawToken, claims, func(t *jwt.Token) (any, error) {
+			switch t.Method.(type) {
+			case *jwt.SigningMethodHMAC:
+				if len(a.jwtSecret) == 0 {
+					return nil, errors.New("HMAC token received but SUPABASE_JWT_SECRET is not configured")
+				}
+				return a.jwtSecret, nil
+			case *jwt.SigningMethodECDSA:
+				kid, _ := t.Header["kid"].(string)
+				return a.getECDSAPublicKey(r.Context(), kid)
+			default:
+				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			}
+		})
+
+		if err != nil || !token.Valid {
+			a.logger.Warn("jwt_verification_failed", slog.String("error", fmt.Sprintf("%v", err)))
+			writeAuthError(w, http.StatusUnauthorized, "invalid or expired JWT token")
+			return
+		}
+
+		sub, _ := claims["sub"].(string)
+		email, _ := claims["email"].(string)
+		userIDClaim, _ := claims["user_id"].(string)
+		roleClaim, _ := claims["user_role"].(string)
+		if roleClaim == "" {
+			if appMeta, ok := claims["app_metadata"].(map[string]any); ok {
+				if rStr, ok := appMeta["role"].(string); ok {
+					roleClaim = rStr
+				}
+			}
+		}
+
+		lookupID := sub
+		if userIDClaim != "" {
+			lookupID = userIDClaim
+		}
+
+		var authUser AuthenticatedUser
+		if a.resolver != nil && (lookupID != "" || email != "") {
+			dbUser, err := a.resolver.ResolveUserForAuth(r.Context(), lookupID, email)
+			if err == nil && dbUser != nil {
+				authUID := sub
+				if dbUser.AuthUID != nil && *dbUser.AuthUID != "" {
+					authUID = *dbUser.AuthUID
+				}
+				userEmail := email
+				if dbUser.Email != nil && *dbUser.Email != "" {
+					userEmail = *dbUser.Email
+				}
+				authUser = AuthenticatedUser{
+					UserID:  dbUser.UserID,
+					AuthUID: authUID,
+					Role:    dbUser.Role,
+					Email:   userEmail,
+				}
+			}
+		}
+
+		// Fallback to verified JWT claims if user resolver didn't match or in unit tests
+		if authUser.UserID == "" {
+			if lookupID == "" {
+				writeAuthError(w, http.StatusUnauthorized, "token missing sub/user_id claim")
+				return
+			}
+			resolvedRole := models.UserRole(roleClaim)
+			if resolvedRole == "" || resolvedRole == "authenticated" {
+				resolvedRole = models.RoleMainTeacher
+			}
+			authUser = AuthenticatedUser{
+				UserID:  lookupID,
+				AuthUID: sub,
+				Role:    resolvedRole,
+				Email:   email,
+			}
+		}
+
+		ctx := WithAuthenticatedUser(r.Context(), authUser)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (a *Authenticator) getECDSAPublicKey(ctx context.Context, kid string) (*ecdsa.PublicKey, error) {
+	a.mu.RLock()
+	if key, ok := a.ecKeys[kid]; ok && time.Since(a.fetched) < 30*time.Minute {
+		a.mu.RUnlock()
+		return key, nil
+	}
+	a.mu.RUnlock()
+
+	if a.supabaseURL == "" {
+		return nil, errors.New("SUPABASE_URL not configured for JWKS verification")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.supabaseURL+"/auth/v1/.well-known/jwks.json", nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := a.httpCl.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch Supabase JWKS: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("JWKS endpoint returned status %d", resp.StatusCode)
+	}
+
+	var jwks jwksResponse
+	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+		return nil, fmt.Errorf("failed to decode JWKS: %w", err)
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	for _, k := range jwks.Keys {
+		if k.Kty == "EC" && k.Crv == "P-256" {
+			xBytes, errX := base64.RawURLEncoding.DecodeString(k.X)
+			yBytes, errY := base64.RawURLEncoding.DecodeString(k.Y)
+			if errX == nil && errY == nil {
+				pub := &ecdsa.PublicKey{
+					Curve: elliptic.P256(),
+					X:     new(big.Int).SetBytes(xBytes),
+					Y:     new(big.Int).SetBytes(yBytes),
+				}
+				a.ecKeys[k.Kid] = pub
+			}
+		}
+	}
+	a.fetched = time.Now()
+
+	if key, ok := a.ecKeys[kid]; ok {
+		return key, nil
+	}
+	// If kid wasn't specified, return first available key
+	for _, key := range a.ecKeys {
+		return key, nil
+	}
+	return nil, fmt.Errorf("matching JWK not found for kid=%s", kid)
+}
+
+func writeAuthError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":    false,
+		"error": msg,
+	})
+}

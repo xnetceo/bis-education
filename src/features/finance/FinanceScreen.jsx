@@ -37,7 +37,6 @@ export default function FinanceScreen() {
     formatSharePct,
     showToast,
     openStudentProfileDrawer,
-    openContactEditModal,
     openDebtorActionModal,
     openReceptionGateModal,
     activeFinanceTab,
@@ -113,7 +112,10 @@ export default function FinanceScreen() {
     return (
       <button
         type="button"
-        onClick={() => copyPhoneValue(phoneStr)}
+        onClick={(e) => {
+          e.stopPropagation();
+          copyPhoneValue(phoneStr);
+        }}
         className="contact-phone-pill"
         style={{ whiteSpace: 'nowrap', cursor: 'pointer' }}
         title="Nusxa olish uchun bosing"
@@ -128,9 +130,16 @@ export default function FinanceScreen() {
     <button
       type="button"
       id={isDebtorAction ? `debtor-dots-${s.id}` : `student-dots-${s.id}`}
-      onClick={() => (isDebtorAction ? openDebtorActionModal(s.id) : openContactEditModal(s.id))}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (isDebtorAction) {
+          openDebtorActionModal(s.id);
+        } else {
+          openStudentProfileDrawer(s.id);
+        }
+      }}
       className="three-dots-action-btn"
-      title={isDebtorAction ? "To'lov qo'shish yoki aloqa" : 'Aloqa raqamlari'}
+      title={isDebtorAction ? "To'lov qo'shish yoki aloqa" : "O'quvchi ma'lumotlari va aloqa"}
     >
       <MoreHorizontal size={18} strokeWidth={2.3} />
     </button>
@@ -143,7 +152,7 @@ export default function FinanceScreen() {
 
   const mobileStatusOptions = [
     { key: 'all', label: 'Barchasi', count: students.length },
-    { key: 'top', label: "A'lochilar 70%+", count: highPerformers.length },
+    { key: 'top', label: "A'lochilar", count: highPerformers.length },
     { key: 'not_passed', label: "O'tmagan", count: notPassedStudents.length },
     { key: 'red_list', label: 'Red list', count: redListStudents.length },
     { key: 'potential_fail', label: 'Xavf guruhi', count: riskStudents.length },
@@ -168,48 +177,106 @@ export default function FinanceScreen() {
     return filterBySearch(base);
   };
 
-  const getMobileBadgeMeta = (s, mode = 'student') => {
-    if (mode === 'debtor') {
-      return { text: formatMoney(s.price), tone: 'red' };
-    }
-    if (mode === 'paid') {
-      return { text: formatMoney(s.price), tone: 'green' };
-    }
-    if (Number(s.rating) < 60) {
-      return { text: 'Red list', tone: 'red' };
-    }
-    if (isStudentDebtor(s)) {
-      return { text: 'Qarzdor', tone: 'amber' };
-    }
-    if (isStudentNotPassed(s)) {
-      return { text: "O'tmagan", tone: 'amber' };
-    }
-    return { text: "A'lo", tone: 'green' };
-  };
-
   const getStudentLessonsMeta = (s) => {
     const gObj = groups.find((g) => g.id === s.group) || null;
     return computeStudentPaymentLessonsMeta(s, gObj);
   };
 
+  const renderPaidLessonsProgress = (s) => {
+    const meta = getStudentLessonsMeta(s);
+    const totalLessons = meta.totalCycleLessons || 12;
+    const remLessons = Math.max(0, Math.min(totalLessons, meta.remainingLessons ?? 8));
+    const passedLessons = Math.max(0, totalLessons - remLessons);
+
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <span className="fin-capsule fin-shield" style={{ fontSize: 11.5 }}>
+          {passedLessons} dars o&apos;tdi
+        </span>
+        <span className={`lesson-rem-pill tone-${meta.tone}`}>
+          {remLessons} dars qoldi
+        </span>
+      </div>
+    );
+  };
+
   const renderRemainingLessonsBadge = (s) => {
     const meta = getStudentLessonsMeta(s);
+    if (isStudentDebtor(s)) {
+      return (
+        <span className="mob-student-pill tone-amber" title={meta.overdueLabel}>
+          Qarzdor
+        </span>
+      );
+    }
     return (
-      <span
-        className={`lesson-rem-pill tone-${meta.tone}`}
-        title={`Bugun: ${meta.todayDisplay} • Tugash sanasi: ${meta.dueDisplay} (${meta.overdueLabel})`}
-      >
-        {meta.label}
+      <span className={`lesson-rem-pill tone-${meta.tone}`}>
+        {meta.remainingLessons} dars qoldi
       </span>
     );
   };
 
   const renderMobileStudentCard = (s, mode = 'student') => {
-    const badge = getMobileBadgeMeta(s, mode);
     const lessonMeta = getStudentLessonsMeta(s);
-    const isDebtorCard = mode === 'debtor' || (mobileStatusFilter === 'debtors' && isStudentDebtor(s));
+    const isDebtorCard = mode === 'debtor';
     const dueLabel =
       formatIsoToDisplayDate(parseDueDateIso(s)) || s.nextPaid || "Muddati o'tgan";
+
+    // Clean student card matching r1-mob-students.png
+    if (mode === 'student') {
+      const debtorFlag = isStudentDebtor(s);
+      const redFlag = s.status === 'red_list';
+      const notPassedFlag = isStudentNotPassed(s);
+      const pillLabel = debtorFlag
+        ? 'Qarzdor'
+        : redFlag
+        ? 'Red list'
+        : notPassedFlag
+        ? "O'tmagan"
+        : 'Faol';
+      const pillTone = debtorFlag
+        ? 'tone-amber'
+        : redFlag || notPassedFlag
+        ? 'tone-red'
+        : 'tone-green';
+
+      return (
+        <div
+          key={`mob-${s.id}`}
+          role="button"
+          tabIndex={0}
+          className="mob-student-card"
+          onClick={() => openStudentProfileDrawer(s.id)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openStudentProfileDrawer(s.id);
+            }
+          }}
+        >
+          <img src={s.avatar} alt={s.name} className="mob-student-card-avatar" />
+          <div className="mob-student-card-body">
+            <div className="mob-student-card-name">{s.name}</div>
+            <div className="mob-student-card-meta">
+              <span>{s.group}</span>
+              <span>•</span>
+              <span>{s.rating}%</span>
+              <span>•</span>
+              <span>{s.hwDone ? 'Vazifa bor' : "O'tmagan"}</span>
+            </div>
+          </div>
+          <div className="mob-student-card-right">
+            <span className={`mob-student-pill ${pillTone}`}>{pillLabel}</span>
+            <ChevronRight size={16} className="mob-student-chevron" />
+          </div>
+        </div>
+      );
+    }
+
+    // Paid or Debtor mobile card
+    const totalLessons = lessonMeta.totalCycleLessons || 12;
+    const remLessons = Math.max(0, Math.min(totalLessons, lessonMeta.remainingLessons ?? 8));
+    const passedLessons = Math.max(0, totalLessons - remLessons);
 
     return (
       <div
@@ -228,15 +295,6 @@ export default function FinanceScreen() {
         <img src={s.avatar} alt={s.name} className="mob-student-card-avatar" />
         <div className="mob-student-card-body">
           <div className="mob-student-card-name">{s.name}</div>
-          {s.phone && (
-            <div className="mob-student-phone-line">
-              <Phone size={11} strokeWidth={2.3} />
-              <span>{s.phone}</span>
-              <span className={`lesson-rem-pill is-inline tone-${lessonMeta.tone}`}>
-                {lessonMeta.compactLabel}
-              </span>
-            </div>
-          )}
           <div className="mob-student-card-meta">
             <span>{s.group}</span>
             <span>•</span>
@@ -244,33 +302,35 @@ export default function FinanceScreen() {
               <span>
                 {dueLabel} ({lessonMeta.overdueLabel})
               </span>
-            ) : mode === 'paid' ? (
-              <span>{s.lastPaid}</span>
             ) : (
-              <>
-                <span>{s.rating}%</span>
-                <span>•</span>
-                <span>{s.hwDone ? 'Vazifa bor' : "O'tmagan"}</span>
-              </>
+              <span>
+                To&apos;langan: {s.lastPaid} • {passedLessons} o&apos;tdi / {remLessons} qoldi
+              </span>
             )}
           </div>
         </div>
         <div className="mob-student-card-right">
-          <span className={`mob-student-pill tone-${badge.tone}`}>{badge.text}</span>
+          {mode === 'debtor' ? (
+            <span className="mob-student-pill tone-red">{formatMoney(s.price)}</span>
+          ) : (
+            <span className={`lesson-rem-pill is-inline tone-${lessonMeta.tone}`}>
+              {remLessons} dars qoldi
+            </span>
+          )}
           <button
             type="button"
-            id={isDebtorCard ? `mob-debtor-dots-${s.id}` : `mob-student-dots-${s.id}`}
+            id={isDebtorCard ? `mob-debtor-dots-${s.id}` : `mob-paid-dots-${s.id}`}
             className="mob-card-dots-inline-btn"
             onClick={(e) => {
               e.stopPropagation();
               if (isDebtorCard) {
                 openDebtorActionModal(s.id);
               } else {
-                openContactEditModal(s.id);
+                openStudentProfileDrawer(s.id);
               }
             }}
-            aria-label={isDebtorCard ? `${s.name} to'lov qo'shish` : `${s.name} aloqa`}
-            title={isDebtorCard ? "To'lov qo'shish yoki aloqa" : "Aloqa va o'zgartirish"}
+            aria-label={isDebtorCard ? `${s.name} to'lov qo'shish` : `${s.name} ma'lumotlari`}
+            title={isDebtorCard ? "To'lov qo'shish yoki aloqa" : "O'quvchi ma'lumotlari"}
           >
             <MoreHorizontal size={17} strokeWidth={2.3} />
           </button>
@@ -291,154 +351,160 @@ export default function FinanceScreen() {
     </div>
   );
 
-  // ==================== O'QUVCHILAR 1: GURUHLAR (6 TA GURUH) ====================
+  // ==================== O'QUVCHILAR 1: GURUHLAR ====================
   if (currentSection === 'groups') {
     const mobileGroupStudents = filterBySearch(groupStudents);
     return (
       <section className="screen-view active" id="screen-students-groups">
         <div className="fin-desktop-view">
-          <div className="section-header-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            {selectedGroupObj && (
-              <button
-                type="button"
-                id="btn-back-to-groups"
-                className="btn btn-outline btn-sm"
-                onClick={() => setSelectedFinanceGroupId(null)}
-              >
-                <ArrowLeft size={15} />
-                <span>Guruhlar</span>
-              </button>
-            )}
-            <h1 className="page-h1">
-              {selectedGroupObj ? selectedGroupObj.name : 'Guruhlar'}
-            </h1>
-            <span className="fin-capsule fin-shield">
-              {selectedGroupObj ? `${groupStudents.length} ta` : `${groups.length} ta`}
-            </span>
-          </div>
-
           {selectedGroupObj && (
-            <div className="header-search-box" style={{ width: 250 }}>
-              <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="O'quvchi ismi yoki raqami..."
-              />
+            <div className="section-header-bar" style={{ marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  id="btn-back-to-groups"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => setSelectedFinanceGroupId(null)}
+                >
+                  <ArrowLeft size={15} />
+                  <span>Guruhlar</span>
+                </button>
+                <span className="fin-capsule fin-shield" style={{ fontSize: 13 }}>
+                  {selectedGroupObj.name} • {selectedGroupObj.time} • {selectedGroupObj.level}
+                </span>
+              </div>
+
+              <div className="header-search-box" style={{ width: 250 }}>
+                <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="O'quvchi ismi yoki raqami..."
+                />
+              </div>
+            </div>
+          )}
+
+          {!selectedGroupObj && (
+            <div className="section-header-bar" style={{ marginBottom: 14 }}>
+              <span className="page-subtitle">
+                Guruhlar ro&apos;yxati — kerakli guruhni tanlab, o&apos;quvchilar natijalari va qolgan darslarini ko&apos;ring
+              </span>
+              <span className="fin-capsule fin-shield" style={{ fontSize: 12.5 }}>
+                {groups.length} ta guruh • {students.length} nafar o&apos;quvchi
+              </span>
+            </div>
+          )}
+
+          {!selectedGroupObj ? (
+            <div className="moliya-groups-selector-grid">
+              {groups.map((g) => {
+                const grpList = getStudentsByGroup(students, g.id);
+                const grpDebtors = grpList.filter(isStudentDebtor).length;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    id={`select-group-${g.id}`}
+                    onClick={() => setSelectedFinanceGroupId(g.id)}
+                    className="moliya-group-pick-card"
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <span className="goc-time-badge">{g.time}</span>
+                      <span className="fin-capsule fin-shield" style={{ fontSize: 11.5 }}>
+                        {grpList.length} nafar
+                      </span>
+                    </div>
+                    <div className="moliya-group-pick-name">{g.name}</div>
+                    <div className="moliya-group-pick-level">
+                      {g.level}{g.daysUz ? ` • ${g.daysUz}` : ''}
+                    </div>
+                    <div className="moliya-group-pick-meta">
+                      <span>O&apos;rtacha: {g.rating || 0}%</span>
+                      <span>•</span>
+                      <span>
+                        {grpDebtors > 0 ? `${grpDebtors} ta qarzdor` : "To'lovlar to'liq"}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="card-box">
+              <div className="gradebook-scroll-wrap">
+                <table className="gradebook-table" style={{ width: '100%' }}>
+                  <thead>
+                    <tr>
+                      <th style={{ width: 46 }}>#</th>
+                      <th>O&apos;quvchi</th>
+                      <th>O&apos;quvchi raqami</th>
+                      <th>Qolgan darslar</th>
+                      <th>Natija</th>
+                      <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filterBySearch(groupStudents).map((s, idx) => (
+                      <tr
+                        key={s.id}
+                        onClick={() => openStudentProfileDrawer(s.id)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <td>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
+                        </td>
+                        <td>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                            }}
+                          >
+                            <img
+                              src={s.avatar}
+                              alt={s.name}
+                              style={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 10,
+                                objectFit: 'cover',
+                              }}
+                            />
+                            <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                              {s.name}
+                            </div>
+                          </div>
+                        </td>
+                        <td>{renderPhoneCell(s.phone)}</td>
+                        <td>{renderRemainingLessonsBadge(s)}</td>
+                        <td>
+                          <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
+                            {s.rating}%
+                          </strong>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
 
-        {!selectedGroupObj ? (
-          <div className="moliya-groups-selector-grid">
-            {groups.map((g) => {
-              const stList = getStudentsByGroup(students, g.id);
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  id={`select-group-${g.id}`}
-                  onClick={() => setSelectedFinanceGroupId(g.id)}
-                  className="moliya-group-pick-card"
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
-                    <span className="goc-time-badge">{g.time}</span>
-                    <span className="fin-capsule fin-shield">{stList.length} ta</span>
-                  </div>
-                  <div className="moliya-group-pick-name">{g.name}</div>
-                  <div className="moliya-group-pick-level">
-                    {g.level} • 1-xona
-                  </div>
-                  <div
-                    style={{
-                      marginTop: 8,
-                      paddingTop: 8,
-                      borderTop: '1px solid var(--border-primary)',
-                      fontSize: 12,
-                      color: 'var(--text-secondary)',
-                      fontWeight: 600,
-                    }}
-                  >
-                    {stList.map((s) => s.name).join(', ')}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="card-box">
-            <div className="gradebook-scroll-wrap">
-              <table className="gradebook-table" style={{ width: '100%' }}>
-                <thead>
-                  <tr>
-                    <th style={{ width: 46 }}>#</th>
-                    <th>O'quvchi</th>
-                    <th>O'quvchi raqami</th>
-                    <th>Qolgan darslar</th>
-                    <th>Natija</th>
-                    <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filterBySearch(groupStudents).map((s, idx) => (
-                    <tr key={s.id}>
-                      <td>
-                        <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
-                      </td>
-                      <td>
-                        <div
-                          onClick={() => openStudentProfileDrawer(s.id)}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <img
-                            src={s.avatar}
-                            alt={s.name}
-                            style={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: 10,
-                              objectFit: 'cover',
-                            }}
-                          />
-                          <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                            {s.name}
-                          </div>
-                        </div>
-                      </td>
-                      <td>{renderPhoneCell(s.phone, s.id)}</td>
-                      <td>{renderRemainingLessonsBadge(s)}</td>
-                      <td>
-                        <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                          {s.rating}%
-                        </strong>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-        </div>
-
         <div className="fin-mobile-view">
-          <div className="mob-fin-header">
-            {selectedGroupObj ? (
+          {selectedGroupObj && (
+            <div className="mob-fin-header">
               <button
                 type="button"
                 id="mob-btn-back-to-groups"
@@ -448,24 +514,25 @@ export default function FinanceScreen() {
                 <ArrowLeft size={16} />
                 <span>Guruhlar</span>
               </button>
-            ) : (
+              <span className="fin-capsule fin-shield">
+                {selectedGroupObj.name} • {selectedGroupObj.time}
+              </span>
+            </div>
+          )}
+
+          {!selectedGroupObj && (
+            <div className="mob-fin-header">
               <div className="mob-fin-title-row">
-                <h1 className="mob-fin-title">Guruhlar</h1>
-                <span className="fin-capsule fin-shield">{groups.length} ta</span>
+                <h2 className="mob-fin-title">Guruhlar</h2>
+                <span className="mob-sheet-pill">{groups.length} ta</span>
               </div>
-            )}
-            {selectedGroupObj && (
-              <div className="mob-fin-title-row">
-                <h1 className="mob-fin-title">{selectedGroupObj.name}</h1>
-                <span className="fin-capsule fin-shield">{mobileGroupStudents.length} ta</span>
-              </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {!selectedGroupObj ? (
             <div className="mob-student-cards-list">
               {groups.map((g) => {
-                const stList = getStudentsByGroup(students, g.id);
+                const grpCount = getStudentsByGroup(students, g.id).length;
                 return (
                   <button
                     key={`mob-grp-${g.id}`}
@@ -475,16 +542,16 @@ export default function FinanceScreen() {
                     onClick={() => setSelectedFinanceGroupId(g.id)}
                   >
                     <div className="mob-group-card-icon">
-                      <Users size={18} />
+                      <Users size={18} strokeWidth={2.2} />
                     </div>
                     <div className="mob-group-card-body">
                       <div className="mob-group-card-name">{g.name}</div>
                       <div className="mob-group-card-meta">
-                        {g.time} • {g.level} • 1-xona
+                        {g.time} • {g.level}
                       </div>
                     </div>
                     <div className="mob-student-card-right">
-                      <span className="mob-student-pill tone-indigo">{stList.length} ta</span>
+                      <span className="mob-student-pill tone-indigo">{grpCount} ta</span>
                       <ChevronRight size={16} className="mob-student-chevron" />
                     </div>
                   </button>
@@ -496,7 +563,7 @@ export default function FinanceScreen() {
               {renderMobileSearch("Guruhdagi o'quvchi ismi...")}
               <div className="mob-student-cards-list">
                 {mobileGroupStudents.length === 0 ? (
-                  <div className="mob-empty-card">O'quvchi topilmadi</div>
+                  <div className="mob-empty-card">O&apos;quvchi topilmadi</div>
                 ) : (
                   mobileGroupStudents.map((s) => renderMobileStudentCard(s, 'student'))
                 )}
@@ -514,142 +581,169 @@ export default function FinanceScreen() {
       studentListGroupFilter === 'all'
         ? students
         : students.filter((s) => s.group === studentListGroupFilter);
+    const desktopListRows = filterBySearch(filteredByGroup);
     const mobileList = getStudentsForMobileFilter();
 
     return (
       <section className="screen-view active" id="screen-students-list">
         <div className="fin-desktop-view">
-          <div className="section-header-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1 className="page-h1">O'quvchilar</h1>
-            <span className="fin-capsule fin-shield">{filteredByGroup.length} ta</span>
-          </div>
-
-          <div className="header-search-box" style={{ width: 250 }}>
-            <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="O'quvchi ismi yoki raqami..."
-            />
-          </div>
-        </div>
-
-        <div className="card-box">
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              flexWrap: 'wrap',
-              marginBottom: 14,
-              paddingBottom: 12,
-              borderBottom: '1px solid var(--border)',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setStudentListGroupFilter('all')}
-              className={`btn btn-sm ${
-                studentListGroupFilter === 'all' ? 'btn-indigo' : 'btn-outline'
-              }`}
+          <div className="card-box">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 12,
+              }}
             >
-              <span>Barchasi ({students.length})</span>
-            </button>
-            {groups.map((g) => {
-              const cnt = getStudentsByGroup(students, g.id).length;
-              return (
+              <span className="page-subtitle">
+                O&apos;quvchilar ro&apos;yxati, telefon raqamlari, qolgan darslar va o&apos;zlashtirish ko&apos;rsatkichlari
+              </span>
+              <span className="fin-capsule fin-shield" style={{ fontSize: 12.5 }}>
+                {desktopListRows.length} nafar o&apos;quvchi • {paidStudents.length} faol • {debtorStudents.length} qarzdor
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                marginBottom: 14,
+                paddingBottom: 12,
+                borderBottom: '1px solid var(--border)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <button
-                  key={g.id}
                   type="button"
-                  onClick={() => setStudentListGroupFilter(g.id)}
+                  onClick={() => setStudentListGroupFilter('all')}
                   className={`btn btn-sm ${
-                    studentListGroupFilter === g.id ? 'btn-indigo' : 'btn-outline'
+                    studentListGroupFilter === 'all' ? 'btn-indigo' : 'btn-outline'
                   }`}
                 >
-                  <span>
-                    {g.name} ({cnt})
-                  </span>
+                  <span>Barchasi ({students.length})</span>
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="gradebook-scroll-wrap">
-            <table className="gradebook-table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th style={{ width: 46 }}>#</th>
-                  <th>O'quvchi</th>
-                  <th>Guruh</th>
-                  <th>O'quvchi raqami</th>
-                  <th>Qolgan darslar</th>
-                  <th>Natija</th>
-                  <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filterBySearch(filteredByGroup).map((s, idx) => (
-                  <tr key={s.id}>
-                    <td>
-                      <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
-                    </td>
-                    <td>
-                      <div
-                        onClick={() => openStudentProfileDrawer(s.id)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <img
-                          src={s.avatar}
-                          alt={s.name}
-                          style={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 10,
-                            objectFit: 'cover',
-                          }}
-                        />
-                        <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                          {s.name}
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
-                        {s.group}
-                      </span>
-                    </td>
-                    <td>{renderPhoneCell(s.phone, s.id)}</td>
-                    <td>{renderRemainingLessonsBadge(s)}</td>
-                    <td>
-                      <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                        {s.rating}%
-                      </strong>
-                    </td>
-                    <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
-                  </tr>
+                {groups.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setStudentListGroupFilter(g.id)}
+                    className={`btn btn-sm ${
+                      studentListGroupFilter === g.id ? 'btn-indigo' : 'btn-outline'
+                    }`}
+                  >
+                    <span>{g.name}</span>
+                  </button>
                 ))}
-              </tbody>
-            </table>
+              </div>
+
+              <div className="header-search-box" style={{ width: 250 }}>
+                <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="O'quvchi ismi yoki raqami..."
+                />
+              </div>
+            </div>
+
+            <div className="gradebook-scroll-wrap">
+              <table className="gradebook-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th>O&apos;quvchi</th>
+                    <th>Guruh</th>
+                    <th>O&apos;quvchi raqami</th>
+                    <th>Qolgan darslar</th>
+                    <th>Natija</th>
+                    <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {desktopListRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-secondary)', fontWeight: 700 }}>
+                        Ushbu filtr bo&apos;yicha o&apos;quvchi topilmadi
+                      </td>
+                    </tr>
+                  ) : (
+                    desktopListRows.map((s, idx) => (
+                      <tr
+                        key={s.id}
+                        onClick={() => openStudentProfileDrawer(s.id)}
+                        style={{ cursor: 'pointer' }}
+                      >
+                        <td>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
+                        </td>
+                        <td>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                            }}
+                          >
+                            <img
+                              src={s.avatar}
+                              alt={s.name}
+                              style={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 10,
+                                objectFit: 'cover',
+                              }}
+                            />
+                            <div>
+                              <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                                {s.name}
+                              </div>
+                              {s.parentName && (
+                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                  {s.parentName}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
+                            {s.group}
+                          </span>
+                        </td>
+                        <td>{renderPhoneCell(s.phone)}</td>
+                        <td>{renderRemainingLessonsBadge(s)}</td>
+                        <td>
+                          <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
+                            {s.rating}%
+                          </strong>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
         </div>
 
         <div className="fin-mobile-view">
           <div className="mob-fin-header">
             <div className="mob-fin-title-row">
-              <h1 className="mob-fin-title">O'quvchilar</h1>
-              <span className="fin-capsule fin-shield">{mobileList.length} ta</span>
+              <h2 className="mob-fin-title">O&apos;quvchilar</h2>
+              <span className="mob-sheet-pill">{mobileList.length} ta</span>
             </div>
           </div>
 
-          {renderMobileSearch("O'quvchi ismi yoki raqami...")}
+          {renderMobileSearch("O'quvchi yoki ota-ona ismi...")}
 
           <div className="mob-filter-strip" role="tablist" aria-label="Holat bo'yicha saralash">
             {mobileStatusOptions.map((opt) => (
@@ -688,7 +782,7 @@ export default function FinanceScreen() {
 
           <div className="mob-student-cards-list">
             {mobileList.length === 0 ? (
-              <div className="mob-empty-card">Ushbu filter bo'yicha o'quvchi topilmadi</div>
+              <div className="mob-empty-card">Ushbu filter bo&apos;yicha o&apos;quvchi topilmadi</div>
             ) : (
               mobileList.map((s) => renderMobileStudentCard(s, 'student'))
             )}
@@ -698,104 +792,108 @@ export default function FinanceScreen() {
     );
   }
 
-  // ==================== O'QUVCHILAR 3: FAOLLAR 70%+ ====================
+  // ==================== O'QUVCHILAR 3: A'LOCHILAR ====================
   if (currentSection === 'top') {
     const mobileList = getStudentsForMobileFilter();
     return (
       <section className="screen-view active" id="screen-students-top">
         <div className="fin-desktop-view">
-          <div className="section-header-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1 className="page-h1">A'lochilar 70%+</h1>
-            <span className="fin-capsule fin-shield">{highPerformers.length} ta</span>
-          </div>
+          <div className="card-box">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginBottom: 14,
+              }}
+            >
+              <span className="page-subtitle">Yuqori natijali faol o&apos;quvchilar ro&apos;yxati</span>
+              <div className="header-search-box" style={{ width: 250 }}>
+                <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="O'quvchi ismi yoki raqami..."
+                />
+              </div>
+            </div>
 
-          <div className="header-search-box" style={{ width: 250 }}>
-            <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="O'quvchi ismi yoki raqami..."
-            />
-          </div>
-        </div>
-
-        <div className="card-box">
-          <div className="gradebook-scroll-wrap">
-            <table className="gradebook-table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th style={{ width: 46 }}>#</th>
-                  <th>O'quvchi</th>
-                  <th>Guruh</th>
-                  <th>Natija</th>
-                  <th>O'quvchi raqami</th>
-                  <th>Qolgan darslar</th>
-                  <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filterBySearch(highPerformers).map((s, idx) => (
-                  <tr key={s.id}>
-                    <td>
-                      <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
-                    </td>
-                    <td>
-                      <div
-                        onClick={() => openStudentProfileDrawer(s.id)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          cursor: 'pointer',
-                        }}
-                      >
-                        <img
-                          src={s.avatar}
-                          alt={s.name}
-                          style={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 10,
-                            objectFit: 'cover',
-                          }}
-                        />
-                        <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                          {s.name}
-                        </div>
-                      </div>
-                    </td>
-                    <td>
-                      <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
-                        {s.group}
-                      </span>
-                    </td>
-                    <td>
-                      <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                        {s.rating}%
-                      </strong>
-                    </td>
-                    <td>{renderPhoneCell(s.phone, s.id)}</td>
-                    <td>{renderRemainingLessonsBadge(s)}</td>
-                    <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+            <div className="gradebook-scroll-wrap">
+              <table className="gradebook-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th>O&apos;quvchi</th>
+                    <th>Guruh</th>
+                    <th>O&apos;quvchi raqami</th>
+                    <th>Natija</th>
+                    <th style={{ width: 64, textAlign: 'center' }}>Amal</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filterBySearch(highPerformers).map((s, idx) => (
+                    <tr
+                      key={s.id}
+                      onClick={() => openStudentProfileDrawer(s.id)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td>
+                        <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
+                      </td>
+                      <td>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 10,
+                          }}
+                        >
+                          <img
+                            src={s.avatar}
+                            alt={s.name}
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 10,
+                              objectFit: 'cover',
+                            }}
+                          />
+                          <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                            {s.name}
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
+                          {s.group}
+                        </span>
+                      </td>
+                      <td>{renderPhoneCell(s.phone)}</td>
+                      <td>
+                        <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
+                          {s.rating}%
+                        </strong>
+                      </td>
+                      <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
         </div>
 
         <div className="fin-mobile-view">
           <div className="mob-fin-header">
             <div className="mob-fin-title-row">
-              <h1 className="mob-fin-title">O'quvchilar</h1>
-              <span className="fin-capsule fin-shield">{mobileList.length} ta</span>
+              <h2 className="mob-fin-title">A&apos;lochilar</h2>
+              <span className="mob-sheet-pill">{mobileList.length} ta</span>
             </div>
           </div>
 
-          {renderMobileSearch("O'quvchi ismi yoki raqami...")}
+          {renderMobileSearch("O'quvchi yoki ota-ona ismi...")}
 
           <div className="mob-filter-strip" role="tablist" aria-label="Holat bo'yicha saralash">
             {mobileStatusOptions.map((opt) => (
@@ -813,7 +911,7 @@ export default function FinanceScreen() {
 
           <div className="mob-student-cards-list">
             {mobileList.length === 0 ? (
-              <div className="mob-empty-card">O'quvchi topilmadi</div>
+              <div className="mob-empty-card">O&apos;quvchi topilmadi</div>
             ) : (
               mobileList.map((s) => renderMobileStudentCard(s, 'student'))
             )}
@@ -829,180 +927,170 @@ export default function FinanceScreen() {
     return (
       <section className="screen-view active" id="screen-finance-debtors">
         <div className="fin-desktop-view">
-          <div className="section-header-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1 className="page-h1">Qarzdorlar</h1>
-            <span className="fin-capsule fin-shield">{debtorStudents.length} ta</span>
+          <div className="section-header-bar" style={{ marginBottom: 14 }}>
+            <span className="page-subtitle">To&apos;lov muddati kelgan va qarzdor o&apos;quvchilar</span>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <div className="header-search-box" style={{ width: 240 }}>
+                <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Qarzdor o'quvchi ismi..."
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-indigo btn-sm"
+                onClick={sendAllDebtorsToReception}
+              >
+                <BellRing size={15} />
+                <span>Barchasini qabulxonaga yuborish</span>
+              </button>
+            </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <div className="header-search-box" style={{ width: 240 }}>
-              <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Qarzdor o'quvchi ismi..."
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn-indigo btn-sm"
-              onClick={sendAllDebtorsToReception}
-            >
-              <BellRing size={15} />
-              <span>Barchasini qabulxonaga yuborish</span>
-            </button>
-          </div>
-        </div>
-
-        {receptionGateAlerts.length > 0 && (
-          <div className="card-box reception-gate-banner" style={{ marginBottom: 16 }}>
-            <div
-              style={{
-                fontSize: 12.5,
-                fontWeight: 800,
-                color: 'var(--text-main)',
-                marginBottom: 8,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <ShieldAlert size={16} style={{ color: 'var(--text-main)' }} />
-              <span>Qabulxonaga yuborilganlar ({receptionGateAlerts.length} ta):</span>
-            </div>
-            <div className="reception-alerts-cards">
-              {receptionGateAlerts.map((al) => (
-                <div
-                  key={al.id}
-                  onClick={() => openReceptionGateModal(al)}
-                  className="reception-alert-mini-card"
-                >
-                  <img src={al.studentAvatar} alt={al.studentName} />
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-main)' }}>
-                      {al.studentName}
+          {receptionGateAlerts.length > 0 && (
+            <div className="card-box reception-gate-banner" style={{ marginBottom: 16 }}>
+              <div
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 800,
+                  color: 'var(--text-main)',
+                  marginBottom: 8,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <ShieldAlert size={16} style={{ color: 'var(--text-main)' }} />
+                <span>Qabulxonaga yuborilganlar ({receptionGateAlerts.length} ta):</span>
+              </div>
+              <div className="reception-alerts-cards">
+                {receptionGateAlerts.map((al) => (
+                  <div
+                    key={al.id}
+                    onClick={() => openReceptionGateModal(al)}
+                    className="reception-alert-mini-card"
+                  >
+                    <img src={al.studentAvatar} alt={al.studentName} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-main)' }}>
+                        {al.studentName}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        {al.lessonTime} • {al.groupName}
+                      </div>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      {al.lessonTime} • {al.groupName} • 1-xona
-                    </div>
+                    <span className="fin-capsule fin-shield">Yuborilgan</span>
                   </div>
-                  <span className="fin-capsule fin-shield">Yuborilgan</span>
-                </div>
-              ))}
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="card-box">
+            <div className="gradebook-scroll-wrap">
+              <table className="gradebook-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th style={{ width: 46 }}>#</th>
+                    <th>O&apos;quvchi</th>
+                    <th>Guruh va Dars vaqti</th>
+                    <th>O&apos;quvchi raqami</th>
+                    <th>Tugagan sana</th>
+                    <th>Qarzdorlik</th>
+                    <th>Qabulxona</th>
+                    <th style={{ width: 56, textAlign: 'center' }}>Amal</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filterBySearch(debtorStudents).map((s, idx) => {
+                    const gObj = groups.find((g) => g.id === s.group) || groups[0];
+                    const alreadySent = receptionGateAlerts.some((a) => a.studentId === s.id);
+
+                    return (
+                      <tr key={s.id}>
+                        <td>
+                          <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
+                        </td>
+                        <td>
+                          <div
+                            onClick={() => openStudentProfileDrawer(s.id)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 10,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <img
+                              src={s.avatar}
+                              alt={s.name}
+                              style={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 10,
+                                objectFit: 'cover',
+                              }}
+                            />
+                            <div style={{ fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
+                              {s.name}
+                            </div>
+                          </div>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <Clock size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                            <span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: 13 }}>
+                              {gObj.name} • {gObj.time}
+                            </span>
+                          </div>
+                        </td>
+                        <td>{renderPhoneCell(s.phone)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {(() => {
+                            const meta = getStudentLessonsMeta(s);
+                            return (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span style={{ color: 'var(--rose-600)', fontWeight: 700, fontSize: 13 }}>
+                                  {meta.dueDisplay}
+                                </span>
+                                <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, fontWeight: 600 }}>
+                                  {meta.overdueLabel}
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <strong style={{ color: 'var(--text-main)', fontSize: 13.5 }}>
+                            {formatMoney(s.price)}
+                          </strong>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            id={`send-reception-${s.id}`}
+                            onClick={() => sendReceptionGateNotification(s.id)}
+                            className={`btn ${alreadySent ? 'btn-outline' : 'btn-indigo'} btn-sm`}
+                          >
+                            {alreadySent ? <Check size={14} /> : <BellRing size={14} />}
+                            <span>{alreadySent ? 'Yuborildi' : 'Qabulxonaga'}</span>
+                          </button>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s, true)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
-        )}
-
-        <div className="card-box">
-          <div className="gradebook-scroll-wrap">
-            <table className="gradebook-table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th style={{ width: 46 }}>#</th>
-                  <th>O'quvchi</th>
-                  <th>Guruh va Dars vaqti</th>
-                  <th>O'quvchi raqami</th>
-                  <th>Tugagan sana</th>
-                  <th>Qarzdorlik</th>
-                  <th>Qabulxona</th>
-                  <th style={{ width: 56, textAlign: 'center' }}>Amal</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filterBySearch(debtorStudents).map((s, idx) => {
-                  const gObj = groups.find((g) => g.id === s.group) || groups[0];
-                  const alreadySent = receptionGateAlerts.some((a) => a.studentId === s.id);
-
-                  return (
-                    <tr key={s.id}>
-                      <td>
-                        <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
-                      </td>
-                      <td>
-                        <div
-                          onClick={() => openStudentProfileDrawer(s.id)}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <img
-                            src={s.avatar}
-                            alt={s.name}
-                            style={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: 10,
-                              objectFit: 'cover',
-                            }}
-                          />
-                          <div style={{ fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
-                            {s.name}
-                          </div>
-                        </div>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <Clock size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
-                          <span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: 13 }}>
-                            {gObj.name} • {gObj.time} • 1-xona
-                          </span>
-                        </div>
-                      </td>
-                      <td>{renderPhoneCell(s.phone, s.id)}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        {(() => {
-                          const meta = getStudentLessonsMeta(s);
-                          return (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                              <span style={{ color: 'var(--rose-600)', fontWeight: 700, fontSize: 13 }}>
-                                {meta.dueDisplay}
-                              </span>
-                              <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, fontWeight: 600 }}>
-                                {meta.overdueLabel}
-                              </span>
-                            </div>
-                          );
-                        })()}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <strong style={{ color: 'var(--text-main)', fontSize: 13.5 }}>
-                          {formatMoney(s.price)}
-                        </strong>
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <button
-                          type="button"
-                          id={`send-reception-${s.id}`}
-                          onClick={() => sendReceptionGateNotification(s.id)}
-                          className={`btn ${alreadySent ? 'btn-outline' : 'btn-indigo'} btn-sm`}
-                        >
-                          {alreadySent ? <Check size={14} /> : <BellRing size={14} />}
-                          <span>{alreadySent ? 'Yuborildi' : 'Qabulxonaga'}</span>
-                        </button>
-                      </td>
-                      <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s, true)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
         </div>
 
         <div className="fin-mobile-view">
-          <div className="mob-fin-header">
-            <div className="mob-fin-title-row">
-              <h1 className="mob-fin-title">Qarzdorlar</h1>
-              <span className="fin-capsule fin-shield">{mobileDebtors.length} ta</span>
-            </div>
-          </div>
-
           {renderMobileSearch("Qarzdor o'quvchi ismi...")}
 
           <button
@@ -1017,7 +1105,7 @@ export default function FinanceScreen() {
 
           <div className="mob-student-cards-list">
             {mobileDebtors.length === 0 ? (
-              <div className="mob-empty-card">Qarzdor o'quvchi topilmadi</div>
+              <div className="mob-empty-card">Qarzdor o&apos;quvchi topilmadi</div>
             ) : (
               mobileDebtors.map((s) => renderMobileStudentCard(s, 'debtor'))
             )}
@@ -1027,141 +1115,127 @@ export default function FinanceScreen() {
     );
   }
 
-  // ==================== MOLIYA 2: OYLIK DAROMAD (USTOZ OYLIGI) ====================
+  // ==================== MOLIYA 2: OYLIK DAROMAD ====================
   if (currentSection === 'salary') {
     return (
       <section className="screen-view active" id="screen-finance-salary">
         <div className="fin-desktop-view">
-          <div className="section-header-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <h1 className="page-h1">Oylik daromad</h1>
-            <span className="fin-capsule fin-shield">{formatSharePct()} ulush</span>
-          </div>
-        </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+              gap: 16,
+              marginBottom: 18,
+            }}
+          >
+            <div className="card-box">
+              <div className="page-subtitle">Ustoz oylik maoshi ({formatSharePct()})</div>
+              <div
+                style={{
+                  fontSize: 28,
+                  fontWeight: 800,
+                  color: 'var(--text-main)',
+                  marginTop: 6,
+                }}
+              >
+                {formatMoney(teacherShareAmount)}
+              </div>
+            </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-            gap: 16,
-            marginBottom: 18,
-          }}
-        >
-          <div className="card-box">
-            <div className="page-subtitle">Ustoz oylik maoshi ({formatSharePct()})</div>
-            <div
-              style={{
-                fontSize: 28,
-                fontWeight: 800,
-                color: 'var(--text-main)',
-                marginTop: 6,
-              }}
-            >
-              {formatMoney(teacherShareAmount)}
+            <div className="card-box">
+              <div className="page-subtitle">Jami to&apos;langan tushum ({paidStudents.length} ta)</div>
+              <div
+                style={{
+                  fontSize: 26,
+                  fontWeight: 800,
+                  color: 'var(--text-main)',
+                  marginTop: 6,
+                }}
+              >
+                {formatMoney(totalPaidAmount)}
+              </div>
+            </div>
+
+            <div className="card-box">
+              <div className="page-subtitle">
+                Kutilayotgan ulush ({debtorStudents.length} ta qarzdor)
+              </div>
+              <div
+                style={{
+                  fontSize: 26,
+                  fontWeight: 800,
+                  color: 'var(--text-main)',
+                  marginTop: 6,
+                }}
+              >
+                +{formatMoney(expectedDebtShare)}
+              </div>
             </div>
           </div>
 
           <div className="card-box">
-            <div className="page-subtitle">Jami to'langan tushum ({paidStudents.length} ta)</div>
-            <div
-              style={{
-                fontSize: 26,
-                fontWeight: 800,
-                color: 'var(--text-main)',
-                marginTop: 6,
-              }}
-            >
-              {formatMoney(totalPaidAmount)}
+            <div className="gradebook-scroll-wrap">
+              <table className="gradebook-table" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>Guruh</th>
+                    <th>Dars vaqti</th>
+                    <th>To&apos;laganlar</th>
+                    <th>Qarzdorlar</th>
+                    <th>Guruh tushumi</th>
+                    <th>Ustoz ulushi ({formatSharePct()})</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {groups.map((g) => {
+                    const stList = getStudentsByGroup(students, g.id);
+                    const paidList = stList.filter((s) => !isStudentDebtor(s));
+                    const debtCount = stList.length - paidList.length;
+                    const grpPaidSum = paidList.reduce((acc, s) => acc + (s.price || 0), 0);
+                    const grpTeacherShare = Math.round(
+                      grpPaidSum * ((teacher.sharePct || 50) / 100)
+                    );
+
+                    return (
+                      <tr key={g.id}>
+                        <td>
+                          <strong style={{ color: 'var(--text-main)' }}>{g.name}</strong>
+                        </td>
+                        <td>
+                          <span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
+                            {g.time} • {g.level}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
+                            {paidList.length} ta
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>
+                            {debtCount} ta
+                          </span>
+                        </td>
+                        <td>
+                          <strong style={{ color: 'var(--text-main)' }}>
+                            {formatMoney(grpPaidSum)}
+                          </strong>
+                        </td>
+                        <td>
+                          <strong style={{ color: 'var(--text-main)' }}>
+                            +{formatMoney(grpTeacherShare)}
+                          </strong>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
-
-          <div className="card-box">
-            <div className="page-subtitle">
-              Kutilayotgan ulush ({debtorStudents.length} ta qarzdor)
-            </div>
-            <div
-              style={{
-                fontSize: 26,
-                fontWeight: 800,
-                color: 'var(--text-main)',
-                marginTop: 6,
-              }}
-            >
-              +{formatMoney(expectedDebtShare)}
-            </div>
-          </div>
-        </div>
-
-        <div className="card-box">
-          <div className="gradebook-scroll-wrap">
-            <table className="gradebook-table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th>Guruh</th>
-                  <th>Dars vaqti</th>
-                  <th>To'laganlar</th>
-                  <th>Qarzdorlar</th>
-                  <th>Guruh tushumi</th>
-                  <th>Ustoz ulushi ({formatSharePct()})</th>
-                </tr>
-              </thead>
-              <tbody>
-                {groups.map((g) => {
-                  const stList = getStudentsByGroup(students, g.id);
-                  const paidList = stList.filter((s) => !isStudentDebtor(s));
-                  const debtCount = stList.length - paidList.length;
-                  const grpPaidSum = paidList.reduce((acc, s) => acc + (s.price || 0), 0);
-                  const grpTeacherShare = Math.round(
-                    grpPaidSum * ((teacher.sharePct || 50) / 100)
-                  );
-
-                  return (
-                    <tr key={g.id}>
-                      <td>
-                        <strong style={{ color: 'var(--text-main)' }}>{g.name}</strong>
-                      </td>
-                      <td>
-                        <span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-                          {g.time} • 1-xona
-                        </span>
-                      </td>
-                      <td>
-                        <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
-                          {paidList.length} ta
-                        </span>
-                      </td>
-                      <td>
-                        <span style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>
-                          {debtCount} ta
-                        </span>
-                      </td>
-                      <td>
-                        <strong style={{ color: 'var(--text-main)' }}>
-                          {formatMoney(grpPaidSum)}
-                        </strong>
-                      </td>
-                      <td>
-                        <strong style={{ color: 'var(--text-main)' }}>
-                          +{formatMoney(grpTeacherShare)}
-                        </strong>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
         </div>
 
         <div className="fin-mobile-view">
-          <div className="mob-fin-header">
-            <div className="mob-fin-title-row">
-              <h1 className="mob-fin-title">Oylik daromad</h1>
-              <span className="fin-capsule fin-shield">{formatSharePct()} ulush</span>
-            </div>
-          </div>
-
           <div className="mob-salary-summary">
             <div className="mob-salary-kpi-card is-primary">
               <span className="mob-salary-kpi-label">Ustoz oylik maoshi ({formatSharePct()})</span>
@@ -1169,7 +1243,7 @@ export default function FinanceScreen() {
             </div>
             <div className="mob-salary-kpi-grid">
               <div className="mob-salary-kpi-card">
-                <span className="mob-salary-kpi-label">To'langan ({paidStudents.length} ta)</span>
+                <span className="mob-salary-kpi-label">To&apos;langan ({paidStudents.length} ta)</span>
                 <strong className="mob-salary-kpi-subval">{formatMoney(totalPaidAmount)}</strong>
               </div>
               <div className="mob-salary-kpi-card">
@@ -1194,7 +1268,7 @@ export default function FinanceScreen() {
                     <div>
                       <div className="mob-student-card-name">{g.name}</div>
                       <div className="mob-student-card-meta">
-                        {g.time} • {paidList.length} to'lagan • {debtCount} qarzdor
+                        {g.time} • {paidList.length} to&apos;lagan • {debtCount} qarzdor
                       </div>
                     </div>
                     <span className="mob-student-pill tone-green">
@@ -1215,112 +1289,114 @@ export default function FinanceScreen() {
   return (
     <section className="screen-view active" id="screen-finance-paid">
       <div className="fin-desktop-view">
-        <div className="section-header-bar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <h1 className="page-h1">To'laganlar</h1>
-          <span className="fin-capsule fin-shield">{paidStudents.length} ta</span>
-        </div>
+        <div className="card-box">
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              marginBottom: 14,
+            }}
+          >
+            <span className="page-subtitle">
+              Oylik to&apos;lovni amalga oshirgan o&apos;quvchilar, to&apos;langan sana va darslar holati
+            </span>
 
-        <div className="header-search-box" style={{ width: 250 }}>
-          <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="O'quvchi ismi yoki raqami..."
-          />
-        </div>
-      </div>
+            <div className="header-search-box" style={{ width: 250 }}>
+              <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="O'quvchi ismi yoki raqami..."
+              />
+            </div>
+          </div>
 
-      <div className="card-box">
-        <div className="gradebook-scroll-wrap">
-          <table className="gradebook-table" style={{ width: '100%' }}>
-            <thead>
-              <tr>
-                <th style={{ width: 46 }}>#</th>
-                <th>O'quvchi</th>
-                <th>Guruh</th>
-                <th>O'quvchi raqami</th>
-                <th>To'lov summasi</th>
-                <th>To'langan sana</th>
-                <th>Keyingi muddat</th>
-                <th style={{ width: 56, textAlign: 'center' }}>Amal</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filterBySearch(paidStudents).map((s, idx) => (
-                <tr key={s.id}>
-                  <td>
-                    <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
-                  </td>
-                  <td>
-                    <div
-                      onClick={() => openStudentProfileDrawer(s.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 10,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <img
-                        src={s.avatar}
-                        alt={s.name}
-                        style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: 10,
-                          objectFit: 'cover',
-                        }}
-                      />
-                      <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                        {s.name}
-                      </div>
-                    </div>
-                  </td>
-                  <td>
-                    <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
-                      {s.group}
-                    </span>
-                  </td>
-                  <td>{renderPhoneCell(s.phone, s.id)}</td>
-                  <td>
-                    <strong style={{ color: 'var(--text-main)' }}>
-                      {formatMoney(s.price)}
-                    </strong>
-                  </td>
-                  <td>
-                    <span style={{ color: 'var(--text-secondary)', fontWeight: 600, fontSize: 12.5 }}>
-                      {s.lastPaid}
-                    </span>
-                  </td>
-                  <td>
-                    <span style={{ color: 'var(--emerald-600)', fontWeight: 700, fontSize: 12.5 }}>
-                      {s.nextPaid || '—'}
-                    </span>
-                  </td>
-                  <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+          <div className="gradebook-scroll-wrap">
+            <table className="gradebook-table" style={{ width: '100%' }}>
+              <thead>
+                <tr>
+                  <th style={{ width: 46 }}>#</th>
+                  <th>O&apos;quvchi</th>
+                  <th>Guruh</th>
+                  <th>To&apos;lov summasi</th>
+                  <th>To&apos;langan sana</th>
+                  <th>O&apos;tilgan va qolgan darslar</th>
+                  <th>Keyingi muddat</th>
+                  <th style={{ width: 56, textAlign: 'center' }}>Amal</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filterBySearch(paidStudents).map((s, idx) => (
+                  <tr
+                    key={s.id}
+                    onClick={() => openStudentProfileDrawer(s.id)}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    <td>
+                      <strong style={{ color: 'var(--text-secondary)' }}>{idx + 1}</strong>
+                    </td>
+                    <td>
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                        }}
+                      >
+                        <img
+                          src={s.avatar}
+                          alt={s.name}
+                          style={{
+                            width: 36,
+                            height: 36,
+                            borderRadius: 10,
+                            objectFit: 'cover',
+                          }}
+                        />
+                        <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                          {s.name}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
+                        {s.group}
+                      </span>
+                    </td>
+                    <td>
+                      <strong style={{ color: 'var(--text-main)' }}>
+                        {formatMoney(s.price)}
+                      </strong>
+                    </td>
+                    <td>
+                      <span style={{ color: 'var(--text-main)', fontWeight: 700, fontSize: 13 }}>
+                        {s.lastPaid}
+                      </span>
+                    </td>
+                    <td>{renderPaidLessonsProgress(s)}</td>
+                    <td>
+                      <span style={{ color: 'var(--emerald-600)', fontWeight: 700, fontSize: 12.5 }}>
+                        {s.nextPaid || '—'}
+                      </span>
+                    </td>
+                    <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
       </div>
 
       <div className="fin-mobile-view">
-        <div className="mob-fin-header">
-          <div className="mob-fin-title-row">
-            <h1 className="mob-fin-title">To'laganlar</h1>
-            <span className="fin-capsule fin-shield">{mobilePaidStudents.length} ta</span>
-          </div>
-        </div>
-
         {renderMobileSearch("O'quvchi ismi yoki raqami...")}
 
         <div className="mob-student-cards-list">
           {mobilePaidStudents.length === 0 ? (
-            <div className="mob-empty-card">O'quvchi topilmadi</div>
+            <div className="mob-empty-card">O&apos;quvchi topilmadi</div>
           ) : (
             mobilePaidStudents.map((s) => renderMobileStudentCard(s, 'paid'))
           )}

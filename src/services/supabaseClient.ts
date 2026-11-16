@@ -5,9 +5,19 @@ const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_WmjvhDwiEs6GMgs9q-yBew_k_SLmI
 
 function resolveValidSupabaseUrl(rawUrl: unknown): string {
   if (typeof rawUrl === 'string') {
-    const trimmed = rawUrl.trim();
-    if (/^https?:\/\/[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(trimmed)) {
-      return trimmed;
+    let trimmed = rawUrl.trim();
+    if (trimmed.startsWith('//')) {
+      trimmed = `https:${trimmed}`;
+    } else if (trimmed && !trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      trimmed = `https://${trimmed}`;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname && parsed.hostname.includes('supabase.co')) {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // fall through
     }
   }
   return FALLBACK_SUPABASE_URL;

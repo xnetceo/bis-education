@@ -49,6 +49,7 @@ export interface StudentRecord {
   attReason?: string;
   attTime?: string;
   attUpdatedAt?: string;
+  attMarkedCount?: number;
   attendanceHistory?: AttendanceHistoryEntry[];
   act?: number;
   coins?: number;
@@ -88,6 +89,7 @@ export interface GroupRecord {
 
 export interface DbUserRecord {
   id: string;
+  uuid?: string;
   password: string;
   name: string;
   phone: string;
@@ -98,6 +100,9 @@ export interface DbUserRecord {
   telegram?: string;
   bio?: string;
   sharePct?: number;
+  cardNumber?: string;
+  notificationsEnabled?: boolean;
+  notifyBeforeMinutes?: number;
   createdAt: string;
 }
 
@@ -145,6 +150,21 @@ export interface SupportDispatchTicket {
 }
 
 export const STRICT_TEACHER_ID = '202601';
+export const PRIMARY_TEACHER_UUID = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+export const SECONDARY_TEACHER_UUID = 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22';
+
+export function resolveCanonicalTeacherId(rawId?: string | null): string {
+  const clean = String(rawId || '').trim();
+  if (!clean) return STRICT_TEACHER_ID;
+  const lower = clean.toLowerCase();
+  if (lower === PRIMARY_TEACHER_UUID || lower === STRICT_TEACHER_ID) {
+    return STRICT_TEACHER_ID;
+  }
+  if (lower === SECONDARY_TEACHER_UUID || lower === '202602') {
+    return SECONDARY_TEACHER_UUID;
+  }
+  return clean;
+}
 
 export function verifyUserCredentials(
   users: DbUserRecord[],
@@ -153,10 +173,22 @@ export function verifyUserCredentials(
 ): Omit<DbUserRecord, 'password'> | null {
   const cleanId = (identifier || '').trim();
   if (!cleanId || !password) return null;
-  const matched = users.find((u) => u.id === cleanId && u.password === password);
+  const lowerId = cleanId.toLowerCase();
+  const matched = users.find((u) => {
+    const idMatch =
+      u.id.toLowerCase() === lowerId ||
+      (u.uuid && u.uuid.toLowerCase() === lowerId) ||
+      (lowerId === PRIMARY_TEACHER_UUID && u.id === STRICT_TEACHER_ID) ||
+      (lowerId === STRICT_TEACHER_ID && u.id.toLowerCase() === PRIMARY_TEACHER_UUID) ||
+      (lowerId === '202602' && u.id.toLowerCase() === SECONDARY_TEACHER_UUID);
+    return idMatch && u.password === password;
+  });
   if (!matched) return null;
   const { password: _pwd, ...safeUser } = matched;
-  return safeUser;
+  return {
+    ...safeUser,
+    uuid: safeUser.uuid || (safeUser.id === STRICT_TEACHER_ID ? PRIMARY_TEACHER_UUID : safeUser.id),
+  };
 }
 
 export function getTodayIsoDate(now = new Date()): string {

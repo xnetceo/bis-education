@@ -633,9 +633,48 @@ export const INITIAL_STUDENTS = [
   },
 ];
 
+export const INITIAL_TRIAL_STUDENTS = [
+  {
+    id: 'TR-201',
+    name: 'Maftuna Ergasheva',
+    phone: '+998 90 445 12 34',
+    parentPhone: '+998 90 445 88 99',
+    level: 'Pre-Intermediate (B1)',
+    targetGroup: 'ENG-253',
+    trialTime: 'Bugun • 09:00 – 10:30',
+    placementScore: '68% (Grammar & Speaking)',
+    teacherNote: "Grammatik bazasi yaxshi, Past Simple va Present Perfect'ni farqlay oladi. Speakingda biroz tortinchoqlik bor.",
+    avatar: AVT[4],
+  },
+  {
+    id: 'TR-202',
+    name: 'Bekzod Xolmatov',
+    phone: '+998 93 771 55 66',
+    parentPhone: '+998 93 771 00 11',
+    level: 'Elementary (A2)',
+    targetGroup: 'GEN-210',
+    trialTime: 'Ertaga • 10:30 – 12:00',
+    placementScore: '54% (Placement Test)',
+    teacherNote: "Boshlang'ich lug'at boyligi yetarli, tinglab tushunish (Listening) ustida ko'proq ishlash kerak.",
+    avatar: AVT[5],
+  },
+  {
+    id: 'TR-203',
+    name: 'Nilufar Qosimova',
+    phone: '+998 99 812 33 22',
+    parentPhone: '+998 99 812 77 44',
+    level: 'IELTS Foundation (B2)',
+    targetGroup: 'IELTS-104',
+    trialTime: 'Bugun • 17:00 – 18:30',
+    placementScore: 'Band 6.0 (Diagnostic Mock)',
+    teacherNote: 'Maqsadi 3 oyda IELTS 7.0 olish. Reading 6.5, Writing Task 2 strukturasi tushuntirilishi kerak.',
+    avatar: AVT[0],
+  },
+];
+
 export const STATUS_CARDS_META = [
   { key: 'total', label: "Jami o'quvchilar", count: 12, tabs: ['Barchasi', '09:00 • ENG-253', '14:00 • ENG-512', '17:00 • IELTS-104'] },
-  { key: 'new_trial', label: 'Sinov darsidagilar', count: 0, tabs: ['Barchasi', 'Bugungi sinov darslari'] },
+  { key: 'new_trial', label: 'Sinov darsidagilar', count: 3, tabs: ['Barchasi', 'Bugungi sinov darslari'] },
   { key: 'green_list', label: "A'lochilar", count: 8, tabs: ['Barchasi', '90%+ natijalilar', "Guruhlar bo'yicha"] },
   { key: 'potential_fail', label: 'Xavf guruhi', count: 2, tabs: ['Barchasi', 'Uy vazifasi past', "Og'zaki nutqi past"] },
   { key: 'absent', label: 'Kelmaganlar', count: 2, tabs: ['Sababsiz kelmagan', 'Kechikib kelganlar'] },
@@ -1119,12 +1158,12 @@ export const INITIAL_CHAT_META = {
   'KIDS-105': { lastMessageTime: 1729775900000, unreadCount: 0 },
   'ENG-754': { lastMessageTime: 1729775100000, unreadCount: 0 },
   'GEN-210': { lastMessageTime: 1729774200000, unreadCount: 0 },
-  'S-111': { lastMessageTime: 1729778300000, unreadCount: 0, lastText: "Xa bemalol joyga o'tirib ko'rib keyin yozib qo'yaverasiz" },
-  'S-106': { lastMessageTime: 1729778200000, unreadCount: 0, lastText: "Ustoz, 42-betdagi 4-mashqni qaytadan yozdim, ko'rib berasizmi?" },
-  'S-105': { lastMessageTime: 1729777900000, unreadCount: 0, lastText: 'Assalomu alaykum ustoz! Bugungi darsga 5 daqiqa oldin keldim.' },
-  'S-101': { lastMessageTime: 1729777100000, unreadCount: 0, lastText: "Ustoz, yangi 30 ta so'z bo'yicha quizni 100% ishladim!" },
-  'STF-2': { lastMessageTime: 1729778000000, unreadCount: 0, lastText: 'Juma kuni soat 14:00 da oylik oraliq test materiallari 1-xonaga tayyorlanadi.' },
-  'STF-1': { lastMessageTime: 1729777400000, unreadCount: 0, lastText: "ENG-512 guruhidan Aliyev Sardor qo'shimcha darsga yozildi." },
+  'S-111': { lastMessageTime: 1729778300000, unreadCount: 2, lastText: "Xa bemalol joyga o'tirib ko'rib keyin yozib qo'yaverasiz" },
+  'S-106': { lastMessageTime: 1729778200000, unreadCount: 3, lastText: "Ustoz, 42-betdagi 4-mashqni qaytadan yozdim, ko'rib berasizmi?" },
+  'S-105': { lastMessageTime: 1729777900000, unreadCount: 2, lastText: 'Assalomu alaykum ustoz! Bugungi darsga 5 daqiqa oldin keldim.' },
+  'S-101': { lastMessageTime: 1729777100000, unreadCount: 2, lastText: "Ustoz, yangi 30 ta so'z bo'yicha quizni 100% ishladim!" },
+  'STF-2': { lastMessageTime: 1729778000000, unreadCount: 1, lastText: 'Juma kuni soat 14:00 da oylik oraliq test materiallari 1-xonaga tayyorlanadi.' },
+  'STF-1': { lastMessageTime: 1729777400000, unreadCount: 2, lastText: "ENG-512 guruhidan Aliyev Sardor qo'shimcha darsga yozildi." },
 };
 
 export const INITIAL_SHARED_MEDIA = [
@@ -1137,11 +1176,11 @@ export const INITIAL_SHARED_MEDIA = [
 ];
 
 export const RANK_LIST = [
-  { rank: 1, league: 'A', name: 'Dilshod Rakhimov', role: 'IELTS 8.5 • Katta ustoz', students: 14, score: 98, avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80', m1: 98, m2: 99, m3: 97, m4: 98 },
-  { rank: 2, league: 'A', name: 'Javohir Abdurasulov', role: "O'qituvchi", students: 12, score: 96, isMe: true, avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80', m1: 96, m2: 97, m3: 95, m4: 96 },
-  { rank: 3, league: 'A', name: 'Nodira Xoliqova', role: 'IELTS 8.0 • General English', students: 12, score: 94, avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=120&auto=format&fit=crop&q=80', m1: 94, m2: 95, m3: 93, m4: 94 },
-  { rank: 4, league: 'B', name: 'Sherzod Aliyev', role: 'IELTS 8.0 • Academic Writing', students: 10, score: 91, avatar: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=120&auto=format&fit=crop&q=80', m1: 91, m2: 92, m3: 90, m4: 91 },
-  { rank: 5, league: 'S', name: 'Malika Ahmedova', role: 'IELTS 7.5 • Yordamchi ustoz', students: 10, score: 89, avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=120&auto=format&fit=crop&q=80', m1: 89, m2: 90, m3: 88, m4: 89 },
+  { rank: 1, league: 'A', name: 'Dilshod Rakhimov', room: '1-xona', role: 'IELTS 8.5 • Katta ustoz', students: 14, score: 98, avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=120&auto=format&fit=crop&q=80', m1: 98, m2: 99, m3: 97, m4: 98 },
+  { rank: 2, league: 'A', name: 'Javohir Abdurasulov', room: '2-xona', role: "O'qituvchi", students: 12, score: 96, isMe: true, avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120&auto=format&fit=crop&q=80', m1: 96, m2: 97, m3: 95, m4: 96 },
+  { rank: 3, league: 'A', name: 'Nodira Xoliqova', room: '3-xona', role: 'IELTS 8.0 • General English', students: 12, score: 94, avatar: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=120&auto=format&fit=crop&q=80', m1: 94, m2: 95, m3: 93, m4: 94 },
+  { rank: 4, league: 'B', name: 'Sherzod Aliyev', room: '4-xona', role: 'IELTS 8.0 • Academic Writing', students: 10, score: 91, avatar: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=120&auto=format&fit=crop&q=80', m1: 91, m2: 92, m3: 90, m4: 91 },
+  { rank: 5, league: 'S', name: 'Malika Ahmedova', room: '5-xona', role: 'IELTS 7.5 • Yordamchi ustoz', students: 10, score: 89, avatar: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=120&auto=format&fit=crop&q=80', m1: 89, m2: 90, m3: 88, m4: 89 },
 ];
 
 export const INITIAL_COINS_LOG = [
