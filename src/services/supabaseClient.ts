@@ -1,104 +1,125 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const FALLBACK_SUPABASE_URL = 'https://igzufimpghtpbakifzkt.supabase.co';
-const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_WmjvhDwiEs6GMgs9q-yBew_k_SLmI3n';
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined) || '';
+const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || '';
 
-function resolveValidSupabaseUrl(rawUrl: unknown): string {
-  if (typeof rawUrl === 'string') {
-    let trimmed = rawUrl.trim();
-    if (trimmed.startsWith('//')) {
-      trimmed = `https:${trimmed}`;
-    } else if (trimmed && !trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
-      trimmed = `https://${trimmed}`;
-    }
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.hostname && parsed.hostname.includes('supabase.co')) {
-        return `${parsed.protocol}//${parsed.host}`;
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return FALLBACK_SUPABASE_URL;
-}
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 
-function resolveValidSupabaseKey(rawKey: unknown): string {
-  if (
-    typeof rawKey === 'string' &&
-    rawKey.trim().length > 10 &&
-    rawKey.trim() !== 'undefined' &&
-    rawKey.trim() !== 'null'
-  ) {
-    return rawKey.trim();
-  }
-  return FALLBACK_SUPABASE_ANON_KEY;
-}
-
-export const SUPABASE_URL = resolveValidSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
-export const SUPABASE_ANON_KEY = resolveValidSupabaseKey(import.meta.env.VITE_SUPABASE_ANON_KEY);
-
-function initSupabaseClient(): SupabaseClient {
-  try {
-    return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
       },
-    });
-  } catch {
-    return createClient(FALLBACK_SUPABASE_URL, FALLBACK_SUPABASE_ANON_KEY, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-      },
-    });
-  }
+    })
+  : null;
+
+function getClientHeaders(): Record<string, string> {
+  const token =
+    typeof window !== 'undefined'
+      ? localStorage.getItem('bis_access_token') || ''
+      : '';
+  const isMobileViewport =
+    typeof window !== 'undefined' && window.innerWidth <= 920;
+  return {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    'X-App-Mode': isMobileViewport ? 'web_mobile' : 'web_desktop',
+  };
 }
 
-export const supabase = initSupabaseClient();
-
-export async function checkSupabaseConnection() {
+export async function checkSupabaseConnection(): Promise<{
+  connected: boolean;
+  mode: 'supabase' | 'backend-postgres';
+  serverTimeMs?: number;
+  tashkentDateIso?: string;
+  tashkentTimeStr?: string;
+}> {
   try {
-    const { error } = await supabase.auth.getSession();
-    return !error;
+    const res = await fetch('/api/health', {
+      headers: getClientHeaders(),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return {
+        connected: Boolean(data.supabaseConnected ?? true),
+        mode: 'supabase',
+        serverTimeMs: data.serverTimeMs,
+        tashkentDateIso: data.tashkentDateIso,
+        tashkentTimeStr: data.tashkentTimeStr,
+      };
+    }
   } catch {
-    return true;
+    // fallback check
   }
+
+  return { connected: false, mode: 'backend-postgres' };
+}
+
+export interface StudentContactRecord {
+  studentId: string;
+  name: string;
+  phone: string;
+  parentName?: string;
+  parentPhone?: string;
+  fatherName?: string;
+  fatherPhone?: string;
+  motherName?: string;
+  motherPhone?: string;
+  primaryParentRelation?: 'father' | 'mother' | 'guardian' | string;
+  parentTelegram?: string;
+  groupName: string;
+  updatedAt: string;
 }
 
 export async function syncStudentContactToSupabase(
-  studentId: string,
-  patch: {
-    phone?: string;
-    parentPhone?: string;
-    parentTg?: string;
-    finance?: string;
-  }
-) {
-  try {
-    await supabase.auth.getSession();
-    return { ok: true, studentId, patch };
-  } catch (err) {
-    return { ok: false, error: err };
-  }
+  record: StudentContactRecord
+): Promise<{ ok: boolean; source: 'supabase' }> {
+  const res = await fetch(
+    `/api/students/${encodeURIComponent(record.studentId)}/contact`,
+    {
+      method: 'PUT',
+      headers: getClientHeaders(),
+      body: JSON.stringify({
+        name: record.name,
+        phone: record.phone,
+        parentName: record.parentName,
+        parentPhone: record.parentPhone,
+        fatherName: record.fatherName,
+        fatherPhone: record.fatherPhone,
+        motherName: record.motherName,
+        motherPhone: record.motherPhone,
+        primaryParentRelation: record.primaryParentRelation,
+        parentTelegram: record.parentTelegram,
+      }),
+    }
+  );
+  return { ok: res.ok, source: 'supabase' };
 }
 
-export async function sendReceptionAlertToSupabase(alertPayload: {
+export interface ReceptionPaymentAlert {
+  id: string;
   studentId: string;
   studentName: string;
-  studentPhone: string;
-  parentPhone?: string;
   groupName: string;
-  lessonTime: string;
-  room: string;
+  reason: string;
   debtAmount: number;
-  avatar?: string;
-}) {
-  try {
-    await supabase.auth.getSession();
-    return { ok: true, alertPayload };
-  } catch (err) {
-    return { ok: false, error: err };
-  }
+  sentByTeacher: string;
+  createdAt: string;
+  status: 'pending_reception' | 'stopped_at_gate' | 'resolved';
+}
+
+export async function sendReceptionAlertToSupabase(
+  alert: ReceptionPaymentAlert
+): Promise<{ ok: boolean; source: 'supabase' }> {
+  const res = await fetch('/api/reception-alerts', {
+    method: 'POST',
+    headers: getClientHeaders(),
+    body: JSON.stringify({
+      studentId: alert.studentId,
+      reason: alert.reason,
+      debtAmount: alert.debtAmount,
+    }),
+  });
+  return { ok: res.ok, source: 'supabase' };
 }

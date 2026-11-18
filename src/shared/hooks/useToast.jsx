@@ -1,63 +1,77 @@
-// ============================================================================
-// BIS Staff — Toast / Snackbar tizimi (app.js:244-258 dan)
-// ============================================================================
-
-import { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, useMemo } from 'react';
 
 const ToastContext = createContext(null);
-
-let toastId = 0;
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
   const timersRef = useRef({});
 
-  const addToast = useCallback((message, options = {}) => {
-    const id = ++toastId;
-    const toast = {
-      id,
-      message,
-      type: options.type || 'info',      // info | success | warning | error
-      duration: options.duration || 4000,
-      undoCallback: options.onUndo || null,
-    };
-    setToasts(prev => [...prev, toast]);
-
-    // Auto-dismiss
-    timersRef.current[id] = setTimeout(() => {
-      setToasts(prev => prev.filter(t => t.id !== id));
-      delete timersRef.current[id];
-    }, toast.duration);
-
-    return id;
-  }, []);
-
   const removeToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
     if (timersRef.current[id]) {
       clearTimeout(timersRef.current[id]);
       delete timersRef.current[id];
     }
-    setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const toast = {
-    info:    (msg, opts) => addToast(msg, { ...opts, type: 'info' }),
-    success: (msg, opts) => addToast(msg, { ...opts, type: 'success' }),
-    warning: (msg, opts) => addToast(msg, { ...opts, type: 'warning' }),
-    error:   (msg, opts) => addToast(msg, { ...opts, type: 'error' }),
-  };
+  const addToast = useCallback(
+    (message, type = 'info', options = {}) => {
+      if (!message) return null;
+
+      // Clear all previous timers so only 1 toast ever appears at a time
+      Object.keys(timersRef.current).forEach((key) => {
+        clearTimeout(timersRef.current[key]);
+        delete timersRef.current[key];
+      });
+
+      const id = Date.now() + Math.random();
+      const duration = options.duration || 3200;
+      const undoCallback = options.onUndo || null;
+
+      const toastObj = { id, message, type, undoCallback };
+      setToasts([toastObj]);
+
+      timersRef.current[id] = setTimeout(() => {
+        removeToast(id);
+      }, duration);
+
+      return id;
+    },
+    [removeToast]
+  );
+
+  const toast = useMemo(
+    () => ({
+      info: (msg, opts) => addToast(msg, 'info', opts),
+      success: (msg, opts) => addToast(msg, 'success', opts),
+      warning: (msg, opts) => addToast(msg, 'warning', opts),
+      error: (msg, opts) => addToast(msg, 'error', opts),
+    }),
+    [addToast]
+  );
 
   return (
-    <ToastContext.Provider value={{ toasts, toast, removeToast }}>
+    <ToastContext.Provider
+      value={{
+        toasts,
+        toast,
+        addToast,
+        showToast: addToast,
+        removeToast,
+        dismissToast: removeToast,
+      }}
+    >
       {children}
     </ToastContext.Provider>
   );
 }
 
 export function useToast() {
-  const context = useContext(ToastContext);
-  if (!context) {
+  const ctx = useContext(ToastContext);
+  if (!ctx) {
     throw new Error('useToast must be used within a ToastProvider');
   }
-  return context;
+  return ctx;
 }
+
+export default useToast;

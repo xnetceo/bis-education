@@ -438,7 +438,6 @@ export default function LessonsScreen() {
                 onClick={() => {
                   const next = !isAudioPlaying;
                   setIsAudioPlaying(next);
-                  if (next) showToast(`${activeTrack.code} (${activeTrack.title}) ijro etilmoqda`);
                 }}
               >
                 {isAudioPlaying ? '❚❚' : '▶'}

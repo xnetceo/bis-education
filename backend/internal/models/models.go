@@ -19,8 +19,12 @@ const (
 type User struct {
 	UserID               string     `json:"user_id"`
 	AuthUID              *string    `json:"auth_uid,omitempty"`
+	DisplayCode          *string    `json:"display_code,omitempty"`
 	Role                 UserRole   `json:"role"`
 	FullName             string     `json:"full_name"`
+	BranchName           *string    `json:"branch_name,omitempty"`
+	TitleBadge           *string    `json:"title_badge,omitempty"`
+	BioText              *string    `json:"bio_text,omitempty"`
 	Phone                *string    `json:"phone,omitempty"`
 	Email                *string    `json:"email,omitempty"`
 	AvatarGCSURL         *string    `json:"avatar_gcs_url,omitempty"`
@@ -35,6 +39,7 @@ type User struct {
 	PayoutCardNumber     *string    `json:"payout_card_number,omitempty"`
 	NotificationsEnabled bool       `json:"notifications_enabled"`
 	NotifyBeforeMinutes  int        `json:"notify_before_minutes"`
+	UIThemeMode          *string    `json:"ui_theme_mode,omitempty"`
 	CreatedAt            *time.Time `json:"created_at,omitempty"`
 	UpdatedAt            *time.Time `json:"updated_at,omitempty"`
 }
@@ -102,6 +107,8 @@ type GroupSummary struct {
 	GroupProgressPct     float64 `json:"group_progress_pct"`
 	GroupRatingPct       float64 `json:"group_rating_pct"`
 	MonthlyPriceSom      float64 `json:"monthly_price_som"`
+	IsPinned             bool    `json:"is_pinned"`
+	IsLiveNow            bool    `json:"is_live_now"`
 	ActiveStudentsCount  int     `json:"active_students_count"`
 	PaidStudentsCount    int     `json:"paid_students_count"`
 	DebtorStudentsCount  int     `json:"debtor_students_count"`
@@ -120,9 +127,15 @@ type GroupStudentItem struct {
 	StatusTag             string   `json:"status_tag"`
 	PaymentStatus         string   `json:"payment_status"`
 	PaidUntilDate         *string  `json:"paid_until_date,omitempty"`
+	LastPaymentDate       *string  `json:"last_payment_date,omitempty"`
 	RollingRatingPct      float64  `json:"rolling_rating_pct"`
 	MainWeakTopic         *string  `json:"main_weak_topic,omitempty"`
 	RemainingLessons      int      `json:"remaining_lessons"`
+	RemainingPaidLessons  int      `json:"remaining_paid_lessons"`
+	MonthlyLessonsQuota   int      `json:"monthly_lessons_quota"`
+	DebtAmountSom         float64  `json:"debt_amount_som"`
+	IsXavfFlagged         bool     `json:"is_xavf_flagged"`
+	IsNazoratFlagged      bool     `json:"is_nazorat_flagged"`
 	OverdueDays           int      `json:"overdue_days"`
 	MonthlyFeeSom         float64  `json:"monthly_fee_som"`
 	TeacherShareSom       float64  `json:"teacher_share_som"`
@@ -130,6 +143,9 @@ type GroupStudentItem struct {
 	FatherPhone           *string  `json:"father_phone,omitempty"`
 	MotherName            *string  `json:"mother_name,omitempty"`
 	MotherPhone           *string  `json:"mother_phone,omitempty"`
+	PrimaryParentRelation *string  `json:"primary_parent_relation,omitempty"`
+	ParentTelegram        *string  `json:"parent_telegram,omitempty"`
+	ParentTelegramChatID  *string  `json:"parent_telegram_chat_id,omitempty"`
 	TodayAttendance       *string  `json:"today_attendance,omitempty"`
 	ActivityGrade1To5     *int     `json:"activity_grade_1_5,omitempty"`
 	AttendanceChangeCount int      `json:"attendance_change_count"`
@@ -163,6 +179,7 @@ type AttendanceRecord struct {
 	MarkedAt                  *string  `json:"marked_at,omitempty"`
 	AttendanceChangeCount     int      `json:"attendance_change_count"`
 	AttendanceReason          *string  `json:"attendance_reason,omitempty"`
+	LastOverrideConfirmed     bool     `json:"last_override_confirmed"`
 }
 
 // AttendanceConflictError is returned on 409 Conflict when a 2nd change is attempted without confirmation.

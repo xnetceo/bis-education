@@ -55,11 +55,14 @@ func (s *SupabaseStorage) EnsureBucket(ctx context.Context, bucket string) error
 		return errors.New("supabase storage credentials not configured")
 	}
 
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"id":     bucket,
 		"name":   bucket,
 		"public": true,
 	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal bucket payload: %w", err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.supabaseURL+"/storage/v1/bucket", bytes.NewReader(payload))
 	if err != nil {
@@ -76,11 +79,17 @@ func (s *SupabaseStorage) EnsureBucket(ctx context.Context, bucket string) error
 	defer resp.Body.Close()
 
 	// 200 OK or 409 Conflict (already exists) are both valid
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 || resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusBadRequest {
+	if (resp.StatusCode >= 200 && resp.StatusCode < 300) || resp.StatusCode == http.StatusConflict {
 		return nil
 	}
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to ensure storage bucket %s: status=%d read_err=%w", bucket, resp.StatusCode, err)
+	}
+	if resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "already exists") {
+		return nil
+	}
 	return fmt.Errorf("failed to ensure storage bucket %s: status=%d body=%s", bucket, resp.StatusCode, string(body))
 }
 
@@ -93,7 +102,9 @@ func (s *SupabaseStorage) UploadAvatar(ctx context.Context, userID string, conte
 	}
 
 	bucket := "bis-avatars"
-	_ = s.EnsureBucket(ctx, bucket)
+	if err := s.EnsureBucket(ctx, bucket); err != nil {
+		return "", err
+	}
 
 	objectPath := fmt.Sprintf("%s/avatar.%s", userID, ext)
 	uploadURL := fmt.Sprintf("%s/storage/v1/object/%s/%s", s.supabaseURL, bucket, objectPath)

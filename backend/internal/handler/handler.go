@@ -73,21 +73,23 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 	})
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
+func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	if err := json.NewEncoder(w).Encode(payload); err != nil && h.logger != nil {
+		h.logger.Error("json_encode_failed", slog.String("error", err.Error()))
+	}
 }
 
-func writeSuccess(w http.ResponseWriter, status int, data any) {
-	writeJSON(w, status, map[string]any{
+func (h *Handler) writeSuccess(w http.ResponseWriter, status int, data any) {
+	h.writeJSON(w, status, map[string]any{
 		"ok":   true,
 		"data": data,
 	})
 }
 
-func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{
+func (h *Handler) writeError(w http.ResponseWriter, status int, msg string) {
+	h.writeJSON(w, status, map[string]any{
 		"ok":    false,
 		"error": msg,
 	})
@@ -96,7 +98,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 func (h *Handler) handleServiceError(w http.ResponseWriter, op string, err error) {
 	var conflictErr *repository.AttendanceConflict
 	if errors.As(err, &conflictErr) {
-		writeJSON(w, http.StatusConflict, models.AttendanceConflictError{
+		h.writeJSON(w, http.StatusConflict, models.AttendanceConflictError{
 			OK:                   false,
 			RequiresConfirmation: true,
 			ChangeCount:          conflictErr.ChangeCount,
@@ -107,27 +109,27 @@ func (h *Handler) handleServiceError(w http.ResponseWriter, op string, err error
 	}
 
 	if errors.Is(err, service.ErrForbidden) {
-		writeError(w, http.StatusForbidden, err.Error())
+		h.writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	if errors.Is(err, service.ErrInvalidInput) || errors.Is(err, storage.ErrFileTooLarge) || errors.Is(err, storage.ErrUnsupportedMimeType) {
-		writeError(w, http.StatusBadRequest, err.Error())
+		h.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if errors.Is(err, repository.ErrNotFound) {
-		writeError(w, http.StatusNotFound, err.Error())
+		h.writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
 
 	h.logger.Error("service_operation_failed", slog.String("operation", op), slog.String("error", err.Error()))
-	writeError(w, http.StatusInternalServerError, err.Error())
+	h.writeError(w, http.StatusInternalServerError, err.Error())
 }
 
 // HandleHealth checks PostgreSQL / Supabase connectivity.
 func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 	if err := h.svc.HealthCheck(r.Context()); err != nil {
 		h.logger.Error("healthcheck_failed", slog.String("error", err.Error()))
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"ok":     false,
 			"status": "unhealthy",
 			"error":  err.Error(),
@@ -135,7 +137,7 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeSuccess(w, http.StatusOK, map[string]any{
+	h.writeSuccess(w, http.StatusOK, map[string]any{
 		"status":  "healthy",
 		"service": "bis-go-backend",
 	})
@@ -145,7 +147,7 @@ func (h *Handler) HandleHealth(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleGetMe(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -154,20 +156,20 @@ func (h *Handler) HandleGetMe(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "GetProfile", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, profile)
+	h.writeSuccess(w, http.StatusOK, profile)
 }
 
 // HandleUpdateNotifications updates notifications_enabled and notify_before_minutes on public.users.
 func (h *Handler) HandleUpdateNotifications(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var input models.NotificationPreferencesInput
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		h.writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 
@@ -176,20 +178,20 @@ func (h *Handler) HandleUpdateNotifications(w http.ResponseWriter, r *http.Reque
 		h.handleServiceError(w, "UpdateNotifications", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, updated)
+	h.writeSuccess(w, http.StatusOK, updated)
 }
 
 // HandleUploadAvatar validates and uploads a multipart avatar file to Supabase Storage (bis-avatars).
 func (h *Handler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, storage.MaxAvatarBytes+1024*64)
 	if err := r.ParseMultipartForm(storage.MaxAvatarBytes); err != nil {
-		writeError(w, http.StatusBadRequest, "failed to parse multipart form or file exceeds 5MB")
+		h.writeError(w, http.StatusBadRequest, "failed to parse multipart form or file exceeds 5MB")
 		return
 	}
 
@@ -197,7 +199,7 @@ func (h *Handler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		file, header, err = r.FormFile("file")
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "missing 'avatar' file in multipart form")
+			h.writeError(w, http.StatusBadRequest, "missing 'avatar' file in multipart form")
 			return
 		}
 	}
@@ -205,7 +207,7 @@ func (h *Handler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 
 	data, err := io.ReadAll(file)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "failed to read uploaded file")
+		h.writeError(w, http.StatusBadRequest, "failed to read uploaded file")
 		return
 	}
 
@@ -220,7 +222,7 @@ func (h *Handler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeSuccess(w, http.StatusOK, map[string]any{
+	h.writeSuccess(w, http.StatusOK, map[string]any{
 		"avatar_url": publicURL,
 		"user":       updatedUser,
 	})
@@ -230,7 +232,7 @@ func (h *Handler) HandleUploadAvatar(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) HandleTeacherDashboard(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -240,14 +242,14 @@ func (h *Handler) HandleTeacherDashboard(w http.ResponseWriter, r *http.Request)
 		h.handleServiceError(w, "GetTeacherDashboard", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, dash)
+	h.writeSuccess(w, http.StatusOK, dash)
 }
 
 // HandleListGroups returns groups scoped by RBAC role.
 func (h *Handler) HandleListGroups(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -256,14 +258,14 @@ func (h *Handler) HandleListGroups(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "ListGroups", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, groups)
+	h.writeSuccess(w, http.StatusOK, groups)
 }
 
 // HandleListGroupStudents returns students in a specific group (enforcing RBAC ownership).
 func (h *Handler) HandleListGroupStudents(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -273,21 +275,21 @@ func (h *Handler) HandleListGroupStudents(w http.ResponseWriter, r *http.Request
 		h.handleServiceError(w, "ListGroupStudents", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, students)
+	h.writeSuccess(w, http.StatusOK, students)
 }
 
 // HandleMarkAttendance handles POST /api/v1/lessons/{scheduleId}/attendance with the 2nd-change lock.
 func (h *Handler) HandleMarkAttendance(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	scheduleID := chi.URLParam(r, "scheduleId")
 	var req models.AttendanceMarkRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		h.writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 
@@ -296,14 +298,14 @@ func (h *Handler) HandleMarkAttendance(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "MarkLessonAttendance", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, rec)
+	h.writeSuccess(w, http.StatusOK, rec)
 }
 
 // HandleFinanceSummary returns revenue, 50% teacher share, center share, and debtors list.
 func (h *Handler) HandleFinanceSummary(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -313,14 +315,14 @@ func (h *Handler) HandleFinanceSummary(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "GetFinanceSummary", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, summary)
+	h.writeSuccess(w, http.StatusOK, summary)
 }
 
 // HandleReceptionOverview returns center-wide metrics and per-teacher statistics.
 func (h *Handler) HandleReceptionOverview(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -329,36 +331,38 @@ func (h *Handler) HandleReceptionOverview(w http.ResponseWriter, r *http.Request
 		h.handleServiceError(w, "GetReceptionOverview", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, overview)
+	h.writeSuccess(w, http.StatusOK, overview)
 }
 
-// HandleListTickets lists support and reception tickets.
+// HandleListTickets lists support and reception tickets with optional status and type query filters.
 func (h *Handler) HandleListTickets(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
-	tickets, err := h.svc.ListTickets(r.Context(), user)
+	statusFilter := r.URL.Query().Get("status")
+	typeFilter := r.URL.Query().Get("type")
+	tickets, err := h.svc.ListTickets(r.Context(), user, statusFilter, typeFilter)
 	if err != nil {
 		h.handleServiceError(w, "ListTickets", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, tickets)
+	h.writeSuccess(w, http.StatusOK, tickets)
 }
 
 // HandleCreateTicket creates a new support/reception ticket.
 func (h *Handler) HandleCreateTicket(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	var req models.CreateTicketRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		h.writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 
@@ -367,21 +371,21 @@ func (h *Handler) HandleCreateTicket(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "CreateTicket", err)
 		return
 	}
-	writeSuccess(w, http.StatusCreated, tk)
+	h.writeSuccess(w, http.StatusCreated, tk)
 }
 
 // HandleUpdateTicketStatus updates a ticket's status and timestamps.
 func (h *Handler) HandleUpdateTicketStatus(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	ticketID := chi.URLParam(r, "ticketId")
 	var req models.UpdateTicketStatusRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		h.writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
 
@@ -390,14 +394,14 @@ func (h *Handler) HandleUpdateTicketStatus(w http.ResponseWriter, r *http.Reques
 		h.handleServiceError(w, "UpdateTicketStatus", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, tk)
+	h.writeSuccess(w, http.StatusOK, tk)
 }
 
 // HandleGroupWeeklyRatings returns student weekly ratings for a group.
 func (h *Handler) HandleGroupWeeklyRatings(w http.ResponseWriter, r *http.Request) {
 	user, ok := middleware.GetAuthenticatedUser(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		h.writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
@@ -407,7 +411,7 @@ func (h *Handler) HandleGroupWeeklyRatings(w http.ResponseWriter, r *http.Reques
 		h.handleServiceError(w, "ListGroupWeeklyRatings", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, ratings)
+	h.writeSuccess(w, http.StatusOK, ratings)
 }
 
 // HandleKPILeaderboard returns the teacher KPI leaderboard.
@@ -417,5 +421,5 @@ func (h *Handler) HandleKPILeaderboard(w http.ResponseWriter, r *http.Request) {
 		h.handleServiceError(w, "ListKPILeaderboard", err)
 		return
 	}
-	writeSuccess(w, http.StatusOK, list)
+	h.writeSuccess(w, http.StatusOK, list)
 }

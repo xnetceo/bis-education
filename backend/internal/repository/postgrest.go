@@ -10,21 +10,18 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"bis-backend/internal/models"
 )
 
 // SupabaseRestRepository implements Repository directly against Supabase PostgreSQL via PostgREST
-// when DATABASE_URL is not provided in the environment. All reads/writes hit live Supabase tables.
+// when DATABASE_URL is not provided in the environment. All reads/writes hit live Supabase tables
+// with zero in-memory business state or swallowed errors.
 type SupabaseRestRepository struct {
 	supabaseURL    string
 	serviceRoleKey string
 	httpClient     *http.Client
-
-	mu          sync.Mutex
-	changeCount map[string]int
 }
 
 func NewSupabaseRestRepository(supabaseURL, serviceRoleKey string) *SupabaseRestRepository {
@@ -32,7 +29,6 @@ func NewSupabaseRestRepository(supabaseURL, serviceRoleKey string) *SupabaseRest
 		supabaseURL:    strings.TrimRight(supabaseURL, "/"),
 		serviceRoleKey: serviceRoleKey,
 		httpClient:     &http.Client{Timeout: 15 * time.Second},
-		changeCount:    make(map[string]int),
 	}
 }
 
@@ -41,7 +37,7 @@ func (r *SupabaseRestRepository) doRequest(ctx context.Context, method, pathWith
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to marshal supabase request body: %w", err)
 		}
 		bodyReader = bytes.NewReader(b)
 	}
@@ -49,7 +45,7 @@ func (r *SupabaseRestRepository) doRequest(ctx context.Context, method, pathWith
 	fullURL := r.supabaseURL + "/rest/v1/" + strings.TrimLeft(pathWithQuery, "/")
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to create supabase request: %w", err)
 	}
 
 	req.Header.Set("apikey", r.serviceRoleKey)
@@ -67,7 +63,7 @@ func (r *SupabaseRestRepository) doRequest(ctx context.Context, method, pathWith
 
 	respBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to read supabase response body: %w", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -89,19 +85,35 @@ func (r *SupabaseRestRepository) Ping(ctx context.Context) error {
 
 func (r *SupabaseRestRepository) ResolveUserForAuth(ctx context.Context, sub string, email string) (*models.User, error) {
 	if sub != "" {
-		var users []models.User
-		q := fmt.Sprintf("users?user_id=eq.%s&limit=1", url.QueryEscape(sub))
-		if err := r.doRequest(ctx, http.MethodGet, q, nil, "", &users); err == nil && len(users) > 0 {
-			normalizeUserDefaults(&users[0])
-			return &users[0], nil
+		var byAuthUID []models.User
+		qAuth := fmt.Sprintf("users?auth_uid=eq.%s&limit=1", url.QueryEscape(sub))
+		if err := r.doRequest(ctx, http.MethodGet, qAuth, nil, "", &byAuthUID); err != nil {
+			return nil, err
+		}
+		if len(byAuthUID) > 0 {
+			normalizeUserDefaults(&byAuthUID[0])
+			return &byAuthUID[0], nil
+		}
+
+		var byUserID []models.User
+		qUser := fmt.Sprintf("users?user_id=eq.%s&limit=1", url.QueryEscape(sub))
+		if err := r.doRequest(ctx, http.MethodGet, qUser, nil, "", &byUserID); err != nil {
+			return nil, err
+		}
+		if len(byUserID) > 0 {
+			normalizeUserDefaults(&byUserID[0])
+			return &byUserID[0], nil
 		}
 	}
 	if email != "" {
-		var users []models.User
-		q := fmt.Sprintf("users?email=ilike.%s&limit=1", url.QueryEscape(email))
-		if err := r.doRequest(ctx, http.MethodGet, q, nil, "", &users); err == nil && len(users) > 0 {
-			normalizeUserDefaults(&users[0])
-			return &users[0], nil
+		var byEmail []models.User
+		qEmail := fmt.Sprintf("users?email=ilike.%s&limit=1", url.QueryEscape(email))
+		if err := r.doRequest(ctx, http.MethodGet, qEmail, nil, "", &byEmail); err != nil {
+			return nil, err
+		}
+		if len(byEmail) > 0 {
+			normalizeUserDefaults(&byEmail[0])
+			return &byEmail[0], nil
 		}
 	}
 	return nil, ErrNotFound
@@ -125,13 +137,13 @@ func normalizeUserDefaults(u *models.User) {
 		u.BaseSalarySharePct = 50.0
 	}
 	if u.NotifyBeforeMinutes <= 0 {
-		u.NotifyBeforeMinutes = 15
+		u.NotifyBeforeMinutes = 10
 	}
 }
 
 func (r *SupabaseRestRepository) UpdateNotificationPreferences(ctx context.Context, userID string, input models.NotificationPreferencesInput) (*models.User, error) {
 	if input.NotifyBeforeMinutes <= 0 {
-		input.NotifyBeforeMinutes = 15
+		input.NotifyBeforeMinutes = 10
 	}
 	payload := map[string]any{
 		"notifications_enabled": input.NotificationsEnabled,
@@ -141,13 +153,7 @@ func (r *SupabaseRestRepository) UpdateNotificationPreferences(ctx context.Conte
 	var updated []models.User
 	q := fmt.Sprintf("users?user_id=eq.%s", url.QueryEscape(userID))
 	if err := r.doRequest(ctx, http.MethodPatch, q, payload, "return=representation", &updated); err != nil {
-		u, getErr := r.GetUserByID(ctx, userID)
-		if getErr != nil {
-			return nil, err
-		}
-		u.NotificationsEnabled = input.NotificationsEnabled
-		u.NotifyBeforeMinutes = input.NotifyBeforeMinutes
-		return u, nil
+		return nil, err
 	}
 	if len(updated) == 0 {
 		return nil, ErrNotFound
@@ -180,13 +186,6 @@ func (r *SupabaseRestRepository) GetTeacherDashboard(ctx context.Context, teache
 		return nil, err
 	}
 
-	var card models.TeacherDashboardCard7
-	if len(cardsList) > 0 {
-		card = cardsList[0]
-	} else {
-		card.TeacherID = teacherID
-	}
-
 	groups, err := r.ListGroups(ctx, teacherID, false)
 	if err != nil {
 		return nil, err
@@ -198,19 +197,44 @@ func (r *SupabaseRestRepository) GetTeacherDashboard(ctx context.Context, teache
 		groupIDs = append(groupIDs, g.GroupID)
 	}
 
+	var card models.TeacherDashboardCard7
+	needsFallbackCompute := len(cardsList) == 0
+	if len(cardsList) > 0 {
+		card = cardsList[0]
+		if card.TeacherName == "" && card.Card1MyGroupsCount == 0 && len(groups) > 0 {
+			needsFallbackCompute = true
+		}
+	}
+	if needsFallbackCompute {
+		teacherUser, uErr := r.GetUserByID(ctx, teacherID)
+		if uErr != nil && uErr != ErrNotFound {
+			return nil, uErr
+		}
+		teacherName := ""
+		if teacherUser != nil {
+			teacherName = teacherUser.FullName
+		}
+		card = models.TeacherDashboardCard7{
+			TeacherID:          teacherID,
+			TeacherName:        teacherName,
+			Card1MyGroupsCount: len(groups),
+		}
+		for _, g := range groups {
+			card.Card2ActiveStudents += g.ActiveStudentsCount
+			card.Card3LostStudents += g.DroppedStudentsCount
+			card.Card4DebtorsCount += g.DebtorStudentsCount
+			card.Card5PaidCount += g.PaidStudentsCount
+		}
+	}
+
 	schedule := make([]models.LessonScheduleItem, 0)
 	if len(groupIDs) > 0 {
 		today := time.Now().Format("2006-01-02")
-		qSched := fmt.Sprintf("group_lesson_schedule?group_id=in.(%s)&lesson_date=eq.%s",
+		qSched := fmt.Sprintf("group_lesson_schedule?group_id=in.(%s)&lesson_date=eq.%s&order=schedule_id.asc",
 			strings.Join(groupIDs, ","), today)
 		var rawSched []models.LessonScheduleItem
 		if err := r.doRequest(ctx, http.MethodGet, qSched, nil, "", &rawSched); err != nil {
 			return nil, err
-		}
-		if len(rawSched) == 0 {
-			qFallback := fmt.Sprintf("group_lesson_schedule?group_id=in.(%s)&order=lesson_date.desc&limit=10",
-				strings.Join(groupIDs, ","))
-			_ = r.doRequest(ctx, http.MethodGet, qFallback, nil, "", &rawSched)
 		}
 		for _, s := range rawSched {
 			if g, ok := groupMap[s.GroupID]; ok {
@@ -219,6 +243,25 @@ func (r *SupabaseRestRepository) GetTeacherDashboard(ctx context.Context, teache
 				s.RoomNumber = g.RoomNumber
 			}
 			schedule = append(schedule, s)
+		}
+
+		if needsFallbackCompute && len(schedule) > 0 {
+			schedIDs := make([]string, 0, len(schedule))
+			for _, s := range schedule {
+				schedIDs = append(schedIDs, s.ScheduleID)
+			}
+			var todayRecs []models.AttendanceRecord
+			qRecs := fmt.Sprintf("lesson_student_records?schedule_id=in.(%s)&select=record_id,attendance", strings.Join(schedIDs, ","))
+			if err := r.doRequest(ctx, http.MethodGet, qRecs, nil, "", &todayRecs); err != nil {
+				return nil, err
+			}
+			for _, rec := range todayRecs {
+				if rec.Attendance == "present" || rec.Attendance == "late" {
+					card.Card6TodayPresent++
+				} else if rec.Attendance == "absent" {
+					card.Card6TodayAbsent++
+				}
+			}
 		}
 	}
 
@@ -262,13 +305,17 @@ func (r *SupabaseRestRepository) ListGroups(ctx context.Context, teacherID strin
 		PaymentStatus string  `json:"payment_status"`
 		PaidUntilDate *string `json:"paid_until_date"`
 	}
-	_ = r.doRequest(ctx, http.MethodGet, "group_enrollments?select=enrollment_id,group_id,status_tag,payment_status,paid_until_date", nil, "", &enrollments)
+	if err := r.doRequest(ctx, http.MethodGet, "group_enrollments?select=enrollment_id,group_id,status_tag,payment_status,paid_until_date", nil, "", &enrollments); err != nil {
+		return nil, err
+	}
 
 	var teachers []struct {
 		UserID   string `json:"user_id"`
 		FullName string `json:"full_name"`
 	}
-	_ = r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.main_teacher", nil, "", &teachers)
+	if err := r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.main_teacher", nil, "", &teachers); err != nil {
+		return nil, err
+	}
 	teacherNames := make(map[string]string, len(teachers))
 	for _, t := range teachers {
 		teacherNames[t.UserID] = t.FullName
@@ -340,6 +387,17 @@ func (r *SupabaseRestRepository) ListGroupStudents(ctx context.Context, groupID 
 		return nil, err
 	}
 
+	var teacherSharePct float64 = 50.0
+	if grp.MainTeacherID != "" {
+		tUser, err := r.GetUserByID(ctx, grp.MainTeacherID)
+		if err != nil && err != ErrNotFound {
+			return nil, err
+		}
+		if tUser != nil && tUser.BaseSalarySharePct > 0 {
+			teacherSharePct = tUser.BaseSalarySharePct
+		}
+	}
+
 	var enrollments []struct {
 		EnrollmentID     string  `json:"enrollment_id"`
 		GroupID          string  `json:"group_id"`
@@ -362,9 +420,10 @@ func (r *SupabaseRestRepository) ListGroupStudents(ctx context.Context, groupID 
 	for _, e := range enrollments {
 		studentIDs = append(studentIDs, e.StudentID)
 	}
+	idList := strings.Join(studentIDs, ",")
 
 	var students []models.User
-	qUsers := fmt.Sprintf("users?user_id=in.(%s)", strings.Join(studentIDs, ","))
+	qUsers := fmt.Sprintf("users?user_id=in.(%s)", idList)
 	if err := r.doRequest(ctx, http.MethodGet, qUsers, nil, "", &students); err != nil {
 		return nil, err
 	}
@@ -373,9 +432,52 @@ func (r *SupabaseRestRepository) ListGroupStudents(ctx context.Context, groupID 
 		userMap[u.UserID] = u
 	}
 
+	var contacts []struct {
+		StudentID      string  `json:"student_id"`
+		FatherName     *string `json:"father_name"`
+		FatherPhone    *string `json:"father_phone"`
+		MotherName     *string `json:"mother_name"`
+		MotherPhone    *string `json:"mother_phone"`
+		ParentTelegram *string `json:"parent_telegram"`
+	}
+	qContacts := fmt.Sprintf("student_parent_contacts?student_id=in.(%s)", idList)
+	if err := r.doRequest(ctx, http.MethodGet, qContacts, nil, "", &contacts); err != nil {
+		// If 001_extend_schema.sql has not been applied yet on Supabase, PostgREST returns PGRST205
+		// for the new student_parent_contacts table. Allow the read endpoint to proceed without
+		// parent contacts, while surfacing all other database/network errors immediately.
+		if !strings.Contains(err.Error(), "PGRST205") {
+			return nil, err
+		}
+		contacts = nil
+	}
+	contactMap := make(map[string]struct {
+		FatherName     *string
+		FatherPhone    *string
+		MotherName     *string
+		MotherPhone    *string
+		ParentTelegram *string
+	}, len(contacts))
+	for _, c := range contacts {
+		contactMap[c.StudentID] = struct {
+			FatherName     *string
+			FatherPhone    *string
+			MotherName     *string
+			MotherPhone    *string
+			ParentTelegram *string
+		}{
+			FatherName:     c.FatherName,
+			FatherPhone:    c.FatherPhone,
+			MotherName:     c.MotherName,
+			MotherPhone:    c.MotherPhone,
+			ParentTelegram: c.ParentTelegram,
+		}
+	}
+
 	var records []models.AttendanceRecord
 	qRec := fmt.Sprintf("lesson_student_records?group_id=eq.%s&order=marked_at.desc", url.QueryEscape(groupID))
-	_ = r.doRequest(ctx, http.MethodGet, qRec, nil, "", &records)
+	if err := r.doRequest(ctx, http.MethodGet, qRec, nil, "", &records); err != nil {
+		return nil, err
+	}
 	latestRec := make(map[string]models.AttendanceRecord)
 	for _, rec := range records {
 		if _, exists := latestRec[rec.StudentID]; !exists {
@@ -387,6 +489,7 @@ func (r *SupabaseRestRepository) ListGroupStudents(ctx context.Context, groupID 
 	result := make([]models.GroupStudentItem, 0, len(enrollments))
 	for _, e := range enrollments {
 		u := userMap[e.StudentID]
+		c := contactMap[e.StudentID]
 		remLessons, overdueDays := CalculateLessonQuotaAndOverdue(e.PaidUntilDate, e.PaymentStatus, now)
 		item := models.GroupStudentItem{
 			StudentID:        e.StudentID,
@@ -403,7 +506,12 @@ func (r *SupabaseRestRepository) ListGroupStudents(ctx context.Context, groupID 
 			RemainingLessons: remLessons,
 			OverdueDays:      overdueDays,
 			MonthlyFeeSom:    grp.MonthlyPriceSom,
-			TeacherShareSom:  math.Round(grp.MonthlyPriceSom * 0.5),
+			TeacherShareSom:  math.Round(grp.MonthlyPriceSom * (teacherSharePct / 100.0)),
+			FatherName:       c.FatherName,
+			FatherPhone:      c.FatherPhone,
+			MotherName:       c.MotherName,
+			MotherPhone:      c.MotherPhone,
+			ParentTelegram:   c.ParentTelegram,
 		}
 		if rec, ok := latestRec[e.StudentID]; ok {
 			att := rec.Attendance
@@ -432,6 +540,9 @@ func (r *SupabaseRestRepository) GetScheduleByID(ctx context.Context, scheduleID
 	return &items[0], nil
 }
 
+// UpsertLessonAttendance persists attendance and attendance_change_count directly in Supabase PostgreSQL
+// (zero RAM state). First write sets attendance_change_count=1; second attempt without confirmation
+// returns 409 Conflict; confirmed override updates and increments attendance_change_count in PostgreSQL.
 func (r *SupabaseRestRepository) UpsertLessonAttendance(ctx context.Context, scheduleID string, actorUserID string, req models.AttendanceMarkRequest) (*models.AttendanceRecord, error) {
 	sched, err := r.GetScheduleByID(ctx, scheduleID)
 	if err != nil {
@@ -450,28 +561,30 @@ func (r *SupabaseRestRepository) UpsertLessonAttendance(ctx context.Context, sch
 		dbAtt = "excused_support"
 	}
 
-	key := scheduleID + ":" + req.StudentID
-
 	if len(existing) == 0 {
-		// 1st time marking attendance
 		actGrade := 4
 		if req.ActivityGrade1To5 != nil && *req.ActivityGrade1To5 >= 1 && *req.ActivityGrade1To5 <= 5 {
 			actGrade = *req.ActivityGrade1To5
 		}
 		payload := map[string]any{
-			"schedule_id":          scheduleID,
-			"group_id":             sched.GroupID,
-			"student_id":           req.StudentID,
-			"attendance":           dbAtt,
-			"late_minutes":         req.LateMinutes,
-			"activity_grade_1_5":   actGrade,
-			"teacher_bonus_coins":  req.TeacherBonusCoins,
-			"marked_by_teacher_id": actorUserID,
-			"marked_at":            time.Now().UTC().Format(time.RFC3339),
+			"schedule_id":             scheduleID,
+			"group_id":                sched.GroupID,
+			"student_id":              req.StudentID,
+			"attendance":              dbAtt,
+			"late_minutes":            req.LateMinutes,
+			"activity_grade_1_5":      actGrade,
+			"teacher_bonus_coins":     req.TeacherBonusCoins,
+			"marked_by_teacher_id":    actorUserID,
+			"marked_at":               time.Now().UTC().Format(time.RFC3339),
+			"attendance_change_count": 1,
+		}
+		if strings.TrimSpace(req.Reason) != "" {
+			payload["attendance_reason"] = strings.TrimSpace(req.Reason)
 		}
 		if req.VocabDictationScore10 != nil {
 			payload["vocab_dictation_score_10"] = *req.VocabDictationScore10
 		}
+
 		var inserted []models.AttendanceRecord
 		if err := r.doRequest(ctx, http.MethodPost, "lesson_student_records", payload, "return=representation", &inserted); err != nil {
 			return nil, err
@@ -479,24 +592,14 @@ func (r *SupabaseRestRepository) UpsertLessonAttendance(ctx context.Context, sch
 		if len(inserted) == 0 {
 			return nil, fmt.Errorf("empty response on attendance insert")
 		}
-		r.mu.Lock()
-		r.changeCount[key] = 1
-		r.mu.Unlock()
-		inserted[0].AttendanceChangeCount = 1
 		return &inserted[0], nil
 	}
 
-	// Existing record found -> check 2nd-change lock
 	curr := existing[0]
-	r.mu.Lock()
 	changeCount := curr.AttendanceChangeCount
-	if r.changeCount[key] > changeCount {
-		changeCount = r.changeCount[key]
-	}
 	if changeCount <= 0 {
 		changeCount = 1
 	}
-	r.mu.Unlock()
 
 	if !req.ConfirmedOverride {
 		return nil, &AttendanceConflict{
@@ -505,12 +608,17 @@ func (r *SupabaseRestRepository) UpsertLessonAttendance(ctx context.Context, sch
 		}
 	}
 
+	nextCount := changeCount + 1
 	updatePayload := map[string]any{
-		"attendance":           dbAtt,
-		"late_minutes":         req.LateMinutes,
-		"teacher_bonus_coins":  req.TeacherBonusCoins,
-		"marked_by_teacher_id": actorUserID,
-		"marked_at":            time.Now().UTC().Format(time.RFC3339),
+		"attendance":              dbAtt,
+		"late_minutes":            req.LateMinutes,
+		"teacher_bonus_coins":     req.TeacherBonusCoins,
+		"marked_by_teacher_id":    actorUserID,
+		"marked_at":               time.Now().UTC().Format(time.RFC3339),
+		"attendance_change_count": nextCount,
+	}
+	if strings.TrimSpace(req.Reason) != "" {
+		updatePayload["attendance_reason"] = strings.TrimSpace(req.Reason)
 	}
 	if req.ActivityGrade1To5 != nil {
 		updatePayload["activity_grade_1_5"] = *req.ActivityGrade1To5
@@ -527,11 +635,6 @@ func (r *SupabaseRestRepository) UpsertLessonAttendance(ctx context.Context, sch
 	if len(updated) == 0 {
 		return nil, ErrNotFound
 	}
-	nextCount := changeCount + 1
-	r.mu.Lock()
-	r.changeCount[key] = nextCount
-	r.mu.Unlock()
-	updated[0].AttendanceChangeCount = nextCount
 	return &updated[0], nil
 }
 
@@ -539,7 +642,11 @@ func (r *SupabaseRestRepository) GetFinanceSummary(ctx context.Context, teacherI
 	sharePct := 50.0
 	teacherName := ""
 	if teacherID != "" {
-		if u, err := r.GetUserByID(ctx, teacherID); err == nil && u != nil {
+		u, err := r.GetUserByID(ctx, teacherID)
+		if err != nil && err != ErrNotFound {
+			return nil, err
+		}
+		if u != nil {
 			teacherName = u.FullName
 			if u.BaseSalarySharePct > 0 {
 				sharePct = u.BaseSalarySharePct
@@ -582,7 +689,9 @@ func (r *SupabaseRestRepository) GetFinanceSummary(ctx context.Context, teacherI
 	}
 
 	var users []models.User
-	_ = r.doRequest(ctx, http.MethodGet, "users?role=eq.student", nil, "", &users)
+	if err := r.doRequest(ctx, http.MethodGet, "users?role=eq.student", nil, "", &users); err != nil {
+		return nil, err
+	}
 	userMap := make(map[string]models.User, len(users))
 	for _, u := range users {
 		userMap[u.UserID] = u
@@ -638,13 +747,19 @@ func (r *SupabaseRestRepository) GetReceptionOverview(ctx context.Context) (*mod
 	}
 
 	var records []models.AttendanceRecord
-	_ = r.doRequest(ctx, http.MethodGet, "lesson_student_records?select=record_id,group_id,attendance", nil, "", &records)
+	if err := r.doRequest(ctx, http.MethodGet, "lesson_student_records?select=record_id,group_id,attendance", nil, "", &records); err != nil {
+		return nil, err
+	}
 
 	var tickets []models.Ticket
-	_ = r.doRequest(ctx, http.MethodGet, "support_and_reception_tickets?select=ticket_id,group_id,status", nil, "", &tickets)
+	if err := r.doRequest(ctx, http.MethodGet, "support_and_reception_tickets?select=ticket_id,group_id,status", nil, "", &tickets); err != nil {
+		return nil, err
+	}
 
 	var kpis []models.TeacherKPILeaderboard
-	_ = r.doRequest(ctx, http.MethodGet, "teacher_kpi_and_leaderboard?select=teacher_id,total_kpi_pct", nil, "", &kpis)
+	if err := r.doRequest(ctx, http.MethodGet, "teacher_kpi_and_leaderboard?select=teacher_id,total_kpi_pct", nil, "", &kpis); err != nil {
+		return nil, err
+	}
 	kpiMap := make(map[string]float64, len(kpis))
 	for _, k := range kpis {
 		kpiMap[k.TeacherID] = k.TotalKPIPct
@@ -683,7 +798,7 @@ func (r *SupabaseRestRepository) GetReceptionOverview(ctx context.Context) (*mod
 			}
 		}
 		for _, tk := range tickets {
-			if teacherGroups[tk.GroupID] && tk.Status != "completed" && tk.Status != "resolved_mastered" {
+			if teacherGroups[tk.GroupID] && tk.Status != "completed" && tk.Status != "resolved_mastered" && tk.Status != "unresolved_retake" && tk.Status != "escaped_missing" {
 				stat.OpenTicketsCount++
 			}
 		}
@@ -701,20 +816,33 @@ func (r *SupabaseRestRepository) GetReceptionOverview(ctx context.Context) (*mod
 	return resp, nil
 }
 
-func (r *SupabaseRestRepository) ListTickets(ctx context.Context, teacherID string, includeAll bool) ([]models.Ticket, error) {
+func (r *SupabaseRestRepository) ListTickets(ctx context.Context, teacherID string, includeAll bool, statusFilter string, typeFilter string) ([]models.Ticket, error) {
+	q := "support_and_reception_tickets?order=created_at.desc"
+	if statusFilter != "" {
+		q += "&status=eq." + url.QueryEscape(statusFilter)
+	}
+	if typeFilter != "" {
+		q += "&ticket_type=eq." + url.QueryEscape(typeFilter)
+	}
+
 	var tickets []models.Ticket
-	if err := r.doRequest(ctx, http.MethodGet, "support_and_reception_tickets?order=created_at.desc", nil, "", &tickets); err != nil {
+	if err := r.doRequest(ctx, http.MethodGet, q, nil, "", &tickets); err != nil {
 		return nil, err
 	}
 
-	groups, _ := r.ListGroups(ctx, "", true)
+	groups, err := r.ListGroups(ctx, "", true)
+	if err != nil {
+		return nil, err
+	}
 	groupMap := make(map[string]models.GroupSummary, len(groups))
 	for _, g := range groups {
 		groupMap[g.GroupID] = g
 	}
 
 	var users []models.User
-	_ = r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name", nil, "", &users)
+	if err := r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name", nil, "", &users); err != nil {
+		return nil, err
+	}
 	userNames := make(map[string]string, len(users))
 	for _, u := range users {
 		userNames[u.UserID] = u.FullName
@@ -747,13 +875,9 @@ func (r *SupabaseRestRepository) CreateTicket(ctx context.Context, createdByUser
 	if req.TargetSupportRoom != nil && *req.TargetSupportRoom != "" {
 		targetRoom = *req.TargetSupportRoom
 	}
-	ticketType := req.TicketType
-	if ticketType == "absence_followup" {
-		ticketType = "debtor_notification"
-	}
 
 	payload := map[string]any{
-		"ticket_type":          ticketType,
+		"ticket_type":          req.TicketType,
 		"student_id":           req.StudentID,
 		"group_id":             req.GroupID,
 		"from_main_teacher_id": createdByUserID,
@@ -784,10 +908,10 @@ func (r *SupabaseRestRepository) UpdateTicketStatus(ctx context.Context, ticketI
 	if req.ParentResponseNote != nil {
 		payload["parent_response_note"] = *req.ParentResponseNote
 	}
-	if req.Status == "parent_contacted" || req.Status == "in_progress" {
+	if req.Status == "dispatched_to_corridor" || req.Status == "checked_in_support_room" {
 		payload["parent_contacted_at"] = nowStr
 	}
-	if req.Status == "completed" || req.Status == "resolved_mastered" {
+	if req.Status == "resolved_mastered" || req.Status == "unresolved_retake" || req.Status == "escaped_missing" {
 		payload["resolved_at"] = nowStr
 	}
 
@@ -810,7 +934,9 @@ func (r *SupabaseRestRepository) ListGroupWeeklyRatings(ctx context.Context, gro
 	}
 
 	var users []models.User
-	_ = r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.student", nil, "", &users)
+	if err := r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.student", nil, "", &users); err != nil {
+		return nil, err
+	}
 	userNames := make(map[string]string, len(users))
 	for _, u := range users {
 		userNames[u.UserID] = u.FullName
@@ -828,7 +954,9 @@ func (r *SupabaseRestRepository) ListKPILeaderboard(ctx context.Context) ([]mode
 	}
 
 	var users []models.User
-	_ = r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.main_teacher", nil, "", &users)
+	if err := r.doRequest(ctx, http.MethodGet, "users?select=user_id,full_name&role=eq.main_teacher", nil, "", &users); err != nil {
+		return nil, err
+	}
 	userNames := make(map[string]string, len(users))
 	for _, u := range users {
 		userNames[u.UserID] = u.FullName

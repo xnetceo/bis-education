@@ -322,8 +322,18 @@ func (m *mockRepo) GetReceptionOverview(ctx context.Context) (*models.ReceptionO
 	}, nil
 }
 
-func (m *mockRepo) ListTickets(ctx context.Context, teacherID string, includeAll bool) ([]models.Ticket, error) {
-	return m.tickets, nil
+func (m *mockRepo) ListTickets(ctx context.Context, teacherID string, includeAll bool, statusFilter string, typeFilter string) ([]models.Ticket, error) {
+	out := make([]models.Ticket, 0, len(m.tickets))
+	for _, tk := range m.tickets {
+		if statusFilter != "" && tk.Status != statusFilter {
+			continue
+		}
+		if typeFilter != "" && tk.TicketType != typeFilter {
+			continue
+		}
+		out = append(out, tk)
+	}
+	return out, nil
 }
 
 func (m *mockRepo) CreateTicket(ctx context.Context, createdByUserID string, req models.CreateTicketRequest) (*models.Ticket, error) {
@@ -466,8 +476,23 @@ func TestAttendanceSecondChangeLock(t *testing.T) {
 	if resp3.Data.AttendanceChangeCount != 2 || resp3.Data.Attendance != "absent" {
 		t.Fatalf("expected changeCount=2 and attendance=absent, got %+v", resp3.Data)
 	}
-	if len(repo.tickets) != 1 || repo.tickets[0].TicketType != "absence_followup" {
-		t.Fatalf("expected automatic absence_followup ticket to be created for reception, got %+v", repo.tickets)
+	if len(repo.tickets) != 1 || repo.tickets[0].TicketType != "debtor_notification" {
+		t.Fatalf("expected automatic debtor_notification ticket to be created for reception, got %+v", repo.tickets)
+	}
+
+	// 4. Bonus coins > 10 -> 400 Bad Request (enforcing CHECK constraint 0..10)
+	badCoinsBody, _ := json.Marshal(models.AttendanceMarkRequest{
+		StudentID:         "student-2",
+		Attendance:        "present",
+		TeacherBonusCoins: 15,
+	})
+	reqBadCoins := httptest.NewRequest(http.MethodPost, "/api/v1/lessons/sched-1/attendance", bytes.NewReader(badCoinsBody))
+	reqBadCoins.Header.Set("Authorization", "Bearer "+token)
+	reqBadCoins.Header.Set("Content-Type", "application/json")
+	recBadCoins := httptest.NewRecorder()
+	router.ServeHTTP(recBadCoins, reqBadCoins)
+	if recBadCoins.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for teacherBonusCoins=15, got %d", recBadCoins.Code)
 	}
 }
 
@@ -557,5 +582,68 @@ func TestRBACGroupOwnershipAndReceptionOverview(t *testing.T) {
 
 	if recReceptionAllowed.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK when reception accesses /api/v1/reception/overview, got %d", recReceptionAllowed.Code)
+	}
+
+	// 5. Unauthenticated request -> 401 Unauthorized
+	reqNoAuth := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	recNoAuth := httptest.NewRecorder()
+	router.ServeHTTP(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized without Bearer token, got %d", recNoAuth.Code)
+	}
+}
+
+func TestTicketsFilterAndLifecycle(t *testing.T) {
+	repo := newMockRepo()
+	router := setupTestRouter(repo)
+	teacherToken := signTestJWT(t, "teacher-1", models.RoleMainTeacher)
+	receptionToken := signTestJWT(t, "reception-1", models.RoleReception)
+
+	// 1. Create canonical send_to_support_now ticket -> 201 Created
+	createBody, _ := json.Marshal(models.CreateTicketRequest{
+		TicketType:     "send_to_support_now",
+		StudentID:      "student-1",
+		GroupID:        "group-1",
+		WeakTopicTitle: "Past Continuous",
+	})
+	reqCreate := httptest.NewRequest(http.MethodPost, "/api/v1/tickets", bytes.NewReader(createBody))
+	reqCreate.Header.Set("Authorization", "Bearer "+teacherToken)
+	reqCreate.Header.Set("Content-Type", "application/json")
+	recCreate := httptest.NewRecorder()
+	router.ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", recCreate.Code, recCreate.Body.String())
+	}
+
+	// 2. Filter tickets by status and type -> returns 1 ticket
+	reqFilter := httptest.NewRequest(http.MethodGet, "/api/v1/tickets?status=pending_reception&type=send_to_support_now", nil)
+	reqFilter.Header.Set("Authorization", "Bearer "+teacherToken)
+	recFilter := httptest.NewRecorder()
+	router.ServeHTTP(recFilter, reqFilter)
+	if recFilter.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on filtered tickets, got %d", recFilter.Code)
+	}
+	var listResp struct {
+		OK   bool            `json:"ok"`
+		Data []models.Ticket `json:"data"`
+	}
+	if err := json.Unmarshal(recFilter.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("failed to decode ticket list: %v", err)
+	}
+	if len(listResp.Data) != 1 || listResp.Data[0].TicketType != "send_to_support_now" {
+		t.Fatalf("expected 1 send_to_support_now ticket, got %+v", listResp.Data)
+	}
+
+	// 3. Reception transitions ticket status to checked_in_support_room -> 200 OK
+	statusBody, _ := json.Marshal(models.UpdateTicketStatusRequest{
+		Status: "checked_in_support_room",
+	})
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/tickets/ticket-1/status", bytes.NewReader(statusBody))
+	reqPatch.Header.Set("Authorization", "Bearer "+receptionToken)
+	reqPatch.Header.Set("Content-Type", "application/json")
+	recPatch := httptest.NewRecorder()
+	router.ServeHTTP(recPatch, reqPatch)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK updating ticket status, got %d: %s", recPatch.Code, recPatch.Body.String())
 	}
 }

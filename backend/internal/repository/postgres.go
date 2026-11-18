@@ -29,6 +29,7 @@ func (r *PostgresRepository) Ping(ctx context.Context) error {
 
 const userSelectColumns = `
 	user_id::text,
+	auth_uid::text,
 	role::text,
 	full_name,
 	phone,
@@ -44,7 +45,7 @@ const userSelectColumns = `
 	telegram_handle,
 	payout_card_number,
 	COALESCE(notifications_enabled, false),
-	COALESCE(notify_before_minutes, 15),
+	COALESCE(notify_before_minutes, 10),
 	created_at,
 	updated_at
 `
@@ -54,6 +55,7 @@ func scanUser(row pgx.Row) (*models.User, error) {
 	var roleStr string
 	err := row.Scan(
 		&u.UserID,
+		&u.AuthUID,
 		&roleStr,
 		&u.FullName,
 		&u.Phone,
@@ -87,8 +89,8 @@ func (r *PostgresRepository) ResolveUserForAuth(ctx context.Context, sub string,
 	query := `
 		SELECT ` + userSelectColumns + `
 		FROM public.users
-		WHERE (user_id::text = $1 OR ($2 <> '' AND LOWER(email) = LOWER($2)))
-		ORDER BY (user_id::text = $1) DESC
+		WHERE (auth_uid::text = $1 OR user_id::text = $1 OR ($2 <> '' AND LOWER(email) = LOWER($2)))
+		ORDER BY (auth_uid::text = $1) DESC, (user_id::text = $1) DESC
 		LIMIT 1
 	`
 	return scanUser(r.pool.QueryRow(ctx, query, sub, email))
@@ -106,7 +108,7 @@ func (r *PostgresRepository) GetUserByID(ctx context.Context, userID string) (*m
 
 func (r *PostgresRepository) UpdateNotificationPreferences(ctx context.Context, userID string, input models.NotificationPreferencesInput) (*models.User, error) {
 	if input.NotifyBeforeMinutes <= 0 {
-		input.NotifyBeforeMinutes = 15
+		input.NotifyBeforeMinutes = 10
 	}
 	query := `
 		UPDATE public.users
@@ -213,6 +215,9 @@ func (r *PostgresRepository) GetTeacherDashboard(ctx context.Context, teacherID 
 		}
 		schedule = append(schedule, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating today's schedule: %w", err)
+	}
 
 	return &models.TeacherDashboardResponse{
 		Cards:         cards,
@@ -286,6 +291,9 @@ func (r *PostgresRepository) ListGroups(ctx context.Context, teacherID string, i
 			return nil, err
 		}
 		result = append(result, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating groups: %w", err)
 	}
 	return result, nil
 }
@@ -374,6 +382,7 @@ func (r *PostgresRepository) ListGroupStudents(ctx context.Context, groupID stri
 			spc.father_phone,
 			spc.mother_name,
 			spc.mother_phone,
+			spc.parent_telegram,
 			lsr.attendance::text,
 			lsr.activity_grade_1_5,
 			COALESCE(lsr.attendance_change_count, 0)
@@ -424,6 +433,7 @@ func (r *PostgresRepository) ListGroupStudents(ctx context.Context, groupID stri
 			&item.FatherPhone,
 			&item.MotherName,
 			&item.MotherPhone,
+			&item.ParentTelegram,
 			&item.TodayAttendance,
 			&item.ActivityGrade1To5,
 			&item.AttendanceChangeCount,
@@ -433,6 +443,9 @@ func (r *PostgresRepository) ListGroupStudents(ctx context.Context, groupID stri
 		item.TeacherShareSom = math.Round(item.MonthlyFeeSom * (sharePct / 100.0))
 		item.RemainingLessons, item.OverdueDays = CalculateLessonQuotaAndOverdue(item.PaidUntilDate, item.PaymentStatus, now)
 		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating group students: %w", err)
 	}
 	return result, nil
 }
@@ -698,12 +711,15 @@ func (r *PostgresRepository) GetFinanceSummary(ctx context.Context, teacherID st
 	var sharePct float64 = 50.0
 
 	if teacherID != "" {
-		_ = r.pool.QueryRow(ctx, `
+		err := r.pool.QueryRow(ctx, `
 			SELECT full_name, COALESCE(base_salary_share_pct, 50.0)::float8
 			FROM public.users
 			WHERE user_id::text = $1
 			LIMIT 1
 		`, teacherID).Scan(&teacherName, &sharePct)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("failed to query teacher profile for finance summary: %w", err)
+		}
 	}
 	if sharePct <= 0 {
 		sharePct = 50.0
@@ -781,6 +797,9 @@ func (r *PostgresRepository) GetFinanceSummary(ctx context.Context, teacherID st
 			summary.GrossRevenueSom += priceSom
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating finance enrollments: %w", err)
+	}
 
 	summary.TeacherShareSom = math.Round(summary.GrossRevenueSom * (sharePct / 100.0))
 	summary.CenterShareSom = summary.GrossRevenueSom - summary.TeacherShareSom
@@ -846,10 +865,13 @@ func (r *PostgresRepository) GetReceptionOverview(ctx context.Context) (*models.
 		resp.ActiveTicketsCount += st.OpenTicketsCount
 		resp.Teachers = append(resp.Teachers, st)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating reception overview: %w", err)
+	}
 	return resp, nil
 }
 
-func (r *PostgresRepository) ListTickets(ctx context.Context, teacherID string, includeAll bool) ([]models.Ticket, error) {
+func (r *PostgresRepository) ListTickets(ctx context.Context, teacherID string, includeAll bool, statusFilter string, typeFilter string) ([]models.Ticket, error) {
 	query := `
 		SELECT
 			t.ticket_id::text,
@@ -873,9 +895,11 @@ func (r *PostgresRepository) ListTickets(ctx context.Context, teacherID string, 
 		LEFT JOIN public.users stu ON stu.user_id = t.student_id
 		LEFT JOIN public.groups g ON g.group_id = t.group_id
 		WHERE ($2::boolean = true OR g.main_teacher_id::text = $1 OR t.from_main_teacher_id::text = $1 OR t.assigned_support_teacher_id::text = $1)
+		  AND ($3 = '' OR t.status::text = $3)
+		  AND ($4 = '' OR t.ticket_type::text = $4)
 		ORDER BY t.created_at DESC
 	`
-	rows, err := r.pool.Query(ctx, query, teacherID, includeAll)
+	rows, err := r.pool.Query(ctx, query, teacherID, includeAll, statusFilter, typeFilter)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list tickets: %w", err)
 	}
@@ -906,6 +930,9 @@ func (r *PostgresRepository) ListTickets(ctx context.Context, teacherID string, 
 			return nil, err
 		}
 		tickets = append(tickets, tk)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating tickets: %w", err)
 	}
 	return tickets, nil
 }
@@ -1001,8 +1028,8 @@ func (r *PostgresRepository) UpdateTicketStatus(ctx context.Context, ticketID st
 		UPDATE public.support_and_reception_tickets
 		SET status = $2::ticket_status,
 		    parent_response_note = COALESCE($3, parent_response_note),
-		    parent_contacted_at = CASE WHEN $2 IN ('parent_contacted', 'in_progress') THEN NOW() ELSE parent_contacted_at END,
-		    resolved_at = CASE WHEN $2 IN ('completed', 'resolved_mastered') THEN NOW() ELSE resolved_at END
+		    parent_contacted_at = CASE WHEN $2 IN ('dispatched_to_corridor', 'checked_in_support_room', 'parent_contacted', 'in_progress') THEN COALESCE(parent_contacted_at, NOW()) ELSE parent_contacted_at END,
+		    resolved_at = CASE WHEN $2 IN ('resolved_mastered', 'unresolved_retake', 'escaped_missing', 'completed') THEN COALESCE(resolved_at, NOW()) ELSE resolved_at END
 		WHERE ticket_id::text = $1
 		RETURNING
 			ticket_id::text,
@@ -1103,6 +1130,9 @@ func (r *PostgresRepository) ListGroupWeeklyRatings(ctx context.Context, groupID
 		}
 		ratings = append(ratings, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating weekly ratings: %w", err)
+	}
 	return ratings, nil
 }
 
@@ -1163,6 +1193,9 @@ func (r *PostgresRepository) ListKPILeaderboard(ctx context.Context) ([]models.T
 			return nil, err
 		}
 		list = append(list, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed iterating KPI leaderboard: %w", err)
 	}
 	return list, nil
 }

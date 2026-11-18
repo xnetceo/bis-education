@@ -1040,7 +1040,6 @@ export default function CabinetScreen() {
                   className={`mob-sheet-option ${!isDark ? 'is-selected' : ''}`}
                   onClick={() => {
                     setTheme('light');
-                    showToast('Kunduzgi rejim yoqildi');
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1058,7 +1057,6 @@ export default function CabinetScreen() {
                   className={`mob-sheet-option ${isDark ? 'is-selected' : ''}`}
                   onClick={() => {
                     setTheme('dark');
-                    showToast('Tungi rejim yoqildi');
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1076,7 +1074,6 @@ export default function CabinetScreen() {
                   className={`mob-sheet-option ${privacyMode ? 'is-selected' : ''}`}
                   onClick={() => {
                     togglePrivacy();
-                    showToast(!privacyMode ? 'Summani yashirish yoqildi' : "Summani ko'rsatish yoqildi");
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

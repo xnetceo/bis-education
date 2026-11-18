@@ -27,6 +27,8 @@ export interface StudentRecord {
   fatherPhone?: string;
   motherName?: string;
   motherPhone?: string;
+  primaryParentRelation?: 'father' | 'mother' | 'guardian' | string;
+  parentTelegram?: string;
   group: string;
   phone: string;
   parentPhone?: string;
@@ -34,8 +36,11 @@ export interface StudentRecord {
   avatar: string;
   status: string;
   finance: 'paid' | 'pending' | 'black' | 'shield' | 'unpaid' | string;
-  paymentStatus?: 'paid' | 'unpaid';
+  paymentStatus?: 'paid' | 'unpaid' | string;
+  remainingPaidLessons?: number;
+  monthlyLessonsQuota?: number;
   debt?: number;
+  debtAmount?: number;
   price: number;
   lastPaid: string;
   nextPaid: string;
@@ -50,15 +55,19 @@ export interface StudentRecord {
   attTime?: string;
   attUpdatedAt?: string;
   attMarkedCount?: number;
+  attendanceChangeCount?: number;
+  lastOverrideConfirmed?: boolean;
   attendanceHistory?: AttendanceHistoryEntry[];
   act?: number;
   coins?: number;
-  scores?: number[];
+  scores?: any;
   wrongAnswers?: WrongAnswerEntry[];
   appeal?: boolean;
   isNew?: boolean;
   isPotentialFail?: boolean;
   isWatchlist?: boolean;
+  isXavfFlagged?: boolean;
+  isNazoratFlagged?: boolean;
   watchlistReason?: string;
   history?: StudentHistoryEntry[];
   receptionNotifiedAt?: string;
@@ -153,14 +162,20 @@ export const STRICT_TEACHER_ID = '202601';
 export const PRIMARY_TEACHER_UUID = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
 export const SECONDARY_TEACHER_UUID = 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22';
 
-export function resolveCanonicalTeacherId(rawId?: string | null): string {
-  const clean = String(rawId || '').trim();
+export function resolveCanonicalTeacherId(
+  rawId?: string | { id?: string; uuid?: string; teacherId?: string; teacherUuid?: string; display_code?: string } | null
+): string {
+  const extracted =
+    typeof rawId === 'object' && rawId !== null
+      ? rawId.id || rawId.teacherId || rawId.display_code || rawId.uuid || rawId.teacherUuid || ''
+      : String(rawId || '');
+  const clean = String(extracted || '').trim();
   if (!clean) return STRICT_TEACHER_ID;
   const lower = clean.toLowerCase();
-  if (lower === PRIMARY_TEACHER_UUID || lower === STRICT_TEACHER_ID) {
+  if (lower === PRIMARY_TEACHER_UUID || lower === STRICT_TEACHER_ID || lower === 't1') {
     return STRICT_TEACHER_ID;
   }
-  if (lower === SECONDARY_TEACHER_UUID || lower === '202602') {
+  if (lower === SECONDARY_TEACHER_UUID || lower === '202602' || lower === 't2') {
     return SECONDARY_TEACHER_UUID;
   }
   return clean;
@@ -334,10 +349,18 @@ export function computeStudentPaymentLessonsMeta(
     else if (diff < 0) daysUntilDue = Math.abs(diff);
   }
 
-  const isExpired = isStudentDebtor(student, todayIso) || overdueDays > 0;
+  const hasDbRemaining = typeof student.remainingPaidLessons === 'number';
+  const dbRemaining = hasDbRemaining ? Math.max(0, Number(student.remainingPaidLessons)) : null;
+
+  const isExpired =
+    isStudentDebtor(student, todayIso) ||
+    overdueDays > 0 ||
+    (dbRemaining !== null && dbRemaining <= 0);
 
   let remainingLessons = 0;
-  if (!isExpired && dueDays !== null && dueDays >= todayDays) {
+  if (dbRemaining !== null) {
+    remainingLessons = isExpired ? 0 : dbRemaining;
+  } else if (!isExpired && dueDays !== null && dueDays >= todayDays) {
     const weekdaySet = new Set(weekdays);
     let count = 0;
     const span = Math.min(dueDays - todayDays, 45);
@@ -359,8 +382,8 @@ export function computeStudentPaymentLessonsMeta(
 
   if (isExpired || remainingLessons <= 0) {
     tone = 'red';
-    label = overdueDays > 0 ? `Tugagan (+${overdueDays} kun)` : 'Tugagan';
-    compactLabel = 'Tugagan';
+    label = overdueDays > 0 ? `Tugagan (+${overdueDays} kun)` : 'Qarzdor';
+    compactLabel = 'Qarzdor';
   } else if (remainingLessons <= 3) {
     tone = 'amber';
     label = `${remainingLessons} dars qoldi`;
@@ -384,7 +407,7 @@ export function computeStudentPaymentLessonsMeta(
     overdueDays,
     daysUntilDue,
     lessonsPerWeek,
-    totalCycleLessons,
+    totalCycleLessons: Number(student.monthlyLessonsQuota) || totalCycleLessons,
     remainingLessons,
     isExpired,
     tone,
@@ -394,11 +417,33 @@ export function computeStudentPaymentLessonsMeta(
   };
 }
 
+export function formatStudentParentLabel(student?: Partial<StudentRecord> | null): string {
+  if (!student) return 'Kiritilmagan';
+  const rel = String(student.primaryParentRelation || '').toLowerCase();
+  const father = String(student.fatherName || '').trim();
+  const mother = String(student.motherName || '').trim();
+  if (rel === 'mother' && mother) {
+    return `${mother} (Onasi)`;
+  }
+  if (rel === 'father' && father) {
+    return `${father} (Otasi)`;
+  }
+  if (rel === 'guardian' && (father || mother)) {
+    return `${father || mother} (Vasiy)`;
+  }
+  const rawParent = String(student.parentName || '').trim();
+  if (rawParent) return rawParent;
+  if (father) return `${father} (Otasi)`;
+  if (mother) return `${mother} (Onasi)`;
+  return 'Kiritilmagan';
+}
+
 export function getStudentParentContacts(student?: Partial<StudentRecord> | null): {
   fatherName: string;
   fatherPhone: string;
   motherName: string;
   motherPhone: string;
+  primaryParentRelation: string;
   parentTg: string;
 } {
   if (!student) {
@@ -407,13 +452,16 @@ export function getStudentParentContacts(student?: Partial<StudentRecord> | null
       fatherPhone: '',
       motherName: 'Kiritilmagan',
       motherPhone: '',
+      primaryParentRelation: 'father',
       parentTg: '',
     };
   }
 
   const rawParentName = (student.parentName || '').trim();
-  const isMotherPrimary = /\(onasi\)/i.test(rawParentName);
-  const cleanParentName = rawParentName.replace(/\s*\((otasi|onasi)\)\s*/gi, '').trim();
+  const isMotherPrimary =
+    String(student.primaryParentRelation || '').toLowerCase() === 'mother' ||
+    /\(onasi\)/i.test(rawParentName);
+  const cleanParentName = rawParentName.replace(/\s*\((otasi|onasi|vasiy)\)\s*/gi, '').trim();
 
   const fatherName =
     (student.fatherName || '').trim() || (!isMotherPrimary && cleanParentName ? cleanParentName : 'Kiritilmagan');
@@ -430,7 +478,8 @@ export function getStudentParentContacts(student?: Partial<StudentRecord> | null
     fatherPhone,
     motherName,
     motherPhone,
-    parentTg: (student.parentTg || '').trim(),
+    primaryParentRelation: isMotherPrimary ? 'mother' : 'father',
+    parentTg: (student.parentTelegram || student.parentTg || '').trim(),
   };
 }
 

@@ -79,7 +79,6 @@ export default function RankingScreen() {
               value={chartGroup}
               onChange={(e) => {
                 setChartGroup(e.target.value);
-                showToast(`Grafik yangilandi: ${e.target.options[e.target.selectedIndex].text}`);
               }}
               className="btn btn-outline btn-sm"
             >

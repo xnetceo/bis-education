@@ -1952,7 +1952,6 @@ export default function PlatformOverlays() {
                 className={`btn ${theme === 'light' ? 'btn-indigo' : 'btn-outline'}`}
                 onClick={() => {
                   setTheme('light');
-                  showToast("Kun rejimi yoqildi");
                 }}
               >
                 <span>☀️ Kun rejimi</span>
@@ -1962,7 +1961,6 @@ export default function PlatformOverlays() {
                 className={`btn ${theme === 'dark' ? 'btn-indigo' : 'btn-outline'}`}
                 onClick={() => {
                   setTheme('dark');
-                  showToast("Tun rejimi yoqildi");
                 }}
               >
                 <span>🌙 Tun rejimi</span>
@@ -2488,8 +2486,12 @@ export default function PlatformOverlays() {
                           onClick={async () => {
                             setIsSavingAloqa(true);
                             try {
+                              const payloadKey =
+                                aloqaEditField === 'parentTg'
+                                  ? 'parentTelegram'
+                                  : aloqaEditField;
                               await updateStudentContact(s.id, {
-                                [aloqaEditField]: aloqaEditValue.trim(),
+                                [payloadKey]: aloqaEditValue.trim(),
                               });
                               setAloqaEditField(null);
                               setAloqaConfirmOpen(false);
@@ -3161,7 +3163,7 @@ export default function PlatformOverlays() {
               <button
                 type="button"
                 className="btn btn-indigo btn-sm"
-                onClick={() => showToast(`${tr.code} ijro etilmoqda`)}
+                onClick={() => {}}
               >
                 {tr.code} — Audio qo'yish • {tr.dur}
               </button>

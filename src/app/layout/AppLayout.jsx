@@ -248,15 +248,11 @@ export default function AppLayout() {
   };
 
   const handleToggleTheme = () => {
-    const nextDark = !isDark;
     toggleTheme();
-    showToast(nextDark ? 'Tun rejimi yoqildi' : 'Kun rejimi yoqildi');
   };
 
   const handleTogglePrivacy = () => {
-    const next = !privacyMode;
     togglePrivacy();
-    showToast(next ? 'Maxfiylik rejimi yoqildi' : "Maxfiylik rejimi o'chirildi");
   };
 
   const activeNav = NAV_ITEMS.find((item) => {

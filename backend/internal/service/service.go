@@ -104,10 +104,25 @@ func (s *Service) MarkLessonAttendance(ctx context.Context, user middleware.Auth
 		return nil, fmt.Errorf("%w: scheduleId and studentId are required", ErrInvalidInput)
 	}
 
+	if req.LateMinutes < 0 {
+		return nil, fmt.Errorf("%w: lateMinutes cannot be negative", ErrInvalidInput)
+	}
+	if req.TeacherBonusCoins < 0 || req.TeacherBonusCoins > 10 {
+		return nil, fmt.Errorf("%w: teacherBonusCoins must be between 0 and 10", ErrInvalidInput)
+	}
+	if req.ActivityGrade1To5 != nil && (*req.ActivityGrade1To5 < 1 || *req.ActivityGrade1To5 > 5) {
+		return nil, fmt.Errorf("%w: activityGrade1To5 must be between 1 and 5", ErrInvalidInput)
+	}
+	if req.VocabDictationScore10 != nil && (*req.VocabDictationScore10 < 0 || *req.VocabDictationScore10 > 10) {
+		return nil, fmt.Errorf("%w: vocabDictationScore10 must be between 0 and 10", ErrInvalidInput)
+	}
+
 	switch req.Attendance {
-	case "present", "absent", "late", "excused", "excused_support":
+	case "present", "absent", "late", "excused_support":
+	case "excused":
+		req.Attendance = "excused_support"
 	default:
-		return nil, fmt.Errorf("%w: attendance must be one of present, absent, late, excused, excused_support", ErrInvalidInput)
+		return nil, fmt.Errorf("%w: attendance must be one of present, absent, late, excused_support", ErrInvalidInput)
 	}
 
 	sched, err := s.repo.GetScheduleByID(ctx, scheduleID)
@@ -133,14 +148,14 @@ func (s *Service) MarkLessonAttendance(ctx context.Context, user middleware.Auth
 		return nil, err
 	}
 
-	// Automatically notify reception when a student is marked absent
+	// Automatically notify reception when a student is marked absent using canonical enum value.
 	if req.Attendance == "absent" {
 		reasonText := strings.TrimSpace(req.Reason)
 		if reasonText == "" {
 			reasonText = "O'quvchi darsga kelmadi (avtomatik davomat xabarnomasi)"
 		}
 		_, ticketErr := s.repo.CreateTicket(ctx, user.UserID, models.CreateTicketRequest{
-			TicketType:     "absence_followup",
+			TicketType:     "debtor_notification",
 			StudentID:      req.StudentID,
 			GroupID:        sched.GroupID,
 			WeakTopicTitle: reasonText,
@@ -175,9 +190,64 @@ func (s *Service) GetReceptionOverview(ctx context.Context, user middleware.Auth
 	return s.repo.GetReceptionOverview(ctx)
 }
 
-func (s *Service) ListTickets(ctx context.Context, user middleware.AuthenticatedUser) ([]models.Ticket, error) {
+func normalizeTicketType(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debtor_notification", "absence_followup", "payment_reminder":
+		return "debtor_notification", true
+	case "send_to_support_now":
+		return "send_to_support_now", true
+	case "after_class_support_booking", "homework_debt_support", "low_kpi_intervention":
+		return "after_class_support_booking", true
+	case "ai_auto_support_booking":
+		return "ai_auto_support_booking", true
+	case "level_transfer_request":
+		return "level_transfer_request", true
+	default:
+		return "", false
+	}
+}
+
+func normalizeTicketStatus(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pending_reception", "open":
+		return "pending_reception", true
+	case "dispatched_to_corridor", "in_progress", "parent_contacted", "escalated_to_admin":
+		return "dispatched_to_corridor", true
+	case "checked_in_support_room", "booked":
+		return "checked_in_support_room", true
+	case "escaped_missing":
+		return "escaped_missing", true
+	case "resolved_mastered", "completed":
+		return "resolved_mastered", true
+	case "unresolved_retake":
+		return "unresolved_retake", true
+	default:
+		return "", false
+	}
+}
+
+func (s *Service) ListTickets(ctx context.Context, user middleware.AuthenticatedUser, statusFilter string, typeFilter string) ([]models.Ticket, error) {
 	includeAll := middleware.IsPrivilegedCenterRole(user.Role) || user.Role == models.RoleSupportTeacher
-	return s.repo.ListTickets(ctx, user.UserID, includeAll)
+
+	normStatus := ""
+	if strings.TrimSpace(statusFilter) != "" {
+		st, ok := normalizeTicketStatus(statusFilter)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid status filter", ErrInvalidInput)
+		}
+		normStatus = st
+	}
+
+	normType := ""
+	if strings.TrimSpace(typeFilter) != "" {
+		tt, ok := normalizeTicketType(typeFilter)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid type filter", ErrInvalidInput)
+		}
+		normType = tt
+	}
+
+	return s.repo.ListTickets(ctx, user.UserID, includeAll, normStatus, normType)
 }
 
 func (s *Service) CreateTicket(ctx context.Context, user middleware.AuthenticatedUser, req models.CreateTicketRequest) (*models.Ticket, error) {
@@ -189,20 +259,22 @@ func (s *Service) CreateTicket(ctx context.Context, user middleware.Authenticate
 		return nil, fmt.Errorf("%w: student_id, group_id, and reason_text/weak_topic_title are required", ErrInvalidInput)
 	}
 	req.WeakTopicTitle = title
-	switch req.TicketType {
-	case "absence_followup", "homework_debt_support", "low_kpi_intervention", "payment_reminder", "debtor_notification", "after_class_support_booking":
-	default:
+
+	canonicalType, ok := normalizeTicketType(req.TicketType)
+	if !ok {
 		return nil, fmt.Errorf("%w: invalid ticket_type", ErrInvalidInput)
 	}
+	req.TicketType = canonicalType
+
 	return s.repo.CreateTicket(ctx, user.UserID, req)
 }
 
 func (s *Service) UpdateTicketStatus(ctx context.Context, user middleware.AuthenticatedUser, ticketID string, req models.UpdateTicketStatusRequest) (*models.Ticket, error) {
-	switch req.Status {
-	case "open", "pending_reception", "parent_contacted", "booked", "in_progress", "completed", "resolved_mastered", "escalated_to_admin":
-	default:
+	canonicalStatus, ok := normalizeTicketStatus(req.Status)
+	if !ok {
 		return nil, fmt.Errorf("%w: invalid ticket status", ErrInvalidInput)
 	}
+	req.Status = canonicalStatus
 	return s.repo.UpdateTicketStatus(ctx, ticketID, req)
 }
 

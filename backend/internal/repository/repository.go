@@ -36,7 +36,7 @@ type Repository interface {
 	UpsertLessonAttendance(ctx context.Context, scheduleID string, actorUserID string, req models.AttendanceMarkRequest) (*models.AttendanceRecord, error)
 	GetFinanceSummary(ctx context.Context, teacherID string, includeAll bool) (*models.FinanceSummaryResponse, error)
 	GetReceptionOverview(ctx context.Context) (*models.ReceptionOverviewResponse, error)
-	ListTickets(ctx context.Context, teacherID string, includeAll bool) ([]models.Ticket, error)
+	ListTickets(ctx context.Context, teacherID string, includeAll bool, statusFilter string, typeFilter string) ([]models.Ticket, error)
 	CreateTicket(ctx context.Context, createdByUserID string, req models.CreateTicketRequest) (*models.Ticket, error)
 	UpdateTicketStatus(ctx context.Context, ticketID string, req models.UpdateTicketStatusRequest) (*models.Ticket, error)
 	ListGroupWeeklyRatings(ctx context.Context, groupID string) ([]models.StudentWeeklyRating, error)
