@@ -275,29 +275,26 @@ export default function RankingScreen() {
 
       {/* Top-3 Podium */}
       <div className="ranking-podium-wrap">
-        {top3.map((t) => {
-          const avtSrc = (t.isMe ? teacher.avatar : t.avatar) || t.avatar;
-          return (
-            <div
-              key={t.rank}
-              className={`podium-box ${t.rank === 1 ? 'podium-1st' : ''}`}
-              style={{ cursor: 'pointer' }}
-              onClick={() => openTeacherMetricsModal(t.name)}
-            >
-              <div style={{ fontSize: 12, fontWeight: 800, color: '#FBBF24', marginBottom: 6 }}>{t.rank}-O'RIN</div>
-              <img src={avtSrc} alt={t.isMe ? teacher.name : t.name} />
-              <div style={{ fontSize: 16, fontWeight: 800 }}>
-                {t.isMe ? `${teacher.name} (Siz)` : t.name}
-              </div>
-              <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>
-                {t.role} • {t.room || '1-xona'}
-              </div>
-              <span className="fin-capsule fin-paid" style={{ fontSize: 14, padding: '5px 14px' }}>
-                Natija: {hasStudents ? t.score : 0}%
-              </span>
+        {top3.map((t) => (
+          <div
+            key={t.rank}
+            className={`podium-box ${t.rank === 1 ? 'podium-1st' : ''}`}
+            style={{ cursor: 'pointer' }}
+            onClick={() => openTeacherMetricsModal(t.name)}
+          >
+            <div style={{ fontSize: 12, fontWeight: 800, color: '#FBBF24', marginBottom: 6 }}>{t.rank}-O'RIN</div>
+            <img src={t.isMe ? teacher.avatar : t.avatar} alt={t.name} />
+            <div style={{ fontSize: 16, fontWeight: 800 }}>
+              {t.isMe ? `${teacher.name} (Siz)` : t.name}
             </div>
-          );
-        })}
+            <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>
+              {t.role} • {t.room || '1-xona'}
+            </div>
+            <span className="fin-capsule fin-paid" style={{ fontSize: 14, padding: '5px 14px' }}>
+              Natija: {hasStudents ? t.score : 0}%
+            </span>
+          </div>
+        ))}
       </div>
 
       {/* Full Ranking Table */}
@@ -315,40 +312,37 @@ export default function RankingScreen() {
               </tr>
             </thead>
             <tbody>
-              {visibleTeachers.map((t) => {
-                const avtSrc = (t.isMe ? teacher.avatar : t.avatar) || t.avatar;
-                return (
-                  <tr
-                    key={t.rank}
-                    style={{ cursor: 'pointer', ...(t.isMe ? { background: 'var(--indigo-50)' } : {}) }}
-                    onClick={() => openTeacherMetricsModal(t.name)}
-                  >
-                    <td>
-                      <strong>#{t.rank}</strong>
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <img
-                          src={avtSrc}
-                          alt={t.isMe ? teacher.name : t.name}
-                          style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover' }}
-                        />
-                        <strong>{t.isMe ? `${teacher.name} (Siz)` : t.name}</strong>
-                      </div>
-                    </td>
-                    <td>{t.role}</td>
-                    <td>
-                      <span className="fin-capsule fin-shield">{t.room || '1-xona'}</span>
-                    </td>
-                    <td>{hasStudents ? t.students : 0} nafar faol o'quvchi</td>
-                    <td>
-                      <span className="fin-capsule fin-paid" style={{ fontSize: 13 }}>
-                        {hasStudents ? t.score : 0}% ▲
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
+              {visibleTeachers.map((t) => (
+                <tr
+                  key={t.rank}
+                  style={{ cursor: 'pointer', ...(t.isMe ? { background: 'var(--indigo-50)' } : {}) }}
+                  onClick={() => openTeacherMetricsModal(t.name)}
+                >
+                  <td>
+                    <strong>#{t.rank}</strong>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <img
+                        src={t.isMe ? teacher.avatar : t.avatar}
+                        alt={t.name}
+                        style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover' }}
+                      />
+                      <strong>{t.isMe ? `${teacher.name} (Siz)` : t.name}</strong>
+                    </div>
+                  </td>
+                  <td>{t.role}</td>
+                  <td>
+                    <span className="fin-capsule fin-shield">{t.room || '1-xona'}</span>
+                  </td>
+                  <td>{hasStudents ? t.students : 0} nafar faol o'quvchi</td>
+                  <td>
+                    <span className="fin-capsule fin-paid" style={{ fontSize: 13 }}>
+                      {hasStudents ? t.score : 0}% ▲
+                    </span>
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
