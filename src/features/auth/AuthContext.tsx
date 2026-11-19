@@ -29,7 +29,10 @@ interface AuthContextType {
   accessToken: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (identifier: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  login: (
+    identifierOrCreds: string | { identifier: string; password: string; role?: string },
+    passwordArg?: string
+  ) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
   refreshSession: () => Promise<string | null>;
   logout: () => Promise<void>;
   updateAuthUser: (patch: Partial<AuthUser>) => void;
@@ -125,6 +128,13 @@ export async function refreshAuthTokenSilently(): Promise<{
           localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
         }
         localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('bis-auth-refreshed', {
+              detail: { token: data.accessToken, user: normalized },
+            })
+          );
+        }
         return { token: data.accessToken, user: normalized };
       }
       return null;
@@ -158,6 +168,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleRefreshed = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.token && detail?.user) {
+        setToken(detail.token);
+        setUser(detail.user);
+      }
+    };
+    window.addEventListener('bis-auth-refreshed', handleRefreshed);
+    return () => window.removeEventListener('bis-auth-refreshed', handleRefreshed);
+  }, []);
+
   const refreshSession = useCallback(async (): Promise<string | null> => {
     const refreshed = await refreshAuthTokenSilently();
     if (refreshed) {
@@ -185,49 +208,72 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        let cachedTeacherId = '';
+        if (savedUserStr) {
+          try {
+            const parsed = JSON.parse(savedUserStr);
+            cachedTeacherId = String(parsed?.id || parsed?.uuid || '');
+          } catch {
+            // ignore
+          }
+        }
+
         const appMode = detectClientAppMode();
         if (savedToken) {
           const res = await fetch('/api/auth/me', {
             headers: {
               Authorization: `Bearer ${savedToken}`,
+              ...(cachedTeacherId ? { 'X-Teacher-Id': cachedTeacherId } : {}),
               'X-App-Mode': appMode,
             },
           });
 
           if (res.ok) {
             const data = await res.json();
-            if (data.ok && data.user && mounted) {
+            if (data.ok && data.user) {
               const normalized = normalizeAuthUser(data.user);
-              setToken(savedToken);
-              setUser(normalized);
               localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
-              setIsLoading(false);
+              if (mounted) {
+                setToken(localStorage.getItem(TOKEN_STORAGE_KEY) || savedToken);
+                setUser(normalized);
+                setIsLoading(false);
+              }
               return;
             }
           }
         }
 
+        if (!mounted) return;
+
         // Token expired or server restarted -> silently refresh via refresh_token in Supabase!
         const refreshed = await refreshAuthTokenSilently();
-        if (refreshed && mounted) {
-          setToken(refreshed.token);
-          setUser(refreshed.user);
-          setIsLoading(false);
+        if (refreshed) {
+          if (mounted) {
+            setToken(refreshed.token);
+            setUser(refreshed.user);
+            setIsLoading(false);
+          }
           return;
         }
 
+        if (!mounted) return;
+
         // If network error but cached user exists, keep cached user instead of logging out
-        if (savedUserStr && savedToken && mounted) {
+        if (savedUserStr && savedToken) {
           try {
             const parsed = normalizeAuthUser(JSON.parse(savedUserStr));
-            setToken(savedToken);
-            setUser(parsed);
-            setIsLoading(false);
+            if (mounted) {
+              setToken(localStorage.getItem(TOKEN_STORAGE_KEY) || savedToken);
+              setUser(parsed);
+              setIsLoading(false);
+            }
             return;
           } catch {
             // ignore
           }
         }
+
+        if (!mounted) return;
 
         localStorage.removeItem(TOKEN_STORAGE_KEY);
         localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
@@ -263,20 +309,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (
-      identifier: string,
-      password: string
-    ): Promise<{ ok: boolean; error?: string }> => {
-      const cleanId = (identifier || '').trim();
+      identifierOrCreds: string | { identifier: string; password: string; role?: string },
+      passwordArg?: string
+    ): Promise<{ ok: boolean; error?: string; user?: AuthUser }> => {
+      const isObjectCall =
+        typeof identifierOrCreds === 'object' && identifierOrCreds !== null;
+      const rawIdentifier = isObjectCall
+        ? identifierOrCreds.identifier
+        : identifierOrCreds;
+      const rawPassword = isObjectCall
+        ? identifierOrCreds.password
+        : passwordArg || '';
+
+      const cleanId = String(rawIdentifier || '').trim();
       if (!cleanId) {
-        return { ok: false, error: 'Foydalanuvchi ID raqamini kiriting' };
+        const msg = 'Foydalanuvchi ID raqamini kiriting';
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
       }
-      if (!password) {
-        return { ok: false, error: 'Parolni kiriting' };
+      if (!rawPassword) {
+        const msg = 'Parolni kiriting';
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
       }
 
+      let res: Response;
+      let data: any;
       try {
         const appMode = detectClientAppMode();
-        const res = await fetch('/api/auth/login', {
+        res = await fetch('/api/auth/login', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -284,38 +345,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           },
           body: JSON.stringify({
             identifier: cleanId,
-            password,
+            password: rawPassword,
             appMode,
           }),
         });
-
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          return {
-            ok: false,
-            error: data.error || "Foydalanuvchi ID yoki parol noto'g'ri",
-          };
-        }
-
-        const accessToken = data.accessToken;
-        const refreshToken = data.refreshToken || '';
-        const authUser = normalizeAuthUser(data.user);
-
-        localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
-        if (refreshToken) {
-          localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
-        }
-        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(authUser));
-        setToken(accessToken);
-        setUser(authUser);
-
-        return { ok: true };
+        data = await res.json();
       } catch {
-        return {
-          ok: false,
-          error: "Server bilan bog'lanishda xatolik yuz berdi",
-        };
+        const msg = "Server bilan bog'lanishda xatolik yuz berdi";
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
       }
+
+      if (!res.ok || !data?.ok) {
+        const msg = data?.error || "ID raqami yoki parol noto'g'ri. Qayta urinib ko'ring.";
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
+      }
+
+      const accessToken = data.accessToken;
+      const refreshToken = data.refreshToken || '';
+      const authUser = normalizeAuthUser(data.user);
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
+      if (refreshToken) {
+        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+      }
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(authUser));
+      setToken(accessToken);
+      setUser(authUser);
+
+      return { ok: true, user: authUser };
     },
     []
   );

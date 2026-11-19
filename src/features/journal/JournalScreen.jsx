@@ -260,6 +260,22 @@ export default function JournalScreen() {
               </tr>
             </thead>
             <tbody>
+              {rows.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={6}
+                    style={{
+                      textAlign: 'center',
+                      padding: '32px 16px',
+                      color: 'var(--text-secondary)',
+                      fontWeight: 700,
+                      fontSize: 13.5,
+                    }}
+                  >
+                    Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+                  </td>
+                </tr>
+              ) : null}
               {rows.map((s, idx) => {
                 const isBlack = s.finance === 'black';
                 return (
@@ -426,6 +442,20 @@ export default function JournalScreen() {
           )}
 
           <div className="mob-home-cards-list">
+            {rows.length === 0 && (
+              <div
+                className="mob-home-student-card"
+                style={{
+                  textAlign: 'center',
+                  padding: '24px 16px',
+                  color: 'var(--text-secondary)',
+                  fontWeight: 700,
+                  fontSize: 13,
+                }}
+              >
+                Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+              </div>
+            )}
             {rows.map((s) => {
               const isBlack = s.finance === 'black';
               return (

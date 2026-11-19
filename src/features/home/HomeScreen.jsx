@@ -7,6 +7,7 @@ import {
   computeHomeKpiCounts,
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
+  formatStudentParentLabel,
 } from '../finance/financeUtils';
 import {
   Users,
@@ -149,6 +150,7 @@ export default function HomeScreen() {
   const {
     groups,
     students,
+    calendarColsByMonth,
     activeGroupId,
     setActiveGroupId,
     unitIndex,
@@ -200,11 +202,14 @@ export default function HomeScreen() {
   const rankedGroupIds = [...groups]
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
     .map((g) => g.id);
-  const groupRank = currGroup ? Math.max(1, rankedGroupIds.indexOf(currGroup.id) + 1) : 1;
 
   const currentGroupOnlyStudents = currGroup
     ? students.filter((s) => s.group === currGroup.id)
     : [];
+  const groupRank =
+    currGroup && currentGroupOnlyStudents.length > 0
+      ? Math.max(1, rankedGroupIds.indexOf(currGroup.id) + 1)
+      : 0;
   const matrixStudents = journalOnlyNotDone
     ? currentGroupOnlyStudents.filter((s) => !s.hwDone)
     : currentGroupOnlyStudents;
@@ -216,7 +221,10 @@ export default function HomeScreen() {
   const notDonePct = totalGrpCount > 0 ? 100 - donePct : 0;
 
   const dynamicStatusCounts = computeHomeKpiCounts(students);
-  const calendarCols = MONTH_CALENDAR_COLS[monthIdx] || MONTH_CALENDAR_COLS[1];
+  const calendarCols =
+    calendarColsByMonth?.[monthIdx] ||
+    MONTH_CALENDAR_COLS[monthIdx] ||
+    MONTH_CALENDAR_COLS[1];
   const isMergedActive = Boolean(mergedUnitsText);
 
   const getScoreForMonth = (baseVal) => {
@@ -246,13 +254,10 @@ export default function HomeScreen() {
 
   return (
     <section className="screen-view active" id="screen-home">
-      {/* 8 KPI STATUS CARDS IN ONE COMPACT ROW */}
+      {/* KPI STATUS CARDS IN ONE COMPACT ROW */}
       <div className="status-cards-grid" id="home8StatusCards">
         {STATUS_CARDS_META.map((c) => {
-          const liveCount =
-            c.key === 'new_trial'
-              ? Math.max(dynamicStatusCounts.new_trial || 0, c.count || 3)
-              : dynamicStatusCounts[c.key] ?? 0;
+          const liveCount = dynamicStatusCounts[c.key] ?? 0;
           return (
             <button
               key={c.key}
@@ -775,6 +780,22 @@ export default function HomeScreen() {
                 </tr>
               </thead>
               <tbody>
+                {matrixStudents.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={3 + (isLessonLive ? 2 : 0) + calendarCols.length}
+                      style={{
+                        textAlign: 'center',
+                        padding: '32px 16px',
+                        color: 'var(--text-secondary)',
+                        fontWeight: 700,
+                        fontSize: 13.5,
+                      }}
+                    >
+                      Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+                    </td>
+                  </tr>
+                ) : null}
                 {matrixStudents.map((s, idx) => {
                   const rowScores =
                     Array.isArray(s.scores) && s.scores.length === 5
@@ -839,7 +860,7 @@ export default function HomeScreen() {
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              {s.phone || '—'}
+                              {formatStudentParentLabel(s) || s.parentName || s.phone || '—'}
                             </div>
                           </div>
                         </div>
@@ -1092,6 +1113,20 @@ export default function HomeScreen() {
             )}
 
             <div className="mob-home-cards-list">
+              {matrixStudents.length === 0 && (
+                <div
+                  className="mob-home-student-card"
+                  style={{
+                    textAlign: 'center',
+                    padding: '24px 16px',
+                    color: 'var(--text-secondary)',
+                    fontWeight: 700,
+                    fontSize: 13,
+                  }}
+                >
+                  Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+                </div>
+              )}
               {matrixStudents.map((s) => {
                 const bubbleCls = getBubbleCls(s.rating);
                 return (

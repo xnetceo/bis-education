@@ -12,6 +12,7 @@ import {
   parseDueDateIso,
   formatIsoToDisplayDate,
   computeStudentPaymentLessonsMeta,
+  formatStudentParentLabel,
 } from './financeUtils';
 import {
   Phone,
@@ -480,8 +481,15 @@ export default function FinanceScreen() {
                                 objectFit: 'cover',
                               }}
                             />
-                            <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                              {s.name}
+                            <div>
+                              <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                                {s.name}
+                              </div>
+                              {(formatStudentParentLabel(s) || s.parentName) && (
+                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                  {formatStudentParentLabel(s) || s.parentName}
+                                </div>
+                              )}
                             </div>
                           </div>
                         </td>
@@ -705,9 +713,9 @@ export default function FinanceScreen() {
                               <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
                                 {s.name}
                               </div>
-                              {s.parentName && (
+                              {(formatStudentParentLabel(s) || s.parentName) && (
                                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                                  {s.parentName}
+                                  {formatStudentParentLabel(s) || s.parentName}
                                 </div>
                               )}
                             </div>
@@ -860,8 +868,15 @@ export default function FinanceScreen() {
                               objectFit: 'cover',
                             }}
                           />
-                          <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                            {s.name}
+                          <div>
+                            <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
+                              {s.name}
+                            </div>
+                            {(formatStudentParentLabel(s) || s.parentName) && (
+                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                {formatStudentParentLabel(s) || s.parentName}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>

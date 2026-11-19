@@ -88,17 +88,22 @@ function buildChatDirectory({
     const msgs = chatHistory[g.id] || [];
     const lastMsg = msgs[msgs.length - 1];
     const meta = chatMeta[g.id] || {};
-    const baseRoster = GROUP_ROSTERS_BY_ID[g.id] || [];
+    const hasStudents = Array.isArray(allChatStudents) && allChatStudents.length > 0;
+    const baseRoster = hasStudents ? GROUP_ROSTERS_BY_ID[g.id] || [] : [];
     const extraStudents = (allChatStudents || []).filter(
       (s) => s.group === g.id && !baseRoster.some((r) => r.id === s.id || r.name === s.name)
     );
     const combinedRoster = [...baseRoster, ...extraStudents];
-    const rosterCount = Math.max(combinedRoster.length, Number(g.students) || 12);
+    const rosterCount = hasStudents
+      ? Math.max(combinedRoster.length, Number(g.students) || 0)
+      : 0;
     const rawOnline = combinedRoster.filter((m) => m.online).length;
-    const onlineCount = Math.max(
-      rawOnline,
-      Math.min(rosterCount, Math.max(3, Math.round(rosterCount * 0.45)))
-    );
+    const onlineCount = hasStudents
+      ? Math.max(
+          rawOnline,
+          Math.min(rosterCount, Math.max(1, Math.round(rosterCount * 0.45)))
+        )
+      : 0;
 
     map[g.id] = {
       id: g.id,

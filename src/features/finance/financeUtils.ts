@@ -560,9 +560,11 @@ export function recomputeGroupsFromStudents(
         room: g.room || '1-xona',
         paidCount: 0,
         unpaidCount: 0,
-        rating: g.rating || 0,
+        rating: 0,
         attPct: 0,
         hwPct: 0,
+        chartPts: [0, 0, 0, 0],
+        skills: [0, 0, 0, 0, 0],
       };
     }
     const paidCount = memberList.filter((s) => !isStudentDebtor(s, todayIso)).length;

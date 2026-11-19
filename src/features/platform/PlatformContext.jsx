@@ -1,6 +1,10 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../auth/AuthContext';
+import {
+  useAuth,
+  refreshAuthTokenSilently,
+  detectClientAppMode,
+} from '../auth/AuthContext';
 import { usePrivacy } from '../../shared/hooks/usePrivacy';
 import { useToast } from '../../shared/hooks/useToast';
 import { formatMoney as baseFormatMoney, getNowTimeStr } from '../../shared/utils/format';
@@ -48,15 +52,62 @@ export function PlatformProvider({ children }) {
     return {
       ...DEFAULT_TEACHER_PROFILE,
       id: user?.id || '',
+      uuid: user?.uuid || '',
       name: user?.name || DEFAULT_TEACHER_PROFILE.name,
       phone: user?.phone || DEFAULT_TEACHER_PROFILE.phone,
+      email: user?.email || DEFAULT_TEACHER_PROFILE.email,
+      branch: user?.branch || DEFAULT_TEACHER_PROFILE.branch,
+      title: user?.title || DEFAULT_TEACHER_PROFILE.title,
+      telegram: user?.telegram || DEFAULT_TEACHER_PROFILE.telegram,
+      cardNumber: user?.cardNumber || DEFAULT_TEACHER_PROFILE.cardNumber,
+      notificationsEnabled: Boolean(user?.notificationsEnabled),
+      notifyBeforeMinutes: Number(user?.notifyBeforeMinutes || 10),
       avatar: cleanAvt,
     };
   });
 
+  useEffect(() => {
+    if (!user) return;
+    const rawAvt = user.avatar ?? '';
+    const cleanAvt =
+      rawAvt ===
+      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&auto=format&fit=crop&q=80'
+        ? ''
+        : rawAvt;
+    setTeacher((prev) => ({
+      ...prev,
+      id: user.id || prev.id,
+      uuid: user.uuid || prev.uuid,
+      name: user.name || prev.name,
+      phone: user.phone || prev.phone,
+      email: user.email || prev.email,
+      branch: user.branch || prev.branch,
+      title: user.title || prev.title,
+      telegram: user.telegram || prev.telegram,
+      cardNumber: user.cardNumber || prev.cardNumber,
+      notificationsEnabled:
+        user.notificationsEnabled !== undefined
+          ? Boolean(user.notificationsEnabled)
+          : prev.notificationsEnabled,
+      notifyBeforeMinutes:
+        user.notifyBeforeMinutes !== undefined
+          ? Number(user.notifyBeforeMinutes)
+          : prev.notifyBeforeMinutes,
+      avatar: cleanAvt || prev.avatar,
+    }));
+  }, [user]);
+
   // Core LMS data states hydrated strictly from Backend Database (/api/platform/state)
   const [students, setStudents] = useState([]);
-  const [rawGroups, setRawGroups] = useState([]);
+  const [rawGroups, setRawGroups] = useState(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const cached = sessionStorage.getItem('bis_cached_groups');
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
   const [isPlatformLoading, setIsPlatformLoading] = useState(true);
   const groups = recomputeGroupsFromStudents(rawGroups, students);
 
@@ -81,14 +132,23 @@ export function PlatformProvider({ children }) {
     }
   });
 
+  const [calendarColsByMonth, setCalendarColsByMonth] = useState(null);
+  const [serverTimeMeta, setServerTimeMeta] = useState(null);
+
   // Sync state from Backend Database (/api/platform/state)
-  const applyBackendState = useCallback((stateObj) => {
+  const applyBackendState = useCallback((rawPayload) => {
+    const stateObj = rawPayload?.state || rawPayload;
     if (!stateObj) return;
     if (Array.isArray(stateObj.students)) {
       setStudents(stateObj.students);
     }
     if (Array.isArray(stateObj.groups)) {
       setRawGroups(stateObj.groups);
+      try {
+        sessionStorage.setItem('bis_cached_groups', JSON.stringify(stateObj.groups));
+      } catch {
+        // ignore
+      }
       if (stateObj.groups.length > 0) {
         setActiveGroupId((prev) => {
           if (stateObj.groups.some((g) => g.id === prev)) return prev;
@@ -96,6 +156,17 @@ export function PlatformProvider({ children }) {
           return pinned ? pinned.id : stateObj.groups[0].id;
         });
       }
+    }
+    if (stateObj.calendarColsByMonth) {
+      setCalendarColsByMonth(stateObj.calendarColsByMonth);
+    }
+    if (stateObj.serverTimeMs) {
+      setServerTimeMeta({
+        serverTimeMs: stateObj.serverTimeMs,
+        tashkentDateIso: stateObj.tashkentDateIso,
+        tashkentTimeStr: stateObj.tashkentTimeStr,
+        weekdayUz: stateObj.weekdayUz,
+      });
     }
     if (Array.isArray(stateObj.receptionGateAlerts)) {
       setReceptionGateAlerts(stateObj.receptionGateAlerts);
@@ -117,7 +188,7 @@ export function PlatformProvider({ children }) {
         stateObj.teacher.sharePct === 52 || !stateObj.teacher.sharePct
           ? 50
           : stateObj.teacher.sharePct;
-      const rawServerAvt = stateObj.teacher.avatar ?? '';
+      const rawServerAvt = stateObj.teacher.avatar ?? stateObj.teacher.avatarUrl ?? '';
       const cleanServerAvt =
         rawServerAvt ===
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160&auto=format&fit=crop&q=80'
@@ -130,6 +201,14 @@ export function PlatformProvider({ children }) {
         role: normalizedRole,
         sharePct: normalizedShare,
         avatar: cleanServerAvt,
+        cardNumber:
+          stateObj.teacher.cardNumber ||
+          stateObj.teacher.payoutCardNumber ||
+          prev.cardNumber,
+        telegram:
+          stateObj.teacher.telegram ||
+          stateObj.teacher.telegramHandle ||
+          prev.telegram,
       }));
     }
   }, []);
@@ -145,21 +224,31 @@ export function PlatformProvider({ children }) {
     }
   }, []);
 
-  // Authenticated backend bridge: attaches Bearer token + teacherId
+  // Authenticated backend bridge: attaches Bearer token + teacherId + silent refresh on 401
   const teacherFetch = useCallback(
     async (url, options = {}) => {
       const token =
         accessToken ||
         (typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null);
       const tid = user?.id || teacher?.id || '';
-      const headers = {
+      const appMode = detectClientAppMode();
+      const buildHeaders = (bearer) => ({
         ...(options.headers || {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
         ...(tid ? { 'X-Teacher-Id': tid } : {}),
-      };
-      const res = await fetch(url, { ...options, headers });
+        'X-App-Mode': appMode,
+      });
+      let res = await fetch(url, { ...options, headers: buildHeaders(token) });
       if (res.status === 401) {
-        await logout();
+        const refreshed = await refreshAuthTokenSilently();
+        if (refreshed?.token) {
+          res = await fetch(url, {
+            ...options,
+            headers: buildHeaders(refreshed.token),
+          });
+        } else {
+          await logout();
+        }
       }
       return res;
     },
@@ -183,21 +272,36 @@ export function PlatformProvider({ children }) {
     setIsPlatformLoading(true);
     (async () => {
       try {
-        const res = await fetch('/api/platform/state', {
+        const appMode = detectClientAppMode();
+        const tid = user?.id || user?.uuid || '';
+        let res = await fetch('/api/platform/state', {
           headers: {
             Authorization: `Bearer ${accessToken}`,
+            ...(tid ? { 'X-Teacher-Id': tid } : {}),
+            'X-App-Mode': appMode,
           },
         });
         if (res.status === 401) {
-          if (mounted) {
-            await logout();
+          const refreshed = await refreshAuthTokenSilently();
+          if (refreshed?.token) {
+            res = await fetch('/api/platform/state', {
+              headers: {
+                Authorization: `Bearer ${refreshed.token}`,
+                ...(tid ? { 'X-Teacher-Id': tid } : {}),
+                'X-App-Mode': appMode,
+              },
+            });
+          } else {
+            if (mounted) {
+              await logout();
+            }
+            return;
           }
-          return;
         }
         if (res.ok) {
           const data = await res.json();
-          if (mounted && data?.state) {
-            applyBackendState(data.state);
+          if (mounted && data) {
+            applyBackendState(data);
           }
         }
       } catch {
@@ -216,18 +320,18 @@ export function PlatformProvider({ children }) {
     return () => {
       mounted = false;
     };
-  }, [isAuthenticated, accessToken, applyBackendState, logout]);
+  }, [isAuthenticated, accessToken, user?.id, user?.uuid, applyBackendState, logout]);
 
   // Library state
   const [selectedBookId, setSelectedBookId] = useState(null);
   const [tvReaderModal, setTvReaderModal] = useState({ open: false, bookIdOrIdx: null });
 
-  // Messenger state
+  // Messenger state (clean 0-state without demo student chats)
   const [msgTabType, setMsgTabType] = useState('channels');
   const [activeChatId, setActiveChatId] = useState('ENG-512');
   const [chatTheme, setChatTheme] = useState(() => localStorage.getItem('bis_chat_theme') || 'slate');
-  const [chatHistory, setChatHistory] = useState(INITIAL_CHAT_HISTORY);
-  const [chatMeta, setChatMeta] = useState(INITIAL_CHAT_META);
+  const [chatHistory, setChatHistory] = useState({});
+  const [chatMeta, setChatMeta] = useState({});
   const [chatPinnedMap, setChatPinnedMap] = useState({ 'ENG-512': true });
   const [chatMutedMap, setChatMutedMap] = useState({});
   const [autoDeleteMap, setAutoDeleteMap] = useState({});
@@ -261,21 +365,15 @@ export function PlatformProvider({ children }) {
     [toast]
   );
 
-  const updateAppLanguage = useCallback(
-    (lang) => {
-      const next = lang || 'uz';
-      setAppLanguage(next);
-      try {
-        localStorage.setItem('bis_app_lang', next);
-      } catch {
-        // ignore
-      }
-      const label =
-        next === 'en' ? 'English' : next === 'ru' ? 'Русский' : "O'zbek tili";
-      showToast(`Til o'zgartirildi: ${label}`);
-    },
-    [showToast]
-  );
+  const updateAppLanguage = useCallback((lang) => {
+    const next = lang || 'uz';
+    setAppLanguage(next);
+    try {
+      localStorage.setItem('bis_app_lang', next);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Navigation helpers
   const jumpToJournalGroup = useCallback(
@@ -1539,9 +1637,15 @@ export function PlatformProvider({ children }) {
   }, []);
 
   const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true, unread: false })));
+    teacherFetch('/api/notifications/mark-all-read', { method: 'POST' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (d?.state) applyBackendState(d.state);
+      })
+      .catch(() => {});
     showToast("Barcha bildirishnomalar o'qildi");
-  }, [showToast]);
+  }, [teacherFetch, applyBackendState, showToast]);
 
   // Overlay helpers
   const closeModal = useCallback(() => setModalState(null), []);
@@ -1667,6 +1771,8 @@ export function PlatformProvider({ children }) {
     updateAppLanguage,
     groups,
     students,
+    calendarColsByMonth,
+    serverTimeMeta,
     isPlatformLoading,
     activeGroupId,
     setActiveGroupId,
@@ -1753,7 +1859,7 @@ export function PlatformProvider({ children }) {
     toggleChatUnread,
     setAutoDeleteForChat,
     saveFolderConfig,
-    allChatStudents: getAllChatStudents(),
+    allChatStudents: students,
     modalState,
     closeModal,
     drawerState,

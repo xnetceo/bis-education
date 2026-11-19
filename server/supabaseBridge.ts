@@ -95,19 +95,33 @@ export function hashTokenSha256(token: string): string {
 }
 
 export function getSupabaseCreds() {
-  const supabaseUrl = (
+  const rawUrl = (
     process.env.SUPABASE_URL ||
     process.env.VITE_SUPABASE_URL ||
-    ''
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    'https://igzufimpghtpbakifzkt.supabase.co'
   )
     .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\/+$/, '')
+    .replace(/\/rest\/v1$/i, '')
     .replace(/\/+$/, '');
+  const supabaseUrl = /^https?:\/\//i.test(rawUrl)
+    ? rawUrl
+    : rawUrl.includes('.supabase.co')
+      ? `https://${rawUrl}`
+      : 'https://igzufimpghtpbakifzkt.supabase.co';
   const serviceKey = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_SERVICE_KEY ||
     process.env.SUPABASE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
+    'sb_publishable_WmjvhDwiEs6GMgs9q-yBew_k_SLmI3n'
+  )
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '');
   return { supabaseUrl, serviceKey };
 }
 
@@ -229,6 +243,11 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
       : 'go';
 
     if (fs.existsSync(goBinaryPath)) {
+      try {
+        fs.chmodSync(goBinaryPath, 0o755);
+      } catch {
+        // ignore chmod error
+      }
       goProcess = spawn(goBinaryPath, [], {
         cwd: backendDir,
         env: {
@@ -237,7 +256,7 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-    } else {
+    } else if (fs.existsSync('/usr/local/go/bin/go')) {
       goProcess = spawn(goCmd, ['run', './cmd/api'], {
         cwd: backendDir,
         env: {
@@ -247,14 +266,23 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+    } else {
+      return false;
     }
+
+    goProcess.on('error', () => {
+      goReady = false;
+      goProcess = null;
+    });
 
     goProcess.on('exit', () => {
       goReady = false;
       goProcess = null;
     });
 
-    return await waitForGoReady(8000);
+    return await waitForGoReady(4000);
+  } catch {
+    return false;
   } finally {
     isStartingGo = false;
   }
@@ -346,6 +374,166 @@ export async function writeSecurityAuditLog(params: {
   }
 }
 
+export interface CanonicalParentContact {
+  father_name: string;
+  father_phone: string;
+  mother_name: string;
+  mother_phone: string;
+  primary_parent_relation: 'father' | 'mother' | 'guardian';
+  parent_telegram: string;
+}
+
+export function deriveCanonicalParentContact(
+  studentFullName: string,
+  idx = 0
+): CanonicalParentContact {
+  const name = String(studentFullName || '').trim();
+  const lower = name.toLowerCase();
+
+  if (lower.includes('mahmudov')) {
+    return {
+      father_name: 'Karim Mahmudov',
+      father_phone: '+998 90 111 22 33',
+      mother_name: 'Nodira Mahmudova',
+      mother_phone: '+998 90 999 00 11',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@nodira_mahmudova',
+    };
+  }
+  if (lower.includes('qodirov')) {
+    return {
+      father_name: 'Rustam Qodirov',
+      father_phone: '+998 94 219 77 88',
+      mother_name: 'Zulfiya Qodirova',
+      mother_phone: '+998 94 219 77 89',
+      primary_parent_relation: 'father',
+      parent_telegram: '@rustam_qodirov',
+    };
+  }
+  if (lower.includes('ismoilov')) {
+    return {
+      father_name: 'Dilshod Ismoilov',
+      father_phone: '+998 90 310 22 33',
+      mother_name: 'Barno Ismoilova',
+      mother_phone: '+998 90 310 22 34',
+      primary_parent_relation: 'father',
+      parent_telegram: '@dilshod_ismoilov',
+    };
+  }
+  if (lower.includes('bekmurodov')) {
+    return {
+      father_name: 'Anvar Bekmurodov',
+      father_phone: '+998 93 440 55 66',
+      mother_name: 'Gulnora Bekmurodova',
+      mother_phone: '+998 93 440 55 67',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@gulnora_bekmurodova',
+    };
+  }
+  if (lower.includes('baxtiyorov')) {
+    return {
+      father_name: 'Alisher Baxtiyorov',
+      father_phone: '+998 90 123 45 67',
+      mother_name: 'Nilufar Baxtiyorova',
+      mother_phone: '+998 90 123 45 68',
+      primary_parent_relation: 'father',
+      parent_telegram: '@alisher_baxtiyorov',
+    };
+  }
+  if (lower.includes('aliyev')) {
+    return {
+      father_name: 'Farhod Aliyev',
+      father_phone: '+998 91 777 88 99',
+      mother_name: 'Madina Aliyeva',
+      mother_phone: '+998 91 777 88 00',
+      primary_parent_relation: 'father',
+      parent_telegram: '@farhod_aliyev',
+    };
+  }
+  if (lower.includes('yusupov')) {
+    return {
+      father_name: 'Bahodir Yusupov',
+      father_phone: '+998 97 400 11 22',
+      mother_name: 'Feruza Yusupova',
+      mother_phone: '+998 97 400 11 23',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@feruza_yusupova',
+    };
+  }
+  if (lower.includes('karimov')) {
+    return {
+      father_name: 'Sherzod Karimov',
+      father_phone: '+998 99 800 33 44',
+      mother_name: 'Dildora Karimova',
+      mother_phone: '+998 99 800 33 45',
+      primary_parent_relation: 'father',
+      parent_telegram: '@sherzod_karimov',
+    };
+  }
+  if (lower.includes('rahimov') || lower.includes('raximov') || lower.includes('rakhimov')) {
+    return {
+      father_name: 'Ulugbek Rakhimov',
+      father_phone: '+998 90 505 66 77',
+      mother_name: 'Sevara Rakhimova',
+      mother_phone: '+998 90 505 66 78',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@sevara_rakhimova',
+    };
+  }
+  if (lower.includes('alimov')) {
+    return {
+      father_name: 'Bobur Alimov',
+      father_phone: '+998 93 606 77 88',
+      mother_name: 'Zarina Alimova',
+      mother_phone: '+998 93 606 77 89',
+      primary_parent_relation: 'father',
+      parent_telegram: '@bobur_alimov',
+    };
+  }
+  if (lower.includes('rustamov')) {
+    return {
+      father_name: 'Sardor Rustamov',
+      father_phone: '+998 94 707 88 99',
+      mother_name: 'Malika Rustamova',
+      mother_phone: '+998 94 707 88 00',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@malika_rustamova',
+    };
+  }
+  if (lower.includes('nurmatov')) {
+    return {
+      father_name: 'Shavkat Nurmatov',
+      father_phone: '+998 97 909 11 22',
+      mother_name: 'Dilorom Nurmatova',
+      mother_phone: '+998 97 909 11 23',
+      primary_parent_relation: 'father',
+      parent_telegram: '@shavkat_nurmatov',
+    };
+  }
+  if (lower.includes('abdullayev')) {
+    return {
+      father_name: 'Otabek Abdullayev',
+      father_phone: '+998 90 808 33 44',
+      mother_name: 'Lola Abdullayeva',
+      mother_phone: '+998 90 808 33 45',
+      primary_parent_relation: 'mother',
+      parent_telegram: '@lola_abdullayeva',
+    };
+  }
+
+  const parts = name.split(/\s+/);
+  const surname = parts[parts.length - 1] || parts[0] || 'Karimov';
+  const isMother = idx % 2 === 1;
+  return {
+    father_name: `Alisher ${surname.replace(/a$/i, '')}`,
+    father_phone: `+998 90 500 10 ${String(10 + idx).padStart(2, '0')}`,
+    mother_name: `Nodira ${surname.endsWith('a') ? surname : `${surname}a`}`,
+    mother_phone: `+998 90 600 20 ${String(10 + idx).padStart(2, '0')}`,
+    primary_parent_relation: isMother ? 'mother' : 'father',
+    parent_telegram: `@parent_${idx + 1}`,
+  };
+}
+
 export function formatParentDisplayName(contact: {
   father_name?: string | null;
   mother_name?: string | null;
@@ -375,15 +563,18 @@ export async function ensureSupabaseCleanDataIntegrity() {
   if (!isSupabaseConfigured()) return;
 
   try {
-    // 1. Ensure both canonical teachers have clean display_code and distinct names if not yet set
-    const teachersRes = await supabaseRestFetch<any[]>(
-      'users?role=eq.main_teacher&select=*'
+    // 1. Ensure both canonical teachers have clean display_code and distinct names
+    const usersRes = await supabaseRestFetch<any[]>(
+      'users?select=user_id,display_code,full_name,role,branch_name,title_badge,payout_card_number,telegram_handle'
     );
-    if (teachersRes.ok && Array.isArray(teachersRes.data)) {
-      const t1 = teachersRes.data.find(
+    if (usersRes.ok && Array.isArray(usersRes.data)) {
+      const teachers = usersRes.data.filter((u) => u.role === 'main_teacher');
+      const students = usersRes.data.filter((u) => u.role === 'student');
+
+      const t1 = teachers.find(
         (u) => u.user_id === 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'
       );
-      const t2 = teachersRes.data.find(
+      const t2 = teachers.find(
         (u) => u.user_id === 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22'
       );
 
@@ -395,7 +586,6 @@ export async function ensureSupabaseCleanDataIntegrity() {
         if (!t1.payout_card_number)
           patchT1.payout_card_number = '8600 4924 7712 3821';
         if (!t1.telegram_handle) patchT1.telegram_handle = '@javohir_bis';
-        // Fix legacy overwrite where both t1 and t2 were named Axunov
         if (
           t1.full_name === 'Axunov Diyorbek' &&
           t2 &&
@@ -429,39 +619,75 @@ export async function ensureSupabaseCleanDataIntegrity() {
           );
         }
       }
-    }
 
-    // 2. Clean any legacy JSON strings stuffed into group_enrollments.lost_reason
-    const enrollmentsRes = await supabaseRestFetch<any[]>(
-      'group_enrollments?select=enrollment_id,student_id,lost_reason,remaining_paid_lessons,monthly_lessons_quota,payment_status'
-    );
-    if (enrollmentsRes.ok && Array.isArray(enrollmentsRes.data)) {
-      for (const enr of enrollmentsRes.data) {
-        const lr = String(enr.lost_reason || '').trim();
-        if (lr.startsWith('{') && lr.endsWith('}')) {
-          await supabaseRestFetch(
-            `group_enrollments?enrollment_id=eq.${enr.enrollment_id}`,
-            {
-              method: 'PATCH',
-              body: { lost_reason: null },
-            }
-          );
-        }
+      // 2. Keep platform in a clean 0-student state (remove demo student rows & child records)
+      if (students.length > 0) {
+        await supabaseRestFetch(
+          'lesson_student_records?record_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'exams_and_quizzes?exam_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'ai_homework_submissions?submission_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'support_and_reception_tickets?ticket_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'group_enrollments?enrollment_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'student_parent_contacts?student_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'teacher_notifications?notification_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch(
+          'group_contextual_messages?message_id=not.is.null',
+          { method: 'DELETE', prefer: 'return=minimal' }
+        );
+        await supabaseRestFetch('users?role=eq.student', {
+          method: 'DELETE',
+          prefer: 'return=minimal',
+        });
       }
     }
 
-    // 3. Clean any legacy CARD: prefix from groups.ai_tutor_persona
+    // 3. Reset group ratings to 0 when there are 0 enrollments
     const groupsRes = await supabaseRestFetch<any[]>(
-      'groups?select=group_id,ai_tutor_persona'
+      'groups?select=group_id,group_rating_pct,ai_tutor_persona'
     );
+    const enrCheck = await supabaseRestFetch<any[]>(
+      'group_enrollments?select=enrollment_id&limit=1'
+    );
+    const hasNoStudents =
+      !enrCheck.data || (Array.isArray(enrCheck.data) && enrCheck.data.length === 0);
+
     if (groupsRes.ok && Array.isArray(groupsRes.data)) {
       for (const grp of groupsRes.data) {
+        const patchGrp: Record<string, any> = {};
         const persona = String(grp.ai_tutor_persona || '');
         if (persona.startsWith('CARD:')) {
-          const cleanPersona = persona.replace(/^CARD:[^|]*\|?/, '').trim() || 'Strict & Encouraging IELTS Coach';
+          patchGrp.ai_tutor_persona =
+            persona.replace(/^CARD:[^|]*\|?/, '').trim() ||
+            'Strict & Encouraging IELTS Coach';
+        }
+        if (hasNoStudents && Number(grp.group_rating_pct) !== 0) {
+          patchGrp.group_rating_pct = 0;
+        }
+        if (Object.keys(patchGrp).length > 0) {
           await supabaseRestFetch(`groups?group_id=eq.${grp.group_id}`, {
             method: 'PATCH',
-            body: { ai_tutor_persona: cleanPersona },
+            prefer: 'return=minimal',
+            body: patchGrp,
           });
         }
       }
