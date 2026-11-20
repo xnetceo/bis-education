@@ -21,6 +21,7 @@ export interface AuthUser {
   notificationsEnabled?: boolean;
   notifyBeforeMinutes?: number;
   uiThemeMode?: string;
+  uiLanguage?: string;
 }
 
 interface AuthContextType {
@@ -55,39 +56,30 @@ export function detectClientAppMode(): 'web_desktop' | 'web_mobile' {
 }
 
 function normalizeAuthUser(raw: any): AuthUser {
-  const id = String(raw?.id || raw?.display_code || '202601').trim();
-  const uuid = String(
-    raw?.uuid ||
-      raw?.user_id ||
-      (id === '202602'
-        ? 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22'
-        : 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')
-  ).trim();
-  const defaultName =
-    id === '202602' || uuid === 'b1ffcd88-8d1c-4ef8-bb6d-6bb9bd380b22'
-      ? 'Axunov Diyorbek'
-      : 'Javohir Abdurasulov';
+  const id = String(raw?.id || raw?.display_code || '').trim();
+  const uuid = String(raw?.uuid || raw?.user_id || '').trim();
 
   return {
     id,
     uuid,
-    name: String(raw?.name || raw?.full_name || defaultName),
-    phone: String(raw?.phone || '+998 90 123 45 67'),
+    name: String(raw?.name || raw?.full_name || "O'qituvchi"),
+    phone: String(raw?.phone || ''),
     role: String(raw?.role || "O'qituvchi"),
-    email: String(raw?.email || 'teacher@bis.uz'),
+    email: String(raw?.email || ''),
     avatar: String(raw?.avatarUrl || raw?.avatar || raw?.avatar_gcs_url || ''),
     avatarUrl: String(raw?.avatarUrl || raw?.avatar || raw?.avatar_gcs_url || ''),
-    branch: String(raw?.branch || raw?.branch_name || 'Toshkent - Yunusobod filiali'),
-    title: String(raw?.title || raw?.title_badge || 'IELTS 8.0 • CELTA Certified'),
-    telegram: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || '@bis_teacher'),
-    telegramHandle: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || '@bis_teacher'),
+    branch: String(raw?.branch || raw?.branch_name || ''),
+    title: String(raw?.title || raw?.title_badge || ''),
+    telegram: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || ''),
+    telegramHandle: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || ''),
     bio: String(raw?.bio || raw?.bio_text || ''),
-    sharePct: 50,
-    cardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || '8600 4924 7712 3821'),
-    payoutCardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || '8600 4924 7712 3821'),
+    sharePct: Number(raw?.sharePct ?? raw?.salary_share_pct ?? 50) || 50,
+    cardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
+    payoutCardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
     notificationsEnabled: Boolean(raw?.notificationsEnabled ?? raw?.notifications_enabled ?? false),
     notifyBeforeMinutes: Number(raw?.notifyBeforeMinutes ?? raw?.notify_before_minutes ?? 10),
     uiThemeMode: String(raw?.uiThemeMode || raw?.ui_theme_mode || 'light'),
+    uiLanguage: String(raw?.uiLanguage || raw?.ui_language || 'uz'),
   };
 }
 
@@ -208,22 +200,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        let cachedTeacherId = '';
-        if (savedUserStr) {
-          try {
-            const parsed = JSON.parse(savedUserStr);
-            cachedTeacherId = String(parsed?.id || parsed?.uuid || '');
-          } catch {
-            // ignore
-          }
-        }
-
         const appMode = detectClientAppMode();
         if (savedToken) {
           const res = await fetch('/api/auth/me', {
             headers: {
               Authorization: `Bearer ${savedToken}`,
-              ...(cachedTeacherId ? { 'X-Teacher-Id': cachedTeacherId } : {}),
               'X-App-Mode': appMode,
             },
           });

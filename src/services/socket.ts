@@ -1,210 +1,334 @@
-import { io, Socket } from 'socket.io-client';
-import type { Message, Chat } from '../shared/types';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { supabase } from './supabaseClient';
 
-type MessageHandler = (message: Message) => void;
-type ChatUpdateHandler = (chat: Partial<Chat> & { id: string }) => void;
-type TypingHandler = (data: { chatId: string; userId: string; userName: string; isTyping: boolean }) => void;
-type ReadReceiptHandler = (data: { chatId: string; messageId: string; userId: string }) => void;
-type ReactionHandler = (data: { chatId: string; messageId: string; emoji: string; userId: string; userName: string }) => void;
-type PinHandler = (data: { chatId: string; messageId: string; pinned: boolean }) => void;
-type NotificationHandler = (notification: any) => void;
-
-class SocketService {
-    private socket: Socket | null = null;
-    private messageHandlers: Set<MessageHandler> = new Set();
-    private chatUpdateHandlers: Set<ChatUpdateHandler> = new Set();
-    private typingHandlers: Set<TypingHandler> = new Set();
-    private readReceiptHandlers: Set<ReadReceiptHandler> = new Set();
-    private reactionHandlers: Set<ReactionHandler> = new Set();
-    private pinHandlers: Set<PinHandler> = new Set();
-    private notificationHandlers: Set<NotificationHandler> = new Set();
-    private reconnectAttempts = 0;
-    private maxReconnectAttempts = 3;
-    private isConnecting = false;
-    private checkConnectionTimer: ReturnType<typeof setInterval> | null = null;
-
-    connect(serverUrl: string = import.meta.env.VITE_SOCKET_URL || ''): Promise<void> {
-        return new Promise((resolve) => {
-            if (!serverUrl || this.socket?.connected) {
-                resolve();
-                return;
-            }
-
-            if (this.isConnecting) {
-                if (this.checkConnectionTimer) clearInterval(this.checkConnectionTimer);
-                this.checkConnectionTimer = setInterval(() => {
-                    if (this.socket?.connected || !this.isConnecting) {
-                        if (this.checkConnectionTimer) clearInterval(this.checkConnectionTimer);
-                        this.checkConnectionTimer = null;
-                        resolve();
-                    }
-                }, 100);
-                return;
-            }
-
-            this.isConnecting = true;
-
-            this.socket = io(serverUrl, {
-                autoConnect: true,
-                reconnectionAttempts: this.maxReconnectAttempts,
-                reconnectionDelay: 1500,
-                transports: ['websocket', 'polling'],
-                withCredentials: true,
-            });
-
-            this.socket.on('connect', () => {
-                console.log('[Socket] Connected:', this.socket?.id);
-                this.reconnectAttempts = 0;
-                this.isConnecting = false;
-                resolve();
-            });
-
-            this.socket.on('disconnect', (reason) => {
-                console.log('[Socket] Disconnected:', reason);
-                this.isConnecting = false;
-            });
-
-            this.socket.on('connect_error', () => {
-                this.reconnectAttempts++;
-                if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-                    this.isConnecting = false;
-                    this.socket?.close();
-                    resolve();
-                }
-            });
-
-            this.socket.on('new_message', (message: Message) => {
-                this.messageHandlers.forEach((handler) => handler(message));
-            });
-
-            this.socket.on('chat_updated', (chat: Partial<Chat> & { id: string }) => {
-                this.chatUpdateHandlers.forEach((handler) => handler(chat));
-            });
-
-            this.socket.on('user_typing', (data: { chatId: string; userId: string; userName: string; isTyping: boolean }) => {
-                this.typingHandlers.forEach((handler) => handler(data));
-            });
-
-            this.socket.on('message_read', (data: { chatId: string; messageId: string; userId: string }) => {
-                this.readReceiptHandlers.forEach((handler) => handler(data));
-            });
-
-            this.socket.on('message_reaction', (data: { chatId: string; messageId: string; emoji: string; userId: string; userName: string }) => {
-                this.reactionHandlers.forEach((handler) => handler(data));
-            });
-
-            this.socket.on('message_pinned', (data: { chatId: string; messageId: string; pinned: boolean }) => {
-                this.pinHandlers.forEach((handler) => handler(data));
-            });
-
-            this.socket.on('notification', (notification: any) => {
-                this.notificationHandlers.forEach((handler) => handler(notification));
-            });
-        });
-    }
-
-    disconnect() {
-        if (this.checkConnectionTimer) {
-            clearInterval(this.checkConnectionTimer);
-            this.checkConnectionTimer = null;
-        }
-        this.isConnecting = false;
-        if (this.socket) {
-            this.socket.disconnect();
-            this.socket = null;
-        }
-        this.messageHandlers.clear();
-        this.chatUpdateHandlers.clear();
-        this.typingHandlers.clear();
-        this.readReceiptHandlers.clear();
-        this.reactionHandlers.clear();
-        this.pinHandlers.clear();
-        this.notificationHandlers.clear();
-    }
-
-    joinRoom(chatId: string) {
-        this.socket?.emit('join_room', chatId);
-    }
-
-    leaveRoom(chatId: string) {
-        this.socket?.emit('leave_room', chatId);
-    }
-
-    sendMessage(chatId: string, text: string, replyToId?: string) {
-        this.socket?.emit('send_message', { chatId, text, replyToId });
-    }
-
-    editMessage(chatId: string, messageId: string, text: string) {
-        this.socket?.emit('edit_message', { chatId, messageId, text });
-    }
-
-    deleteMessage(chatId: string, messageId: string, forEveryone: boolean) {
-        this.socket?.emit('delete_message', { chatId, messageId, forEveryone });
-    }
-
-    setTyping(chatId: string, isTyping: boolean) {
-        this.socket?.emit('typing', { chatId, isTyping });
-    }
-
-    markAsRead(chatId: string, messageId: string) {
-        this.socket?.emit('read_receipt', { chatId, messageId });
-    }
-
-    addReaction(chatId: string, messageId: string, emoji: string) {
-        this.socket?.emit('add_reaction', { chatId, messageId, emoji });
-    }
-
-    removeReaction(chatId: string, messageId: string, emoji: string) {
-        this.socket?.emit('remove_reaction', { chatId, messageId, emoji });
-    }
-
-    pinMessage(chatId: string, messageId: string, pinned: boolean) {
-        this.socket?.emit('pin_message', { chatId, messageId, pinned });
-    }
-
-    onMessage(handler: MessageHandler): () => void {
-        this.messageHandlers.add(handler);
-        return () => this.messageHandlers.delete(handler);
-    }
-
-    onChatUpdate(handler: ChatUpdateHandler): () => void {
-        this.chatUpdateHandlers.add(handler);
-        return () => this.chatUpdateHandlers.delete(handler);
-    }
-
-    onTyping(handler: TypingHandler): () => void {
-        this.typingHandlers.add(handler);
-        return () => this.typingHandlers.delete(handler);
-    }
-
-    onReadReceipt(handler: ReadReceiptHandler): () => void {
-        this.readReceiptHandlers.add(handler);
-        return () => this.readReceiptHandlers.delete(handler);
-    }
-
-    onReaction(handler: ReactionHandler): () => void {
-        this.reactionHandlers.add(handler);
-        return () => this.reactionHandlers.delete(handler);
-    }
-
-    onPin(handler: PinHandler): () => void {
-        this.pinHandlers.add(handler);
-        return () => this.pinHandlers.delete(handler);
-    }
-
-    onNotification(handler: NotificationHandler): () => void {
-        this.notificationHandlers.add(handler);
-        return () => this.notificationHandlers.delete(handler);
-    }
-
-    get connected(): boolean {
-        return this.socket?.connected ?? false;
-    }
-
-    get id(): string | undefined {
-        return this.socket?.id;
-    }
+export interface RealtimePlatformEvent {
+  type:
+    | 'chat:message'
+    | 'chat:edited'
+    | 'chat:deleted'
+    | 'chat:typing'
+    | 'lesson:auto_started'
+    | 'lesson:auto_ended'
+    | 'lesson:live_changed'
+    | 'platform:sync'
+    | 'connected'
+    | 'pong'
+    | string;
+  payload?: any;
+  room?: string;
+  table?: string;
+  eventType?: string;
+  source: 'go_ws' | 'supabase_realtime';
+  timestamp?: number;
 }
 
-export const socketService = new SocketService();
+export interface RealtimeConnectionStatus {
+  wsConnected: boolean;
+  supabaseRealtimeConnected: boolean;
+}
+
+type PlatformEventHandler = (event: RealtimePlatformEvent) => void;
+type ConnectionStatusHandler = (status: RealtimeConnectionStatus) => void;
+
+const SUPABASE_WATCHED_TABLES = [
+  'group_contextual_messages',
+  'direct_messages',
+  'group_enrollments',
+  'users',
+  'groups',
+  'teacher_notifications',
+  'group_lesson_schedule',
+  'lesson_student_records',
+  'curriculum_units',
+  'library_materials',
+] as const;
+
+class RealtimeService {
+  private ws: WebSocket | null = null;
+  private supabaseChannel: RealtimeChannel | null = null;
+  private eventHandlers: Set<PlatformEventHandler> = new Set();
+  private statusHandlers: Set<ConnectionStatusHandler> = new Set();
+
+  private wsConnected = false;
+  private supabaseRealtimeConnected = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private shouldReconnect = false;
+  private activeToken = '';
+  private joinedRooms: Set<string> = new Set();
+
+  private notifyStatus() {
+    const status: RealtimeConnectionStatus = {
+      wsConnected: this.wsConnected,
+      supabaseRealtimeConnected: this.supabaseRealtimeConnected,
+    };
+    this.statusHandlers.forEach((h) => {
+      try {
+        h(status);
+      } catch {
+        // ignore listener error
+      }
+    });
+  }
+
+  private emitEvent(evt: RealtimePlatformEvent) {
+    this.eventHandlers.forEach((h) => {
+      try {
+        h(evt);
+      } catch {
+        // ignore listener error
+      }
+    });
+  }
+
+  connect(tokenOverride?: string): Promise<void> {
+    if (typeof window === 'undefined') return Promise.resolve();
+
+    const token =
+      (typeof tokenOverride === 'string' && tokenOverride.trim()) ||
+      localStorage.getItem('bis_access_token') ||
+      '';
+
+    if (!token) {
+      return Promise.resolve();
+    }
+
+    this.shouldReconnect = true;
+    const tokenChanged = this.activeToken !== token;
+    this.activeToken = token;
+
+    if (tokenChanged && this.ws) {
+      this.closeWebSocketOnly();
+    }
+
+    this.connectGoWebSocket(token);
+    this.connectSupabaseRealtime();
+    return Promise.resolve();
+  }
+
+  private connectGoWebSocket(token: string) {
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    try {
+      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${wsProto}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`;
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.wsConnected = true;
+        this.reconnectAttempts = 0;
+        this.notifyStatus();
+        // Re-join any subscribed rooms
+        this.joinedRooms.forEach((room) => {
+          this.sendRaw({ type: 'join_room', room });
+        });
+        // Start keepalive ping every 25s
+        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (this.ws?.readyState === WebSocket.OPEN) {
+            this.sendRaw({ type: 'ping' });
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(String(event.data || '{}'));
+          if (!parsed?.type || parsed.type === 'pong') return;
+          this.emitEvent({
+            type: parsed.type,
+            payload: parsed.payload ?? parsed,
+            room: parsed.room,
+            source: 'go_ws',
+            timestamp: Date.now(),
+          });
+        } catch {
+          // ignore non-JSON frames
+        }
+      };
+
+      ws.onclose = () => {
+        this.wsConnected = false;
+        this.ws = null;
+        if (this.pingTimer) {
+          clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
+        this.notifyStatus();
+
+        if (this.shouldReconnect && this.activeToken) {
+          const delay = Math.min(1500 * Math.pow(1.6, this.reconnectAttempts), 20000);
+          this.reconnectAttempts += 1;
+          if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = setTimeout(() => {
+            if (this.shouldReconnect && this.activeToken) {
+              this.connectGoWebSocket(this.activeToken);
+            }
+          }, delay);
+        }
+      };
+
+      ws.onerror = () => {
+        // onclose handles reconnect cleanly
+      };
+    } catch {
+      this.wsConnected = false;
+      this.notifyStatus();
+    }
+  }
+
+  private connectSupabaseRealtime() {
+    if (!supabase || this.supabaseChannel) return;
+
+    try {
+      let channel = supabase.channel('bis-live-platform-sync');
+
+      for (const tableName of SUPABASE_WATCHED_TABLES) {
+        channel = channel.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: tableName },
+          (payload) => {
+            const eventType = String(payload?.eventType || 'UPDATE');
+            const newRow = (payload?.new || {}) as Record<string, any>;
+            const oldRow = (payload?.old || {}) as Record<string, any>;
+
+            if (tableName === 'group_contextual_messages' || tableName === 'direct_messages') {
+              const type =
+                eventType === 'DELETE'
+                  ? 'chat:deleted'
+                  : eventType === 'UPDATE'
+                  ? 'chat:edited'
+                  : 'chat:message';
+              this.emitEvent({
+                type,
+                table: tableName,
+                eventType,
+                payload: { newRow, oldRow, table: tableName },
+                source: 'supabase_realtime',
+                timestamp: Date.now(),
+              });
+            } else {
+              this.emitEvent({
+                type: 'platform:sync',
+                table: tableName,
+                eventType,
+                payload: { newRow, oldRow, table: tableName },
+                source: 'supabase_realtime',
+                timestamp: Date.now(),
+              });
+            }
+          }
+        );
+      }
+
+      channel.subscribe((status) => {
+        this.supabaseRealtimeConnected = status === 'SUBSCRIBED';
+        this.notifyStatus();
+      });
+
+      this.supabaseChannel = channel;
+    } catch {
+      this.supabaseRealtimeConnected = false;
+      this.notifyStatus();
+    }
+  }
+
+  private closeWebSocketOnly() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    this.wsConnected = false;
+  }
+
+  disconnect() {
+    this.shouldReconnect = false;
+    this.activeToken = '';
+    this.closeWebSocketOnly();
+
+    if (this.supabaseChannel && supabase) {
+      try {
+        supabase.removeChannel(this.supabaseChannel);
+      } catch {
+        // ignore
+      }
+      this.supabaseChannel = null;
+    }
+    this.supabaseRealtimeConnected = false;
+    this.notifyStatus();
+  }
+
+  private sendRaw(data: Record<string, any>) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(data));
+      } catch {
+        // ignore send error
+      }
+    }
+  }
+
+  joinRoom(chatId: string) {
+    if (!chatId) return;
+    this.joinedRooms.add(chatId);
+    this.sendRaw({ type: 'join_room', room: chatId });
+  }
+
+  leaveRoom(chatId: string) {
+    if (!chatId) return;
+    this.joinedRooms.delete(chatId);
+    this.sendRaw({ type: 'leave_room', room: chatId });
+  }
+
+  setTyping(chatId: string, isTyping: boolean) {
+    this.sendRaw({ type: 'typing', room: chatId, payload: { chatId, isTyping } });
+  }
+
+  onPlatformEvent(handler: PlatformEventHandler): () => void {
+    this.eventHandlers.add(handler);
+    return () => this.eventHandlers.delete(handler);
+  }
+
+  onConnectionChange(handler: ConnectionStatusHandler): () => void {
+    this.statusHandlers.add(handler);
+    handler({
+      wsConnected: this.wsConnected,
+      supabaseRealtimeConnected: this.supabaseRealtimeConnected,
+    });
+    return () => this.statusHandlers.delete(handler);
+  }
+
+  get connected(): boolean {
+    return this.wsConnected || this.supabaseRealtimeConnected;
+  }
+
+  get status(): RealtimeConnectionStatus {
+    return {
+      wsConnected: this.wsConnected,
+      supabaseRealtimeConnected: this.supabaseRealtimeConnected,
+    };
+  }
+}
+
+export const socketService = new RealtimeService();
 export default socketService;

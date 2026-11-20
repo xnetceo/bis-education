@@ -36,7 +36,7 @@ const LANGUAGE_LABELS = {
 
 export default function CabinetScreen() {
   const navigate = useNavigate();
-  const { isDark, setTheme } = useTheme();
+  const { isDark } = useTheme();
   const {
     teacher,
     saveTeacherProfile,
@@ -44,6 +44,10 @@ export default function CabinetScreen() {
     changeTeacherPassword,
     appLanguage,
     updateAppLanguage,
+    updateUiThemeMode,
+    extraCards,
+    createExtraCard,
+    deleteExtraCard,
     groups,
     coinsLog,
     notifications,
@@ -59,15 +63,7 @@ export default function CabinetScreen() {
   const [name, setName] = useState(teacher.name);
   const [phone, setPhone] = useState(teacher.phone);
   const [telegram, setTelegram] = useState(teacher.telegram);
-  const [cardNumber, setCardNumber] = useState(teacher.cardNumber || '8600 4924 7712 3821');
-  const [extraCards, setExtraCards] = useState(() => {
-    try {
-      const saved = localStorage.getItem('bis_teacher_extra_cards');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [cardNumber, setCardNumber] = useState(teacher.cardNumber || '');
   const [cardModalMode, setCardModalMode] = useState(null); // null | 'edit' | 'add'
   const [modalCardNumber, setModalCardNumber] = useState('');
   const [modalCardLabel, setModalCardLabel] = useState('UZCARD / HUMO');
@@ -93,7 +89,7 @@ export default function CabinetScreen() {
     setName(teacher.name || '');
     setPhone(teacher.phone || '');
     setTelegram(teacher.telegram || '');
-    setCardNumber(formatCardNumberDigitsOnly(teacher.cardNumber || '8600 4924 7712 3821'));
+    setCardNumber(formatCardNumberDigitsOnly(teacher.cardNumber || ''));
     setAvatarLoadError(false);
   }, [teacher.name, teacher.phone, teacher.telegram, teacher.cardNumber, teacher.avatar]);
 
@@ -136,7 +132,7 @@ export default function CabinetScreen() {
   };
 
   const handleSaveChanges = () => {
-    const formattedCard = formatCardNumberDigitsOnly(cardNumber) || '8600 4924 7712 3821';
+    const formattedCard = formatCardNumberDigitsOnly(cardNumber);
     setCardNumber(formattedCard);
     saveTeacherProfile({
       name: name.trim() || teacher.name,
@@ -147,7 +143,7 @@ export default function CabinetScreen() {
   };
 
   const openEditCardModal = () => {
-    setModalCardNumber(formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber || '8600 4924 7712 3821'));
+    setModalCardNumber(formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber || ''));
     setModalCardLabel('Asosiy karta');
     setCardModalMode('edit');
   };
@@ -158,66 +154,39 @@ export default function CabinetScreen() {
     setCardModalMode('add');
   };
 
-  const handleSaveCardModal = (e) => {
+  const handleSaveCardModal = async (e) => {
     e.preventDefault();
     const cleaned = formatCardNumberDigitsOnly(modalCardNumber);
     const digitsCount = cleaned.replace(/\D/g, '').length;
     if (digitsCount < 16) {
-      showToast("Karta raqami 16 ta raqamdan iborat bo'lishi kerak");
+      showToast("Karta raqami 16 ta raqamdan iborat bo'lishi kerak", 'error');
       return;
     }
     if (cardModalMode === 'edit') {
       setCardNumber(cleaned);
-      saveTeacherProfile({ cardNumber: cleaned });
-      showToast("Asosiy karta raqami yangilandi");
+      await saveTeacherProfile({ cardNumber: cleaned });
+      setCardModalMode(null);
     } else {
-      const nextCards = [
-        ...extraCards,
-        { id: `card-${Date.now()}`, number: cleaned, label: modalCardLabel || "Qo'shimcha karta" },
-      ];
-      setExtraCards(nextCards);
-      try {
-        localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(nextCards));
-      } catch {
-        // ignore storage errors
+      const ok = await createExtraCard(cleaned, modalCardLabel || "Qo'shimcha karta");
+      if (ok) {
+        setCardModalMode(null);
       }
-      setCardNumber(cleaned);
-      saveTeacherProfile({ cardNumber: cleaned });
-      showToast("Yangi karta qo'shildi va asosiy karta sifatida belgilandi");
     }
-    setCardModalMode(null);
   };
 
-  const handleSelectExtraCardAsMain = (cardObj) => {
-    const prevMain = formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber);
-    const updatedExtras = extraCards
-      .filter((c) => c.id !== cardObj.id)
-      .concat(prevMain ? [{ id: `card-${Date.now()}`, number: prevMain, label: 'Zaxira karta' }] : []);
-    setExtraCards(updatedExtras);
-    try {
-      localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(updatedExtras));
-    } catch {
-      // ignore
-    }
+  const handleSelectExtraCardAsMain = async (cardObj) => {
+    if (!cardObj?.number) return;
     setCardNumber(cardObj.number);
-    saveTeacherProfile({ cardNumber: cardObj.number });
-    showToast("Asosiy karta almashtirildi");
+    await saveTeacherProfile({ cardNumber: cardObj.number });
   };
 
-  const handleDeleteExtraCard = (cardId) => {
-    const updated = extraCards.filter((c) => c.id !== cardId);
-    setExtraCards(updated);
-    try {
-      localStorage.setItem('bis_teacher_extra_cards', JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
-    showToast("Qo'shimcha karta o'chirildi");
+  const handleDeleteExtraCard = async (cardId) => {
+    await deleteExtraCard(cardId);
   };
 
   const handleSaveMobilePersonal = (e) => {
     e.preventDefault();
-    const formattedCard = formatCardNumberDigitsOnly(cardNumber) || teacher.cardNumber || '8600 4924 7712 3821';
+    const formattedCard = formatCardNumberDigitsOnly(cardNumber);
     setCardNumber(formattedCard);
     saveTeacherProfile({
       name: name.trim() || teacher.name,
@@ -264,7 +233,11 @@ export default function CabinetScreen() {
     }
     setPwdSaving(true);
     try {
-      await changeTeacherPassword(currentPwd, newPwd);
+      const result = await changeTeacherPassword(currentPwd, newPwd);
+      if (result && result.ok === false) {
+        setPwdError(result.message || "Parolni yangilab bo'lmadi.");
+        return;
+      }
       setActiveSheet(null);
     } catch (err) {
       setPwdError(err?.message || "Parolni yangilab bo'lmadi.");
@@ -283,10 +256,13 @@ export default function CabinetScreen() {
     finance: 'Ish haqi va karta ma’lumotlari',
   };
 
-  const displayedCardNumber = formatCardNumberDigitsOnly(
-    teacher.cardNumber || cardNumber || '8600 4924 7712 3821'
-  );
-  const cardNetworkLabel = displayedCardNumber.startsWith('9860') ? 'HUMO' : 'UZCARD';
+  const displayedCardNumber =
+    formatCardNumberDigitsOnly(teacher.cardNumber || cardNumber || '') || 'Karta biriktirilmagan';
+  const cardNetworkLabel = displayedCardNumber.startsWith('9860')
+    ? 'HUMO'
+    : displayedCardNumber.startsWith('8600')
+    ? 'UZCARD'
+    : 'PAYROLL';
 
   return (
     <section className="screen-view active" id="screen-cabinet">
@@ -418,7 +394,7 @@ export default function CabinetScreen() {
                     id="inputTeacherCardNumber"
                     value={cardNumber}
                     onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                    placeholder="8600 4924 7712 3821"
+                    placeholder="8600 **** **** ****"
                     maxLength={19}
                     style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 700, fontFamily: 'var(--font-mono)', letterSpacing: '0.04em' }}
                   />
@@ -977,7 +953,7 @@ export default function CabinetScreen() {
                     inputMode="numeric"
                     value={cardNumber}
                     onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                    placeholder="8600 4924 7712 3821"
+                    placeholder="8600 **** **** ****"
                     maxLength={19}
                   />
                 </label>
@@ -1039,7 +1015,7 @@ export default function CabinetScreen() {
                   type="button"
                   className={`mob-sheet-option ${!isDark ? 'is-selected' : ''}`}
                   onClick={() => {
-                    setTheme('light');
+                    updateUiThemeMode('light');
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1056,7 +1032,7 @@ export default function CabinetScreen() {
                   type="button"
                   className={`mob-sheet-option ${isDark ? 'is-selected' : ''}`}
                   onClick={() => {
-                    setTheme('dark');
+                    updateUiThemeMode('dark');
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1296,7 +1272,7 @@ export default function CabinetScreen() {
                   id="inputModalCardNumber"
                   value={modalCardNumber}
                   onChange={(e) => setModalCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                  placeholder="8600 4924 7712 3821"
+                  placeholder="8600 **** **** ****"
                   maxLength={19}
                   autoFocus
                   style={{

@@ -17,6 +17,7 @@ import {
   computeHomeKpiCounts,
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
+  getUnmarkedAttendanceReminder,
   buildSupportDispatchTicket,
   syncAutoWeakTickets,
   computeAnchoredNextPaymentDateIso,
@@ -215,41 +216,38 @@ test('STATUS_CARDS_META uses Red list instead of Qoloqlar and merges Faol into A
   assert.equal(isStudentNotPassed({ ...INITIAL_STUDENTS[0], rating: 85, hwDone: true }), false);
 });
 
-test('evaluateLessonStartEligibility blocks wrong day, too early, and already ended lessons, and allows only active window', () => {
+test('evaluateLessonStartEligibility allows flexible manual start anytime (early/during/after/other day) without 15-min lockout', () => {
   const baseEng512 = INITIAL_GROUPS.find((g) => g.id === 'ENG-512')!; // Dush, Chor, Jum | 14:00 - 15:30
   const eng512 = { ...baseEng512, isLive: false };
 
-  // Sunday (wrong day)
+  // Null group is rejected
+  assert.equal(evaluateLessonStartEligibility(null).allowed, false);
+
+  // Sunday (non-scheduled day -> manual start still allowed!)
   const sunday = new Date(2026, 10, 15, 14, 15, 0);
   const resSun = evaluateLessonStartEligibility(eng512, sunday);
-  assert.equal(resSun.allowed, false);
-  assert.equal(resSun.reasonCode, 'wrong_day');
+  assert.equal(resSun.allowed, true);
+  assert.equal(resSun.isScheduledDay, false);
 
-  // Tuesday (even day, ENG-512 is odd)
-  const tuesday = new Date(2026, 10, 17, 14, 15, 0);
-  const resTue = evaluateLessonStartEligibility(eng512, tuesday);
-  assert.equal(resTue.allowed, false);
-  assert.equal(resTue.reasonCode, 'wrong_day');
-
-  // Monday 12:00 (too early)
+  // Monday 12:00 (2 hours early -> manual start allowed, no 15-minute lockout!)
   const monEarly = new Date(2026, 10, 16, 12, 0, 0);
   const resEarly = evaluateLessonStartEligibility(eng512, monEarly);
-  assert.equal(resEarly.allowed, false);
-  assert.equal(resEarly.reasonCode, 'too_early');
+  assert.equal(resEarly.allowed, true);
+  assert.equal(resEarly.isScheduledDay, true);
+  assert.equal(resEarly.isWithinScheduledWindow, false);
+  assert.equal(resEarly.reasonCode, 'early_manual');
 
-  // Monday 13:50 (10 mins before 14:00 -> allowed)
-  const monGrace = new Date(2026, 10, 16, 13, 50, 0);
-  assert.equal(evaluateLessonStartEligibility(eng512, monGrace).allowed, true);
-
-  // Monday 14:40 (during class -> allowed)
+  // Monday 14:40 (during class -> allowed and within scheduled window)
   const monDuring = new Date(2026, 10, 16, 14, 40, 0);
-  assert.equal(evaluateLessonStartEligibility(eng512, monDuring).allowed, true);
+  const resDuring = evaluateLessonStartEligibility(eng512, monDuring);
+  assert.equal(resDuring.allowed, true);
+  assert.equal(resDuring.isWithinScheduledWindow, true);
 
-  // Monday 16:00 (after 15:30 -> ended)
+  // Monday 16:00 (after class -> manual start still allowed)
   const monEnded = new Date(2026, 10, 16, 16, 0, 0);
   const resEnded = evaluateLessonStartEligibility(eng512, monEnded);
-  assert.equal(resEnded.allowed, false);
-  assert.equal(resEnded.reasonCode, 'already_ended');
+  assert.equal(resEnded.allowed, true);
+  assert.equal(resEnded.isWithinScheduledWindow, false);
 
   // Ending an already-live lesson is always allowed
   assert.equal(evaluateLessonStartEligibility({ ...eng512, isLive: true }, sunday).allowed, true);
@@ -257,6 +255,25 @@ test('evaluateLessonStartEligibility blocks wrong day, too early, and already en
   // Attendance requires live lesson
   assert.equal(evaluateAttendanceEligibility({ ...eng512, isLive: false }).allowed, false);
   assert.equal(evaluateAttendanceEligibility({ ...eng512, isLive: true }).allowed, true);
+});
+
+test('getUnmarkedAttendanceReminder accurately identifies unmarked students and builds Uzbek reminder', () => {
+  const sample = [
+    { ...INITIAL_STUDENTS[0], id: 'u1', name: 'Ali Valiyev', group: 'ENG-512', att: 'unmarked', attMarkedCount: 0, attTime: '', attUpdatedAt: '' },
+    { ...INITIAL_STUDENTS[1], id: 'u2', name: 'Madina Karimova', group: 'ENG-512', att: 'present', attMarkedCount: 1, attTime: '14:05', attUpdatedAt: '2026-11-19T09:05:00Z' },
+    { ...INITIAL_STUDENTS[2], id: 'u3', name: 'Jasur Toshmatov', group: 'ENG-512', att: '', attMarkedCount: 0, attTime: '', attUpdatedAt: '' },
+  ];
+  const res = getUnmarkedAttendanceReminder(sample, 'ENG-512');
+  assert.equal(res.totalStudents, 3);
+  assert.equal(res.markedCount, 1);
+  assert.equal(res.unmarkedCount, 2);
+  assert.deepEqual(res.unmarkedNames, ['Ali Valiyev', 'Jasur Toshmatov']);
+  assert.equal(res.reminderText.includes('2 ta o\'quvchi'), true);
+  assert.equal(res.reminderText.includes('Ali Valiyev'), true);
+
+  const emptyRes = getUnmarkedAttendanceReminder([], 'ENG-512');
+  assert.equal(emptyRes.unmarkedCount, 0);
+  assert.equal(emptyRes.reminderText, '');
 });
 
 test('computeAnchoredNextPaymentDateIso preserves original billing day-of-month across late payments', () => {

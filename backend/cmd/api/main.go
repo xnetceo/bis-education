@@ -15,6 +15,8 @@ import (
 	"bis-backend/internal/database"
 	"bis-backend/internal/handler"
 	"bis-backend/internal/middleware"
+	"bis-backend/internal/platform"
+	"bis-backend/internal/realtime"
 	"bis-backend/internal/repository"
 	"bis-backend/internal/service"
 	"bis-backend/internal/storage"
@@ -62,25 +64,61 @@ func main() {
 		defer pgPool.Close()
 	}
 
-	store := storage.NewSupabaseStorage(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
-	svc := service.NewService(repo, store, logger)
+	storeStorage := storage.NewSupabaseStorage(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey)
+	wsHub := realtime.NewHub(logger)
+	platformStore := platform.NewStore(
+		cfg.SupabaseURL,
+		cfg.SupabaseServiceRoleKey,
+		cfg.SupabaseAnonKey,
+		cfg.GeminiAPIKey,
+		cfg.InitialTeacherPassword,
+		storeStorage,
+		wsHub,
+		logger,
+	)
+
+	// Start background Asia/Tashkent auto-lesson scheduler (auto-starts & auto-ends scheduled lessons)
+	lessonScheduler := platform.NewLessonScheduler(platformStore, logger)
+	lessonScheduler.Start(ctx)
+
+	svc := service.NewService(repo, storeStorage, logger)
 	auth := middleware.NewAuthenticator(cfg.SupabaseJWTSecret, cfg.SupabaseURL, repo, logger)
-	h := handler.NewHandler(svc, auth, logger)
+	auth.SetSessionVerifier(func(reqCtx context.Context, token string) (*middleware.AuthenticatedUser, error) {
+		u, err := platformStore.VerifySessionToken(reqCtx, token, platform.ClientMeta{})
+		if err != nil || u == nil {
+			return nil, err
+		}
+		uid, _ := u["uuid"].(string)
+		email, _ := u["email"].(string)
+		dbRole, _ := u["dbRole"].(string)
+		if dbRole == "" {
+			dbRole = "main_teacher"
+		}
+		return &middleware.AuthenticatedUser{
+			UserID: uid,
+			Email:  email,
+			Role:   middleware.ParseUserRole(dbRole),
+		}, nil
+	})
+
+	v1Handler := handler.NewHandler(svc, auth, logger)
+	platformHandler := handler.NewPlatformAPIHandler(platformStore, logger)
 
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer(logger))
 	r.Use(middleware.StructuredLogger(logger))
 	r.Use(corsMiddleware(cfg.AllowedOrigins))
 
-	h.RegisterRoutes(r)
+	v1Handler.RegisterRoutes(r)
+	platformHandler.RegisterPlatformRoutes(r)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
 		Handler:           r,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -96,6 +134,7 @@ func main() {
 
 	sig := <-sigCh
 	logger.Info("shutting_down_server", slog.String("signal", sig.String()))
+	cancel()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
@@ -127,7 +166,7 @@ func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {
 				}
 			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-CSRF-Token")
+			w.Header().Set("Access-Control-Allow-Headers", "Accept, Authorization, Content-Type, X-CSRF-Token, X-App-Mode")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 
 			if r.Method == http.MethodOptions {

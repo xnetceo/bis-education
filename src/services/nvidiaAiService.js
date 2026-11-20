@@ -14,10 +14,10 @@ export async function askNvidiaAI({ prompt, messages }) {
     }),
   });
 
-  if (!response.ok) {
-    throw new Error(`Backend AI xatosi: ${response.status}`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || `AI server xatosi (${response.status})`);
   }
 
-  const data = await response.json();
   return (data?.reply || data?.content || '').trim();
 }

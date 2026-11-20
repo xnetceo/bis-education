@@ -1,30 +1,31 @@
 import React, { useState } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
-import { UNITS_LIST } from '../platform/mockData';
-import { getNowTimeStr } from '../../shared/utils/format';
 import {
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
+  getUnmarkedAttendanceReminder,
 } from '../finance/financeUtils';
-import { Play, Square, Lock, Check } from 'lucide-react';
+import { Play, Square, Lock, Check, Pencil, Bell } from 'lucide-react';
 
 export default function JournalScreen() {
   const {
     groups,
     students,
+    curriculumUnits,
     activeGroupId,
     setActiveGroupId,
     unitIndex,
     prevUnit,
     nextUnit,
     mergedUnitsText,
-    setMergedUnitsText,
     journalOnlyNotDone,
     setJournalOnlyNotDone,
     toggleGroupLiveMode,
     setStudentAttendance,
     markAllPresentInGroup,
     setStudentActivity,
+    openCurriculumEditorModal,
+    openMergeUnitsModal,
     openStatusListModal,
     openStudentProfileDrawer,
     openMiniChatDrawer,
@@ -32,10 +33,9 @@ export default function JournalScreen() {
     openSupportBookingModal,
     openScoreXrayModal,
     openChatInMessenger,
-    showToast,
   } = usePlatform();
 
-  const [schedFilter, setSchedFilter] = useState('all');
+  const [schedFilter] = useState('all');
   const [showAllStudentsInJournal, setShowAllStudentsInJournal] = useState(false);
 
   const sortedGroups = [...groups].sort(
@@ -45,8 +45,21 @@ export default function JournalScreen() {
     (g) => schedFilter === 'all' || g.sched === schedFilter || g.id === activeGroupId
   );
 
-  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2] || groups[0] || null;
-  const currUnit = UNITS_LIST[unitIndex] || UNITS_LIST[2];
+  const currGroup = groups.find((g) => g.id === activeGroupId) || groups[0] || null;
+  const fallbackDbUnit =
+    Array.isArray(curriculumUnits) && curriculumUnits.length > 0
+      ? curriculumUnits[unitIndex % curriculumUnits.length]
+      : null;
+  const displayUnitTitle =
+    mergedUnitsText ||
+    currGroup?.unit ||
+    (currGroup?.unitCode ? `${currGroup.level} • ${currGroup.unitCode}` : '') ||
+    fallbackDbUnit?.title ||
+    `${currGroup?.level || 'Dars'} • Mavzu kiritilmagan`;
+  const displayUnitTopic =
+    currGroup?.unitTopic ||
+    fallbackDbUnit?.topic ||
+    `${currGroup?.daysUz || ''} • ${currGroup?.time || ''}`;
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
@@ -64,6 +77,7 @@ export default function JournalScreen() {
   }
 
   const currGroupStudents = students.filter((s) => s.group === currGroup.id);
+  const unmarkedReminder = getUnmarkedAttendanceReminder(currGroupStudents, currGroup.id);
 
   let rows = showAllStudentsInJournal ? students : currGroupStudents;
   if (journalOnlyNotDone) rows = rows.filter((s) => !s.hwDone);
@@ -102,32 +116,43 @@ export default function JournalScreen() {
       {/* 4 Summary Widgets */}
       <div className="xray-widgets-grid">
         <div className="xray-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="page-subtitle">Bugungi mavzu</span>
-            <button
-              type="button"
-              className="btn btn-outline btn-sm"
-              onClick={() => {
-                setMergedUnitsText('Pre-Intermediate • Unit 12.3 + Unit 12.4');
-                showToast(`Unit 12.3 va Unit 12.4 birlashtirildi`);
-              }}
-            >
-              Mavzularni qo'shish
-            </button>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+            <span className="page-subtitle">
+              {currGroup.level} • {currGroup.daysUz}
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                id="btnEditCurriculumJournal"
+                className="btn btn-outline btn-sm"
+                onClick={() => openCurriculumEditorModal(currGroup.id)}
+                title="Dars jadvali va mavzuni tahrirlash"
+              >
+                <Pencil size={12} />
+                <span>Tahrirlash</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={openMergeUnitsModal}
+              >
+                Biriktirish
+              </button>
+            </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
             <button type="button" className="act-svg-btn" onClick={prevUnit} title="Oldingi mavzu">
               &lt;
             </button>
             <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--text-main)', textAlign: 'center' }}>
-              {mergedUnitsText || currUnit.title}
+              {displayUnitTitle}
             </div>
             <button type="button" className="act-svg-btn" onClick={nextUnit} title="Keyingi mavzu">
               &gt;
             </button>
           </div>
           <div className="page-subtitle" style={{ textAlign: 'center' }}>
-            {currUnit.topic}
+            {displayUnitTopic}
           </div>
         </div>
 
@@ -140,9 +165,9 @@ export default function JournalScreen() {
             <span className="fin-capsule fin-shield">{currGroup.hwPct}%</span>
           </div>
           <div style={{ fontSize: 24, fontWeight: 800 }}>
-            {hwDoneCount} / {totalGrp} o'quvchi
+            {hwDoneCount} / {totalGrp} o&apos;quvchi
           </div>
-          <div className="page-subtitle">Ro'yxatni ko'rish</div>
+          <div className="page-subtitle">Ro&apos;yxatni ko&apos;rish</div>
         </div>
 
         <div
@@ -154,7 +179,7 @@ export default function JournalScreen() {
             <span className="fin-capsule fin-shield">{hwNotDoneCount} nafar</span>
           </div>
           <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--text-main)' }}>
-            4-mashq: Past Continuous so'roq shakli
+            {currGroup.unitTopic || displayUnitTitle}
           </div>
           <div style={{ fontSize: 12, color: 'var(--accent-primary)', fontWeight: 700 }}>
             {journalOnlyNotDone ? "Barchasini ko'rsatish ➔" : 'Bajarmaganlarni ajratish ➔'}
@@ -201,30 +226,16 @@ export default function JournalScreen() {
             <button
               type="button"
               id="btnToggleLessonJournal"
-              className={`btn btn-sm ${
-                isLessonLive
-                  ? 'btn-red'
-                  : lessonEligibility.allowed
-                  ? 'btn-indigo'
-                  : 'btn-outline'
-              }`}
+              className={`btn btn-sm ${isLessonLive ? 'btn-red' : 'btn-indigo'}`}
               onClick={() => toggleGroupLiveMode(currGroup.id)}
               title={lessonEligibility.message}
             >
               {isLessonLive ? (
                 <Square size={13} fill="currentColor" />
-              ) : lessonEligibility.allowed ? (
-                <Play size={13} fill="currentColor" />
               ) : (
-                <Lock size={13} />
+                <Play size={13} fill="currentColor" />
               )}
-              <span>
-                {isLessonLive
-                  ? 'Darsni yakunlash'
-                  : lessonEligibility.allowed
-                  ? 'Darsni boshlash'
-                  : lessonEligibility.shortHint}
-              </span>
+              <span>{isLessonLive ? 'Darsni yakunlash' : 'Darsni boshlash'}</span>
             </button>
             <button
               type="button"
@@ -245,6 +256,39 @@ export default function JournalScreen() {
             </button>
           </div>
         </div>
+
+        {isLessonLive && unmarkedReminder.unmarkedCount > 0 && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              padding: '10px 14px',
+              margin: '0 16px 12px',
+              borderRadius: 12,
+              border: '1px solid var(--border)',
+              background: 'var(--bg-secondary)',
+              color: 'var(--text-primary)',
+              fontSize: 13,
+              fontWeight: 700,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Bell size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+              <span>{unmarkedReminder.reminderText}</span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-green"
+              onClick={() => markAllPresentInGroup(currGroup.id)}
+            >
+              Barchasini belgilash
+            </button>
+          </div>
+        )}
 
         <div className="journal-desktop-table">
         <div className="gradebook-scroll-wrap">
@@ -329,13 +373,7 @@ export default function JournalScreen() {
                           <button
                             key={seg.key}
                             type="button"
-                            onClick={() => {
-                              if (setStudentAttendance(s.id, seg.key)) {
-                                showToast(
-                                  `${s.name}: bugungi davomat «${seg.label}» deb saqlandi (${getNowTimeStr()})`
-                                );
-                              }
-                            }}
+                            onClick={() => setStudentAttendance(s.id, seg.key)}
                             className={`att-seg-btn ${seg.cls} ${s.att === seg.key ? 'active' : ''}`}
                           >
                             {seg.label}
@@ -502,13 +540,7 @@ export default function JournalScreen() {
                       <button
                         key={seg.key}
                         type="button"
-                        onClick={() => {
-                          if (setStudentAttendance(s.id, seg.key)) {
-                            showToast(
-                              `${s.name}: bugungi davomat «${seg.label}» deb saqlandi (${getNowTimeStr()})`
-                            );
-                          }
-                        }}
+                        onClick={() => setStudentAttendance(s.id, seg.key)}
                         className={`mob-home-att-btn ${seg.cls} ${s.att === seg.key ? 'active' : ''}`}
                       >
                         {seg.label}

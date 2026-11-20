@@ -92,6 +92,14 @@ export interface GroupRecord {
   hwPct?: number;
   isLive?: boolean;
   isPinned?: boolean;
+  unit?: string;
+  unitCode?: string;
+  unitTitle?: string;
+  unitTopic?: string;
+  mergedUnitCodes?: string[];
+  unmarkedCount?: number;
+  unmarkedNames?: string[];
+  attendanceReminder?: string;
   chartPts?: number[];
   skills?: number[];
 }
@@ -706,11 +714,18 @@ export function parseGroupTimeRangeMinutes(timeStr?: string): {
 
 export interface LessonEligibilityResult {
   allowed: boolean;
-  reasonCode?: 'wrong_day' | 'too_early' | 'already_ended' | 'invalid_schedule';
+  isScheduledDay?: boolean;
+  isWithinScheduledWindow?: boolean;
+  reasonCode?: 'wrong_day' | 'too_early' | 'already_ended' | 'invalid_schedule' | 'early_manual' | 'manual_allowed';
   message: string;
   shortHint: string;
+  autoStartLabel?: string;
 }
 
+/**
+ * Manual lesson start/end is ALWAYS permitted for the teacher (before, during, or after scheduled time),
+ * while scheduled lessons are ALSO auto-started and auto-ended by the Go backend scheduler.
+ */
 export function evaluateLessonStartEligibility(
   group?: Partial<GroupRecord> | null,
   now = new Date()
@@ -718,70 +733,146 @@ export function evaluateLessonStartEligibility(
   if (!group) {
     return {
       allowed: false,
+      isScheduledDay: false,
+      isWithinScheduledWindow: false,
       reasonCode: 'invalid_schedule',
       message: 'Guruh topilmadi',
       shortHint: 'Guruh tanlanmagan',
     };
   }
 
-  if (group.isLive) {
-    return {
-      allowed: true,
-      message: `${group.name || group.id}: Darsni yakunlash mumkin`,
-      shortHint: 'Jonli dars faol',
-    };
-  }
-
+  const range = parseGroupTimeRangeMinutes(group.time);
   const todayUz = WEEKDAYS_UZ_ORDERED[now.getDay()];
   const daysList =
     Array.isArray(group.daysList) && group.daysList.length > 0
       ? group.daysList
       : SCHED_FALLBACK_DAYS[group.sched || ''] || [];
-
-  if (daysList.length > 0 && !daysList.includes(todayUz)) {
-    return {
-      allowed: false,
-      reasonCode: 'wrong_day',
-      message: `Bugun (${todayUz}) ${group.name || group.id} guruhining darsi yo'q. Jadval: ${group.daysUz || daysList.join(', ')} (${group.time || ''})`,
-      shortHint: `Bugun dars yo'q`,
-    };
-  }
-
-  const range = parseGroupTimeRangeMinutes(group.time);
-  if (!range) {
-    return {
-      allowed: false,
-      reasonCode: 'invalid_schedule',
-      message: `${group.name || group.id} guruhining dars vaqti belgilanmagan`,
-      shortHint: "Vaqt yo'q",
-    };
-  }
-
+  const isScheduledDay = daysList.length === 0 || daysList.includes(todayUz);
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  const earlyBufferMin = 15;
+  const isWithinScheduledWindow = Boolean(
+    isScheduledDay && range && nowMin >= range.startMin && nowMin <= range.endMin
+  );
+  const autoStartLabel = range
+    ? isScheduledDay
+      ? `Avto-boshlash: ${range.startLabel}`
+      : `Keyingi jadval: ${group.daysUz || daysList.join(', ')} (${range.startLabel})`
+    : 'Avto-jadval belgilanmagan';
 
-  if (nowMin < range.startMin - earlyBufferMin) {
+  if (group.isLive) {
     return {
-      allowed: false,
-      reasonCode: 'too_early',
-      message: `${group.name || group.id} darsi hali boshlanmadi. Dars vaqti: ${group.time} (15 daqiqa oldin ochiladi)`,
-      shortHint: `${range.startLabel} da ochiladi`,
+      allowed: true,
+      isScheduledDay,
+      isWithinScheduledWindow,
+      message: `${group.name || group.id}: Darsni yakunlash mumkin`,
+      shortHint: 'Jonli dars faol',
+      autoStartLabel,
     };
   }
 
-  if (nowMin > range.endMin) {
+  if (!isScheduledDay) {
     return {
-      allowed: false,
-      reasonCode: 'already_ended',
-      message: `${group.name || group.id} guruhining bugungi dars vaqti tugagan (${group.time})`,
-      shortHint: 'Dars vaqti tugagan',
+      allowed: true,
+      isScheduledDay: false,
+      isWithinScheduledWindow: false,
+      reasonCode: 'manual_allowed',
+      message: `${group.name || group.id}: Jadvaldan tashqari qo'shimcha darsni boshlash mumkin`,
+      shortHint: 'Darsni boshlash',
+      autoStartLabel,
+    };
+  }
+
+  if (range && nowMin < range.startMin) {
+    return {
+      allowed: true,
+      isScheduledDay: true,
+      isWithinScheduledWindow: false,
+      reasonCode: 'early_manual',
+      message: `${group.name || group.id} darsini oldinroq boshlash mumkin (${range.startLabel} da avtomatik ham boshlanadi)`,
+      shortHint: `${range.startLabel} da avto-boshlanadi`,
+      autoStartLabel,
+    };
+  }
+
+  if (range && nowMin > range.endMin) {
+    return {
+      allowed: true,
+      isScheduledDay: true,
+      isWithinScheduledWindow: false,
+      reasonCode: 'manual_allowed',
+      message: `${group.name || group.id} darsini qo'lda qayta boshlash mumkin`,
+      shortHint: 'Darsni boshlash',
+      autoStartLabel,
     };
   }
 
   return {
     allowed: true,
+    isScheduledDay,
+    isWithinScheduledWindow: true,
     message: `${group.name || group.id} darsini boshlash mumkin`,
     shortHint: 'Dars vaqti faol',
+    autoStartLabel,
+  };
+}
+
+export interface UnmarkedAttendanceReminder {
+  totalStudents: number;
+  markedCount: number;
+  unmarkedCount: number;
+  unmarkedNames: string[];
+  reminderText: string;
+}
+
+export function getUnmarkedAttendanceReminder(
+  students: StudentRecord[],
+  groupId?: string
+): UnmarkedAttendanceReminder {
+  const scoped =
+    !groupId || groupId === 'all'
+      ? students
+      : students.filter((s) => s.group === groupId);
+  const totalStudents = scoped.length;
+  if (totalStudents === 0) {
+    return {
+      totalStudents: 0,
+      markedCount: 0,
+      unmarkedCount: 0,
+      unmarkedNames: [],
+      reminderText: '',
+    };
+  }
+
+  const unmarkedNames: string[] = [];
+  let markedCount = 0;
+  for (const s of scoped) {
+    const hasMarked =
+      Number(s.attMarkedCount || 0) > 0 ||
+      Boolean(s.attUpdatedAt) ||
+      Boolean(s.attTime) ||
+      (typeof s.att === 'string' &&
+        s.att.trim() !== '' &&
+        s.att.trim().toLowerCase() !== 'unmarked');
+    if (hasMarked) {
+      markedCount += 1;
+    } else {
+      unmarkedNames.push(s.name || "O'quvchi");
+    }
+  }
+
+  const unmarkedCount = unmarkedNames.length;
+  let reminderText = '';
+  if (unmarkedCount > 0) {
+    const preview = unmarkedNames.slice(0, 3).join(', ');
+    const more = unmarkedCount > 3 ? ` va yana ${unmarkedCount - 3} nafar` : '';
+    reminderText = `Eslatma: ${unmarkedCount} ta o'quvchining davomati belgilanmagan (${preview}${more}). Esdan chiqib qolmasin!`;
+  }
+
+  return {
+    totalStudents,
+    markedCount,
+    unmarkedCount,
+    unmarkedNames,
+    reminderText,
   };
 }
 
@@ -794,7 +885,7 @@ export function evaluateAttendanceEligibility(
   if (!group.isLive) {
     return {
       allowed: false,
-      message: `Yo'qlama belgilash uchun avval ${group.name || group.id} darsini o'z vaqtida boshlang (${group.daysUz || ''} • ${group.time || ''})`,
+      message: `Yo'qlama belgilash uchun avval ${group.name || group.id} darsini boshlang (yoki avtomatik boshlanishini kuting)`,
     };
   }
   return { allowed: true, message: "Yo'qlama ochiq" };
@@ -847,7 +938,7 @@ export function buildSupportDispatchTicket(params: {
     latestScore: scoreVal,
     wrongAnswers: fallbackWrongs,
     assignedByTeacherId: teacher?.id || STRICT_TEACHER_ID,
-    assignedByTeacherName: teacher?.name || 'Javohir Abdurasulov',
+    assignedByTeacherName: teacher?.name || "O'qituvchi",
     ...(assignedSlot ? { assignedSlot } : {}),
     status: 'pending',
     createdAt: new Date().toISOString(),

@@ -61,18 +61,30 @@ type jwksResponse struct {
 	Keys []jwksKey `json:"keys"`
 }
 
-// Authenticator verifies Supabase JWT tokens (HS256 via SUPABASE_JWT_SECRET or ES256 via JWKS)
+// SessionVerifier verifies bis_at_* session tokens against auth_sessions_and_ip_logs.
+type SessionVerifier func(ctx context.Context, token string) (*AuthenticatedUser, error)
+
+// ParseUserRole maps a string role to models.UserRole.
+func ParseUserRole(r string) models.UserRole {
+	if r == "" {
+		return models.RoleMainTeacher
+	}
+	return models.UserRole(r)
+}
+
+// Authenticator verifies BIS session tokens (bis_at_*) or Supabase JWT tokens (HS256 / ES256)
 // and resolves the corresponding row in public.users.
 type Authenticator struct {
-	jwtSecret   []byte
-	supabaseURL string
-	resolver    UserResolver
-	logger      *slog.Logger
+	jwtSecret       []byte
+	supabaseURL     string
+	resolver        UserResolver
+	sessionVerifier SessionVerifier
+	logger          *slog.Logger
 
-	mu       sync.RWMutex
-	ecKeys   map[string]*ecdsa.PublicKey
-	fetched  time.Time
-	httpCl   *http.Client
+	mu      sync.RWMutex
+	ecKeys  map[string]*ecdsa.PublicKey
+	fetched time.Time
+	httpCl  *http.Client
 }
 
 func NewAuthenticator(jwtSecret string, supabaseURL string, resolver UserResolver, logger *slog.Logger) *Authenticator {
@@ -86,6 +98,10 @@ func NewAuthenticator(jwtSecret string, supabaseURL string, resolver UserResolve
 	}
 }
 
+func (a *Authenticator) SetSessionVerifier(v SessionVerifier) {
+	a.sessionVerifier = v
+}
+
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -97,6 +113,18 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		rawToken := strings.TrimSpace(authHeader[7:])
 		if rawToken == "" {
 			writeAuthError(w, http.StatusUnauthorized, "empty Bearer token")
+			return
+		}
+
+		// Support BIS session tokens (bis_at_*) verified against Supabase auth_sessions_and_ip_logs
+		if strings.HasPrefix(rawToken, "bis_at_") && a.sessionVerifier != nil {
+			authUser, err := a.sessionVerifier(r.Context(), rawToken)
+			if err != nil || authUser == nil {
+				writeAuthError(w, http.StatusUnauthorized, "invalid or expired session token")
+				return
+			}
+			ctx := WithAuthenticatedUser(r.Context(), *authUser)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 

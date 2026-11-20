@@ -32,7 +32,6 @@ import {
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
-import { CENTER_STAFF_LIST, GROUP_ROSTERS_BY_ID } from '../platform/mockData';
 import MessengerBubble from './components/MessengerBubble';
 import { ChatSettingsSubview, FolderEditSubview } from './components/MessengerLeftSubviews';
 import {
@@ -55,9 +54,21 @@ import {
 } from './messengerConstants';
 import { getNowTimeStr } from '../../shared/utils/format';
 
+const BIS_AI_STAFF_ENTRY = {
+  id: 'STF-5',
+  name: 'BIS AI Yordamchi',
+  role: 'Metodika va dars rejasi assistenti',
+  avatar: '',
+  phone: '',
+  telegram: '@bis_ai_assistant',
+  online: true,
+  lastSeen: 'Hozir onlayn',
+};
+
 function buildChatDirectory({
   groups,
   allChatStudents,
+  staffList,
   customPeers,
   chatHistory,
   chatMeta,
@@ -88,22 +99,9 @@ function buildChatDirectory({
     const msgs = chatHistory[g.id] || [];
     const lastMsg = msgs[msgs.length - 1];
     const meta = chatMeta[g.id] || {};
-    const hasStudents = Array.isArray(allChatStudents) && allChatStudents.length > 0;
-    const baseRoster = hasStudents ? GROUP_ROSTERS_BY_ID[g.id] || [] : [];
-    const extraStudents = (allChatStudents || []).filter(
-      (s) => s.group === g.id && !baseRoster.some((r) => r.id === s.id || r.name === s.name)
-    );
-    const combinedRoster = [...baseRoster, ...extraStudents];
-    const rosterCount = hasStudents
-      ? Math.max(combinedRoster.length, Number(g.students) || 0)
-      : 0;
-    const rawOnline = combinedRoster.filter((m) => m.online).length;
-    const onlineCount = hasStudents
-      ? Math.max(
-          rawOnline,
-          Math.min(rosterCount, Math.max(1, Math.round(rosterCount * 0.45)))
-        )
-      : 0;
+    const combinedRoster = (allChatStudents || []).filter((s) => s.group === g.id);
+    const rosterCount = combinedRoster.length;
+    const onlineCount = combinedRoster.filter((m) => m.online).length;
 
     map[g.id] = {
       id: g.id,
@@ -166,7 +164,7 @@ function buildChatDirectory({
     };
   });
 
-  CENTER_STAFF_LIST.forEach((stf) => {
+  (staffList || []).forEach((stf) => {
     const msgs = chatHistory[stf.id] || [];
     const lastMsg = msgs[msgs.length - 1];
     const meta = chatMeta[stf.id] || {};
@@ -175,10 +173,10 @@ function buildChatDirectory({
       type: 'staff',
       folder: 'staff',
       title: stf.name,
-      sub: stf.role,
-      avatar: stf.avatar,
-      phone: stf.phone || '+998 90 380 01 30',
-      telegram: stf.telegram || `@${stf.id.toLowerCase().replace('-', '_')}`,
+      sub: stf.role || 'Markaz xodimi',
+      avatar: stf.avatar || '',
+      phone: stf.phone || '',
+      telegram: stf.telegram || `@${String(stf.id || 'staff').toLowerCase().replace('-', '_')}`,
       online: Boolean(stf.online),
       lastSeen: stf.online ? 'Hozir onlayn' : stf.lastSeen || 'yaqinda onlayn edi',
       unreadCount: meta.unreadCount ?? 0,
@@ -193,7 +191,8 @@ function buildChatDirectory({
           ? 'Rasm'
           : lastMsg?.docName) ||
         meta.lastText ||
-        stf.role,
+        stf.role ||
+        'Markaz xodimi',
     };
   });
 
@@ -229,6 +228,7 @@ export default function MessengerScreen() {
     teacher,
     groups,
     allChatStudents,
+    staffUsers,
     msgTabType,
     setMsgTabType,
     activeChatId,
@@ -416,18 +416,25 @@ export default function MessengerScreen() {
     };
   }, [selectMode]);
 
+  const resolvedStaffList = useMemo(() => {
+    const dbStaff = Array.isArray(staffUsers) ? staffUsers : [];
+    const hasAi = dbStaff.some((s) => s.id === BIS_AI_STAFF_ENTRY.id);
+    return hasAi ? dbStaff : [...dbStaff, BIS_AI_STAFF_ENTRY];
+  }, [staffUsers]);
+
   // Directory & per-folder lists
   const chatDirectory = useMemo(
     () =>
       buildChatDirectory({
         groups,
         allChatStudents,
+        staffList: resolvedStaffList,
         customPeers,
         chatHistory,
         chatMeta,
         groupPhotosMap,
       }),
-    [groups, allChatStudents, customPeers, chatHistory, chatMeta, groupPhotosMap]
+    [groups, allChatStudents, resolvedStaffList, customPeers, chatHistory, chatMeta, groupPhotosMap]
   );
 
   const folderRawLists = useMemo(() => {
@@ -442,11 +449,11 @@ export default function MessengerScreen() {
       ].filter(Boolean),
       staff: [
         chatDirectory.saved,
-        ...CENTER_STAFF_LIST.map((stf) => chatDirectory[stf.id]).filter(Boolean),
+        ...resolvedStaffList.map((stf) => chatDirectory[stf.id]).filter(Boolean),
         ...customStaffList.map((p) => chatDirectory[p.id]).filter(Boolean),
       ].filter(Boolean),
     };
-  }, [groups, allChatStudents, customPeers, chatDirectory]);
+  }, [groups, allChatStudents, resolvedStaffList, customPeers, chatDirectory]);
 
   const folderUnreadBadges = useMemo(() => {
     const counts = { channels: 0, direct: 0, staff: 0 };
@@ -633,12 +640,12 @@ export default function MessengerScreen() {
         return;
       }
 
-      // 2. Check CENTER_STAFF_LIST
-      const matchedStaff = CENTER_STAFF_LIST.find(
+      // 2. Check resolvedStaffList from Supabase
+      const matchedStaff = resolvedStaffList.find(
         (stf) =>
           stf.id === msgOrMember.id ||
-          stf.name.toLowerCase() === targetName.toLowerCase() ||
-          targetName.toLowerCase().includes(stf.name.toLowerCase())
+          String(stf.name || '').toLowerCase() === targetName.toLowerCase() ||
+          targetName.toLowerCase().includes(String(stf.name || '').toLowerCase())
       );
       if (matchedStaff && chatDirectory[matchedStaff.id]) {
         setViewedSenderProfile({
@@ -649,23 +656,7 @@ export default function MessengerScreen() {
         return;
       }
 
-      // 3. Check all group rosters
-      let rosterMatch = null;
-      Object.entries(GROUP_ROSTERS_BY_ID).some(([grpId, list]) => {
-        const found = (list || []).find(
-          (m) =>
-            m.id === msgOrMember.id ||
-            m.name.toLowerCase() === targetName.toLowerCase()
-        );
-        if (found) {
-          rosterMatch = { ...found, group: grpId };
-          return true;
-        }
-        return false;
-      });
-
       const syntheticId =
-        rosterMatch?.id ||
         msgOrMember.id ||
         `PEER-${targetName.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
       const isTeacherOrAdmin =
@@ -679,17 +670,13 @@ export default function MessengerScreen() {
         id: syntheticId,
         type: isTeacherOrAdmin ? 'staff' : 'direct',
         folder: isTeacherOrAdmin ? 'staff' : 'direct',
-        title: rosterMatch?.name || targetName,
-        sub:
-          msgOrMember.role ||
-          (rosterMatch ? `${rosterMatch.group} • ${rosterMatch.level}` : "BIS O'quv markazi a'zosi"),
-        avatar: rosterMatch?.avatar || msgOrMember.avatar || '',
-        phone: rosterMatch?.phone || msgOrMember.phone || '+998 90 380 01 30',
-        telegram:
-          rosterMatch?.telegram ||
-          `@${targetName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 15)}`,
-        online: rosterMatch?.online ?? true,
-        lastSeen: rosterMatch?.online ? 'Hozir onlayn' : 'yaqinda onlayn edi',
+        title: targetName,
+        sub: msgOrMember.role || "BIS O'quv markazi a'zosi",
+        avatar: msgOrMember.avatar || '',
+        phone: msgOrMember.phone || '',
+        telegram: `@${targetName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 15)}`,
+        online: false,
+        lastSeen: 'yaqinda onlayn edi',
         isExternalSenderProfile: true,
       };
 
@@ -697,7 +684,7 @@ export default function MessengerScreen() {
       setViewedSenderProfile(peerObj);
       setFullProfileOpen(true);
     },
-    [allChatStudents, chatDirectory]
+    [allChatStudents, resolvedStaffList, chatDirectory]
   );
 
   // Open 1-on-1 direct chat with a person from their profile

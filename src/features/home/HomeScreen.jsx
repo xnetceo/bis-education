@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
-import { STATUS_CARDS_META, UNITS_LIST } from '../platform/mockData';
+import { STATUS_CARDS_META } from '../platform/mockData';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
-import { getNowTimeStr } from '../../shared/utils/format';
 import {
   computeHomeKpiCounts,
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
+  getUnmarkedAttendanceReminder,
   formatStudentParentLabel,
 } from '../finance/financeUtils';
 import {
@@ -22,6 +22,8 @@ import {
   AlertCircle,
   AlertTriangle,
   Home,
+  Pencil,
+  Bell,
 } from 'lucide-react';
 
 const MONTHS_UZ = ['Sentyabr 2026', 'Oktyabr 2026', 'Noyabr 2026'];
@@ -150,7 +152,9 @@ export default function HomeScreen() {
   const {
     groups,
     students,
+    curriculumUnits,
     calendarColsByMonth,
+    isPlatformLoading,
     activeGroupId,
     setActiveGroupId,
     unitIndex,
@@ -163,6 +167,7 @@ export default function HomeScreen() {
     setStudentAttendance,
     markAllPresentInGroup,
     toggleStudentRiskFlag,
+    openCurriculumEditorModal,
     openStatusListModal,
     openStudentProfileDrawer,
     openCoinRewardModal,
@@ -193,8 +198,17 @@ export default function HomeScreen() {
     ? activeGroupId
     : filteredGroups[0]?.id || activeGroupId;
 
-  const currGroup = groups.find((g) => g.id === homeGroupId) || groups[2] || groups[0] || null;
-  const currUnit = UNITS_LIST[unitIndex] || UNITS_LIST[2];
+  const currGroup = groups.find((g) => g.id === homeGroupId) || groups[0] || null;
+  const fallbackDbUnit =
+    Array.isArray(curriculumUnits) && curriculumUnits.length > 0
+      ? curriculumUnits[unitIndex % curriculumUnits.length]
+      : null;
+  const displayUnitTitle =
+    mergedUnitsText ||
+    currGroup?.unit ||
+    (currGroup?.unitCode ? `${currGroup.level} • ${currGroup.unitCode}` : '') ||
+    fallbackDbUnit?.title ||
+    `${currGroup?.level || 'Dars'} • Mavzu kiritilmagan`;
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
@@ -206,6 +220,10 @@ export default function HomeScreen() {
   const currentGroupOnlyStudents = currGroup
     ? students.filter((s) => s.group === currGroup.id)
     : [];
+  const unmarkedReminder = getUnmarkedAttendanceReminder(
+    currentGroupOnlyStudents,
+    currGroup?.id
+  );
   const groupRank =
     currGroup && currentGroupOnlyStudents.length > 0
       ? Math.max(1, rankedGroupIds.indexOf(currGroup.id) + 1)
@@ -225,14 +243,11 @@ export default function HomeScreen() {
     calendarColsByMonth?.[monthIdx] ||
     MONTH_CALENDAR_COLS[monthIdx] ||
     MONTH_CALENDAR_COLS[1];
-  const isMergedActive = Boolean(mergedUnitsText);
+  const isMergedActive = Boolean(
+    mergedUnitsText || (Array.isArray(currGroup?.mergedUnitCodes) && currGroup.mergedUnitCodes.length > 0)
+  );
 
-  const getScoreForMonth = (baseVal) => {
-    if (baseVal === 0) return 0;
-    if (monthIdx === 0) return Math.max(40, baseVal - 4);
-    if (monthIdx === 2) return Math.min(100, baseVal + 2);
-    return baseVal;
-  };
+  const getScoreForMonth = (baseVal) => Number(baseVal) || 0;
 
   const getBubbleCls = (sc) => (sc >= 80 ? 'sb-green' : sc >= 60 ? 'sb-yellow' : 'sb-red');
 
@@ -281,10 +296,12 @@ export default function HomeScreen() {
       {!currGroup ? (
         <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center', marginTop: 16 }}>
           <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
-            Guruhlar ma'lumotlari yuklanmoqda...
+            {isPlatformLoading ? "Guruhlar bazadan yuklanmoqda..." : "Hozircha biriktirilgan guruhlar yo'q"}
           </div>
           <div className="page-subtitle" style={{ marginTop: 6 }}>
-            Hozircha sizga biriktirilgan guruhlar topilmadi.
+            {isPlatformLoading
+              ? "Supabase ma'lumotlar bazasi bilan sinxronizatsiya qilinmoqda."
+              : "Reception yoki Admin sizga guruh biriktirishi bilan bu yerda avtomatik paydo bo'ladi."}
           </div>
         </div>
       ) : (
@@ -362,18 +379,48 @@ export default function HomeScreen() {
               className="in-unit-nav-btn"
               onClick={prevUnit}
               title="Oldingi mavzu"
+              aria-label="Oldingi mavzu"
             >
               <ChevronLeft size={16} strokeWidth={2.4} />
             </button>
-            <div style={{ textAlign: 'center', flex: 1, minWidth: 0 }}>
+            <button
+              type="button"
+              id="btnEditCurriculumHome"
+              onClick={() => openCurriculumEditorModal(currGroup.id)}
+              title="Dars jadvali va mavzuni tahrirlash (Supabase)"
+              aria-label="Dars jadvali va mavzuni tahrirlash"
+              style={{
+                textAlign: 'center',
+                flex: 1,
+                minWidth: 0,
+                background: 'transparent',
+                border: 'none',
+                padding: '2px 4px',
+                cursor: 'pointer',
+                color: 'inherit',
+              }}
+            >
               <div
                 style={{
                   fontSize: 11.5,
                   color: 'var(--text-secondary)',
                   fontWeight: 800,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
                 }}
               >
-                {currGroup.level} • {currGroup.daysUz}
+                <span
+                  style={{
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {currGroup.level} • {currGroup.daysUz}
+                </span>
+                <Pencil size={11} style={{ flexShrink: 0, color: 'var(--accent-primary)' }} />
               </div>
               <div
                 style={{
@@ -383,16 +430,33 @@ export default function HomeScreen() {
                   whiteSpace: 'nowrap',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
+                  color: 'var(--text-main)',
                 }}
               >
-                {mergedUnitsText || currUnit.title}
+                {displayUnitTitle}
               </div>
-            </div>
+              {currGroup.time && (
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-secondary)',
+                    fontWeight: 700,
+                    marginTop: 2,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {currGroup.time} • {currGroup.room || '1-xona'}
+                </div>
+              )}
+            </button>
             <button
               type="button"
               className="in-unit-nav-btn"
               onClick={nextUnit}
               title="Keyingi mavzu"
+              aria-label="Keyingi mavzu"
             >
               <ChevronRight size={16} strokeWidth={2.4} />
             </button>
@@ -640,12 +704,10 @@ export default function HomeScreen() {
 
             <div className="matrix-toolbar-right">
               <span
-                className={`matrix-sched-badge ${
-                  isLessonLive ? 'is-live' : lessonEligibility.allowed ? 'is-ready' : 'is-locked'
-                }`}
+                className={`matrix-sched-badge ${isLessonLive ? 'is-live' : 'is-ready'}`}
                 title={lessonEligibility.message}
               >
-                {lessonEligibility.shortHint}
+                {isLessonLive ? 'Jonli dars faol' : lessonEligibility.autoStartLabel || lessonEligibility.shortHint}
               </span>
               <button
                 type="button"
@@ -661,29 +723,15 @@ export default function HomeScreen() {
                 <button
                   type="button"
                   id="btnToggleLessonHome"
-                  className={`matrix-circle-btn ${
-                    isLessonLive
-                      ? 'is-live'
-                      : lessonEligibility.allowed
-                      ? 'is-start'
-                      : 'is-locked'
-                  }`}
+                  className={`matrix-circle-btn ${isLessonLive ? 'is-live' : 'is-start'}`}
                   onClick={() => toggleGroupLiveMode(currGroup.id)}
-                  title={
-                    isLessonLive
-                      ? 'Darsni yakunlash'
-                      : lessonEligibility.allowed
-                      ? 'Darsni boshlash'
-                      : lessonEligibility.message
-                  }
+                  title={isLessonLive ? 'Darsni yakunlash' : "Darsni qo'lda boshlash"}
                   aria-label={isLessonLive ? 'Darsni yakunlash' : 'Darsni boshlash'}
                 >
                   {isLessonLive ? (
                     <Square size={12} strokeWidth={2.5} fill="currentColor" />
-                  ) : lessonEligibility.allowed ? (
-                    <Play size={13} strokeWidth={2.4} fill="currentColor" />
                   ) : (
-                    <Lock size={12} strokeWidth={2.4} />
+                    <Play size={13} strokeWidth={2.4} fill="currentColor" />
                   )}
                 </button>
                 <button
@@ -703,6 +751,39 @@ export default function HomeScreen() {
               </div>
             </div>
           </div>
+
+          {isLessonLive && unmarkedReminder.unmarkedCount > 0 && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                flexWrap: 'wrap',
+                padding: '10px 14px',
+                marginBottom: 12,
+                borderRadius: 12,
+                border: '1px solid var(--border)',
+                background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Bell size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+                <span>{unmarkedReminder.reminderText}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-green"
+                onClick={() => markAllPresentInGroup(currGroup.id)}
+              >
+                Barchasini belgilash
+              </button>
+            </div>
+          )}
 
           <div className="home-desktop-matrix">
           <div className="gradebook-scroll-wrap">
@@ -906,11 +987,7 @@ export default function HomeScreen() {
                                   className={`att-seg-btn seg-present ${
                                     s.att === 'present' ? 'active' : ''
                                   }`}
-                                  onClick={() => {
-                                    if (setStudentAttendance(s.id, 'present', '')) {
-                                      showToast(`${s.name}: Keldi (${getNowTimeStr()})`);
-                                    }
-                                  }}
+                                  onClick={() => setStudentAttendance(s.id, 'present', '')}
                                 >
                                   Keldi
                                 </button>
@@ -921,7 +998,7 @@ export default function HomeScreen() {
                                   }`}
                                   onClick={() => {
                                     if (!isLessonLive) {
-                                      showToast(attendanceEligibility.message);
+                                      showToast(attendanceEligibility.message, 'warning');
                                       return;
                                     }
                                     openAttendanceReasonModal(s.id, 'late');
@@ -941,7 +1018,7 @@ export default function HomeScreen() {
                                   }
                                   onClick={() => {
                                     if (!isLessonLive) {
-                                      showToast(attendanceEligibility.message);
+                                      showToast(attendanceEligibility.message, 'warning');
                                       return;
                                     }
                                     openAttendanceReasonModal(s.id, 'excused');
@@ -954,17 +1031,13 @@ export default function HomeScreen() {
                                   className={`att-seg-btn seg-absent ${
                                     s.att === 'absent' ? 'active' : ''
                                   }`}
-                                  onClick={() => {
-                                    if (
-                                      setStudentAttendance(
-                                        s.id,
-                                        'absent',
-                                        'Kelmadi — Qabulxonaga yuborildi'
-                                      )
-                                    ) {
-                                      showToast(`${s.name} kelmadi: Qabulxonaga yuborildi`);
-                                    }
-                                  }}
+                                  onClick={() =>
+                                    setStudentAttendance(
+                                      s.id,
+                                      'absent',
+                                      'Kelmadi — Qabulxonaga yuborildi'
+                                    )
+                                  }
                                 >
                                   Yo'q
                                 </button>
@@ -1187,17 +1260,13 @@ export default function HomeScreen() {
                           className={`mob-home-att-btn ${opt.cls} ${s.att === opt.key ? 'active' : ''}`}
                           onClick={() => {
                             if (!isLessonLive) {
-                              showToast(attendanceEligibility.message);
+                              showToast(attendanceEligibility.message, 'warning');
                               return;
                             }
                             if (opt.key === 'present') {
-                              if (setStudentAttendance(s.id, 'present', '')) {
-                                showToast(`${s.name}: Keldi (${getNowTimeStr()})`);
-                              }
+                              setStudentAttendance(s.id, 'present', '');
                             } else if (opt.key === 'absent') {
-                              if (setStudentAttendance(s.id, 'absent', 'Kelmadi — Qabulxonaga yuborildi')) {
-                                showToast(`${s.name} kelmadi: Qabulxonaga yuborildi`);
-                              }
+                              setStudentAttendance(s.id, 'absent', 'Kelmadi — Qabulxonaga yuborildi');
                             } else {
                               openAttendanceReasonModal(s.id, opt.key);
                             }

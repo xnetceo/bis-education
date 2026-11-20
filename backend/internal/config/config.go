@@ -8,7 +8,6 @@ import (
 )
 
 // Config holds all environment-driven configuration for the BIS Go Backend.
-// No /proc/<pid>/environ hacks or hardcoded secrets are used.
 type Config struct {
 	Port                   string
 	DatabaseURL            string
@@ -16,6 +15,9 @@ type Config struct {
 	SupabaseAnonKey        string
 	SupabaseServiceRoleKey string
 	SupabaseJWTSecret      string
+	GeminiAPIKey           string
+	NvidiaAPIKey           string
+	InitialTeacherPassword string
 	AllowedOrigins         []string
 }
 
@@ -24,19 +26,15 @@ type Config struct {
 func Load() (*Config, error) {
 	loadDotEnvIfExists(".env")
 	loadDotEnvIfExists("../.env")
+	loadDotEnvIfExists(".env.local")
+	loadDotEnvIfExists("../.env.local")
 
-	port := strings.TrimSpace(os.Getenv("GO_PORT"))
+	port := strings.TrimSpace(firstNonEmpty(os.Getenv("GO_PORT"), os.Getenv("GO_BACKEND_PORT"), os.Getenv("PORT")))
 	if port == "" {
-		port = strings.TrimSpace(os.Getenv("PORT"))
-	}
-	if port == "" {
-		port = "8080"
+		port = "4080"
 	}
 
-	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	if dbURL == "" {
-		dbURL = strings.TrimSpace(os.Getenv("SUPABASE_DB_URL"))
-	}
+	dbURL := strings.TrimSpace(firstNonEmpty(os.Getenv("DATABASE_URL"), os.Getenv("SUPABASE_DB_URL")))
 
 	supabaseURL := normalizeSupabaseURL(firstNonEmpty(
 		os.Getenv("SUPABASE_URL"),
@@ -57,11 +55,14 @@ func Load() (*Config, error) {
 	))
 
 	jwtSecret := strings.TrimSpace(os.Getenv("SUPABASE_JWT_SECRET"))
+	geminiKey := strings.TrimSpace(firstNonEmpty(os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY")))
+	nvidiaKey := strings.TrimSpace(firstNonEmpty(os.Getenv("NVIDIA_API_KEY"), os.Getenv("VITE_NVIDIA_API_KEY")))
+	initPwd := strings.TrimSpace(os.Getenv("INITIAL_TEACHER_PASSWORD"))
 
 	originsRaw := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS"))
 	var allowedOrigins []string
 	if originsRaw == "" {
-		allowedOrigins = []string{"http://localhost:3000", "http://localhost:5173"}
+		allowedOrigins = []string{"http://localhost:3000", "http://localhost:5173", "*"}
 	} else {
 		for _, o := range strings.Split(originsRaw, ",") {
 			trimmed := strings.TrimSpace(o)
@@ -78,6 +79,9 @@ func Load() (*Config, error) {
 		SupabaseAnonKey:        anonKey,
 		SupabaseServiceRoleKey: serviceRoleKey,
 		SupabaseJWTSecret:      jwtSecret,
+		GeminiAPIKey:           geminiKey,
+		NvidiaAPIKey:           nvidiaKey,
+		InitialTeacherPassword: initPwd,
 		AllowedOrigins:         allowedOrigins,
 	}
 
@@ -91,7 +95,7 @@ func Load() (*Config, error) {
 // Validate ensures the required Supabase / PostgreSQL connection parameters are configured.
 func (c *Config) Validate() error {
 	if c.DatabaseURL == "" && (c.SupabaseURL == "" || c.SupabaseServiceRoleKey == "") {
-		return fmt.Errorf("missing database configuration: set DATABASE_URL (or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)")
+		return fmt.Errorf("missing database configuration: set DATABASE_URL or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY")
 	}
 	if c.SupabaseURL == "" {
 		return fmt.Errorf("missing required environment variable: SUPABASE_URL")

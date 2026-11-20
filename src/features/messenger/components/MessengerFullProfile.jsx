@@ -11,7 +11,6 @@ import {
   Mic,
   Trash2,
 } from 'lucide-react';
-import { GROUP_ROSTERS_BY_ID } from '../../platform/mockData';
 import { getInitials } from '../messengerConstants';
 
 /**
@@ -38,19 +37,11 @@ export default function MessengerFullProfile({
 
   if (!chat) return null;
 
-  const roster =
-    chat.type === 'group'
-      ? chat.rosterList?.length
-        ? chat.rosterList
-        : GROUP_ROSTERS_BY_ID[chat.id] || []
-      : [];
-  const totalMembers =
-    chat.type === 'group' ? chat.memberCount || roster.length || 12 : 0;
+  const roster = chat.type === 'group' && Array.isArray(chat.rosterList) ? chat.rosterList : [];
+  const totalMembers = chat.type === 'group' ? (chat.memberCount ?? roster.length ?? 0) : 0;
   const onlineMembers =
     chat.type === 'group'
-      ? chat.onlineCount ||
-        roster.filter((m) => m.online).length ||
-        Math.max(3, Math.ceil(totalMembers * 0.4))
+      ? (chat.onlineCount ?? roster.filter((m) => m.online).length ?? 0)
       : 0;
 
   const statusSubtitle =

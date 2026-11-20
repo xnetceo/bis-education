@@ -27,102 +27,13 @@ const LEVEL_TITLES = {
   IELTS: 'IELTS Academic',
 };
 
-const INITIAL_COMMUNITY_MATERIALS = [
-  {
-    id: 'vid-101',
-    kind: 'video',
-    source: 'center',
-    title: 'Present Perfect vs Past Simple — Visual Timeline Masterclass',
-    level: 'Pre-Intermediate',
-    levelBadge: 'Pre-Intermediate (B1)',
-    author: "BIS O'quv Markazi",
-    authorRole: 'Markaz metodik bo‘limi',
-    duration: '18:40',
-    pagesCount: 1,
-    likes: 142,
-    views: 680,
-    cover:
-      'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=600&q=80',
-    desc: "O'quvchilar eng ko'p adashadigan ikki zamon farqini real hayotiy dialoglar va doska chizmalari orqali tushuntiruvchi HD video dars.",
-    isRecommended: true,
-  },
-  {
-    id: 'vid-102',
-    kind: 'video',
-    source: 'teacher',
-    title: 'IELTS Writing Task 2: Band 7.5+ Essay Structuring',
-    level: 'IELTS',
-    levelBadge: 'IELTS Academic',
-    author: 'Jasur Toshmatov',
-    authorRole: 'IELTS 8.5 • Katta ustoz',
-    duration: '26:15',
-    pagesCount: 1,
-    likes: 198,
-    views: 920,
-    cover:
-      'https://images.unsplash.com/photo-1434030216411-0b793f4b4173?auto=format&fit=crop&w=600&q=80',
-    desc: "Opinion va Discussion essaylarda Cohesive Devices hamda Topic Sentence yozish bo'yicha amaliy video dars va shablonlar.",
-    isRecommended: true,
-  },
-  {
-    id: 'tst-201',
-    kind: 'test',
-    source: 'center',
-    title: 'B1 Mid-Course Diagnostic & Grammar Test (40 savol)',
-    level: 'Pre-Intermediate',
-    levelBadge: 'Pre-Intermediate (B1)',
-    author: "BIS O'quv Markazi",
-    authorRole: 'Markaz imtihon markazi',
-    duration: '35 daqiqa',
-    pagesCount: 6,
-    likes: 116,
-    views: 540,
-    cover:
-      'https://images.unsplash.com/photo-1606326608606-aa0b62935f2b?auto=format&fit=crop&w=600&q=80',
-    desc: "Unit 1–6 mavzularini qamrab olgan standartlashtirilgan test savollari, javoblar kaliti (Answer Key) va baholash mezoni.",
-    isRecommended: false,
-  },
-  {
-    id: 'tst-202',
-    kind: 'test',
-    source: 'teacher',
-    title: 'Cambridge IELTS Full Listening & Reading Mock #4',
-    level: 'IELTS',
-    levelBadge: 'IELTS Academic',
-    author: 'Malika Karimova',
-    authorRole: 'CEFR C1 • Senior Teacher',
-    duration: '120 daqiqa',
-    pagesCount: 14,
-    likes: 164,
-    views: 730,
-    cover:
-      'https://images.unsplash.com/photo-1456513080510-7bf3a84b82f8?auto=format&fit=crop&w=600&q=80',
-    desc: "Haqiqiy imtihon formatidagi Reading passage'lar va murakkab Multiple Choice savollarini yechish strategiyasi bilan birga.",
-    isRecommended: true,
-  },
-  {
-    id: 'rec-301',
-    kind: 'book',
-    source: 'teacher',
-    title: '500 Essential Phrasal Verbs & Collocations in Context',
-    level: 'Intermediate',
-    levelBadge: 'Intermediate (B2)',
-    author: 'Sardor Rahimov',
-    authorRole: 'General English Mentor',
-    duration: 'PDF • 48 sahifa',
-    pagesCount: 48,
-    likes: 134,
-    views: 615,
-    cover:
-      'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80',
-    desc: "Speaking va Writing darslarida o'quvchilarning so'z boyligini B2 darajaga olib chiqish uchun jamlangan mualliflik qo'llanmasi.",
-    isRecommended: true,
-  },
-];
-
 export default function LessonsScreen() {
   const {
     teacher,
+    libraryMaterials,
+    createLibraryMaterial,
+    likeLibraryMaterial,
+    deleteLibraryMaterial,
     selectedBookId,
     setSelectedBookId,
     openPresentationMode,
@@ -136,9 +47,10 @@ export default function LessonsScreen() {
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [audioSpeed, setAudioSpeed] = useState('1.0x');
 
-  const [communityMaterials, setCommunityMaterials] = useState(INITIAL_COMMUNITY_MATERIALS);
+  const communityMaterials = Array.isArray(libraryMaterials) ? libraryMaterials : [];
   const [selectedCustomMaterial, setSelectedCustomMaterial] = useState(null);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
+  const [isSubmittingUpload, setIsSubmittingUpload] = useState(false);
   const [uploadForm, setUploadForm] = useState({
     kind: 'book',
     title: '',
@@ -147,15 +59,22 @@ export default function LessonsScreen() {
     pagesOrDuration: '24 sahifa',
   });
 
-  const handleLikeMaterial = (e, id) => {
+  const handleLikeMaterial = async (e, id) => {
     e.stopPropagation();
-    setCommunityMaterials((prev) =>
-      prev.map((m) => (m.id === id ? { ...m, likes: m.likes + 1 } : m))
-    );
-    showToast("Tavsiya uchun ovoz berildi!");
+    const ok = await likeLibraryMaterial(id);
+    if (ok && selectedCustomMaterial && selectedCustomMaterial.id === id) {
+      setSelectedCustomMaterial((prev) => (prev ? { ...prev, likes: (prev.likes || 0) + 1 } : null));
+    }
   };
 
-  const handleUploadSubmit = (e) => {
+  const handleDeleteMaterial = async (id) => {
+    const ok = await deleteLibraryMaterial(id);
+    if (ok) {
+      setSelectedCustomMaterial(null);
+    }
+  };
+
+  const handleUploadSubmit = async (e) => {
     e.preventDefault();
     const cleanTitle = uploadForm.title.trim();
     const cleanDesc = uploadForm.desc.trim();
@@ -170,36 +89,38 @@ export default function LessonsScreen() {
       video: 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?auto=format&fit=crop&w=600&q=80',
     };
 
-    const newItem = {
-      id: `usr-${Date.now()}`,
-      kind: uploadForm.kind,
-      source: 'teacher',
-      title: cleanTitle,
-      level: uploadForm.level,
-      levelBadge: LEVEL_TITLES[uploadForm.level] || uploadForm.level,
-      author: teacher?.name || 'Axunov Diyorb',
-      authorRole: 'Ustoz tavsiyasi',
-      duration: uploadForm.pagesOrDuration.trim() || 'PDF / Media',
-      pagesCount: 24,
-      likes: 1,
-      views: 1,
-      cover: coverByKind[uploadForm.kind] || coverByKind.book,
-      desc:
-        cleanDesc ||
-        "Ustoz tomonidan dars samaradorligini oshirish uchun yuklangan maxsus o'quv materiali.",
-      isRecommended: true,
-    };
+    setIsSubmittingUpload(true);
+    try {
+      const created = await createLibraryMaterial({
+        kind: uploadForm.kind,
+        source: 'teacher',
+        title: cleanTitle,
+        level: uploadForm.level,
+        levelBadge: LEVEL_TITLES[uploadForm.level] || uploadForm.level,
+        author: teacher?.name || "O'qituvchi",
+        authorRole: 'Ustoz tavsiyasi',
+        duration: uploadForm.pagesOrDuration.trim() || 'PDF / Media',
+        pagesCount: 24,
+        cover: coverByKind[uploadForm.kind] || coverByKind.book,
+        desc:
+          cleanDesc ||
+          "Ustoz tomonidan dars samaradorligini oshirish uchun yuklangan maxsus o'quv materiali.",
+        isRecommended: true,
+      });
 
-    setCommunityMaterials((prev) => [newItem, ...prev]);
-    setIsUploadModalOpen(false);
-    setUploadForm({
-      kind: 'book',
-      title: '',
-      level: 'Pre-Intermediate',
-      desc: '',
-      pagesOrDuration: '24 sahifa',
-    });
-    showToast(`«${newItem.title}» kutubxonaga muvaffaqiyatli yuklandi!`);
+      if (created) {
+        setIsUploadModalOpen(false);
+        setUploadForm({
+          kind: 'book',
+          title: '',
+          level: 'Pre-Intermediate',
+          desc: '',
+          pagesOrDuration: '24 sahifa',
+        });
+      }
+    } finally {
+      setIsSubmittingUpload(false);
+    }
   };
 
   // Detailed view for Center Book (from LIBRARY_BOOKS_CATALOG)
@@ -618,7 +539,7 @@ export default function LessonsScreen() {
       </div>
 
       {/* 1. USTOZLAR TAVSIYASI & YUKLANGAN MATERIALLAR */}
-      {showTeacherRecs && filteredTeacherRecs.length > 0 && (
+      {showTeacherRecs && (filteredTeacherRecs.length > 0 || libraryTopCategory === 'teacher_recs') && (
         <div className="lib-level-shelf-block" style={{ marginBottom: 22 }}>
           <div className="lib-shelf-header">
             <div className="lib-shelf-title">
@@ -628,132 +549,138 @@ export default function LessonsScreen() {
             <span className="page-subtitle">{filteredTeacherRecs.length} ta tavsiya</span>
           </div>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
-              gap: 14,
-            }}
-          >
-            {filteredTeacherRecs.map((item) => (
-              <div
-                key={item.id}
-                className="card-box"
-                style={{
-                  padding: 15,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  cursor: 'pointer',
-                }}
-                onClick={() => setSelectedCustomMaterial(item)}
-              >
-                <div>
+          {filteredTeacherRecs.length === 0 ? (
+            <div className="card-box" style={{ padding: '24px 18px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Hozircha yuklangan ustoz tavsiyalari yo&apos;q. «Material yuklash» tugmasi orqali bazaga qo&apos;shing.
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                gap: 14,
+              }}
+            >
+              {filteredTeacherRecs.map((item) => (
+                <div
+                  key={item.id}
+                  className="card-box"
+                  style={{
+                    padding: 15,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => setSelectedCustomMaterial(item)}
+                >
+                  <div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <span className="fin-capsule fin-shield" style={{ fontSize: 11.5 }}>
+                        {item.kind === 'video' ? (
+                          <>
+                            <Video size={12} style={{ marginRight: 4 }} />
+                            Video dars
+                          </>
+                        ) : item.kind === 'test' ? (
+                          <>
+                            <FileCheck2 size={12} style={{ marginRight: 4 }} />
+                            Test / Mock
+                          </>
+                        ) : (
+                          <>
+                            <BookOpen size={12} style={{ marginRight: 4 }} />
+                            Qo&apos;llanma
+                          </>
+                        )}
+                      </span>
+                      <span className="fin-capsule fin-paid" style={{ fontSize: 11.5 }}>
+                        {item.levelBadge}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        fontSize: 15.5,
+                        fontWeight: 800,
+                        color: 'var(--text-main)',
+                        lineHeight: 1.35,
+                      }}
+                    >
+                      {item.title}
+                    </div>
+                    <p
+                      className="page-subtitle"
+                      style={{
+                        marginTop: 6,
+                        fontSize: 12.5,
+                        lineHeight: 1.5,
+                        display: '-webkit-box',
+                        WebkitLineClamp: 2,
+                        WebkitBoxOrient: 'vertical',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      {item.desc}
+                    </p>
+                  </div>
+
                   <div
                     style={{
+                      paddingTop: 10,
+                      borderTop: '1px solid var(--border)',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       gap: 8,
-                      marginBottom: 10,
                     }}
                   >
-                    <span className="fin-capsule fin-shield" style={{ fontSize: 11.5 }}>
-                      {item.kind === 'video' ? (
-                        <>
-                          <Video size={12} style={{ marginRight: 4 }} />
-                          Video dars
-                        </>
-                      ) : item.kind === 'test' ? (
-                        <>
-                          <FileCheck2 size={12} style={{ marginRight: 4 }} />
-                          Test / Mock
-                        </>
-                      ) : (
-                        <>
-                          <BookOpen size={12} style={{ marginRight: 4 }} />
-                          Qo&apos;llanma
-                        </>
-                      )}
-                    </span>
-                    <span className="fin-capsule fin-paid" style={{ fontSize: 11.5 }}>
-                      {item.levelBadge}
-                    </span>
-                  </div>
-
-                  <div
-                    style={{
-                      fontSize: 15.5,
-                      fontWeight: 800,
-                      color: 'var(--text-main)',
-                      lineHeight: 1.35,
-                    }}
-                  >
-                    {item.title}
-                  </div>
-                  <p
-                    className="page-subtitle"
-                    style={{
-                      marginTop: 6,
-                      fontSize: 12.5,
-                      lineHeight: 1.5,
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden',
-                    }}
-                  >
-                    {item.desc}
-                  </p>
-                </div>
-
-                <div
-                  style={{
-                    paddingTop: 10,
-                    borderTop: '1px solid var(--border)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <UserCheck size={14} style={{ color: '#4F46E5', flexShrink: 0 }} />
-                    <div style={{ minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 12.5,
-                          fontWeight: 800,
-                          color: 'var(--text-main)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {item.author}
-                      </div>
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {item.authorRole} • {item.duration}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <UserCheck size={14} style={{ color: '#4F46E5', flexShrink: 0 }} />
+                      <div style={{ minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 12.5,
+                            fontWeight: 800,
+                            color: 'var(--text-main)',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {item.author}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {item.authorRole} • {item.duration}
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleLikeMaterial(e, item.id)}
-                      title="Tavsiyani qo'llab-quvvatlash"
-                    >
-                      <ThumbsUp size={13} />
-                      <span>{item.likes}</span>
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => handleLikeMaterial(e, item.id)}
+                        title="Tavsiyani qo'llab-quvvatlash"
+                      >
+                        <ThumbsUp size={13} />
+                        <span>{item.likes}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -768,51 +695,57 @@ export default function LessonsScreen() {
             <span className="page-subtitle">{filteredVideos.length} ta video dars</span>
           </div>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
-              gap: 14,
-            }}
-          >
-            {filteredVideos.map((vid) => (
-              <div
-                key={vid.id}
-                className="card-box"
-                style={{ padding: 14, cursor: 'pointer' }}
-                onClick={() => setSelectedCustomMaterial(vid)}
-              >
+          {filteredVideos.length === 0 ? (
+            <div className="card-box" style={{ padding: '24px 18px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Hozircha video darslar yuklanmagan. «Material yuklash» tugmasi orqali bazaga qo&apos;shing.
+            </div>
+          ) : (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                gap: 14,
+              }}
+            >
+              {filteredVideos.map((vid) => (
                 <div
-                  style={{
-                    position: 'relative',
-                    height: 150,
-                    borderRadius: 12,
-                    overflow: 'hidden',
-                    marginBottom: 12,
-                  }}
+                  key={vid.id}
+                  className="card-box"
+                  style={{ padding: 14, cursor: 'pointer' }}
+                  onClick={() => setSelectedCustomMaterial(vid)}
                 >
-                  <img
-                    src={vid.cover}
-                    alt={vid.title}
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                  />
-                  <span
-                    className="fin-capsule fin-shield"
-                    style={{ position: 'absolute', bottom: 8, right: 8 }}
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: 150,
+                      borderRadius: 12,
+                      overflow: 'hidden',
+                      marginBottom: 12,
+                    }}
                   >
-                    <Clock size={12} style={{ marginRight: 4 }} />
-                    {vid.duration}
-                  </span>
+                    <img
+                      src={vid.cover}
+                      alt={vid.title}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                    <span
+                      className="fin-capsule fin-shield"
+                      style={{ position: 'absolute', bottom: 8, right: 8 }}
+                    >
+                      <Clock size={12} style={{ marginRight: 4 }} />
+                      {vid.duration}
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
+                    {vid.title}
+                  </div>
+                  <div className="page-subtitle" style={{ marginTop: 4 }}>
+                    {vid.author} • {vid.levelBadge}
+                  </div>
                 </div>
-                <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
-                  {vid.title}
-                </div>
-                <div className="page-subtitle" style={{ marginTop: 4 }}>
-                  {vid.author} • {vid.levelBadge}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -827,60 +760,66 @@ export default function LessonsScreen() {
             <span className="page-subtitle">{filteredTests.length} ta test to&apos;plami</span>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {filteredTests.map((tst) => (
-              <div
-                key={tst.id}
-                className="card-box"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 14,
-                  padding: '14px 16px',
-                  cursor: 'pointer',
-                }}
-                onClick={() => setSelectedCustomMaterial(tst)}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                    <span className="fin-capsule fin-paid">{tst.levelBadge}</span>
-                    <span className="fin-capsule fin-shield">{tst.duration}</span>
+          {filteredTests.length === 0 ? (
+            <div className="card-box" style={{ padding: '24px 18px', textAlign: 'center', color: 'var(--text-muted)' }}>
+              Hozircha testlar yuklanmagan. «Material yuklash» tugmasi orqali bazaga qo&apos;shing.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {filteredTests.map((tst) => (
+                <div
+                  key={tst.id}
+                  className="card-box"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 14,
+                    padding: '14px 16px',
+                    cursor: 'pointer',
+                  }}
+                  onClick={() => setSelectedCustomMaterial(tst)}
+                >
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                      <span className="fin-capsule fin-paid">{tst.levelBadge}</span>
+                      <span className="fin-capsule fin-shield">{tst.duration}</span>
+                    </div>
+                    <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
+                      {tst.title}
+                    </div>
+                    <div className="page-subtitle" style={{ marginTop: 2 }}>
+                      Muallif: {tst.author} ({tst.authorRole})
+                    </div>
                   </div>
-                  <div style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)' }}>
-                    {tst.title}
-                  </div>
-                  <div className="page-subtitle" style={{ marginTop: 2 }}>
-                    Muallif: {tst.author} ({tst.authorRole})
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        showToast(`«${tst.title}» yuklab olindi`);
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>Yuklab olish</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-indigo btn-sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedCustomMaterial(tst);
+                      }}
+                    >
+                      <span>Ochish</span>
+                    </button>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      showToast(`«${tst.title}» yuklab olindi`);
-                    }}
-                  >
-                    <Download size={14} />
-                    <span>Yuklab olish</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-indigo btn-sm"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedCustomMaterial(tst);
-                    }}
-                  >
-                    <span>Ochish</span>
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1001,28 +940,38 @@ export default function LessonsScreen() {
                 </button>
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className="btn btn-outline"
-                  onClick={() => {
-                    showToast(`«${selectedCustomMaterial.title}» qurilmangizga yuklab olindi`);
-                  }}
+                  className="btn btn-outline btn-sm"
+                  style={{ color: '#E11D48', borderColor: 'rgba(225,29,72,0.35)' }}
+                  onClick={() => handleDeleteMaterial(selectedCustomMaterial.id)}
                 >
-                  <Download size={16} />
-                  <span>Yuklab olish</span>
+                  O&apos;chirish
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-indigo"
-                  onClick={() => {
-                    setSelectedCustomMaterial(null);
-                    openPresentationMode(LIBRARY_BOOKS_CATALOG[0].id);
-                  }}
-                >
-                  <MonitorPlay size={16} />
-                  <span>TV Ekranda ochish</span>
-                </button>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      showToast(`«${selectedCustomMaterial.title}» qurilmangizga yuklab olindi`);
+                    }}
+                  >
+                    <Download size={16} />
+                    <span>Yuklab olish</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-indigo"
+                    onClick={() => {
+                      setSelectedCustomMaterial(null);
+                      openPresentationMode(LIBRARY_BOOKS_CATALOG[0].id);
+                    }}
+                  >
+                    <MonitorPlay size={16} />
+                    <span>TV Ekranda ochish</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1158,8 +1107,13 @@ export default function LessonsScreen() {
                 >
                   Bekor qilish
                 </button>
-                <button type="submit" id="btnSubmitMaterialUpload" className="btn btn-indigo">
-                  Kutubxonaga joylash
+                <button
+                  type="submit"
+                  id="btnSubmitMaterialUpload"
+                  className="btn btn-indigo"
+                  disabled={isSubmittingUpload}
+                >
+                  {isSubmittingUpload ? 'Saqlanmoqda...' : 'Kutubxonaga joylash'}
                 </button>
               </div>
             </form>

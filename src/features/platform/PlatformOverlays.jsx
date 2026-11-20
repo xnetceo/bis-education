@@ -5,12 +5,8 @@ import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from './PlatformContext';
 import {
   STATUS_CARDS_META,
-  RANK_LIST,
   GROUP_SYLLABUS_MAP,
   LIBRARY_BOOKS_CATALOG,
-  INITIAL_STUDENTS,
-  INITIAL_TRIAL_STUDENTS,
-  UNITS_LIST,
 } from './mockData';
 import { getNowTimeStr } from '../../shared/utils/format';
 import {
@@ -52,8 +48,15 @@ export default function PlatformOverlays() {
     teacher,
     groups,
     students,
+    curriculumUnits,
+    rankingData,
+    appLanguage,
+    updateAppLanguage,
+    updateUiThemeMode,
+    changeTeacherPassword,
     activeGroupId,
     setMergedUnitsText,
+    saveGroupCurriculum,
     setJournalOnlyNotDone,
     setStudentAttendance,
     giveCoinToStudent,
@@ -88,7 +91,7 @@ export default function PlatformOverlays() {
     openDebtorActionModal,
   } = usePlatform();
 
-  const { theme, setTheme } = useTheme();
+  const { theme } = useTheme();
 
   useEffect(() => {
     const onKey = (e) => {
@@ -115,37 +118,41 @@ export default function PlatformOverlays() {
     const [statusGroupFilter, setStatusGroupFilter] = useState('all');
     const [statusSubTab, setStatusSubTab] = useState(0);
     const [selectedDiagnosticGroupId, setSelectedDiagnosticGroupId] = useState(null);
-    const [trialStudentsList, setTrialStudentsList] = useState(() => {
-      try {
-        const saved = localStorage.getItem('bis_trial_students_list');
-        return saved ? JSON.parse(saved) : INITIAL_TRIAL_STUDENTS;
-      } catch {
-        return INITIAL_TRIAL_STUDENTS;
-      }
-    });
     const [addingTrial, setAddingTrial] = useState(false);
     const [newTrialName, setNewTrialName] = useState('');
     const [newTrialPhone, setNewTrialPhone] = useState('+998 ');
     const [newTrialLevel, setNewTrialLevel] = useState('Pre-Intermediate (B1)');
-    const [newTrialGroup, setNewTrialGroup] = useState(groups[0]?.id || 'ENG-512');
+    const [newTrialGroup, setNewTrialGroup] = useState(groups[0]?.id || '');
     const [newTrialNote, setNewTrialNote] = useState('');
     const [customReason, setCustomReason] = useState('');
+    const [currentPassword, setCurrentPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
-    const [appLang, setAppLang] = useState('uz');
     const [xrayScore, setXrayScore] = useState(0);
     const [xrayHwDone, setXrayHwDone] = useState(true);
 
-    // Contact Aloqa state inside modal (shows numbers first; clicking a number shows O'zgartirish + Telefon qilish)
+    // Curriculum & Schedule Editor Modal state (synced to Supabase)
+    const [currEditLevel, setCurrEditLevel] = useState('Pre-Intermediate');
+    const [currEditSched, setCurrEditSched] = useState('odd');
+    const [currEditStartTime, setCurrEditStartTime] = useState('14:00');
+    const [currEditEndTime, setCurrEditEndTime] = useState('15:30');
+    const [currEditRoom, setCurrEditRoom] = useState('1-xona');
+    const [currEditUnitCode, setCurrEditUnitCode] = useState('Unit 12.3');
+    const [currEditUnitTitle, setCurrEditUnitTitle] = useState('');
+    const [currEditUnitTopic, setCurrEditUnitTopic] = useState('');
+    const [currEditMerged, setCurrEditMerged] = useState('');
+    const [isSavingCurriculum, setIsSavingCurriculum] = useState(false);
+
+    // Contact Aloqa state inside modal
     const targetStudentForContact =
       type === 'editContact' && payload?.studentId
         ? students.find((x) => x.id === payload.studentId)
         : null;
-    const [modalAloqaTarget, setModalAloqaTarget] = useState(null); // 'fatherPhone' | 'motherPhone' | 'parentTg' | 'phone' | null
+    const [modalAloqaTarget, setModalAloqaTarget] = useState(null);
     const [selectedContactField, setSelectedContactField] = useState(null);
     const [fieldInputValue, setFieldInputValue] = useState('');
     const [contactConfirmOpen, setContactConfirmOpen] = useState(false);
     const [isSavingModalContact, setIsSavingModalContact] = useState(false);
-    const [debtorStep, setDebtorStep] = useState('menu'); // 'menu' | 'addPayment'
+    const [debtorStep, setDebtorStep] = useState('menu');
     const [isSavingDebtorPayment, setIsSavingDebtorPayment] = useState(false);
 
     useEffect(() => {
@@ -155,6 +162,26 @@ export default function PlatformOverlays() {
       setAddingTrial(false);
       setIsSavingDebtorPayment(false);
       setIsSavingModalContact(false);
+      setIsSavingCurriculum(false);
+      if (type === 'curriculumEditor' || type === 'mergeUnits') {
+        const targetGrpId = payload?.groupId || activeGroupId;
+        const g = groups.find((x) => x.id === targetGrpId) || groups[0];
+        if (g) {
+          setCurrEditLevel(g.level || 'Pre-Intermediate');
+          setCurrEditSched(g.sched || 'odd');
+          const parts = String(g.time || '14:00 – 15:30').split(/[–-]/).map((p) => p.trim());
+          setCurrEditStartTime(parts[0] || g.startTime || '14:00');
+          setCurrEditEndTime(parts[1] || '15:30');
+          setCurrEditRoom(g.room || '1-xona');
+          setCurrEditUnitCode(g.unitCode || 'Unit 12.3');
+          setCurrEditUnitTitle('');
+          setCurrEditUnitTopic(g.unitTopic || '');
+          const extraMerged = Array.isArray(g.mergedUnitCodes)
+            ? g.mergedUnitCodes.filter((c) => c && c !== g.unitCode)
+            : [];
+          setCurrEditMerged(extraMerged.join(', '));
+        }
+      }
       if (type === 'attReason' && payload?.studentId) {
         const s = students.find((x) => x.id === payload.studentId);
         setCustomReason(s?.attReason || '');
@@ -828,9 +855,26 @@ export default function PlatformOverlays() {
         payload.statusKey === 'potential_fail' || payload.statusKey === 'red_list';
 
       if (isTrialView) {
+        const trialStudentsList = students
+          .filter((s) => s.status === 'new_trial' || Boolean(s.isNew))
+          .map((s) => {
+            const grp = groups.find((g) => g.id === s.group);
+            return {
+              id: s.id,
+              name: s.name,
+              phone: s.phone || '—',
+              parentPhone: s.parentPhone || s.phone || '',
+              level: grp?.level || 'Sinov',
+              targetGroup: s.group,
+              trialTime: grp?.time || 'Jadval bo\'yicha',
+              placementScore: `${s.rating || 0}%`,
+              teacherNote: s.weak || "Sinov darsida baholanmoqda",
+              avatar: s.avatar || '',
+            };
+          });
         title = `Sinov darsidagilar — ${trialStudentsList.length} nafar`;
 
-        const handleSaveTrialStudent = (e) => {
+        const handleSaveTrialStudent = async (e) => {
           e.preventDefault();
           const cleanName = newTrialName.trim();
           if (!cleanName) {
@@ -838,48 +882,28 @@ export default function PlatformOverlays() {
             return;
           }
           const grpObj = groups.find((g) => g.id === newTrialGroup) || groups[0];
-          const newEntry = {
-            id: `TR-${Date.now()}`,
+          const created = await createStudent({
             name: cleanName,
             phone: newTrialPhone.trim() || '+998 90 000 00 00',
             parentPhone: newTrialPhone.trim() || '+998 90 000 00 00',
-            level: newTrialLevel,
-            targetGroup: grpObj?.id || newTrialGroup,
-            trialTime: `Bugun • ${grpObj?.time || '14:00 – 15:30'}`,
-            placementScore: 'Placement belgilangan',
-            teacherNote:
-              newTrialNote.trim() || "Sinov darsiga qatnashdi, darajasi va qiziqishi baholanmoqda.",
-            avatar: INITIAL_TRIAL_STUDENTS[0]?.avatar || students[0]?.avatar,
-          };
-          const updated = [newEntry, ...trialStudentsList];
-          setTrialStudentsList(updated);
-          try {
-            localStorage.setItem('bis_trial_students_list', JSON.stringify(updated));
-          } catch {
-            // ignore
+            group: grpObj?.id || newTrialGroup,
+            status: 'new_trial',
+            isTrial: true,
+            weak: newTrialNote.trim() || `${newTrialLevel} • Sinov darsi`,
+          });
+          if (created) {
+            setAddingTrial(false);
+            setNewTrialName('');
+            setNewTrialPhone('+998 ');
+            setNewTrialNote('');
           }
-          setAddingTrial(false);
-          setNewTrialName('');
-          setNewTrialPhone('+998 ');
-          setNewTrialNote('');
-          showToast(`«${cleanName}» sinov darsidagilar ro'yxatiga qo'shildi`);
         };
 
         const handleAdmitTrialStudent = async (tr) => {
-          await createStudent({
-            name: tr.name,
-            phone: tr.phone,
-            parentPhone: tr.parentPhone,
-            group: tr.targetGroup || groups[0]?.id,
+          await updateStudent(tr.id, {
+            status: 'active',
+            isNew: false,
           });
-          const remaining = trialStudentsList.filter((item) => item.id !== tr.id);
-          setTrialStudentsList(remaining);
-          try {
-            localStorage.setItem('bis_trial_students_list', JSON.stringify(remaining));
-          } catch {
-            // ignore
-          }
-          showToast(`«${tr.name}» ${tr.targetGroup} guruhiga qabul qilindi!`);
         };
 
         body = (
@@ -1660,15 +1684,11 @@ export default function PlatformOverlays() {
       );
     } else if (type === 'scoreXray') {
       const s = students.find((x) => x.id === payload.studentId) || students[0];
+      if (!s) return null;
       const score = payload.score ?? s.rating;
-      const seedStudent = INITIAL_STUDENTS.find((x) => x.id === s.id);
-      const wrongList =
-        Array.isArray(s.wrongAnswers) && s.wrongAnswers.length > 0
-          ? s.wrongAnswers
-          : Array.isArray(seedStudent?.wrongAnswers)
-          ? seedStudent.wrongAnswers
-          : [];
-      const currentUnitCode = UNITS_LIST[2]?.code || 'Unit 12.3';
+      const wrongList = Array.isArray(s.wrongAnswers) ? s.wrongAnswers : [];
+      const stuGroup = groups.find((g) => g.id === s.group);
+      const currentUnitCode = stuGroup?.unitCode || stuGroup?.unit || 'Unit';
 
       title = `${s.name} — Uy vazifasi tahlili • ${score}%`;
       body = (
@@ -1866,31 +1886,274 @@ export default function PlatformOverlays() {
           </div>
         </div>
       );
+    } else if (type === 'curriculumEditor') {
+      const targetGrpId = payload?.groupId || activeGroupId;
+      const g = groups.find((x) => x.id === targetGrpId) || groups[0];
+      title = g ? `${g.name} — Dars jadvali va mavzuni tahrirlash` : 'Dars jadvali va mavzuni tahrirlash';
+
+      const handleCurriculumSubmit = async (e) => {
+        e.preventDefault();
+        if (!g) return;
+        setIsSavingCurriculum(true);
+        const mergedList = currEditMerged
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        const daysUzMap = {
+          odd: 'Dushanba – Chorshanba – Juma',
+          even: 'Seshanba – Payshanba – Shanba',
+          daily: 'Har kuni (Dush–Juma)',
+        };
+        const cleanCode = currEditUnitCode.trim();
+        const computedUnitTitle = mergedList.length > 0
+          ? `${currEditLevel} • ${[cleanCode, ...mergedList].filter(Boolean).join(' + ')}`
+          : `${currEditLevel} • ${cleanCode}`;
+        const res = await saveGroupCurriculum(g.id, {
+          level: currEditLevel,
+          sched: currEditSched,
+          daysUz: daysUzMap[currEditSched] || g.daysUz,
+          startTime: currEditStartTime.trim(),
+          endTime: currEditEndTime.trim(),
+          time: `${currEditStartTime.trim()} – ${currEditEndTime.trim()}`,
+          room: currEditRoom.trim() || '1-xona',
+          unitCode: cleanCode,
+          unitTitle: computedUnitTitle,
+          unitTopic: currEditUnitTopic.trim(),
+          mergedUnitCodes: mergedList,
+        });
+        setIsSavingCurriculum(false);
+        if (res?.ok) {
+          setMergedUnitsText('');
+          closeModal();
+        }
+      };
+
+      body = !g ? (
+        <div className="page-subtitle">Guruh topilmadi</div>
+      ) : (
+        <form onSubmit={handleCurriculumSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="page-subtitle">
+            Ushbu o&apos;zgarishlar to&apos;g&apos;ridan-to&apos;g&apos;ri Supabase bazasiga (<code>groups</code>,{' '}
+            <code>curriculum_units</code>, <code>group_lesson_schedule</code>) yoziladi.
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <label className="form-label" htmlFor="curr-level-select">Daraja (Level)</label>
+              <select
+                id="curr-level-select"
+                className="form-input"
+                value={currEditLevel}
+                onChange={(e) => setCurrEditLevel(e.target.value)}
+              >
+                <option value="Beginner">Beginner (A1)</option>
+                <option value="Elementary">Elementary (A2)</option>
+                <option value="Pre-Intermediate">Pre-Intermediate (B1)</option>
+                <option value="Intermediate">Intermediate (B1+)</option>
+                <option value="Upper-Intermediate">Upper-Intermediate (B2)</option>
+                <option value="IELTS Foundation">IELTS Foundation</option>
+                <option value="IELTS 7+">IELTS Band 7+</option>
+              </select>
+            </div>
+            <div>
+              <label className="form-label" htmlFor="curr-sched-select">Dars kunlari</label>
+              <select
+                id="curr-sched-select"
+                className="form-input"
+                value={currEditSched}
+                onChange={(e) => setCurrEditSched(e.target.value)}
+              >
+                <option value="odd">Dushanba – Chorshanba – Juma</option>
+                <option value="even">Seshanba – Payshanba – Shanba</option>
+                <option value="daily">Har kuni (Dush–Juma)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+            <div>
+              <label className="form-label" htmlFor="curr-start-time">Boshlanish</label>
+              <input
+                id="curr-start-time"
+                type="time"
+                className="form-input"
+                value={currEditStartTime}
+                onChange={(e) => setCurrEditStartTime(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="curr-end-time">Tugash</label>
+              <input
+                id="curr-end-time"
+                type="time"
+                className="form-input"
+                value={currEditEndTime}
+                onChange={(e) => setCurrEditEndTime(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="curr-room-input">Xona</label>
+              <input
+                id="curr-room-input"
+                type="text"
+                className="form-input"
+                value={currEditRoom}
+                onChange={(e) => setCurrEditRoom(e.target.value)}
+                placeholder="1-xona"
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <label className="form-label" htmlFor="curr-unit-code">Unit raqami</label>
+              <input
+                id="curr-unit-code"
+                type="text"
+                className="form-input"
+                value={currEditUnitCode}
+                onChange={(e) => setCurrEditUnitCode(e.target.value)}
+                placeholder="Unit 12.3"
+                required
+              />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="curr-merged-units">Qo&apos;shilgan mavzular (ixtiyoriy)</label>
+              <input
+                id="curr-merged-units"
+                type="text"
+                className="form-input"
+                value={currEditMerged}
+                onChange={(e) => setCurrEditMerged(e.target.value)}
+                placeholder="Unit 12.4"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="form-label" htmlFor="curr-unit-topic">Dars mavzusi va tafsiloti</label>
+            <input
+              id="curr-unit-topic"
+              type="text"
+              className="form-input"
+              value={currEditUnitTopic}
+              onChange={(e) => setCurrEditUnitTopic(e.target.value)}
+              placeholder="Masalan: Past Continuous vs Past Simple"
+            />
+          </div>
+
+          {Array.isArray(curriculumUnits) && curriculumUnits.length > 0 && (
+            <div>
+              <div className="form-label" style={{ marginBottom: 6 }}>
+                Bazadagi mavzulardan tez tanlash:
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {curriculumUnits.slice(0, 6).map((u) => (
+                  <button
+                    key={u.id || u.unitCode}
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => {
+                      setCurrEditUnitCode(u.unitCode || u.unit || '');
+                      setCurrEditUnitTitle(u.rawTitle || u.title || '');
+                      setCurrEditUnitTopic(u.topic || '');
+                    }}
+                  >
+                    {u.unitCode || u.unit}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+            <button type="button" className="btn btn-outline" onClick={closeModal}>
+              Bekor qilish
+            </button>
+            <button
+              type="submit"
+              id="btnSaveCurriculumModal"
+              className="btn btn-indigo"
+              disabled={isSavingCurriculum}
+            >
+              {isSavingCurriculum ? 'Saqlanmoqda...' : 'Bazaga saqlash'}
+            </button>
+          </div>
+        </form>
+      );
     } else if (type === 'mergeUnits') {
-      title = "Mavzularni birlashtirish";
+      const targetGrp = groups.find((x) => x.id === activeGroupId) || groups[0];
+      title = 'Mavzularni birlashtirish';
       body = (
-        <div>
-          <p className="page-subtitle" style={{ marginBottom: 12 }}>
-            Bugungi darsda ikkita mavzuni birga o'tish:
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <p className="page-subtitle">
+            Bugungi darsda ikkita mavzuni birga o&apos;tish (Supabase bazasiga saqlanadi):
           </p>
+          <div>
+            <label className="form-label" htmlFor="merge-primary-unit">Asosiy Unit</label>
+            <input
+              id="merge-primary-unit"
+              type="text"
+              className="form-input"
+              value={currEditUnitCode}
+              onChange={(e) => setCurrEditUnitCode(e.target.value)}
+              placeholder="Unit 12.3"
+            />
+          </div>
+          <div>
+            <label className="form-label" htmlFor="merge-extra-units">Qo&apos;shiladigan Unit (vergul bilan)</label>
+            <input
+              id="merge-extra-units"
+              type="text"
+              className="form-input"
+              value={currEditMerged}
+              onChange={(e) => setCurrEditMerged(e.target.value)}
+              placeholder="Unit 12.4"
+            />
+          </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               type="button"
               className="btn btn-indigo"
-              onClick={() => {
-                setMergedUnitsText('Pre-Intermediate • Unit 12.3 + 12.4');
-                closeModal();
-                showToast('Unit 12.3 va Unit 12.4 birlashtirildi');
+              disabled={isSavingCurriculum || !targetGrp}
+              onClick={async () => {
+                if (!targetGrp) return;
+                setIsSavingCurriculum(true);
+                const extras = currEditMerged
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+                const res = await saveGroupCurriculum(targetGrp.id, {
+                  unitCode: currEditUnitCode.trim() || targetGrp.unitCode || 'Unit 12.3',
+                  mergedUnitCodes: extras.length > 0 ? extras : ['Unit 12.4'],
+                });
+                setIsSavingCurriculum(false);
+                if (res?.ok) {
+                  setMergedUnitsText('');
+                  closeModal();
+                }
               }}
             >
-              Unit 12.3 + Unit 12.4 birlashtirish
+              {isSavingCurriculum ? 'Saqlanmoqda...' : 'Mavzularni birlashtirib saqlash'}
             </button>
             <button
               type="button"
               className="btn btn-outline"
-              onClick={() => {
-                setMergedUnitsText('');
-                closeModal();
+              disabled={isSavingCurriculum || !targetGrp}
+              onClick={async () => {
+                if (!targetGrp) return;
+                setIsSavingCurriculum(true);
+                const res = await saveGroupCurriculum(targetGrp.id, {
+                  unitCode: currEditUnitCode.trim() || targetGrp.unitCode || 'Unit 12.3',
+                  mergedUnitCodes: [],
+                });
+                setIsSavingCurriculum(false);
+                if (res?.ok) {
+                  setMergedUnitsText('');
+                  closeModal();
+                }
               }}
             >
               Bitta mavzuga qaytarish
@@ -1899,15 +2162,12 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'hwMistake') {
-      title = "4-mashq tahlili — Past Continuous";
+      const targetGrp = groups.find((x) => x.id === activeGroupId) || groups[0];
+      title = `Uy vazifasi tahlili — ${targetGrp?.unit || 'Bugungi mavzu'}`;
       body = (
         <div>
-          <div className="card-box" style={{ fontSize: 15, lineHeight: 1.8, marginBottom: 14 }}>
-            <strong>Doskada tushuntirish uchun misol:</strong>
-            <br />
-            Noto'g'ri: What <span style={{ color: 'var(--rose-600)', textDecoration: 'line-through' }}>you were doing</span> when the teacher entered?
-            <br />
-            To'g'ri: What <span style={{ color: 'var(--emerald-600)', fontWeight: 800 }}>were you doing</span> when the teacher entered?
+          <div className="card-box" style={{ fontSize: 14, lineHeight: 1.7, marginBottom: 14 }}>
+            <strong>Joriy mavzu:</strong> {targetGrp?.unitTopic || targetGrp?.unit || 'Mavzu belgilanmagan'}
           </div>
           <button
             type="button"
@@ -1922,22 +2182,28 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'coinsHistory') {
-      title = "Bonus tangalar tarixi";
+      title = 'Bonus tangalar tarixi';
       body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {coinsLog.map((c, idx) => (
-            <div key={idx} className="card-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-              <div>
-                <strong>
-                  {c.name} • {c.group}
-                </strong>
-                <div className="page-subtitle">
-                  {c.reason} • {c.time}
-                </div>
-              </div>
-              <span className="fin-capsule fin-paid">{c.amount} tanga</span>
+          {coinsLog.length === 0 ? (
+            <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)', fontWeight: 600 }}>
+              Hozircha tangalar tarixi bo&apos;sh.
             </div>
-          ))}
+          ) : (
+            coinsLog.map((c, idx) => (
+              <div key={idx} className="card-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div>
+                  <strong>
+                    {c.name} • {c.group}
+                  </strong>
+                  <div className="page-subtitle">
+                    {c.reason} • {c.time}
+                  </div>
+                </div>
+                <span className="fin-capsule fin-paid">{c.amount} tanga</span>
+              </div>
+            ))
+          )}
         </div>
       );
     } else if (type === 'settings') {
@@ -1950,18 +2216,14 @@ export default function PlatformOverlays() {
               <button
                 type="button"
                 className={`btn ${theme === 'light' ? 'btn-indigo' : 'btn-outline'}`}
-                onClick={() => {
-                  setTheme('light');
-                }}
+                onClick={() => updateUiThemeMode('light')}
               >
                 <span>☀️ Kun rejimi</span>
               </button>
               <button
                 type="button"
                 className={`btn ${theme === 'dark' ? 'btn-indigo' : 'btn-outline'}`}
-                onClick={() => {
-                  setTheme('dark');
-                }}
+                onClick={() => updateUiThemeMode('dark')}
               >
                 <span>🌙 Tun rejimi</span>
               </button>
@@ -1971,11 +2233,11 @@ export default function PlatformOverlays() {
           <div className="card-box">
             <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8 }}>Tizim tili</div>
             <select
-              value={appLang}
-              onChange={(e) => setAppLang(e.target.value)}
+              value={appLanguage}
+              onChange={(e) => updateAppLanguage(e.target.value)}
               style={{ width: '100%', padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 10, fontSize: 13, fontWeight: 600 }}
             >
-              <option value="uz">O'zbek tili</option>
+              <option value="uz">O&apos;zbek tili</option>
               <option value="en">English</option>
               <option value="ru">Русский</option>
             </select>
@@ -1983,28 +2245,44 @@ export default function PlatformOverlays() {
 
           <div className="card-box">
             <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8 }}>Parolni yangilash</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <input
                 type="password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Yangi parol..."
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Joriy parol..."
                 style={{ padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 10 }}
               />
-              <button
-                type="button"
-                className="btn btn-indigo"
-                onClick={() => {
-                  closeModal();
-                  showToast(`Sozlamalar saqlandi`);
-                }}
-              >
-                Saqlash
-              </button>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10 }}>
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Yangi parol (kamida 6 belgi)..."
+                  style={{ padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 10 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-indigo"
+                  onClick={async () => {
+                    if (newPassword.trim().length < 6) {
+                      showToast("Yangi parol kamida 6 belgidan iborat bo'lishi kerak", 'error');
+                      return;
+                    }
+                    const res = await changeTeacherPassword(currentPassword, newPassword);
+                    if (res?.ok) {
+                      setCurrentPassword('');
+                      setNewPassword('');
+                      closeModal();
+                    }
+                  }}
+                >
+                  Saqlash
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Logout inside Settings as requested */}
           <div
             className="card-box"
             style={{
@@ -2020,9 +2298,7 @@ export default function PlatformOverlays() {
               <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-main)' }}>
                 Akkauntdan chiqish
               </div>
-              <div className="page-subtitle">
-                Ustoz: {teacher.name}
-              </div>
+              <div className="page-subtitle">Ustoz: {teacher.name}</div>
             </div>
             <button
               type="button"
@@ -2037,15 +2313,25 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'teacherMetrics') {
-      const t = RANK_LIST.find((x) => x.name === payload.teacherName) || RANK_LIST[1];
-      title = `${t.isMe ? teacher.name : t.name} — Ko'rsatkichlar • ${t.score}%`;
+      const board = Array.isArray(rankingData?.leaderboard) ? rankingData.leaderboard : [];
+      const t =
+        board.find((x) => x.name === payload.teacherName) ||
+        board[0] || {
+          name: payload.teacherName || teacher.name,
+          isMe: true,
+          score: 0,
+          retention: 0,
+          students: 0,
+        };
+      const scoreVal = Number(t.score || 0);
+      const retVal = Number(t.retention || 0);
+      title = `${t.isMe ? teacher.name : t.name} — Ko'rsatkichlar • ${scoreVal}%`;
       body = (
         <div className="skill-bars-list">
           {[
-            { label: "1. O'quvchilarning o'zlashtirish o'sishi", val: t.m1, color: '#059669' },
-            { label: "2. O'quvchilarni guruhda saqlab qolish", val: t.m2, color: '#059669' },
-            { label: '3. Uyga vazifalar bajarilishi', val: t.m3, color: '#4F46E5' },
-            { label: '4. Dars va davomat intizomi', val: t.m4, color: '#059669' },
+            { label: "1. Umumiy KPI ko'rsatkichi", val: scoreVal, color: '#059669' },
+            { label: "2. O'quvchilarni guruhda saqlab qolish", val: retVal, color: '#059669' },
+            { label: "3. O'rtacha o'zlashtirish", val: Number(rankingData?.avgStudentScore || 0), color: '#4F46E5' },
           ].map((m) => (
             <div key={m.label}>
               <div className="skill-bar-top">
@@ -2053,7 +2339,7 @@ export default function PlatformOverlays() {
                 <strong>{m.val}%</strong>
               </div>
               <div className="skill-bar-track">
-                <div className="skill-bar-fill" style={{ width: `${m.val}%`, background: m.color }} />
+                <div className="skill-bar-fill" style={{ width: `${Math.min(100, m.val)}%`, background: m.color }} />
               </div>
             </div>
           ))}

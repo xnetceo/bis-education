@@ -1,15 +1,15 @@
 import React, { useState } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
-import { RANK_LIST, SKILL_NAMES_UZ } from '../platform/mockData';
+import { SKILL_NAMES_UZ } from '../platform/mockData';
 
 export default function RankingScreen() {
   const {
     teacher,
     groups,
     students,
+    rankingData,
     openStatusListModal,
     openTeacherMetricsModal,
-    showToast,
   } = usePlatform();
 
   const [league, setLeague] = useState('A');
@@ -18,23 +18,49 @@ export default function RankingScreen() {
   const [donutHover, setDonutHover] = useState(null);
 
   const hasStudents = Array.isArray(students) && students.length > 0;
-  const selectedGrp = groups.find((g) => g.id === chartGroup);
+  const safeGroups = Array.isArray(groups) ? groups : [];
+  const selectedGrp = safeGroups.find((g) => g.id === chartGroup);
+
+  const avgOfGroups = (selector) => {
+    if (!hasStudents || safeGroups.length === 0) return 0;
+    const activeGrps = safeGroups.filter((g) => (g.students || 0) > 0);
+    if (activeGrps.length === 0) return 0;
+    const sum = activeGrps.reduce((acc, g) => acc + (Number(selector(g)) || 0), 0);
+    return Math.round(sum / activeGrps.length);
+  };
+
   const pts = !hasStudents
     ? [0, 0, 0, 0]
     : selectedGrp
-    ? selectedGrp.chartPts
-    : [78, 83, 88, 91];
-  const attPct = !hasStudents ? 0 : selectedGrp ? selectedGrp.attPct : 91;
-  const hwPct = !hasStudents ? 0 : selectedGrp ? selectedGrp.hwPct : 85;
+    ? Array.isArray(selectedGrp.chartPts) && selectedGrp.chartPts.length === 4
+      ? selectedGrp.chartPts
+      : [0, 0, 0, 0]
+    : [0, 1, 2, 3].map((idx) => avgOfGroups((g) => g.chartPts?.[idx] ?? 0));
+
+  const attPct = !hasStudents
+    ? 0
+    : selectedGrp
+    ? Number(selectedGrp.attPct) || 0
+    : avgOfGroups((g) => g.attPct ?? 0);
+
+  const hwPct = !hasStudents
+    ? 0
+    : selectedGrp
+    ? Number(selectedGrp.hwPct) || 0
+    : avgOfGroups((g) => g.hwPct ?? 0);
+
   const skillsArr = !hasStudents
     ? [0, 0, 0, 0, 0]
     : selectedGrp
-    ? selectedGrp.skills
-    : [88, 84, 78, 69, 62];
-  const latePct = !hasStudents ? 0 : Math.max(4, 96 - attPct);
-  const absPct = !hasStudents ? 0 : Math.max(2, 100 - attPct - latePct);
+    ? Array.isArray(selectedGrp.skills) && selectedGrp.skills.length === 5
+      ? selectedGrp.skills
+      : [0, 0, 0, 0, 0]
+    : [0, 1, 2, 3, 4].map((idx) => avgOfGroups((g) => g.skills?.[idx] ?? 0));
 
-  const yCoords = pts.map((p) => (p === 0 ? 128 : Math.round(135 - (p - 50) * 2.1)));
+  const latePct = !hasStudents ? 0 : Math.max(0, Math.min(100 - attPct, Math.round((100 - attPct) * 0.4)));
+  const absPct = !hasStudents ? 0 : Math.max(0, 100 - attPct - latePct);
+
+  const yCoords = pts.map((p) => (p === 0 ? 128 : Math.max(20, Math.min(128, Math.round(135 - (p - 50) * 2.1)))));
   const chartPoints = [
     { x: 30, y: yCoords[0], w: '1-hafta', val: pts[0] },
     { x: 185, y: yCoords[1], w: '2-hafta', val: pts[1] },
@@ -42,11 +68,15 @@ export default function RankingScreen() {
     { x: 490, y: yCoords[3], w: '4-hafta (Hozir)', val: pts[3] },
   ];
 
-  const top3 = [RANK_LIST[1], RANK_LIST[0], RANK_LIST[2]];
+  const leaderboard = Array.isArray(rankingData?.leaderboard) ? rankingData.leaderboard : [];
   const visibleTeachers =
     league === 'A'
-      ? RANK_LIST
-      : RANK_LIST.filter((r) => r.league === league || r.isMe);
+      ? leaderboard
+      : leaderboard.filter((r) => (r.league || 'A') === league || r.isMe);
+  const top3 =
+    visibleTeachers.length >= 3
+      ? [visibleTeachers[1], visibleTeachers[0], visibleTeachers[2]]
+      : visibleTeachers;
 
   return (
     <section className="screen-view active" id="screen-ranking">
@@ -82,7 +112,7 @@ export default function RankingScreen() {
               <div className="page-subtitle">
                 {selectedGrp
                   ? `${selectedGrp.time} • ${selectedGrp.name} • ${selectedGrp.daysUz}`
-                  : "Barcha 7 ta guruh bo'yicha haftalik o'sish"}
+                  : `Barcha ${safeGroups.length} ta guruh bo'yicha haftalik o'sish`}
               </div>
             </div>
             <select
@@ -92,13 +122,12 @@ export default function RankingScreen() {
               }}
               className="btn btn-outline btn-sm"
             >
-              <option value="all">Barcha guruhlar • 7</option>
-              <option value="ENG-253">09:00 • ENG-253</option>
-              <option value="GEN-210">10:30 • GEN-210</option>
-              <option value="ENG-512">14:00 • ENG-512</option>
-              <option value="ENG-754">15:30 • ENG-754</option>
-              <option value="KIDS-105">16:00 • KIDS-105</option>
-              <option value="IELTS-104">17:00 • IELTS-104</option>
+              <option value="all">Barcha guruhlar • {safeGroups.length}</option>
+              {safeGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.time || '--:--'} • {g.id}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -274,28 +303,51 @@ export default function RankingScreen() {
       </div>
 
       {/* Top-3 Podium */}
-      <div className="ranking-podium-wrap">
-        {top3.map((t) => (
-          <div
-            key={t.rank}
-            className={`podium-box ${t.rank === 1 ? 'podium-1st' : ''}`}
-            style={{ cursor: 'pointer' }}
-            onClick={() => openTeacherMetricsModal(t.name)}
-          >
-            <div style={{ fontSize: 12, fontWeight: 800, color: '#FBBF24', marginBottom: 6 }}>{t.rank}-O'RIN</div>
-            <img src={t.isMe ? teacher.avatar : t.avatar} alt={t.name} />
-            <div style={{ fontSize: 16, fontWeight: 800 }}>
-              {t.isMe ? `${teacher.name} (Siz)` : t.name}
+      {top3.length > 0 && (
+        <div className="ranking-podium-wrap">
+          {top3.map((t, idx) => (
+            <div
+              key={t.id || t.rank || idx}
+              className={`podium-box ${t.rank === 1 ? 'podium-1st' : ''}`}
+              style={{ cursor: 'pointer' }}
+              onClick={() => openTeacherMetricsModal(t.name)}
+            >
+              <div style={{ fontSize: 12, fontWeight: 800, color: '#FBBF24', marginBottom: 6 }}>{t.rank}-O'RIN</div>
+              {t.isMe && teacher.avatar ? (
+                <img src={teacher.avatar} alt={t.name} />
+              ) : t.avatar ? (
+                <img src={t.avatar} alt={t.name} />
+              ) : (
+                <div
+                  style={{
+                    width: 64,
+                    height: 64,
+                    borderRadius: '50%',
+                    margin: '0 auto 8px',
+                    display: 'grid',
+                    placeItems: 'center',
+                    fontWeight: 800,
+                    fontSize: 20,
+                    background: 'var(--accent-primary)',
+                    color: '#FFFFFF',
+                  }}
+                >
+                  {String(t.isMe ? teacher.name : t.name || 'U').slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div style={{ fontSize: 16, fontWeight: 800 }}>
+                {t.isMe ? `${teacher.name} (Siz)` : t.name}
+              </div>
+              <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>
+                {t.role || "O'qituvchi"} • {t.room || '—'}
+              </div>
+              <span className="fin-capsule fin-paid" style={{ fontSize: 14, padding: '5px 14px' }}>
+                Natija: {Number(t.score) || 0}%
+              </span>
             </div>
-            <div style={{ fontSize: 12, opacity: 0.85, margin: '4px 0 8px' }}>
-              {t.role} • {t.room || '1-xona'}
-            </div>
-            <span className="fin-capsule fin-paid" style={{ fontSize: 14, padding: '5px 14px' }}>
-              Natija: {hasStudents ? t.score : 0}%
-            </span>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
 
       {/* Full Ranking Table */}
       <div className="card-box">
@@ -312,37 +364,63 @@ export default function RankingScreen() {
               </tr>
             </thead>
             <tbody>
-              {visibleTeachers.map((t) => (
-                <tr
-                  key={t.rank}
-                  style={{ cursor: 'pointer', ...(t.isMe ? { background: 'var(--indigo-50)' } : {}) }}
-                  onClick={() => openTeacherMetricsModal(t.name)}
-                >
-                  <td>
-                    <strong>#{t.rank}</strong>
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <img
-                        src={t.isMe ? teacher.avatar : t.avatar}
-                        alt={t.name}
-                        style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover' }}
-                      />
-                      <strong>{t.isMe ? `${teacher.name} (Siz)` : t.name}</strong>
-                    </div>
-                  </td>
-                  <td>{t.role}</td>
-                  <td>
-                    <span className="fin-capsule fin-shield">{t.room || '1-xona'}</span>
-                  </td>
-                  <td>{hasStudents ? t.students : 0} nafar faol o'quvchi</td>
-                  <td>
-                    <span className="fin-capsule fin-paid" style={{ fontSize: 13 }}>
-                      {hasStudents ? t.score : 0}% ▲
-                    </span>
+              {visibleTeachers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-muted)' }}>
+                    Hozircha reyting ma&apos;lumotlari shakllanmagan — o&apos;quvchilar va dars natijalari bazaga kiritilgach avtomatik hisoblanadi.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                visibleTeachers.map((t, idx) => (
+                  <tr
+                    key={t.id || t.rank || idx}
+                    style={{ cursor: 'pointer', ...(t.isMe ? { background: 'var(--indigo-50)' } : {}) }}
+                    onClick={() => openTeacherMetricsModal(t.name)}
+                  >
+                    <td>
+                      <strong>#{t.rank || idx + 1}</strong>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        {(t.isMe ? teacher.avatar : t.avatar) ? (
+                          <img
+                            src={t.isMe ? teacher.avatar : t.avatar}
+                            alt={t.name}
+                            style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover' }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: 38,
+                              height: 38,
+                              borderRadius: 10,
+                              display: 'grid',
+                              placeItems: 'center',
+                              fontWeight: 800,
+                              fontSize: 13,
+                              background: 'var(--bg-subtle)',
+                              color: 'var(--text-main)',
+                            }}
+                          >
+                            {String(t.isMe ? teacher.name : t.name || 'U').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                        <strong>{t.isMe ? `${teacher.name} (Siz)` : t.name}</strong>
+                      </div>
+                    </td>
+                    <td>{t.role || "O'qituvchi"}</td>
+                    <td>
+                      <span className="fin-capsule fin-shield">{t.room || '—'}</span>
+                    </td>
+                    <td>{Number(t.students) || 0} nafar faol o'quvchi</td>
+                    <td>
+                      <span className="fin-capsule fin-paid" style={{ fontSize: 13 }}>
+                        {Number(t.score) || 0}%
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
