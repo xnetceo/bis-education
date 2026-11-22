@@ -233,13 +233,12 @@ export function PlatformProvider({ children }) {
     direct: { name: "O'quvchilar", excluded: [] },
     staff: { name: 'Admin/Ustoz', excluded: [] },
   });
-  const [chatSharedMedia, setChatSharedMedia] = useState({});
+  const [chatSharedMedia, setChatSharedMedia] = useState([]);
   const [groupPhotosMap, setGroupPhotosMap] = useState({});
 
   // Global overlays state
   const [modalState, setModalState] = useState(null);
   const [drawerState, setDrawerState] = useState(null);
-  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
 
   const syncTimerRef = useRef(null);
@@ -2143,19 +2142,60 @@ export function PlatformProvider({ children }) {
 
   const likeLibraryMaterial = useCallback(
     async (materialId) => {
+      if (!materialId) return false;
+      // Optimistic Instagram-style 1-like-per-user toggle
+      setLibraryMaterials((prev) =>
+        (Array.isArray(prev) ? prev : []).map((item) => {
+          if (item.id !== materialId) return item;
+          const nextLiked = !item.likedByMe;
+          const nextLikes = Math.max(0, Number(item.likes || 0) + (nextLiked ? 1 : -1));
+          return { ...item, likedByMe: nextLiked, likes: nextLikes };
+        })
+      );
       try {
         const res = await teacherFetch(`/api/library/materials/${encodeURIComponent(materialId)}/like`, {
           method: 'POST',
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(humanizeApiError(d?.error || d?.message, "Saqlanmadi, qayta urinib ko'ring"), 'error');
+          // Revert optimistic toggle on failure
+          setLibraryMaterials((prev) =>
+            (Array.isArray(prev) ? prev : []).map((item) => {
+              if (item.id !== materialId) return item;
+              const prevLiked = !item.likedByMe;
+              const prevLikes = Math.max(0, Number(item.likes || 0) + (prevLiked ? 1 : -1));
+              return { ...item, likedByMe: prevLiked, likes: prevLikes };
+            })
+          );
+          showToast('Qaytadan urining', 'error');
           return false;
         }
-        if (d?.state) applyBackendState(d.state);
+        if (d?.state) {
+          applyBackendState(d.state);
+        } else if (typeof d?.likes === 'number') {
+          setLibraryMaterials((prev) =>
+            (Array.isArray(prev) ? prev : []).map((item) =>
+              item.id === materialId
+                ? {
+                    ...item,
+                    likes: d.likes,
+                    likedByMe: typeof d.likedByMe === 'boolean' ? d.likedByMe : item.likedByMe,
+                  }
+                : item
+            )
+          );
+        }
         return true;
       } catch {
-        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
+        setLibraryMaterials((prev) =>
+          (Array.isArray(prev) ? prev : []).map((item) => {
+            if (item.id !== materialId) return item;
+            const prevLiked = !item.likedByMe;
+            const prevLikes = Math.max(0, Number(item.likes || 0) + (prevLiked ? 1 : -1));
+            return { ...item, likedByMe: prevLiked, likes: prevLikes };
+          })
+        );
+        showToast('Qaytadan urining', 'error');
         return false;
       }
     },

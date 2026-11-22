@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { detectCardNetwork } from '../../shared/utils/uxHelpers';
+import { uploadPlatformFile } from '../../services/nvidiaAiService';
 import {
   User,
   Send,
@@ -115,23 +116,26 @@ export default function CabinetScreen() {
     .map((part) => part[0]?.toUpperCase() || '')
     .join('') || 'U';
 
-  const handleAvatarChange = (e) => {
+  const handleAvatarChange = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-      if (typeof ev.target?.result === 'string') {
-        setAvatarLoadError(false);
-        setAvatarUploading(true);
-        try {
-          await saveTeacherProfile({ avatar: ev.target.result }, { silent: true });
-        } finally {
-          setAvatarUploading(false);
-        }
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+    setAvatarLoadError(false);
+    setAvatarUploading(true);
+    try {
+      const uploaded = await uploadPlatformFile(file, {
+        fileName: file.name || 'avatar.png',
+        mimeType: file.type || 'image/png',
+        bucket: 'bis-avatars',
+      });
+      if (uploaded?.url) {
+        await saveTeacherProfile({ avatar: uploaded.url }, { silent: true });
+      }
+    } catch {
+      showToast('Rasmni yuklab bo‘lmadi, qayta urinib ko‘ring', 'error');
+    } finally {
+      setAvatarUploading(false);
+    }
   };
 
   const handleRemoveAvatar = async () => {

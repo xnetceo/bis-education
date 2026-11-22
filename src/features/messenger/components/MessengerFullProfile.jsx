@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getInitials } from '../messengerConstants';
+import { uploadPlatformFile } from '../../../services/nvidiaAiService';
 
 /**
  * To'liq markaziy oynada ochiladigan guruh / foydalanuvchi profili (#chatFullProfileView)
@@ -51,8 +52,11 @@ export default function MessengerFullProfile({
       ? 'Hozir onlayn'
       : chat.lastSeen || 'yaqinda onlayn edi';
 
+  const safeMessages = Array.isArray(messages) ? messages : [];
+  const safeSharedMedia = Array.isArray(sharedMedia) ? sharedMedia : [];
+
   const photos = [
-    ...messages
+    ...safeMessages
       .filter((m) => (m.isPhoto && m.photoUrl) || (m.isVideo && m.videoUrl))
       .map((m) => ({
         title: m.photoTitle || m.videoTitle || 'Yuborilgan media',
@@ -60,51 +64,56 @@ export default function MessengerFullProfile({
         isVideo: Boolean(m.isVideo),
         date: m.time || 'Bugun',
       })),
-    ...sharedMedia.filter((m) => m.type === 'photo'),
+    ...safeSharedMedia.filter((m) => m.type === 'photo'),
   ];
 
   const combinedSaved = [
-    ...(savedMessages || []),
-    ...messages.filter(
+    ...(Array.isArray(savedMessages) ? savedMessages : []),
+    ...safeMessages.filter(
       (m) => (m.reactions && m.reactions.length > 0) || m.isDoc || m.isPhoto
     ),
   ];
 
   const files = [
-    ...messages
+    ...safeMessages
       .filter((m) => m.isDoc || m.docName)
       .map((m) => ({
         title: m.docName || 'Hujjat',
         size: m.docSize || 'Fayl',
         date: m.time || 'Bugun',
       })),
-    ...sharedMedia.filter((m) => m.type === 'file'),
+    ...safeSharedMedia.filter((m) => m.type === 'file'),
   ];
 
-  const links = sharedMedia.filter((m) => m.type === 'link');
+  const links = safeSharedMedia.filter((m) => m.type === 'link');
 
   const voices = [
-    ...messages
+    ...safeMessages
       .filter((m) => m.isVoice)
       .map((m) => ({
         title: `${m.sender || chat.title} — Ovozli xabar (${m.voiceDur || '0:05'})`,
         size: m.voiceDur || '0:05',
         date: m.time || 'Bugun',
       })),
-    ...sharedMedia.filter((m) => m.type === 'voice'),
+    ...safeSharedMedia.filter((m) => m.type === 'voice'),
   ];
 
-  const handlePhotoChange = (e) => {
+  const handlePhotoChange = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onUpdateGroupPhoto(chat.id, reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+    if (!file) return;
+    try {
+      const uploaded = await uploadPlatformFile(file, {
+        fileName: file.name || 'group-avatar.png',
+        mimeType: file.type || 'image/png',
+        bucket: 'bis-avatars',
+      });
+      if (uploaded?.url) {
+        onUpdateGroupPhoto(chat.id, uploaded.url);
+      }
+    } catch {
+      // keep existing avatar silently on failure
+    }
   };
 
   return (

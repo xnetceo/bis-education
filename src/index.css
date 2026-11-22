@@ -647,7 +647,7 @@ body:not(.theme-dark) .act-svg-btn:hover {
 /* ==================== TUN REJIMI (DARK MODE) CONTRAST ==================== */
 body.theme-dark .btn-outline,
 body.theme-dark .act-svg-btn,
-body.theme-dark .day-pill-btn:not(.active),
+body.theme-dark :not(.theme-chat-day) .day-pill-btn:not(.active),
 body.theme-dark .in-day-pill:not(.active),
 body.theme-dark .in-group-tab:not(.active),
 body.theme-dark .group-tab-btn:not(.active),
@@ -657,9 +657,22 @@ body.theme-dark .three-dots-action-btn {
   border-color: #2D3B54 !important;
 }
 
+body.theme-dark .theme-chat-day .day-pill-btn:not(.active),
+body:not(.theme-dark) .day-pill-btn:not(.active) {
+  background: #F1F5F9 !important;
+  color: #1E293B !important;
+  border-color: #CBD5E1 !important;
+}
+
+body.theme-dark .theme-chat-day .day-pill-btn:not(.active):hover,
+body:not(.theme-dark) .day-pill-btn:not(.active):hover {
+  background: #E2E8F0 !important;
+  color: #0F172A !important;
+}
+
 body.theme-dark .btn-outline:hover,
 body.theme-dark .act-svg-btn:hover,
-body.theme-dark .day-pill-btn:not(.active):hover,
+body.theme-dark :not(.theme-chat-day) .day-pill-btn:not(.active):hover,
 body.theme-dark .three-dots-action-btn:hover {
   background: #4F46E5 !important;
   border-color: #6366F1 !important;
@@ -687,12 +700,55 @@ body.theme-dark .goc-time-badge {
   font-weight: 800 !important;
 }
 
-body.theme-dark input,
-body.theme-dark select,
-body.theme-dark textarea {
+body.theme-dark :where(input:not(.bg-transparent):not([data-transparent-input="true"]), select:not(.bg-transparent):not([data-transparent-input="true"]), textarea:not(.bg-transparent):not([data-transparent-input="true"])) {
   background: #171F2E !important;
   color: #F8FAFC !important;
   border-color: #2D3B54 !important;
+}
+
+body.theme-dark .theme-chat-day input,
+body.theme-dark .theme-chat-day textarea,
+body.theme-dark .theme-chat-day select,
+body.theme-dark .chat-local-search input,
+body.theme-dark .composer-textarea-wrap textarea,
+body.theme-dark .tg-search-pill input,
+body.theme-dark .header-search-box input,
+body.theme-dark .bg-transparent[data-transparent-input="true"] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+
+body.theme-dark .theme-chat-day input,
+body.theme-dark .theme-chat-day textarea,
+body.theme-dark .theme-chat-day select {
+  color: #0F172A !important;
+}
+
+body:not(.theme-dark) .chat-local-search input,
+body:not(.theme-dark) .composer-textarea-wrap textarea {
+  background: transparent !important;
+  color: #0F172A !important;
+}
+
+@keyframes tgClockMinute {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes tgClockHour {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.tg-clock-minute-hand {
+  transform-origin: 12px 12px;
+  animation: tgClockMinute 2.2s linear infinite;
+}
+
+.tg-clock-hour-hand {
+  transform-origin: 12px 12px;
+  animation: tgClockHour 12s linear infinite;
 }
 
 @keyframes fadeIn {
@@ -1553,6 +1609,35 @@ body.theme-dark .lesson-rem-pill.tone-red {
 
   body.in-cabinet-mode .main-stage {
     padding: 0 0 84px !important;
+  }
+
+  /* Flush mobile messenger edge-to-edge above bottom nav (zero white gap in dark/light mode) */
+  body.in-chat-mode .main-stage {
+    padding: 0 0 64px 0 !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    overflow: hidden !important;
+  }
+
+  body.in-chat-mode.in-chat-dark,
+  body.in-chat-mode.in-chat-dark .workspace-wrap,
+  body.in-chat-mode.in-chat-dark .main-stage {
+    background: #0F172A !important;
+    background-color: #0F172A !important;
+  }
+
+  body.in-chat-mode:not(.in-chat-dark),
+  body.in-chat-mode:not(.in-chat-dark) .workspace-wrap,
+  body.in-chat-mode:not(.in-chat-dark) .main-stage {
+    background: #FFFFFF !important;
+    background-color: #FFFFFF !important;
+  }
+
+  body.in-chat-mode #qimmatChatShell {
+    height: calc(100dvh - 64px) !important;
+    min-height: calc(100dvh - 64px) !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
   }
 
   .top-header {
@@ -3409,14 +3494,15 @@ body.theme-dark .aloqa-number-val.is-tg {
   position: relative;
 }
 
-.v3-input-field input {
+.v3-input-field input,
+body.theme-dark .v3-login-shell .v3-input-field input {
   width: 100%;
-  border: 1.5px solid #E2E8F0;
-  background: var(--v3-faint);
+  border: 1.5px solid #E2E8F0 !important;
+  background: #F8FAFC !important;
   padding: 17px 20px;
   font-size: 0.98rem;
   font-weight: 500;
-  color: var(--v3-ink);
+  color: #0F172A !important;
   border-radius: 14px;
   outline: none;
   transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;

@@ -4014,19 +4014,46 @@ export default function PlatformOverlays() {
   }
 
   function FullscreenTvReader() {
-    const currGroup = groups.find((g) => g.id === activeGroupId) || groups[2];
-    const cleanGroupName = currGroup.id;
-    const syl = GROUP_SYLLABUS_MAP[currGroup.id] || GROUP_SYLLABUS_MAP['ENG-512'];
-    const book =
-      typeof tvReaderModal.bookIdOrIdx === 'string'
-        ? LIBRARY_BOOKS_CATALOG.find((b) => b.id === tvReaderModal.bookIdOrIdx) || LIBRARY_BOOKS_CATALOG[4]
-        : LIBRARY_BOOKS_CATALOG.find((b) => b.id === syl.bookId) || LIBRARY_BOOKS_CATALOG[4];
-    const tr = book.tracks[0] || { code: 'Track 2.14', title: 'Unit Audio', dur: '03:12', script: '' };
+    const currGroup = (Array.isArray(groups) ? groups : []).find((g) => g.id === activeGroupId) || groups?.[0] || { id: 'Guruh', room: '1-xona' };
+    const cleanGroupName = currGroup?.id || 'Guruh';
+    const liveList = Array.isArray(libraryMaterials) ? libraryMaterials : [];
+    const targetMaterial =
+      liveList.find((m) => m.id === tvReaderModal.bookIdOrIdx) ||
+      liveList[0] || {
+        id: 'empty',
+        kind: 'book',
+        title: "O'quv materiali",
+        level: 'Pre-Intermediate',
+        levelBadge: 'Pre-Intermediate',
+        author: teacher?.name || "O'qituvchi",
+        desc: "TV doskada ko'rsatish uchun kutubxonadan istalgan kitob, video yoki testni tanlang.",
+        fileUrl: '',
+        videoUrl: '',
+        quizQuestions: [],
+      };
+
+    const pairedTvRaw = typeof window !== 'undefined' ? localStorage.getItem('bis_paired_tv') : null;
+    let pairedTvName = `${currGroup?.room || '1-xona'} Smart TV`;
+    try {
+      if (pairedTvRaw) {
+        const parsed = JSON.parse(pairedTvRaw);
+        if (parsed?.name) pairedTvName = parsed.name;
+      }
+    } catch {
+      // ignore
+    }
 
     const [showAnswers, setShowAnswers] = useState(false);
     const [penColor, setPenColor] = useState('#4F46E5');
     const canvasRef = useRef(null);
     const drawingRef = useRef(false);
+
+    const youtubeMatch = String(targetMaterial.videoUrl || targetMaterial.fileUrl || '').match(
+      /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+    );
+    const youtubeEmbed = youtubeMatch ? `https://www.youtube.com/embed/${youtubeMatch[1]}` : '';
+    const isPdf = /\.pdf($|\?)/i.test(String(targetMaterial.fileUrl || targetMaterial.fileName || ''));
+    const quizList = Array.isArray(targetMaterial.quizQuestions) ? targetMaterial.quizQuestions : [];
 
     const startDraw = (e) => {
       const canvas = canvasRef.current;
@@ -4069,29 +4096,33 @@ export default function PlatformOverlays() {
         <div className="fullscreen-reader-shell">
           <div className="fs-reader-topbar">
             <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-              <span className="fin-capsule fin-paid">{cleanGroupName} • TV Doska</span>
+              <span className="fin-capsule fin-paid">{pairedTvName}</span>
               <strong style={{ fontSize: 15, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {book.title} — {syl.unitCode} • {syl.pages}
+                {targetMaterial.title}
               </strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                style={{ background: '#1E293B', color: '#F8FAFC', borderColor: '#334155' }}
-                onClick={() => setShowAnswers((p) => !p)}
-              >
-                {showAnswers ? 'Javoblarni yashirish' : "Javoblarni ko'rsatish"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-indigo btn-sm"
-                onClick={() =>
-                  sendResourceToGroupChat(cleanGroupName, `TV Doska sahifasi: ${book.title} • ${syl.unitCode}`)
-                }
-              >
-                {cleanGroupName} guruhiga yuborish
-              </button>
+              {quizList.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ background: '#1E293B', color: '#F8FAFC', borderColor: '#334155' }}
+                  onClick={() => setShowAnswers((p) => !p)}
+                >
+                  {showAnswers ? 'Javoblarni yashirish' : "Javoblarni ko'rsatish"}
+                </button>
+              )}
+              {currGroup?.id && (
+                <button
+                  type="button"
+                  className="btn btn-indigo btn-sm"
+                  onClick={() =>
+                    sendResourceToGroupChat(cleanGroupName, `TV Doska: ${targetMaterial.title}`)
+                  }
+                >
+                  {cleanGroupName} guruhiga yuborish
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-red btn-sm"
@@ -4107,33 +4138,80 @@ export default function PlatformOverlays() {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 12, borderBottom: '1px solid #E2E8F0' }}>
                 <div>
                   <div style={{ fontSize: 12, fontWeight: 800, color: '#4F46E5', textTransform: 'uppercase' }}>
-                    {book.levelBadge} • {syl.unitCode} • {syl.pages}
+                    {targetMaterial.levelBadge || targetMaterial.level || 'Material'} • {targetMaterial.author || "O'qituvchi"}
                   </div>
-                  <h3 style={{ fontSize: 20, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>{syl.topic}</h3>
+                  <h3 style={{ fontSize: 20, fontWeight: 800, color: '#0F172A', marginTop: 2 }}>
+                    {targetMaterial.title}
+                  </h3>
                 </div>
-                <span className="fin-capsule fin-shield">Sahifa 42 / {book.pagesCount}</span>
+                {targetMaterial.fileUrl && (
+                  <a
+                    href={targetMaterial.fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-outline btn-sm"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Alohida ochish
+                  </a>
+                )}
               </div>
 
-              <div style={{ padding: '14px 16px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 14, lineHeight: 1.65 }}>
-                <strong style={{ color: '#1E1B4B', display: 'block', marginBottom: 6 }}>1. Grammar Rule • {syl.unitCode}:</strong>
-                <div style={{ color: '#0F172A' }}>{syl.grammarNote}</div>
-                <div style={{ marginTop: 10, padding: '10px 14px', background: '#EEF2FF', borderRadius: 10, color: '#1E1B4B', fontWeight: 600 }}>
-                  • I <strong>was studying</strong> when my friend <strong>called</strong>.
-                  <br />
-                  • What <strong>were you doing</strong> at 8:00 PM yesterday evening?
-                  <br />
-                  • While they <strong>were playing</strong> football, it suddenly <strong>started</strong> to rain.
+              {targetMaterial.kind === 'video' && (youtubeEmbed || targetMaterial.videoUrl || targetMaterial.fileUrl) ? (
+                <div style={{ borderRadius: 12, overflow: 'hidden', background: '#000', minHeight: 340 }}>
+                  {youtubeEmbed ? (
+                    <iframe
+                      src={youtubeEmbed}
+                      title={targetMaterial.title}
+                      style={{ width: '100%', height: 380, border: 'none' }}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  ) : (
+                    <video
+                      src={targetMaterial.videoUrl || targetMaterial.fileUrl}
+                      controls
+                      style={{ width: '100%', maxHeight: 380 }}
+                    />
+                  )}
                 </div>
-              </div>
-
-              <div style={{ padding: '14px 16px', borderRadius: 12, background: '#FFFFFF', border: '1px solid #E2E8F0', fontSize: 14, lineHeight: 1.65 }}>
-                <strong style={{ color: '#0F172A', display: 'block', marginBottom: 6 }}>2. Reading &amp; Listening • {tr.code}:</strong>
-                <div style={{ color: '#334155' }}>{tr.script}</div>
-              </div>
-
-              {showAnswers && (
-                <div style={{ padding: '14px 16px', borderRadius: 12, background: '#ECFDF5', border: '1px solid #A7F3D0', color: '#065F46', fontWeight: 700, fontSize: 13.5 }}>
-                  Mashq javoblari: {book.teachersGuide.answers}
+              ) : isPdf && targetMaterial.fileUrl ? (
+                <iframe
+                  src={targetMaterial.fileUrl}
+                  title={targetMaterial.title}
+                  style={{ width: '100%', height: 460, border: '1px solid #E2E8F0', borderRadius: 12, background: '#FFF' }}
+                />
+              ) : quizList.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {quizList.map((q, qIdx) => (
+                    <div key={qIdx} style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                      <div style={{ fontWeight: 800, color: '#0F172A', marginBottom: 6 }}>
+                        {qIdx + 1}. {q.question}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 6 }}>
+                        {(q.options || []).map((opt, oIdx) => (
+                          <div
+                            key={oIdx}
+                            style={{
+                              padding: '7px 10px',
+                              borderRadius: 8,
+                              fontSize: 13,
+                              fontWeight: showAnswers && oIdx === q.correctIndex ? 800 : 600,
+                              background: showAnswers && oIdx === q.correctIndex ? '#DCFCE7' : '#FFFFFF',
+                              color: showAnswers && oIdx === q.correctIndex ? '#166534' : '#334155',
+                              border: '1px solid #E2E8F0',
+                            }}
+                          >
+                            {String.fromCharCode(65 + oIdx)}) {opt}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ padding: '16px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: 14.5, lineHeight: 1.65, color: '#1E293B' }}>
+                  {targetMaterial.desc || "Material tavsifi kiritilmagan."}
                 </div>
               )}
             </div>

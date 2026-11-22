@@ -11,6 +11,7 @@ import {
   Reply,
   Search,
   Send,
+  Smile,
   Trash2,
   Volume2,
   VolumeX,
@@ -120,8 +121,19 @@ export function MessageContextMenu({
   );
 }
 
+function getFileBadgeMeta(fileName = '') {
+  const ext = String(fileName).split('.').pop()?.toLowerCase() || '';
+  if (ext === 'pdf') return { label: 'pdf', bg: '#E53935' };
+  if (ext === 'doc' || ext === 'docx') return { label: 'doc', bg: '#2563EB' };
+  if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return { label: 'xls', bg: '#16A34A' };
+  if (ext === 'ppt' || ext === 'pptx') return { label: 'ppt', bg: '#EA580C' };
+  if (ext === 'zip' || ext === 'rar' || ext === '7z') return { label: 'zip', bg: '#7C3AED' };
+  if (ext === 'mp3' || ext === 'wav' || ext === 'ogg' || ext === 'm4a') return { label: 'aud', bg: '#0EA5E9' };
+  return { label: ext.slice(0, 4) || 'fayl', bg: '#6366F1' };
+}
+
 /**
- * Telegram uslubida rasm yoki video yuborishdan oldin ko'rish va izoh qo'shish oynasi
+ * Telegram uslubida (Image 7) fayl, rasm yoki video yuborishdan oldin ko'rish va izoh qo'shish oynasi
  */
 export function MediaUploadPreviewModal({
   pendingMedia,
@@ -137,6 +149,15 @@ export function MediaUploadPreviewModal({
 
   if (!pendingMedia) return null;
 
+  const isDoc = Boolean(pendingMedia.isDoc);
+  const isVideo = Boolean(pendingMedia.isVideo);
+  const badge = getFileBadgeMeta(pendingMedia.name);
+  const headerTitle = isDoc
+    ? 'Fayl yuborish'
+    : isVideo
+    ? 'Video yuborish'
+    : 'Rasm yuborish';
+
   const handleSubmit = (e) => {
     e?.preventDefault();
     onConfirmSend(caption.trim());
@@ -150,90 +171,92 @@ export function MediaUploadPreviewModal({
     >
       <form
         onSubmit={handleSubmit}
-        className="tg-media-upload-card"
+        className="w-full max-w-[420px] rounded-[22px] border border-white/10 bg-[#1B1C20] p-4 text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-2 pb-3">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#8774E1]/20 text-[#8774E1]">
-              <ImageIcon size={18} />
-            </span>
-            <div>
-              <div className="text-[15px] font-bold">
-                {pendingMedia.isVideo ? 'Video yuborish' : 'Rasm yuborish'}
-              </div>
-              <div className="text-[11.5px] opacity-65">
-                {pendingMedia.name} • {pendingMedia.sizeLabel}
-              </div>
-            </div>
+        {/* Top bar matching Telegram Image 7 */}
+        <div className="flex items-center justify-between gap-2 pb-3.5">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-slate-300 hover:bg-white/10 hover:text-white"
+              aria-label="Yopish"
+            >
+              <X size={20} />
+            </button>
+            <h3 className="text-[17px] font-bold tracking-tight text-white">{headerTitle}</h3>
           </div>
-
-          <button
-            type="button"
-            onClick={onCancel}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/10"
-            aria-label="Yopish"
-          >
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="tg-media-upload-preview-box">
-          {pendingMedia.isVideo ? (
-            <video
-              src={pendingMedia.dataUrl}
-              controls
-              className="max-h-[320px] w-full rounded-xl object-contain"
-            />
-          ) : (
-            <img
-              src={pendingMedia.dataUrl}
-              alt={pendingMedia.name}
-              className="max-h-[320px] w-full rounded-xl object-contain"
-            />
+          {onReplaceFile && (
+            <button
+              type="button"
+              onClick={onReplaceFile}
+              className="rounded-lg px-2.5 py-1 text-[12px] font-semibold text-[#A594F9] hover:bg-white/10"
+            >
+              Almashtirish
+            </button>
           )}
         </div>
 
-        <div className="mt-3">
+        {/* File card OR Photo/Video preview */}
+        {isDoc ? (
+          <div className="mb-3.5 flex items-center gap-3.5 rounded-2xl bg-white/[0.06] p-3">
+            <div
+              className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-[13px] font-extrabold uppercase tracking-tight text-white shadow-inner"
+              style={{ backgroundColor: badge.bg }}
+            >
+              <span
+                className="absolute top-0 right-0 h-3.5 w-3.5 rounded-bl-md bg-black/25"
+                style={{ clipPath: 'polygon(0 0, 100% 100%, 0 100%)' }}
+              />
+              {badge.label}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[14.5px] font-bold text-white">
+                {pendingMedia.name}
+              </div>
+              <div className="mt-0.5 text-[12.5px] font-medium text-slate-400">
+                {pendingMedia.sizeLabel}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="tg-media-upload-preview-box mb-3.5 overflow-hidden rounded-2xl bg-black/35">
+            {isVideo ? (
+              <video
+                src={pendingMedia.dataUrl}
+                controls
+                className="max-h-[300px] w-full rounded-xl object-contain"
+              />
+            ) : (
+              <img
+                src={pendingMedia.dataUrl}
+                alt={pendingMedia.name}
+                className="max-h-[300px] w-full rounded-xl object-contain"
+              />
+            )}
+          </div>
+        )}
+
+        {/* Caption capsule + circular purple send button matching Image 7 */}
+        <div className="flex items-center gap-2 rounded-full bg-white/[0.07] py-1.5 pl-3.5 pr-1.5 ring-1 ring-white/10 focus-within:ring-[#8774E1]/70">
+          <Smile size={19} className="shrink-0 text-slate-400" />
           <input
             type="text"
             value={caption}
             onChange={(e) => setCaption(e.target.value)}
-            placeholder="Rasm tagiga yozuv (izoh) qo'shish..."
+            placeholder="Izoh qo'shish..."
             autoFocus
-            className="w-full rounded-xl border border-slate-500/30 bg-black/20 px-3.5 py-2.5 text-[13.5px] outline-none focus:border-[#8774E1]"
+            data-transparent-input="true"
+            className="bg-transparent min-w-0 flex-1 border-none py-1 text-[14px] text-white placeholder-slate-400 outline-none"
           />
-        </div>
-
-        <div className="mt-4 flex items-center justify-between gap-2">
-          {onReplaceFile ? (
-            <button
-              type="button"
-              onClick={onReplaceFile}
-              className="rounded-xl px-3 py-2 text-[12.5px] font-bold text-[#8774E1] hover:bg-[#8774E1]/15"
-            >
-              Boshqa rasm tanlash
-            </button>
-          ) : (
-            <span />
-          )}
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onCancel}
-              className="rounded-xl px-3.5 py-2 text-[13px] font-bold opacity-80 hover:bg-white/10"
-            >
-              Bekor qilish
-            </button>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#8774E1] px-4 py-2 text-[13px] font-bold text-white shadow hover:bg-[#7562D5]"
-            >
-              <Send size={14} />
-              <span>Yuborish</span>
-            </button>
-          </div>
+          <button
+            type="submit"
+            aria-label="Yuborish"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#8774E1] text-white shadow-md transition-transform hover:bg-[#7764D6] active:scale-95"
+          >
+            <Send size={17} className="-ml-0.5" />
+          </button>
         </div>
       </form>
     </div>

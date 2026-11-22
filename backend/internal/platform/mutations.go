@@ -459,17 +459,8 @@ func parseHHMMToMinutes(t string) int {
 }
 
 func resolveGroupWeekdaysFromRow(row map[string]any) []string {
-	if custom := stringSliceVal(row["custom_days_list"]); len(custom) > 0 {
-		return custom
-	}
-	switch strings.ToLower(strings.TrimSpace(strVal(row["schedule_type"]))) {
-	case "even", "even_days":
-		return []string{"Seshanba", "Payshanba", "Shanba"}
-	case "daily":
-		return []string{"Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba"}
-	default:
-		return []string{"Dushanba", "Chorshanba", "Juma"}
-	}
+	custom := stringSliceVal(row["custom_days_list"])
+	return MapScheduleInputToDB(strVal(row["schedule_type"]), custom).DaysList
 }
 
 func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map[string]any, meta ClientMeta) (string, error) {
@@ -478,7 +469,7 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 		return "", fmt.Errorf("%w: Guruh nomini kiriting", ErrInvalidInput)
 	}
 	customDays := stringSliceVal(payload["daysList"])
-	schedInfo := MapScheduleInputToDB(FirstNonEmptyStr(strVal(payload["cat"]), strVal(payload["sched"]), strVal(payload["scheduleType"])), customDays)
+	schedInfo := MapScheduleInputToDB(FirstNonEmptyStr(strVal(payload["cat"]), strVal(payload["sched"]), strVal(payload["scheduleType"]), strVal(payload["days"])), customDays)
 	levelEnum, _ := MapLevelInputToDB(strVal(payload["level"]))
 	startDB, _, endDB, durMin := ParseLessonTimeRange(strVal(payload["time"]), int(numVal(payload["durationMin"], 90)))
 	price := numVal(payload["monthlyPrice"], numVal(payload["price"], 500000))
@@ -489,10 +480,11 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 	// Enforce teacher's fixed assigned room & prevent overlapping time slots on shared weekdays
 	var existingGroups []map[string]any
 	_ = s.DoREST(ctx, http.MethodGet,
-		"groups?main_teacher_id=eq."+url.QueryEscape(teacherUUID)+"&is_active=eq.true&select=group_id,group_code,room_number,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,lesson_end_time",
+		"groups?main_teacher_id=eq."+url.QueryEscape(teacherUUID)+"&is_active=eq.true&select=*",
 		nil, "", &existingGroups)
 
 	fixedRoom := ""
+	branchID := ""
 	newStartMin := parseHHMMToMinutes(startDB)
 	newEndMin := newStartMin + durMin
 	newDaysSet := make(map[string]bool, len(schedInfo.DaysList))
@@ -503,6 +495,9 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 	for _, eg := range existingGroups {
 		if rm := strings.TrimSpace(strVal(eg["room_number"])); rm != "" && fixedRoom == "" {
 			fixedRoom = rm
+		}
+		if br := strings.TrimSpace(strVal(eg["branch_id"])); br != "" && branchID == "" {
+			branchID = br
 		}
 		egDays := resolveGroupWeekdaysFromRow(eg)
 		sharedDay := ""
@@ -534,9 +529,49 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 
 	assignedRoom := FirstNonEmptyStr(fixedRoom, strVal(payload["room"]), "1-xona")
 
+	// Resolve exact live PostgreSQL ENUM value for `direction` from existing groups (avoiding case/enum mismatch)
+	rawDir := strings.ToLower(strings.TrimSpace(strVal(payload["direction"])))
+	rawLvl := strings.ToLower(strings.TrimSpace(strVal(payload["level"])))
+	wantIELTS := strings.Contains(rawDir, "ielts") || strings.Contains(rawLvl, "ielts")
+	directionEnum := ""
+	fallbackGenDir := ""
+	fallbackIeltsDir := ""
+	sampleCurrentUnitID := ""
+	sampleSupportTeacherID := ""
+	sampleMaxCap := 15
+	for _, eg := range existingGroups {
+		if d := strings.TrimSpace(strVal(eg["direction"])); d != "" {
+			if strings.Contains(strings.ToLower(d), "ielts") {
+				if fallbackIeltsDir == "" {
+					fallbackIeltsDir = d
+				}
+			} else if fallbackGenDir == "" {
+				fallbackGenDir = d
+			}
+		}
+		if sampleCurrentUnitID == "" {
+			if cu := strings.TrimSpace(strVal(eg["current_unit_id"])); IsUUID(cu) {
+				sampleCurrentUnitID = cu
+			}
+		}
+		if sampleSupportTeacherID == "" {
+			if st := strings.TrimSpace(strVal(eg["support_teacher_id"])); IsUUID(st) {
+				sampleSupportTeacherID = st
+			}
+		}
+		if mc := int(numVal(eg["max_capacity"], 0)); mc > 0 {
+			sampleMaxCap = mc
+		}
+	}
+	if wantIELTS {
+		directionEnum = FirstNonEmptyStr(fallbackIeltsDir, fallbackGenDir, "IELTS")
+	} else {
+		directionEnum = FirstNonEmptyStr(fallbackGenDir, fallbackIeltsDir, "General English")
+	}
+
 	body := map[string]any{
 		"group_code":          code,
-		"direction":           FirstNonEmptyStr(strVal(payload["direction"]), "General English"),
+		"direction":           directionEnum,
 		"level":               levelEnum,
 		"schedule_type":       schedInfo.DBEnum,
 		"lesson_start_time":   startDB,
@@ -547,10 +582,14 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 		"is_pinned":           boolVal(payload["pinned"], boolVal(payload["isPinned"], false)),
 		"is_live_now":         boolVal(payload["live"], boolVal(payload["isLive"], false)),
 		"group_rating_pct":    0,
+		"max_capacity":        sampleMaxCap,
 		"is_active":           true,
 	}
+	if branchID != "" {
+		body["branch_id"] = branchID
+	}
 
-	extBody := make(map[string]any, len(body)+5)
+	extBody := make(map[string]any, len(body)+6)
 	for k, v := range body {
 		extBody[k] = v
 	}
@@ -572,7 +611,21 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 	err := s.DoREST(ctx, http.MethodPost, "groups", extBody, "return=representation", &created)
 	if err != nil && isMissingColumnErr(err) {
 		// Fallback to core columns if migration 002 hasn't been applied yet
+		delete(body, "max_capacity")
 		err = s.DoREST(ctx, http.MethodPost, "groups", body, "return=representation", &created)
+	}
+	if err != nil && strings.Contains(err.Error(), "23502") {
+		// Retry with optional NOT NULL foreign keys resolved from existing teacher groups
+		if strings.Contains(err.Error(), "current_unit_id") && sampleCurrentUnitID != "" {
+			extBody["current_unit_id"] = sampleCurrentUnitID
+		}
+		if strings.Contains(err.Error(), "support_teacher_id") && sampleSupportTeacherID != "" {
+			extBody["support_teacher_id"] = sampleSupportTeacherID
+		}
+		err = s.DoREST(ctx, http.MethodPost, "groups", extBody, "return=representation", &created)
+	}
+	if err != nil && strings.Contains(err.Error(), "23505") {
+		return "", fmt.Errorf("%w: '%s' nomli guruh allaqachon mavjud. Boshqa nom kiriting.", ErrInvalidInput, code)
 	}
 	if err != nil {
 		return "", err
@@ -2208,6 +2261,24 @@ func (s *Store) CreateLibraryMaterial(ctx context.Context, teacherUUID, authorNa
 	if qq, ok := payload["quizQuestions"]; ok && qq != nil {
 		metaObj["quizQuestions"] = qq
 	}
+	if subj := strings.TrimSpace(strVal(payload["subject"])); subj != "" {
+		metaObj["subject"] = subj
+	}
+	if tl := int(numVal(payload["timeLimitMin"], 0)); tl > 0 {
+		metaObj["timeLimitMin"] = tl
+	}
+	if ps := int(numVal(payload["passScorePct"], 0)); ps > 0 {
+		metaObj["passScorePct"] = ps
+	}
+	if tm := strings.TrimSpace(strVal(payload["testMode"])); tm != "" {
+		metaObj["testMode"] = tm
+	}
+	if ak, ok := payload["answerKey"]; ok && ak != nil {
+		metaObj["answerKey"] = ak
+	}
+	if tq := int(numVal(payload["totalQuestions"], 0)); tq > 0 {
+		metaObj["totalQuestions"] = tq
+	}
 	fullDesc := encodeLibraryDescriptionWithMeta(strings.TrimSpace(strVal(payload["desc"])), metaObj)
 
 	var created []map[string]any
@@ -2248,29 +2319,64 @@ func (s *Store) SetLibraryMaterialPrimary(ctx context.Context, materialID string
 	return err
 }
 
-func (s *Store) LikeLibraryMaterial(ctx context.Context, userUUID, materialID string) (int, error) {
+func (s *Store) LikeLibraryMaterial(ctx context.Context, userUUID, materialID string) (int, bool, error) {
 	var mats []map[string]any
 	err := s.DoREST(ctx, http.MethodGet, "library_materials?material_id=eq."+url.QueryEscape(materialID)+"&select=likes_count&limit=1", nil, "", &mats)
 	if err != nil {
 		if isMissingTableErr(err) {
-			return 0, ErrMissingTable
+			return 0, false, ErrMissingTable
 		}
-		return 0, err
+		return 0, false, err
 	}
 	if len(mats) == 0 {
-		return 0, ErrNotFound
+		return 0, false, ErrNotFound
 	}
-	nextLikes := int(numVal(mats[0]["likes_count"], 0)) + 1
-	_ = s.DoREST(ctx, http.MethodPost, "library_material_likes", map[string]any{
-		"material_id": materialID,
-		"user_id":     userUUID,
-	}, "resolution=ignore-duplicates,return=minimal", nil)
+	currentCount := int(numVal(mats[0]["likes_count"], 0))
+
+	// Instagram-style strict 1-like-per-user toggle backed by library_material_likes
+	var existingLike []map[string]any
+	likeCheckErr := s.DoREST(ctx, http.MethodGet,
+		fmt.Sprintf("library_material_likes?material_id=eq.%s&user_id=eq.%s&select=material_id&limit=1",
+			url.QueryEscape(materialID), url.QueryEscape(userUUID)),
+		nil, "", &existingLike)
+
+	likedByMe := true
+	if likeCheckErr == nil {
+		if len(existingLike) > 0 {
+			// User already liked -> toggle OFF (unlike)
+			likedByMe = false
+			_ = s.DoREST(ctx, http.MethodDelete,
+				fmt.Sprintf("library_material_likes?material_id=eq.%s&user_id=eq.%s",
+					url.QueryEscape(materialID), url.QueryEscape(userUUID)),
+				nil, "return=minimal", nil)
+		} else {
+			// User hasn't liked yet -> insert 1 like
+			likedByMe = true
+			_ = s.DoREST(ctx, http.MethodPost, "library_material_likes", map[string]any{
+				"material_id": materialID,
+				"user_id":     userUUID,
+			}, "resolution=ignore-duplicates,return=minimal", nil)
+		}
+		var allMatLikes []map[string]any
+		if cntErr := s.DoREST(ctx, http.MethodGet,
+			"library_material_likes?material_id=eq."+url.QueryEscape(materialID)+"&select=user_id",
+			nil, "", &allMatLikes); cntErr == nil {
+			currentCount = len(allMatLikes)
+		} else if likedByMe {
+			currentCount++
+		} else if currentCount > 0 {
+			currentCount--
+		}
+	} else {
+		currentCount++
+	}
+
 	if err := s.DoREST(ctx, http.MethodPatch, "library_materials?material_id=eq."+url.QueryEscape(materialID), map[string]any{
-		"likes_count": nextLikes,
+		"likes_count": currentCount,
 	}, "return=representation", nil); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return nextLikes, nil
+	return currentCount, likedByMe, nil
 }
 
 func (s *Store) DeleteLibraryMaterial(ctx context.Context, materialID string) error {

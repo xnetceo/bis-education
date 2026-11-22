@@ -2,19 +2,124 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCheck,
-  Clock,
   Download,
   FileText,
   Forward,
   Pause,
   Play,
+  RotateCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import { formatVoiceClock } from '../messengerConstants';
+import {
+  computeProgressRingMetrics,
+  downloadMediaWithProgress,
+  formatMediaBytes,
+  getCachedMediaObjectUrl,
+  triggerDeviceFileDownload,
+} from '../../../services/chatMediaCache';
+
+/**
+ * Telegram-style circular progress ring that fills smoothly from 0% to 100%
+ * (never spins frantically) with centered X cancel / retry action.
+ */
+function TelegramProgressRing({
+  size = 46,
+  progress = 0,
+  onCancel,
+  failed = false,
+  onRetry,
+}) {
+  const r = (size - 8) / 2;
+  const cx = size / 2;
+  const cy = size / 2;
+  const { circumference, dashOffset } = computeProgressRingMetrics(progress, r);
+
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        if (failed && onRetry) onRetry();
+        else if (onCancel) onCancel();
+      }}
+      title={failed ? 'Qayta urinish' : 'Bekor qilish'}
+      aria-label={failed ? 'Qayta urinish' : 'Bekor qilish'}
+      className="relative inline-flex items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform hover:scale-105 active:scale-95"
+      style={{ width: size, height: size }}
+    >
+      {!failed && (
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          className="absolute inset-0 -rotate-90"
+        >
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke="rgba(255,255,255,0.22)"
+            strokeWidth="2.8"
+          />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            style={{ transition: 'stroke-dashoffset 180ms ease-out' }}
+          />
+        </svg>
+      )}
+      {failed ? <RotateCw size={18} strokeWidth={2.4} /> : <X size={18} strokeWidth={2.5} />}
+    </button>
+  );
+}
+
+/**
+ * Animated miniature clock icon whose hands continuously rotate while a message
+ * is uploading or waiting to be delivered.
+ */
+function TelegramAnimatedClock({ size = 13 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.3"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9.5" />
+      <line x1="12" y1="12" x2="12" y2="6.5" className="tg-clock-minute-hand" />
+      <line x1="12" y1="12" x2="15.8" y2="12" className="tg-clock-hour-hand" />
+    </svg>
+  );
+}
+
+function getBubbleFileBadge(fileName = '') {
+  const ext = String(fileName).split('.').pop()?.toLowerCase() || '';
+  if (ext === 'pdf') return { label: 'pdf', bg: '#E53935' };
+  if (ext === 'doc' || ext === 'docx') return { label: 'doc', bg: '#2563EB' };
+  if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return { label: 'xls', bg: '#16A34A' };
+  if (ext === 'ppt' || ext === 'pptx') return { label: 'ppt', bg: '#EA580C' };
+  if (ext === 'zip' || ext === 'rar') return { label: 'zip', bg: '#7C3AED' };
+  return { label: ext.slice(0, 4) || 'fayl', bg: '#4F46E5' };
+}
 
 /**
  * Xabar holati indikatori:
- * - sending: soatcha (yuborilmoqda)
+ * - uploading / sending: aylanib turuvchi soatcha (yuklanmoqda / yuborilmoqda)
  * - sent: 1 ta pitichka (bazaga saqlandi)
  * - delivered: 2 ta kulrang pitichka (qabul qiluvchiga yetkazildi)
  * - read: 2 ta ko'k pitichka (o'qildi)
@@ -34,21 +139,32 @@ function MessageDeliveryTick({ status }) {
       setShowSlowClock(true);
       return;
     }
-    const timer = setTimeout(() => setShowSlowClock(true), 420);
+    const timer = setTimeout(() => setShowSlowClock(true), 240);
     return () => clearTimeout(timer);
   }, [st]);
 
+  if (st === 'uploading') {
+    return (
+      <span
+        className="inline-flex items-center opacity-85"
+        title="Yuklanmoqda..."
+        data-msg-status="uploading"
+      >
+        <TelegramAnimatedClock size={12.5} />
+      </span>
+    );
+  }
   if (st === 'sending') {
     if (!showSlowClock) {
       return <span className="inline-flex w-[13px] items-center" data-msg-status="sending-fast" />;
     }
     return (
       <span
-        className="inline-flex items-center opacity-75"
-        title="Internet sekin — yuborilmoqda..."
+        className="inline-flex items-center opacity-80"
+        title="Yuborilmoqda..."
         data-msg-status="sending"
       >
-        <Clock size={12} strokeWidth={2.3} />
+        <TelegramAnimatedClock size={12.5} />
       </span>
     );
   }
@@ -391,9 +507,96 @@ export default function MessengerBubble({
   onOpenImage,
   onOpenSenderProfile,
   onDeleteMessage,
+  onCancelUpload,
+  onRetryUpload,
 }) {
-  const [photoRevealed, setPhotoRevealed] = useState(() => Boolean(msg?.photoRevealed ?? msg?.photoUrl));
+  const isMine = Boolean(msg.mine ?? msg.me);
+  const mediaTargetUrl = msg.photoUrl || msg.videoUrl || msg.docUrl || msg.mediaUrl || '';
+  const isLocalData =
+    mediaTargetUrl.startsWith('data:') || mediaTargetUrl.startsWith('blob:');
+
+  // Sender's own uploaded photos/videos are visible immediately; received media stays
+  // behind a blurred download gate until cached on this device or tapped by the recipient.
+  const [cachedObjectUrl, setCachedObjectUrl] = useState('');
+  const [isCachedLocally, setIsCachedLocally] = useState(() => Boolean(isMine || isLocalData));
+  const [downloadState, setDownloadState] = useState({
+    active: false,
+    progress: 0,
+    loadedLabel: '0 B',
+    failed: false,
+  });
+  const downloadAbortRef = useRef(null);
+  const [imgBroken, setImgBroken] = useState(false);
   const showDatePill = Boolean(msg.date && msg.date !== prevDate);
+
+  // Hydrate from Browser Cache API on mount so previously downloaded media never re-downloads
+  useEffect(() => {
+    let alive = true;
+    if (!mediaTargetUrl || isLocalData) return () => {};
+    getCachedMediaObjectUrl(mediaTargetUrl)
+      .then((hit) => {
+        if (!alive || !hit) return;
+        setCachedObjectUrl(hit.objectUrl);
+        setIsCachedLocally(true);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      if (downloadAbortRef.current) {
+        try {
+          downloadAbortRef.current.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [mediaTargetUrl, isLocalData]);
+
+  const cancelActiveDownload = () => {
+    if (downloadAbortRef.current) {
+      try {
+        downloadAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      downloadAbortRef.current = null;
+    }
+    setDownloadState({ active: false, progress: 0, loadedLabel: '0 B', failed: false });
+  };
+
+  const startLazyMediaDownload = async (url, { saveToDevice = false, fileName = 'fayl' } = {}) => {
+    if (!url) return;
+    if (downloadState.active) return;
+
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    setDownloadState({ active: true, progress: 6, loadedLabel: '0 B', failed: false });
+
+    try {
+      const res = await downloadMediaWithProgress(url, {
+        signal: controller.signal,
+        onProgress: ({ loaded, percent }) => {
+          setDownloadState({
+            active: true,
+            progress: percent,
+            loadedLabel: formatMediaBytes(loaded),
+            failed: false,
+          });
+        },
+      });
+      setCachedObjectUrl(res.objectUrl);
+      setIsCachedLocally(true);
+      setDownloadState({ active: false, progress: 100, loadedLabel: '', failed: false });
+      if (saveToDevice) {
+        triggerDeviceFileDownload(res.blob, fileName);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setDownloadState({ active: false, progress: 0, loadedLabel: '0 B', failed: true });
+    } finally {
+      downloadAbortRef.current = null;
+    }
+  };
 
   if (msg.isSystem) {
     return (
@@ -410,7 +613,6 @@ export default function MessengerBubble({
     );
   }
 
-  const isMine = Boolean(msg.mine ?? msg.me);
   const avatarSrc = msg.avatar || '';
   const senderInitials = String(msg.sender || 'F')
     .split(/\s+/)
@@ -423,21 +625,10 @@ export default function MessengerBubble({
   const isPurePhoto = Boolean(
     msg.isPhoto && msg.photoUrl && !msg.text && !msg.isVoice && !msg.isDoc && reactionsList.length === 0
   );
-
-  const handlePhotoAction = (e) => {
-    e.stopPropagation();
-    if (!photoRevealed) {
-      setPhotoRevealed(true);
-      return;
-    }
-    if (!msg.photoUrl) return;
-    const link = document.createElement('a');
-    link.href = msg.photoUrl;
-    link.download = msg.photoTitle || `bis-photo-${idx + 1}.jpg`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  const resolvedPhotoSrc = cachedObjectUrl || msg.photoUrl;
+  const resolvedVideoSrc = cachedObjectUrl || msg.videoUrl;
+  const isPhotoReady = Boolean(isMine || isLocalData || isCachedLocally);
+  const isVideoReady = Boolean(isMine || isLocalData || isCachedLocally);
 
   return (
     <>
@@ -545,80 +736,271 @@ export default function MessengerBubble({
           )}
 
           {msg.isPhoto && msg.photoUrl && (
-            <div className="chat-photo-frame group relative overflow-hidden rounded-xl">
-              <img
-                src={msg.photoUrl}
-                alt={msg.photoTitle || 'Foto'}
-                className={`chat-photo-msg ${!photoRevealed ? 'is-blurred' : ''}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!photoRevealed) {
-                    setPhotoRevealed(true);
-                    return;
-                  }
-                  onOpenImage(msg.photoTitle || 'Rasm', msg.photoUrl);
-                }}
-              />
-              <button
-                type="button"
-                onClick={handlePhotoAction}
-                title={!photoRevealed ? 'Rasmni yuklash va ochish' : 'Rasmni saqlab olish'}
-                className={`tg-photo-center-download-btn ${
-                  !photoRevealed ? 'always-visible' : ''
-                }`}
-              >
-                <Download size={22} strokeWidth={2.4} />
-              </button>
+            <div className="chat-photo-frame relative overflow-hidden rounded-xl">
+              {imgBroken ? (
+                <div className="flex h-36 w-56 flex-col items-center justify-center gap-1.5 rounded-xl bg-black/20 px-4 text-center text-xs opacity-75">
+                  <FileText size={20} />
+                  <span>{msg.photoTitle || 'Rasm mavjud emas'}</span>
+                </div>
+              ) : isPhotoReady ? (
+                <img
+                  src={resolvedPhotoSrc}
+                  alt={msg.photoTitle || 'Foto'}
+                  onError={() => setImgBroken(true)}
+                  className={`chat-photo-msg ${
+                    msg.isUploading ? 'scale-[1.02] blur-[3px] brightness-75' : ''
+                  }`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (msg.isUploading) return;
+                    onOpenImage(msg.photoTitle || 'Rasm', resolvedPhotoSrc);
+                  }}
+                />
+              ) : (
+                <div
+                  className="relative flex h-52 w-64 cursor-pointer items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!downloadState.active) {
+                      startLazyMediaDownload(msg.photoUrl);
+                    }
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-[radial-gradient(circle_at_30%_30%,rgba(99,102,241,0.35),transparent_60%),radial-gradient(circle_at_80%_75%,rgba(56,189,248,0.22),transparent_55%)] blur-xl"
+                  />
+                  {downloadState.active || downloadState.failed ? (
+                    <TelegramProgressRing
+                      size={52}
+                      progress={downloadState.progress}
+                      failed={downloadState.failed}
+                      onCancel={cancelActiveDownload}
+                      onRetry={() => startLazyMediaDownload(msg.photoUrl)}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startLazyMediaDownload(msg.photoUrl);
+                      }}
+                      title="Rasmni yuklab olish"
+                      aria-label="Rasmni yuklab olish"
+                      className="relative z-10 inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/65 text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95"
+                    >
+                      <Download size={23} strokeWidth={2.3} />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {msg.isUploading && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <TelegramProgressRing
+                    size={50}
+                    progress={Number(msg.uploadProgress) || 8}
+                    failed={Boolean(msg.uploadFailed)}
+                    onCancel={() => onCancelUpload?.(msg.uploadId)}
+                    onRetry={() => onRetryUpload?.(msg.uploadId)}
+                  />
+                </div>
+              )}
+
               {isPurePhoto && (
                 <span className="chat-photo-time-badge">
                   <span>{msg.time || '11:20'}</span>
-                  {isMine && <MessageDeliveryTick status={msg.status} />}
+                  {isMine && (
+                    <MessageDeliveryTick status={msg.isUploading ? 'uploading' : msg.status} />
+                  )}
                 </span>
               )}
             </div>
           )}
 
           {msg.isVideo && msg.videoUrl && (
-            <div className="mb-1.5 overflow-hidden rounded-xl">
-              <video
-                src={msg.videoUrl}
-                controls
-                className="max-h-[280px] w-full rounded-xl bg-black object-cover"
-                onClick={(e) => e.stopPropagation()}
-              />
+            <div className="relative mb-1.5 overflow-hidden rounded-xl">
+              {isVideoReady ? (
+                <video
+                  src={resolvedVideoSrc}
+                  controls={!msg.isUploading}
+                  className={`max-h-[280px] w-full rounded-xl bg-black object-cover ${
+                    msg.isUploading ? 'blur-[2px] brightness-75' : ''
+                  }`}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ) : (
+                <div
+                  className="relative flex h-48 w-64 cursor-pointer items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-slate-900 via-slate-800 to-indigo-950"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!downloadState.active) {
+                      startLazyMediaDownload(msg.videoUrl);
+                    }
+                  }}
+                >
+                  {downloadState.active || downloadState.failed ? (
+                    <TelegramProgressRing
+                      size={52}
+                      progress={downloadState.progress}
+                      failed={downloadState.failed}
+                      onCancel={cancelActiveDownload}
+                      onRetry={() => startLazyMediaDownload(msg.videoUrl)}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startLazyMediaDownload(msg.videoUrl);
+                      }}
+                      title="Videoni yuklab olish"
+                      aria-label="Videoni yuklab olish"
+                      className="inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/65 text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95"
+                    >
+                      <Download size={23} strokeWidth={2.3} />
+                    </button>
+                  )}
+                </div>
+              )}
+              {msg.isUploading && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <TelegramProgressRing
+                    size={50}
+                    progress={Number(msg.uploadProgress) || 8}
+                    failed={Boolean(msg.uploadFailed)}
+                    onCancel={() => onCancelUpload?.(msg.uploadId)}
+                    onRetry={() => onRetryUpload?.(msg.uploadId)}
+                  />
+                </div>
+              )}
             </div>
           )}
 
-          {(msg.isDoc || msg.docName) && (
-            <a
-              href={msg.docUrl || '#'}
-              download={msg.docName || 'hujjat'}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!msg.docUrl) e.preventDefault();
-              }}
-              className="my-1 flex items-center gap-2.5 rounded-xl bg-black/15 px-3 py-2 text-left hover:bg-black/25"
-            >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20 text-current">
-                <FileText size={17} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[12.5px] font-bold">
-                  {msg.docName || 'Hujjat'}
+          {(msg.isDoc || msg.docName) && (() => {
+            const badge = getBubbleFileBadge(msg.docName);
+            const docUrl = msg.docUrl || msg.mediaUrl || '';
+            const docName = msg.docName || 'Hujjat';
+
+            if (msg.isUploading) {
+              return (
+                <div className="my-1 flex items-center gap-3 rounded-xl px-1 py-1 text-left">
+                  <div
+                    className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-xl shadow-inner"
+                    style={{ backgroundColor: badge.bg }}
+                  >
+                    <TelegramProgressRing
+                      size={40}
+                      progress={Number(msg.uploadProgress) || 8}
+                      failed={Boolean(msg.uploadFailed)}
+                      onCancel={() => onCancelUpload?.(msg.uploadId)}
+                      onRetry={() => onRetryUpload?.(msg.uploadId)}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13.5px] font-bold">{docName}</div>
+                    <div
+                      className="mt-0.5 text-[11.5px] opacity-85"
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {msg.uploadFailed
+                        ? 'Yuklanmadi • Qayta urinish'
+                        : `${msg.uploadLoadedLabel || '0 B'} / ${msg.docSize || '...'}`}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+
+            // Clicking a document NEVER opens an in-app preview modal:
+            // it downloads directly to the device & caches locally so repeat clicks are instant.
+            const handleDocClick = async (e) => {
+              e.stopPropagation();
+              if (!docUrl) return;
+              if (downloadState.active) {
+                cancelActiveDownload();
+                return;
+              }
+              const cached = await getCachedMediaObjectUrl(docUrl);
+              if (cached) {
+                setCachedObjectUrl(cached.objectUrl);
+                setIsCachedLocally(true);
+                triggerDeviceFileDownload(cached.blob, docName);
+                return;
+              }
+              await startLazyMediaDownload(docUrl, { saveToDevice: true, fileName: docName });
+            };
+
+            return (
+              <button
+                type="button"
+                onClick={handleDocClick}
+                className="my-1 flex w-full items-center gap-3 rounded-xl bg-black/15 px-3 py-2 text-left transition hover:bg-black/25 active:scale-[0.99]"
+                title={isCachedLocally ? 'Qurilmaga saqlash' : 'Yuklab olish'}
+              >
+                <span
+                  className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[11px] font-extrabold uppercase text-white"
+                  style={{ backgroundColor: badge.bg }}
+                >
+                  {downloadState.active || downloadState.failed ? (
+                    <TelegramProgressRing
+                      size={38}
+                      progress={downloadState.progress}
+                      failed={downloadState.failed}
+                      onCancel={cancelActiveDownload}
+                      onRetry={() =>
+                        startLazyMediaDownload(docUrl, { saveToDevice: true, fileName: docName })
+                      }
+                    />
+                  ) : !isMine && !isCachedLocally ? (
+                    <Download size={19} strokeWidth={2.4} />
+                  ) : (
+                    badge.label
+                  )}
                 </span>
-                <span className="block text-[10.5px] opacity-75">
-                  {msg.docSize || 'Fayl'}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-bold">{docName}</span>
+                  <span
+                    className="block text-[11px] opacity-80"
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    {downloadState.active
+                      ? `${downloadState.loadedLabel} / ${msg.docSize || '...'}`
+                      : downloadState.failed
+                        ? 'Yuklab olinmadi • Qayta urinish'
+                        : msg.docSize || 'Fayl'}
+                  </span>
                 </span>
-              </span>
-            </a>
-          )}
+              </button>
+            );
+          })()}
 
           {msg.isVoice && (
-            <VoiceMessageContent
-              msg={msg}
-              isMine={isMine}
-              onRequestDelete={onDeleteMessage ? () => onDeleteMessage(idx) : undefined}
-            />
+            <div className="relative">
+              <VoiceMessageContent
+                msg={msg}
+                isMine={isMine}
+                onRequestDelete={
+                  !msg.isUploading && onDeleteMessage ? () => onDeleteMessage(idx) : undefined
+                }
+              />
+              {msg.isUploading && (
+                <div className="mt-1 flex items-center gap-2 text-[11px] opacity-80">
+                  <span>{msg.uploadFailed ? 'Yuklanmadi' : 'Yuklanmoqda...'}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (msg.uploadFailed) onRetryUpload?.(msg.uploadId);
+                      else onCancelUpload?.(msg.uploadId);
+                    }}
+                    className="underline font-bold"
+                  >
+                    {msg.uploadFailed ? 'Qaytadan urining' : 'Bekor qilish'}
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {msg.text && (
@@ -682,7 +1064,9 @@ export default function MessengerBubble({
               <span className="bubble-meta-float">
                 {msg.edited && <span>tahrirlandi •</span>}
                 <span>{msg.time || '14:00'}</span>
-                {isMine && <MessageDeliveryTick status={msg.status} />}
+                {isMine && (
+                  <MessageDeliveryTick status={msg.isUploading ? 'uploading' : msg.status} />
+                )}
               </span>
             </div>
           )}

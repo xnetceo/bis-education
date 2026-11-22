@@ -18,17 +18,27 @@ export function ToastProvider({ children }) {
     (message, type = 'info', options = {}) => {
       if (!message) return null;
 
-      // Clear all previous timers so only 1 toast ever appears at a time
+      // Silent in-place save UX: suppress routine success/info popups unless undo or explicit force is requested.
+      const hasUndo = Boolean(options?.onUndo);
+      const isForced = Boolean(options?.force);
+      if ((type === 'success' || type === 'info') && !hasUndo && !isForced) {
+        return null;
+      }
+
+      // Clear all previous timers so only 1 concise notification ever appears
       Object.keys(timersRef.current).forEach((key) => {
         clearTimeout(timersRef.current[key]);
         delete timersRef.current[key];
       });
 
       const id = Date.now() + Math.random();
-      const duration = options.duration || 3200;
-      const undoCallback = options.onUndo || null;
+      const duration = options?.duration || (type === 'error' ? 3600 : 2800);
+      const undoCallback = options?.onUndo || null;
 
-      const toastObj = { id, message, type, undoCallback };
+      const displayMsg =
+        type === 'error' && !String(message).trim() ? 'Qaytadan urining' : message;
+
+      const toastObj = { id, message: displayMsg, type, undoCallback };
       setToasts([toastObj]);
 
       timersRef.current[id] = setTimeout(() => {

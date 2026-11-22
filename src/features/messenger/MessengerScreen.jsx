@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import { uploadPlatformFile } from '../../services/nvidiaAiService';
+import { putMediaInCache } from '../../services/chatMediaCache';
 import MessengerBubble from './components/MessengerBubble';
 import { ChatSettingsSubview, FolderEditSubview } from './components/MessengerLeftSubviews';
 import {
@@ -299,8 +300,10 @@ export default function MessengerScreen() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [emojiMenuOpen, setEmojiMenuOpen] = useState(false);
   const [emojiCat, setEmojiCat] = useState('popular');
-  const [pendingMediaUpload, setPendingMediaUpload] = useState(null); // { isVideo, file, dataUrl, name, sizeLabel, initialCaption }
+  const [pendingMediaUpload, setPendingMediaUpload] = useState(null); // { isVideo, isDoc, file, dataUrl, name, sizeLabel, initialCaption }
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState([]);
+  const uploadControllersRef = useRef({});
 
   // Message actions (Pin, Reply, Edit, Select, Forward, Confirm)
   const [pinnedMsgMap, setPinnedMsgMap] = useState({}); // Record<chatId, { idx, sender, text }>
@@ -528,12 +531,19 @@ export default function MessengerScreen() {
   }, [activeChat, chatHistory, chatMeta]);
 
   const displayedMessages = useMemo(() => {
+    const activePending = activeChat
+      ? pendingUploads.filter((u) => u.chatId === activeChat.id)
+      : [];
+    const merged = [
+      ...activeMessages.map((msg, idx) => ({ msg, idx })),
+      ...activePending.map((u, i) => ({ msg: u.bubble, idx: activeMessages.length + i })),
+    ];
     const q = inChatSearchQuery.trim().toLowerCase();
-    if (!inChatSearchOpen || !q) return activeMessages.map((msg, idx) => ({ msg, idx }));
-    return activeMessages
-      .map((msg, idx) => ({ msg, idx }))
-      .filter(({ msg }) => String(msg.text || msg.docName || '').toLowerCase().includes(q));
-  }, [activeMessages, inChatSearchOpen, inChatSearchQuery]);
+    if (!inChatSearchOpen || !q) return merged;
+    return merged.filter(({ msg }) =>
+      String(msg.text || msg.docName || '').toLowerCase().includes(q)
+    );
+  }, [activeMessages, pendingUploads, activeChat, inChatSearchOpen, inChatSearchQuery]);
 
   // Auto-scroll to bottom when opening a chat or new message arrives
   const scrollToBottom = useCallback((smooth = true) => {
@@ -1033,45 +1043,84 @@ export default function MessengerScreen() {
     const chatTargetId = activeChat.id;
 
     const finalizeVoiceMessage = async (voiceBlobOrUrl, mimeType = 'audio/webm') => {
-      let resolvedUrl = typeof voiceBlobOrUrl === 'string' ? voiceBlobOrUrl : '';
-      if (voiceBlobOrUrl && typeof voiceBlobOrUrl !== 'string') {
-        setIsUploadingMedia(true);
-        try {
-          const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
-          const uploaded = await uploadPlatformFile(voiceBlobOrUrl, {
-            fileName: `voice-${Date.now()}.${ext}`,
-            mimeType,
-          });
-          resolvedUrl = uploaded.url;
-        } catch {
-          showToast("Ovozli xabar yuklanmadi, qayta urinib ko'ring", 'error');
-          return;
-        } finally {
-          setIsUploadingMedia(false);
-        }
-      }
-      if (!resolvedUrl) {
-        showToast("Ovoz yozib olinmadi, mikrofon ruxsatini tekshiring", 'error');
-        return;
-      }
+      if (!voiceBlobOrUrl) return;
+      const uploadId = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const localPreviewUrl =
+        typeof voiceBlobOrUrl === 'string'
+          ? voiceBlobOrUrl
+          : URL.createObjectURL(voiceBlobOrUrl);
+      const controller = new AbortController();
+      uploadControllersRef.current[uploadId] = controller;
 
-      sendMessageToChat(chatTargetId, {
-        isVoice: true,
-        voiceDur: durStr,
-        voiceSeconds: elapsedRealSec,
-        voiceSrc: resolvedUrl,
-        mediaUrl: resolvedUrl,
-      });
-      setChatSharedMedia((prev) => [
-        {
-          type: 'voice',
-          title: `${teacher.name} — Ovozli xabar (${durStr})`,
-          size: `${Math.max(48, elapsedRealSec * 16)} KB`,
-          date: `Bugun, ${getNowTimeStr()}`,
-        },
-        ...prev,
-      ]);
-      setTimeout(() => scrollToBottom(true), 40);
+      const startUpload = async () => {
+        setPendingUploads((prev) => [
+          ...prev.filter((u) => u.uploadId !== uploadId),
+          {
+            uploadId,
+            chatId: chatTargetId,
+            retryFn: startUpload,
+            bubble: {
+              uploadId,
+              isUploading: true,
+              uploadFailed: false,
+              mine: true,
+              sender: teacher.name,
+              time: getNowTimeStr(),
+              isVoice: true,
+              voiceDur: durStr,
+              voiceSeconds: elapsedRealSec,
+              voiceSrc: localPreviewUrl,
+            },
+          },
+        ]);
+        setTimeout(() => scrollToBottom(true), 30);
+
+        let resolvedUrl = typeof voiceBlobOrUrl === 'string' ? voiceBlobOrUrl : '';
+        if (typeof voiceBlobOrUrl !== 'string') {
+          try {
+            const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
+            const uploaded = await uploadPlatformFile(voiceBlobOrUrl, {
+              fileName: `voice-${Date.now()}.${ext}`,
+              mimeType,
+              bucket: 'bis-chat-media',
+              signal: controller.signal,
+            });
+            resolvedUrl = uploaded.url;
+          } catch (err) {
+            if (err?.name === 'AbortError') return;
+            setPendingUploads((prev) =>
+              prev.map((u) =>
+                u.uploadId === uploadId
+                  ? { ...u, bubble: { ...u.bubble, uploadFailed: true } }
+                  : u
+              )
+            );
+            return;
+          } finally {
+            delete uploadControllersRef.current[uploadId];
+          }
+        }
+        setPendingUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+        sendMessageToChat(chatTargetId, {
+          isVoice: true,
+          voiceDur: durStr,
+          voiceSeconds: elapsedRealSec,
+          voiceSrc: resolvedUrl,
+          mediaUrl: resolvedUrl,
+        });
+        setChatSharedMedia((prev) => [
+          {
+            type: 'voice',
+            title: `${teacher.name} — Ovozli xabar (${durStr})`,
+            size: `${Math.max(48, elapsedRealSec * 16)} KB`,
+            date: `Bugun, ${getNowTimeStr()}`,
+          },
+          ...(Array.isArray(prev) ? prev : []),
+        ]);
+        setTimeout(() => scrollToBottom(true), 40);
+      };
+
+      startUpload();
     };
 
     const recorder = mediaRecorderRef.current;
@@ -1150,98 +1199,225 @@ export default function MessengerScreen() {
     setAttachMenuOpen(false);
   };
 
+  const formatBytesLabel = (bytes) => {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+    return `${n} B`;
+  };
+
+  const handleCancelPendingUpload = useCallback((uploadId) => {
+    if (!uploadId) return;
+    const ctrl = uploadControllersRef.current[uploadId];
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore
+      }
+      delete uploadControllersRef.current[uploadId];
+    }
+    setPendingUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+  }, []);
+
+  const handleRetryPendingUpload = useCallback((uploadId) => {
+    setPendingUploads((prev) => {
+      const target = prev.find((u) => u.uploadId === uploadId);
+      if (target?.retryFn) {
+        setTimeout(() => target.retryFn(), 10);
+      }
+      return prev;
+    });
+  }, []);
+
   const handleConfirmSendPendingMedia = async (captionText) => {
-    if (!pendingMediaUpload || !activeChat || isUploadingMedia) return;
+    if (!pendingMediaUpload || !activeChat) return;
     const uploadItem = pendingMediaUpload;
     const chatTargetId = activeChat.id;
     setPendingMediaUpload(null);
     if (draftText.trim()) pushDraftChange('');
 
-    setIsUploadingMedia(true);
-    try {
-      const uploaded = await uploadPlatformFile(uploadItem.file || uploadItem.dataUrl, {
-        fileName: uploadItem.name,
-        mimeType: uploadItem.file?.type,
-      });
-      const mediaUrl = uploaded.url;
+    const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const nowTime = getNowTimeStr();
 
-      if (uploadItem.isVideo) {
-        sendMessageToChat(chatTargetId, {
-          isVideo: true,
-          videoUrl: mediaUrl,
-          mediaUrl,
-          videoTitle: uploadItem.name,
-          text: captionText || undefined,
-        });
-      } else {
-        sendMessageToChat(chatTargetId, {
-          isPhoto: true,
-          photoUrl: mediaUrl,
-          mediaUrl,
-          photoTitle: uploadItem.name,
-          photoRevealed: true,
-          text: captionText || undefined,
-        });
-      }
+    const runUpload = async () => {
+      const controller = new AbortController();
+      uploadControllersRef.current[uploadId] = controller;
 
-      setChatSharedMedia((prev) => [
-        {
-          type: 'photo',
-          title: uploadItem.name,
-          url: mediaUrl,
-          isVideo: uploadItem.isVideo,
-          date: `Bugun, ${getNowTimeStr()}`,
-        },
-        ...prev,
+      const optimisticBubble = uploadItem.isDoc
+        ? {
+            uploadId,
+            isUploading: true,
+            uploadFailed: false,
+            uploadProgress: 6,
+            uploadLoadedLabel: '0 B',
+            mine: true,
+            sender: teacher.name,
+            time: nowTime,
+            isDoc: true,
+            docName: uploadItem.name,
+            docSize: uploadItem.sizeLabel,
+            text: captionText || undefined,
+          }
+        : uploadItem.isVideo
+        ? {
+            uploadId,
+            isUploading: true,
+            uploadFailed: false,
+            uploadProgress: 6,
+            mine: true,
+            sender: teacher.name,
+            time: nowTime,
+            isVideo: true,
+            videoUrl: uploadItem.dataUrl,
+            videoTitle: uploadItem.name,
+            text: captionText || undefined,
+          }
+        : {
+            uploadId,
+            isUploading: true,
+            uploadFailed: false,
+            uploadProgress: 6,
+            mine: true,
+            sender: teacher.name,
+            time: nowTime,
+            isPhoto: true,
+            photoUrl: uploadItem.dataUrl,
+            photoTitle: uploadItem.name,
+            photoRevealed: true,
+            text: captionText || undefined,
+          };
+
+      setPendingUploads((prev) => [
+        ...prev.filter((u) => u.uploadId !== uploadId),
+        { uploadId, chatId: chatTargetId, retryFn: runUpload, bubble: optimisticBubble },
       ]);
+      setTimeout(() => scrollToBottom(true), 30);
 
-      setTimeout(() => scrollToBottom(true), 40);
-    } catch {
-      showToast("Media fayl yuklanmadi, qayta urinib ko'ring", 'error');
-    } finally {
-      setIsUploadingMedia(false);
-    }
+      try {
+        const uploaded = await uploadPlatformFile(uploadItem.file || uploadItem.dataUrl, {
+          fileName: uploadItem.name,
+          mimeType: uploadItem.file?.type,
+          bucket: 'bis-chat-media',
+          signal: controller.signal,
+          onProgress: ({ loaded, total, percent }) => {
+            const pct =
+              typeof percent === 'number'
+                ? Math.max(6, Math.min(99, percent))
+                : total > 0
+                  ? Math.max(6, Math.min(99, Math.round((loaded / total) * 100)))
+                  : 25;
+            setPendingUploads((prev) =>
+              prev.map((u) =>
+                u.uploadId === uploadId
+                  ? {
+                      ...u,
+                      bubble: {
+                        ...u.bubble,
+                        uploadProgress: pct,
+                        uploadLoadedLabel: formatBytesLabel(loaded),
+                      },
+                    }
+                  : u
+              )
+            );
+          },
+        });
+        const mediaUrl = uploaded.url;
+        if (uploadItem.file instanceof Blob && mediaUrl) {
+          putMediaInCache(mediaUrl, uploadItem.file, uploadItem.file.type).catch(() => {});
+        }
+        setPendingUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+
+        if (uploadItem.isDoc) {
+          sendMessageToChat(chatTargetId, {
+            isDoc: true,
+            docName: uploadItem.name,
+            docSize: uploadItem.sizeLabel,
+            docUrl: mediaUrl,
+            mediaUrl,
+            text: captionText || undefined,
+          });
+          setChatSharedMedia((prev) => [
+            {
+              type: 'file',
+              title: uploadItem.name,
+              size: uploadItem.sizeLabel,
+              date: `Bugun, ${getNowTimeStr()}`,
+            },
+            ...(Array.isArray(prev) ? prev : []),
+          ]);
+        } else if (uploadItem.isVideo) {
+          sendMessageToChat(chatTargetId, {
+            isVideo: true,
+            videoUrl: mediaUrl,
+            mediaUrl,
+            videoTitle: uploadItem.name,
+            text: captionText || undefined,
+          });
+          setChatSharedMedia((prev) => [
+            {
+              type: 'photo',
+              title: uploadItem.name,
+              url: mediaUrl,
+              isVideo: true,
+              date: `Bugun, ${getNowTimeStr()}`,
+            },
+            ...(Array.isArray(prev) ? prev : []),
+          ]);
+        } else {
+          sendMessageToChat(chatTargetId, {
+            isPhoto: true,
+            photoUrl: mediaUrl,
+            mediaUrl,
+            photoTitle: uploadItem.name,
+            photoRevealed: true,
+            text: captionText || undefined,
+          });
+          setChatSharedMedia((prev) => [
+            {
+              type: 'photo',
+              title: uploadItem.name,
+              url: mediaUrl,
+              isVideo: false,
+              date: `Bugun, ${getNowTimeStr()}`,
+            },
+            ...(Array.isArray(prev) ? prev : []),
+          ]);
+        }
+        setTimeout(() => scrollToBottom(true), 40);
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        setPendingUploads((prev) =>
+          prev.map((u) =>
+            u.uploadId === uploadId
+              ? { ...u, bubble: { ...u.bubble, uploadFailed: true } }
+              : u
+          )
+        );
+      } finally {
+        delete uploadControllersRef.current[uploadId];
+      }
+    };
+
+    runUpload();
   };
 
-  const handleFileUpload = async (e) => {
+  const handleFileUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file || !activeChat) return;
-    const chatTargetId = activeChat.id;
-    const sizeLabel =
-      file.size >= 1024 * 1024
-        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    const sizeLabel = formatBytesLabel(file.size);
     e.target.value = '';
     setAttachMenuOpen(false);
-
-    setIsUploadingMedia(true);
-    try {
-      const uploaded = await uploadPlatformFile(file, {
-        fileName: file.name,
-        mimeType: file.type,
-      });
-      sendMessageToChat(chatTargetId, {
-        isDoc: true,
-        docName: file.name,
-        docSize: sizeLabel,
-        docUrl: uploaded.url,
-        mediaUrl: uploaded.url,
-      });
-      setChatSharedMedia((prev) => [
-        {
-          type: 'file',
-          title: file.name,
-          size: sizeLabel,
-          date: `Bugun, ${getNowTimeStr()}`,
-        },
-        ...prev,
-      ]);
-      setTimeout(() => scrollToBottom(true), 40);
-    } catch {
-      showToast("Hujjat yuklanmadi, qayta urinib ko'ring", 'error');
-    } finally {
-      setIsUploadingMedia(false);
-    }
+    setPendingMediaUpload({
+      isDoc: true,
+      isVideo: false,
+      file,
+      dataUrl: '',
+      name: file.name,
+      sizeLabel,
+      initialCaption: draftText.trim(),
+    });
   };
 
   // Forward targets list
@@ -1401,6 +1577,10 @@ export default function MessengerScreen() {
                   <Search size={14} />
                   <input
                     type="text"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-transparent-input="true"
+                    className="bg-transparent"
                     value={localSearch}
                     onChange={(e) => setLocalSearch(e.target.value)}
                     placeholder="Guruh, o'quvchi yoki ustoz qidirish..."
@@ -1938,6 +2118,8 @@ export default function MessengerScreen() {
                           }
                           onOpenImage={openImagePreviewModal}
                           onOpenSenderProfile={handleOpenSenderProfile}
+                          onCancelUpload={handleCancelPendingUpload}
+                          onRetryUpload={handleRetryPendingUpload}
                           onDeleteMessage={(rowIdx) =>
                             setConfirmDialog({
                               type: 'deleteMsgs',
@@ -2279,10 +2461,14 @@ export default function MessengerScreen() {
                                 />
                               </div>
 
-                              {/* Yozish maydoni (Screenshot 4 — hech qanday ko'k hoshiya yoki nuqtasiz) */}
+                              {/* Yozish maydoni (hech qanday ko'k hoshiya yoki avto-takliflarsiz) */}
                               <div className="composer-textarea-wrap">
                                 <textarea
                                   id="chatMessageInput"
+                                  name="bis_chat_composer_body"
+                                  autoComplete="off"
+                                  autoCorrect="off"
+                                  data-lpignore="true"
                                   ref={inputRef}
                                   rows={isExpandedComposer ? 4 : 1}
                                   value={draftText}
@@ -2551,7 +2737,9 @@ export default function MessengerScreen() {
           pendingMedia={pendingMediaUpload}
           onCancel={() => setPendingMediaUpload(null)}
           onConfirmSend={handleConfirmSendPendingMedia}
-          onReplaceFile={() => photoInputRef.current?.click()}
+          onReplaceFile={() =>
+            pendingMediaUpload?.isDoc ? fileInputRef.current?.click() : photoInputRef.current?.click()
+          }
         />
 
         <ForwardModal

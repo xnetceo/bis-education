@@ -14,6 +14,7 @@ import {
   SOLID_COLOR_PRESETS,
   WALLPAPER_PRESETS,
 } from '../messengerConstants';
+import { uploadPlatformFile } from '../../../services/nvidiaAiService';
 
 function hexToRgbString(hex) {
   const clean = String(hex || '#b1e0fa').replace('#', '').trim();
@@ -112,26 +113,30 @@ export function ChatSettingsSubview({
     applyVisualTheme(targetTheme, radioKey);
   };
 
-  const handleUploadWallpaperFile = (e) => {
+  const handleUploadWallpaperFile = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       onToast?.('Faqat rasm faylini tanlang');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
+    try {
+      const uploaded = await uploadPlatformFile(file, {
+        fileName: file.name || 'wallpaper.png',
+        mimeType: file.type || 'image/png',
+        bucket: 'bis-chat-media',
+      });
+      if (uploaded?.url) {
         onUpdateSettings({
           ...settings,
           wallpaperType: 'custom',
-          wallpaperValue: `url("${reader.result}") center / cover no-repeat`,
+          wallpaperValue: `url("${uploaded.url}") center / cover no-repeat`,
         });
-        onToast?.("Yangi chat fon rasmi o'rnatildi");
       }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    } catch {
+      onToast?.('Fon rasmini yuklab bo‘lmadi');
+    }
   };
 
   const handleResetWallpaper = () => {

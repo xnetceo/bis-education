@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCircle } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
@@ -101,6 +101,7 @@ export default function TimetableScreen() {
   const [newScheduleMode, setNewScheduleMode] = useState('odd');
   const [newSelectedDay, setNewSelectedDay] = useState('Dushanba');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   // Build sorted time columns starting from 08:00
   const timeColumns = useMemo(() => {
@@ -121,9 +122,26 @@ export default function TimetableScreen() {
     return ['Dushanba', 'Chorshanba', 'Juma'];
   }, [newScheduleMode, newSelectedDay]);
 
+  const availableTimeSlots = useMemo(
+    () => timeColumns.filter((slot) => !findGroupTimeConflict(groups, candidateDaysList, slot)),
+    [timeColumns, groups, candidateDaysList]
+  );
+
+  // When schedule mode / day changes while modal is open, keep dropdown strictly on a free slot
+  useEffect(() => {
+    if (!createModal || isCustomTime) return;
+    if (availableTimeSlots.length === 0) {
+      setIsCustomTime(true);
+      return;
+    }
+    if (!availableTimeSlots.includes(normalizeTimeKey(newTime))) {
+      setNewTime(availableTimeSlots[0]);
+    }
+  }, [createModal, isCustomTime, availableTimeSlots, newTime]);
+
   const activeCandidateTime = isCustomTime
     ? normalizeTimeKey(`${customStart || '08:00'} – ${customEnd || '09:30'}`)
-    : normalizeTimeKey(newTime || '08:00 – 09:30');
+    : normalizeTimeKey(newTime || availableTimeSlots[0] || '08:00 – 09:30');
 
   const activeConflict = useMemo(
     () => findGroupTimeConflict(groups, candidateDaysList, activeCandidateTime),
@@ -166,6 +184,7 @@ export default function TimetableScreen() {
     setCustomEnd(parts[1] || '09:30');
     setNewSelectedDay(targetDay.name);
     setNewScheduleMode(defaultSched);
+    setSubmitError('');
     setCreateModal({
       source,
       dayName: targetDay.name,
@@ -208,6 +227,7 @@ export default function TimetableScreen() {
     }
 
     setIsSubmitting(true);
+    setSubmitError('');
     try {
       const ok = await createGroup({
         id: cleanCode,
@@ -223,7 +243,11 @@ export default function TimetableScreen() {
       });
       if (ok !== false) {
         setCreateModal(null);
+      } else {
+        setSubmitError('Qaytadan urining');
       }
+    } catch {
+      setSubmitError('Qaytadan urining');
     } finally {
       setIsSubmitting(false);
     }
@@ -493,18 +517,17 @@ export default function TimetableScreen() {
                         required
                       />
                     </div>
+                  ) : availableTimeSlots.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: '#DC2626', fontWeight: 700, padding: '8px 0' }}>
+                      Tanlangan kunlarda standart bo&apos;sh vaqt qolmadi — «Boshqa vaqt» ni bosing.
+                    </div>
                   ) : (
                     <select value={newTime} onChange={(e) => setNewTime(e.target.value)}>
-                      {timeColumns.map((slot) => {
-                        const slotConflict = findGroupTimeConflict(groups, candidateDaysList, slot);
-                        return (
-                          <option key={slot} value={slot} disabled={Boolean(slotConflict)}>
-                            {slotConflict
-                              ? `${slot} (Band: ${slotConflict.name})`
-                              : slot}
-                          </option>
-                        );
-                      })}
+                      {availableTimeSlots.map((slot) => (
+                        <option key={slot} value={slot}>
+                          {slot}
+                        </option>
+                      ))}
                     </select>
                   )}
                 </div>
@@ -546,7 +569,9 @@ export default function TimetableScreen() {
                 >
                   <AlertCircle size={15} style={{ flexShrink: 0 }} />
                   <span>
-                    Bu vaqtda sizning <strong>{activeConflict.name}</strong> guruhingiz bor ({activeConflict.time}). Boshqa bo&apos;sh vaqt tanlang.
+                    {activeConflict.day ? `${activeConflict.day} kuni bu vaqtda ` : 'Bu vaqtda '}
+                    sizning <strong>{activeConflict.group?.name || activeConflict.group?.id}</strong> guruhingiz bor
+                    {activeConflict.group?.time ? ` (${activeConflict.group.time})` : ''}. Boshqa bo&apos;sh vaqt tanlang.
                   </span>
                 </div>
               )}
@@ -571,6 +596,22 @@ export default function TimetableScreen() {
                   ))}
                 </div>
               </div>
+
+              {submitError && (
+                <div
+                  style={{
+                    color: '#DC2626',
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(220, 38, 38, 0.08)',
+                    border: '1px solid rgba(220, 38, 38, 0.25)',
+                  }}
+                >
+                  {submitError}
+                </div>
+              )}
 
               <div className="tt-modal-actions">
                 <button

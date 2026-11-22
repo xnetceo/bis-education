@@ -1,23 +1,23 @@
 // ============================================================================
-// BIS Staff — Toast Stack Renderer
+// BIS Staff — Compact Error / Undo Alert Renderer
 // ============================================================================
 
 import React from 'react';
-import { X, CheckCircle, AlertTriangle, Info, AlertCircle } from 'lucide-react';
+import { X, AlertTriangle, AlertCircle, RotateCcw } from 'lucide-react';
 import { useToast } from '../../hooks/useToast';
 
 const ICONS = {
-  info:    Info,
-  success: CheckCircle,
   warning: AlertTriangle,
-  error:   AlertCircle,
+  error: AlertCircle,
+  info: RotateCcw,
+  success: RotateCcw,
 };
 
-const COLORS = {
-  info:    'border-sky-500/30 bg-sky-500/10',
-  success: 'border-emerald-500/30 bg-emerald-500/10',
-  warning: 'border-amber-500/30 bg-amber-500/10',
-  error:   'border-red-500/30 bg-red-500/10',
+const STYLES = {
+  error: 'border-red-500/45 bg-red-600/95 text-white shadow-red-950/30',
+  warning: 'border-amber-500/45 bg-amber-600/95 text-white shadow-amber-950/25',
+  info: 'border-slate-700/60 bg-slate-900/95 text-white shadow-slate-950/30',
+  success: 'border-slate-700/60 bg-slate-900/95 text-white shadow-slate-950/30',
 };
 
 export default function ToastStack() {
@@ -26,27 +26,37 @@ export default function ToastStack() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-6 right-6 z-[100] flex flex-col gap-2 max-w-sm">
-      {toasts.map(toast => {
-        const Icon = ICONS[toast.type] || Info;
+    <div
+      className="fixed top-4 right-4 z-[1600] flex flex-col gap-2 max-w-xs pointer-events-none"
+      role="status"
+      aria-live="polite"
+    >
+      {toasts.map((toast) => {
+        const Icon = ICONS[toast.type] || AlertCircle;
         return (
           <div
             key={toast.id}
-            className={`flex items-center gap-3 px-4 py-3 rounded-xl border shadow-lg backdrop-blur-sm animate-slideUp ${COLORS[toast.type] || COLORS.info}`}
+            className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg backdrop-blur-md animate-fadeIn ${STYLES[toast.type] || STYLES.error}`}
           >
-            <Icon className="w-5 h-5 shrink-0" />
-            <span className="text-sm font-medium text-text-primary flex-1">{toast.message}</span>
+            <Icon className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-semibold leading-snug flex-1">{toast.message}</span>
             {toast.undoCallback && (
               <button
-                onClick={() => { toast.undoCallback(); removeToast(toast.id); }}
-                className="text-xs font-bold text-accent-primary hover:underline shrink-0"
+                type="button"
+                onClick={() => {
+                  toast.undoCallback();
+                  removeToast(toast.id);
+                }}
+                className="text-xs font-bold underline underline-offset-2 shrink-0 hover:opacity-85"
               >
                 Bekor qilish
               </button>
             )}
             <button
+              type="button"
+              aria-label="Yopish"
               onClick={() => removeToast(toast.id)}
-              className="p-1 rounded-lg hover:bg-bg-hover text-text-muted shrink-0"
+              className="p-0.5 rounded-md hover:bg-white/15 shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>

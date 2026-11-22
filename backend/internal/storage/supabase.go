@@ -132,3 +132,47 @@ func (s *SupabaseStorage) UploadAvatar(ctx context.Context, userID string, conte
 	publicURL := fmt.Sprintf("%s/storage/v1/object/public/%s/%s?t=%d", s.supabaseURL, bucket, objectPath, time.Now().Unix())
 	return publicURL, nil
 }
+
+// EnsureDefaultBuckets provisions the core BIS Storage buckets (bis-avatars, bis-chat-media, bis-library, bis-archive).
+func (s *SupabaseStorage) EnsureDefaultBuckets(ctx context.Context) {
+	if s.supabaseURL == "" || s.serviceRoleKey == "" {
+		return
+	}
+	for _, b := range []string{"bis-avatars", "bis-chat-media", "bis-library", "bis-archive"} {
+		_ = s.EnsureBucket(ctx, b)
+	}
+}
+
+// UploadObject uploads any validated file (chat media, voice, PDF, video, cover) to the specified Supabase Storage bucket.
+func (s *SupabaseStorage) UploadObject(ctx context.Context, bucket, objectPath, contentType string, data []byte) (string, error) {
+	if s.supabaseURL == "" || s.serviceRoleKey == "" {
+		return "", errors.New("supabase storage credentials not configured")
+	}
+	if err := s.EnsureBucket(ctx, bucket); err != nil {
+		return "", err
+	}
+	uploadURL := fmt.Sprintf("%s/storage/v1/object/%s/%s", s.supabaseURL, bucket, strings.TrimLeft(objectPath, "/"))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+	req.Header.Set("apikey", s.serviceRoleKey)
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "application/octet-stream"
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("x-upsert", "true")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("storage upload failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("storage upload returned status %d: %s", resp.StatusCode, string(body))
+	}
+	return fmt.Sprintf("%s/storage/v1/object/public/%s/%s", s.supabaseURL, bucket, strings.TrimLeft(objectPath, "/")), nil
+}
+

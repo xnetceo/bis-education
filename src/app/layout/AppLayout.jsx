@@ -106,19 +106,11 @@ export default function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [openAccordions, setOpenAccordions] = useState(() => ({
-    students: location.pathname.startsWith('/app/students'),
-    finance: location.pathname.startsWith('/app/finance'),
-  }));
+  const [openAccordions, setOpenAccordions] = useState({
+    students: false,
+    finance: false,
+  });
   const sidebarRef = useRef(null);
-
-  useEffect(() => {
-    if (location.pathname.startsWith('/app/students')) {
-      setOpenAccordions((prev) => ({ ...prev, students: true }));
-    } else if (location.pathname.startsWith('/app/finance')) {
-      setOpenAccordions((prev) => ({ ...prev, finance: true }));
-    }
-  }, [location.pathname]);
 
   const unreadNotifsCount = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read).length
@@ -206,10 +198,14 @@ export default function AppLayout() {
       if (sidebarExpanded && sidebarRef.current && !sidebarRef.current.contains(e.target)) {
         setSidebarExpanded(false);
       }
+      const hasOpenAccordion = openAccordions.students || openAccordions.finance;
+      if (hasOpenAccordion && !e.target.closest?.('[data-accordion-item="true"]')) {
+        setOpenAccordions({ students: false, finance: false });
+      }
     };
     document.addEventListener('click', onDocClick);
     return () => document.removeEventListener('click', onDocClick);
-  }, [sidebarExpanded]);
+  }, [sidebarExpanded, openAccordions.students, openAccordions.finance]);
 
   const handleSidebarEmptyClick = (e) => {
     if (
@@ -303,7 +299,12 @@ export default function AppLayout() {
               const isOpen = hasChildren && Boolean(openAccordions[item.id]);
 
               return (
-                <li key={item.id} className="nav-item-li" style={{ position: 'relative' }}>
+                <li
+                  key={item.id}
+                  className="nav-item-li"
+                  data-accordion-item={hasChildren ? 'true' : undefined}
+                  style={{ position: 'relative' }}
+                >
                   <button
                     type="button"
                     id={`nav-item-${item.id}`}
@@ -312,13 +313,11 @@ export default function AppLayout() {
                       e.stopPropagation();
                       if (hasChildren) {
                         setOpenAccordions((prev) => ({
-                          ...prev,
-                          [item.id]: !prev[item.id],
+                          students: item.id === 'students' ? !prev.students : false,
+                          finance: item.id === 'finance' ? !prev.finance : false,
                         }));
-                        if (!active) {
-                          navigate(item.path);
-                        }
                       } else {
+                        setOpenAccordions({ students: false, finance: false });
                         navigate(item.path);
                       }
                     }}
@@ -626,10 +625,10 @@ export default function AppLayout() {
             isActive: (p) => p === '/app/messages',
           },
           {
-            id: 'vazifalar',
-            label: 'Vazifalar',
+            id: 'kutubxona',
+            label: 'Kutubxona',
             path: '/app/lessons',
-            icon: ClipboardCheck,
+            icon: BookOpen,
             isActive: (p) =>
               p.startsWith('/app/lessons') || p === '/app/journal' || p === '/app/timetable',
           },

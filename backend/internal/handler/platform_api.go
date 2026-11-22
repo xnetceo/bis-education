@@ -118,7 +118,12 @@ func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
 		pr.Post("/api/ai/chat", p.handleAIChat)
 		pr.Get("/api/ai/conversations", p.handleListAIConversations)
 		pr.Post("/api/ai/conversations/persist", p.handlePersistAIConversation)
+		pr.Patch("/api/ai/conversations/{id}", p.handleRenameAIConversation)
 		pr.Delete("/api/ai/conversations/{id}", p.handleDeleteAIConversation)
+
+		// Integration endpoints ready for Reception Display & Student Mobile App
+		pr.Get("/api/reception/schedule", p.handleReceptionSchedule)
+		pr.Get("/api/student/library", p.handleStudentLibrary)
 	})
 }
 
@@ -853,12 +858,12 @@ func (p *PlatformAPIHandler) handleCreateLibraryMaterial(w http.ResponseWriter, 
 
 func (p *PlatformAPIHandler) handleLikeLibraryMaterial(w http.ResponseWriter, r *http.Request) {
 	teacherUUID, _, _, _ := getPlatformUser(r)
-	likes, err := p.store.LikeLibraryMaterial(r.Context(), teacherUUID, chi.URLParam(r, "id"))
+	likes, likedByMe, err := p.store.LikeLibraryMaterial(r.Context(), teacherUUID, chi.URLParam(r, "id"))
 	if err != nil {
 		p.handlePlatformErr(w, "LikeLibraryMaterial", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"likes": likes, "message": "Ovoz saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"likes": likes, "likedByMe": likedByMe})
 }
 
 func (p *PlatformAPIHandler) handleSetLibraryMaterialPrimary(w http.ResponseWriter, r *http.Request) {
@@ -1003,6 +1008,17 @@ func (p *PlatformAPIHandler) handlePersistAIConversation(w http.ResponseWriter, 
 	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": savedID})
 }
 
+func (p *PlatformAPIHandler) handleRenameAIConversation(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	body := decodeBodyMap(r)
+	title, _ := body["title"].(string)
+	if err := p.store.RenameAIConversation(r.Context(), teacherUUID, chi.URLParam(r, "id"), title); err != nil {
+		p.handlePlatformErr(w, "RenameAIConversation", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (p *PlatformAPIHandler) handleDeleteAIConversation(w http.ResponseWriter, r *http.Request) {
 	teacherUUID, _, _, _ := getPlatformUser(r)
 	if err := p.store.DeleteAIConversation(r.Context(), teacherUUID, chi.URLParam(r, "id")); err != nil {
@@ -1010,4 +1026,36 @@ func (p *PlatformAPIHandler) handleDeleteAIConversation(w http.ResponseWriter, r
 		return
 	}
 	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleReceptionSchedule exposes live teacher groups & room timetable for Reception screens
+func (p *PlatformAPIHandler) handleReceptionSchedule(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	state, err := p.store.FetchPlatformState(r.Context(), teacherUUID)
+	if err != nil {
+		p.handlePlatformErr(w, "ReceptionSchedule", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"teacher":  state["teacher"],
+		"groups":   state["groups"],
+		"dateIso":  state["tashkentDateIso"],
+		"weekday":  state["weekdayUz"],
+		"timeNow":  state["tashkentTimeStr"],
+	})
+}
+
+// handleStudentLibrary exposes CEFR-organized library books, videos, and electronic tests for the Student App
+func (p *PlatformAPIHandler) handleStudentLibrary(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	state, err := p.store.FetchPlatformState(r.Context(), teacherUUID)
+	if err != nil {
+		p.handlePlatformErr(w, "StudentLibrary", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"materials": state["libraryMaterials"],
+	})
 }

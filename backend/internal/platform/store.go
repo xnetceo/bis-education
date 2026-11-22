@@ -852,6 +852,7 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 	allChatSettings := loadOptional(chatSettingsQuery, "chat_user_settings")
 	allMonthlyPayouts := loadOptional("teacher_monthly_payouts?select=*&order=billing_month.desc", "teacher_monthly_payouts")
 	allLibrary := loadOptional("library_materials?select=*&order=created_at.desc", "library_materials")
+	allLibraryLikes := loadOptional("library_material_likes?select=material_id,user_id", "library_material_likes")
 	allCoinsLedger := loadOptional("coins_ledger?select=*&order=created_at.desc&limit=100", "coins_ledger")
 	allSupportSlots := loadOptional("support_slots?select=*&order=slot_date.asc,slot_time.asc", "support_slots")
 	allExtraCards := loadOptional("teacher_payout_cards?select=*&order=created_at.desc", "teacher_payout_cards")
@@ -1912,34 +1913,60 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		})
 	}
 
-	// Library materials (live from DB with parsed file/video/quiz/primary metadata)
+	// Library materials (live from DB with per-user Instagram-style likes & rich test metadata)
+	likesCountByMaterial := make(map[string]int)
+	likedByCurrentUser := make(map[string]bool)
+	for _, lk := range allLibraryLikes {
+		mid := strVal(lk["material_id"])
+		uid := strVal(lk["user_id"])
+		if mid == "" {
+			continue
+		}
+		likesCountByMaterial[mid]++
+		if teacherUUID != "" && uid == teacherUUID {
+			likedByCurrentUser[mid] = true
+		}
+	}
+
 	libraryMaterials := make([]map[string]any, 0, len(allLibrary))
 	for _, m := range allLibrary {
+		mid := strVal(m["material_id"])
 		cleanDesc, libMeta := decodeLibraryDescriptionAndMeta(strVal(m["description_text"]))
 		isPrim := boolVal(m["is_recommended"], false)
+		likesCnt := int(numVal(m["likes_count"], 0))
+		if tableCnt, ok := likesCountByMaterial[mid]; ok {
+			likesCnt = tableCnt
+		}
 		libraryMaterials = append(libraryMaterials, map[string]any{
-			"id":            strVal(m["material_id"]),
-			"kind":          FirstNonEmptyStr(strVal(m["kind"]), "book"),
-			"source":        FirstNonEmptyStr(strVal(m["source_type"]), "teacher"),
-			"title":         strVal(m["title"]),
-			"level":         FirstNonEmptyStr(strVal(m["level_label"]), "Pre-Intermediate"),
-			"levelBadge":    FirstNonEmptyStr(strVal(m["level_label"]), "Pre-Intermediate"),
-			"author":        FirstNonEmptyStr(strVal(m["author_name"]), "Ustoz"),
-			"authorRole":    FirstNonEmptyStr(strVal(m["author_role"]), "Ustoz"),
-			"duration":      FirstNonEmptyStr(strVal(m["duration_label"]), "PDF"),
-			"pagesCount":    int(numVal(m["pages_count"], 1)),
-			"desc":          cleanDesc,
-			"cover":         strVal(m["cover_url"]),
-			"fileUrl":       strVal(m["file_url"]),
-			"fileName":      strVal(libMeta["fileName"]),
-			"fileSize":      strVal(libMeta["fileSize"]),
-			"videoUrl":      FirstNonEmptyStr(strVal(libMeta["videoUrl"]), strVal(m["file_url"])),
-			"quizQuestions": libMeta["quizQuestions"],
-			"isRecommended": isPrim,
-			"isPrimary":     isPrim,
-			"likes":         int(numVal(m["likes_count"], 0)),
-			"views":         int(numVal(m["views_count"], 0)),
-			"createdAt":     strVal(m["created_at"]),
+			"id":             mid,
+			"kind":           FirstNonEmptyStr(strVal(m["kind"]), "book"),
+			"source":         FirstNonEmptyStr(strVal(m["source_type"]), "teacher"),
+			"title":          strVal(m["title"]),
+			"level":          FirstNonEmptyStr(strVal(m["level_label"]), "Pre-Intermediate"),
+			"levelBadge":     FirstNonEmptyStr(strVal(m["level_label"]), "Pre-Intermediate"),
+			"author":         FirstNonEmptyStr(strVal(m["author_name"]), "Ustoz"),
+			"authorRole":     FirstNonEmptyStr(strVal(m["author_role"]), "Ustoz"),
+			"duration":       FirstNonEmptyStr(strVal(m["duration_label"]), "PDF"),
+			"pagesCount":     int(numVal(m["pages_count"], 1)),
+			"desc":           cleanDesc,
+			"cover":          strVal(m["cover_url"]),
+			"fileUrl":        strVal(m["file_url"]),
+			"fileName":       strVal(libMeta["fileName"]),
+			"fileSize":       strVal(libMeta["fileSize"]),
+			"videoUrl":       FirstNonEmptyStr(strVal(libMeta["videoUrl"]), strVal(m["file_url"])),
+			"quizQuestions":  libMeta["quizQuestions"],
+			"subject":        FirstNonEmptyStr(strVal(libMeta["subject"]), "Ingliz tili"),
+			"timeLimitMin":   int(numVal(libMeta["timeLimitMin"], 30)),
+			"passScorePct":   int(numVal(libMeta["passScorePct"], 70)),
+			"testMode":       FirstNonEmptyStr(strVal(libMeta["testMode"]), "manual"),
+			"answerKey":      libMeta["answerKey"],
+			"totalQuestions": int(numVal(libMeta["totalQuestions"], 0)),
+			"isRecommended":  isPrim,
+			"isPrimary":      isPrim,
+			"likes":          likesCnt,
+			"likedByMe":      likedByCurrentUser[mid],
+			"views":          int(numVal(m["views_count"], 0)),
+			"createdAt":      strVal(m["created_at"]),
 		})
 	}
 

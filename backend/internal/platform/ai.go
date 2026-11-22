@@ -109,6 +109,29 @@ func (s *Store) PersistAIMessagePair(ctx context.Context, teacherUUID, conversat
 	return convID, nil
 }
 
+// RenameAIConversation updates the title of a teacher's saved AI conversation.
+func (s *Store) RenameAIConversation(ctx context.Context, teacherUUID, conversationID, newTitle string) error {
+	if !IsUUID(conversationID) {
+		return fmt.Errorf("%w: Suhbat topilmadi", ErrInvalidInput)
+	}
+	clean := strings.TrimSpace(newTitle)
+	if clean == "" {
+		return fmt.Errorf("%w: Suhbat nomini kiriting", ErrInvalidInput)
+	}
+	if len([]rune(clean)) > 80 {
+		clean = string([]rune(clean)[:80])
+	}
+	err := s.DoREST(ctx, http.MethodPatch,
+		fmt.Sprintf("ai_conversations?conversation_id=eq.%s&user_id=eq.%s",
+			url.QueryEscape(conversationID), url.QueryEscape(teacherUUID)),
+		map[string]any{"title": clean, "updated_at": time.Now().UTC().Format(time.RFC3339)},
+		"return=minimal", nil)
+	if err != nil && isMissingTableErr(err) {
+		return nil
+	}
+	return err
+}
+
 // DeleteAIConversation removes a teacher's saved AI conversation and its messages.
 func (s *Store) DeleteAIConversation(ctx context.Context, teacherUUID, conversationID string) error {
 	if !IsUUID(conversationID) {

@@ -74,18 +74,22 @@ export default function LoginPage() {
               </div>
             )}
 
-            <form onSubmit={handleLoginSubmit} noValidate>
+            <form onSubmit={handleLoginSubmit} noValidate autoComplete="off">
               <div className="v3-input-field">
                 <label htmlFor="teacherIdInput">ID raqami</label>
                 <input
                   id="teacherIdInput"
+                  name="bis_staff_login_code"
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value.trim())}
                   placeholder="Masalan: 202601"
                   disabled={isLoading}
                   autoFocus
-                  autoComplete="username"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
                 />
               </div>
 
@@ -94,13 +98,15 @@ export default function LoginPage() {
                 <div className="v3-password-wrap">
                   <input
                     id="teacherPasswordInput"
+                    name="bis_staff_login_secret"
                     type={showPassword ? 'text' : 'password'}
                     className="v3-password-input"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
                     disabled={isLoading}
-                    autoComplete="current-password"
+                    autoComplete="new-password"
+                    data-lpignore="true"
                   />
                   <button
                     type="button"
