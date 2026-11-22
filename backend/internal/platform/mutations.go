@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -43,7 +45,7 @@ func (s *Store) ResolveGroupUUID(ctx context.Context, idOrCode string) (string, 
 	return strVal(rows[0]["group_id"]), rows[0], nil
 }
 
-// ResolveStudentUUID resolves a student UUID or display_code strictly from Supabase.
+// ResolveStudentUUID resolves a student UUID or student display_code strictly from Supabase.
 func (s *Store) ResolveStudentUUID(ctx context.Context, idOrUUID string) (string, error) {
 	clean := strings.TrimSpace(idOrUUID)
 	if clean == "" {
@@ -53,7 +55,7 @@ func (s *Store) ResolveStudentUUID(ctx context.Context, idOrUUID string) (string
 		return clean, nil
 	}
 	var rows []map[string]any
-	q := "users?display_code=ilike." + url.QueryEscape(clean) + "&select=user_id&limit=1"
+	q := "users?display_code=ilike." + url.QueryEscape(clean) + "&role=eq.student&select=user_id&limit=1"
 	if err := s.DoREST(ctx, http.MethodGet, q, nil, "", &rows); err != nil {
 		return "", err
 	}
@@ -152,7 +154,19 @@ func (s *Store) UpdateTeacherProfile(ctx context.Context, teacherUUID string, pa
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	if v, ok := patch["name"]; ok {
-		dbPatch["full_name"] = strings.TrimSpace(strVal(v))
+		incomingName := strings.TrimSpace(strVal(v))
+		if incomingName != "" {
+			var existingRows []map[string]any
+			_ = s.DoREST(ctx, http.MethodGet, "users?user_id=eq."+url.QueryEscape(teacherUUID)+"&select=full_name,role&limit=1", nil, "", &existingRows)
+			if len(existingRows) > 0 {
+				existingName := strings.TrimSpace(strVal(existingRows[0]["full_name"]))
+				role := strings.TrimSpace(strVal(existingRows[0]["role"]))
+				if role == "main_teacher" && existingName != "" && !strings.EqualFold(incomingName, existingName) {
+					return fmt.Errorf("%w: Ism-familiyani o'zgartirib bo'lmaydi. O'zgartirish uchun ma'muriyatga murojaat qiling.", ErrInvalidInput)
+				}
+			}
+			dbPatch["full_name"] = incomingName
+		}
 	}
 	if v, ok := patch["phone"]; ok {
 		dbPatch["phone"] = strings.TrimSpace(strVal(v))
@@ -272,18 +286,78 @@ func (s *Store) UploadTeacherAvatarDataURL(ctx context.Context, teacherUUID, dat
 	return finalURL, nil
 }
 
-func (s *Store) CreateExtraCard(ctx context.Context, teacherUUID, cardNumber, label string) (map[string]any, error) {
+func (s *Store) CreateExtraCard(ctx context.Context, teacherUUID, cardNumber, label string, setAsPrimary bool) (map[string]any, error) {
 	digits := digitsOnly(cardNumber)
-	if len(digits) < 16 {
+	if len(digits) != 16 {
 		return nil, fmt.Errorf("%w: Karta raqami 16 ta raqamdan iborat bo'lishi kerak", ErrInvalidInput)
 	}
 	formatted := fmt.Sprintf("%s %s %s %s", digits[0:4], digits[4:8], digits[8:12], digits[12:16])
+	network := DetectCardNetwork(formatted)
+	cleanLabel := strings.TrimSpace(label)
+	if cleanLabel == "" || strings.EqualFold(cleanLabel, "Qo'shimcha karta") {
+		cleanLabel = network + " karta"
+	}
+
+	// Load existing cards & current primary payout card on users table
+	var existingCards []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet, "teacher_payout_cards?teacher_id=eq."+url.QueryEscape(teacherUUID)+"&select=*", nil, "", &existingCards)
+
+	var userRows []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet, "users?user_id=eq."+url.QueryEscape(teacherUUID)+"&select=payout_card_number&limit=1", nil, "", &userRows)
+	currentPrimaryDigits := ""
+	currentPrimaryFormatted := ""
+	if len(userRows) > 0 {
+		currentPrimaryFormatted = strings.TrimSpace(strVal(userRows[0]["payout_card_number"]))
+		currentPrimaryDigits = digitsOnly(currentPrimaryFormatted)
+	}
+
+	// Preserve existing users.payout_card_number inside teacher_payout_cards if not yet listed
+	if len(currentPrimaryDigits) == 16 && currentPrimaryDigits != digits {
+		foundCur := false
+		for _, c := range existingCards {
+			if digitsOnly(strVal(c["card_number"])) == currentPrimaryDigits {
+				foundCur = true
+				break
+			}
+		}
+		if !foundCur {
+			curFmt := fmt.Sprintf("%s %s %s %s", currentPrimaryDigits[0:4], currentPrimaryDigits[4:8], currentPrimaryDigits[8:12], currentPrimaryDigits[12:16])
+			_ = s.DoREST(ctx, http.MethodPost, "teacher_payout_cards", map[string]any{
+				"teacher_id":  teacherUUID,
+				"card_number": curFmt,
+				"card_label":  DetectCardNetwork(curFmt) + " karta",
+				"is_primary":  !setAsPrimary,
+			}, "return=minimal", nil)
+		}
+	}
+
+	// Prevent duplicates; if already exists and setAsPrimary requested, just activate it
+	for _, c := range existingCards {
+		if digitsOnly(strVal(c["card_number"])) == digits {
+			if setAsPrimary {
+				cid := strVal(c["card_id"])
+				if err := s.SetPrimaryCard(ctx, teacherUUID, cid); err != nil {
+					return nil, err
+				}
+				return c, nil
+			}
+			return nil, fmt.Errorf("%w: Bu plastik karta allaqachon qo'shilgan", ErrInvalidInput)
+		}
+	}
+
+	shouldBePrimary := setAsPrimary || len(currentPrimaryDigits) < 16
+	if shouldBePrimary {
+		_ = s.DoREST(ctx, http.MethodPatch, "teacher_payout_cards?teacher_id=eq."+url.QueryEscape(teacherUUID), map[string]any{
+			"is_primary": false,
+		}, "return=minimal", nil)
+	}
+
 	var created []map[string]any
 	err := s.DoREST(ctx, http.MethodPost, "teacher_payout_cards", map[string]any{
 		"teacher_id":  teacherUUID,
 		"card_number": formatted,
-		"card_label":  FirstNonEmptyStr(label, "Qo'shimcha karta"),
-		"is_primary":  false,
+		"card_label":  cleanLabel,
+		"is_primary":  shouldBePrimary,
 	}, "return=representation", &created)
 	if err != nil {
 		if isMissingTableErr(err) {
@@ -292,23 +366,111 @@ func (s *Store) CreateExtraCard(ctx context.Context, teacherUUID, cardNumber, la
 		return nil, err
 	}
 	if len(created) == 0 {
-		return nil, fmt.Errorf("karta bazaga yozilmadi")
+		return nil, fmt.Errorf("karta saqlanmadi, qayta urinib ko'ring")
+	}
+
+	if shouldBePrimary {
+		_ = s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(teacherUUID), map[string]any{
+			"payout_card_number": formatted,
+			"updated_at":         time.Now().UTC().Format(time.RFC3339),
+		}, "return=minimal", nil)
 	}
 	return created[0], nil
 }
 
+func (s *Store) SetPrimaryCard(ctx context.Context, teacherUUID, cardID string) error {
+	var rows []map[string]any
+	if err := s.DoREST(ctx, http.MethodGet, fmt.Sprintf("teacher_payout_cards?card_id=eq.%s&teacher_id=eq.%s&select=*&limit=1",
+		url.QueryEscape(cardID), url.QueryEscape(teacherUUID)), nil, "", &rows); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return fmt.Errorf("%w: Tanlangan karta topilmadi", ErrNotFound)
+	}
+	cardNum := strings.TrimSpace(strVal(rows[0]["card_number"]))
+	if len(digitsOnly(cardNum)) < 16 {
+		return fmt.Errorf("%w: Karta raqami noto'g'ri", ErrInvalidInput)
+	}
+
+	_ = s.DoREST(ctx, http.MethodPatch, "teacher_payout_cards?teacher_id=eq."+url.QueryEscape(teacherUUID), map[string]any{
+		"is_primary": false,
+	}, "return=minimal", nil)
+
+	if err := s.DoREST(ctx, http.MethodPatch, fmt.Sprintf("teacher_payout_cards?card_id=eq.%s&teacher_id=eq.%s",
+		url.QueryEscape(cardID), url.QueryEscape(teacherUUID)), map[string]any{
+		"is_primary": true,
+	}, "return=minimal", nil); err != nil {
+		return err
+	}
+
+	return s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(teacherUUID), map[string]any{
+		"payout_card_number": cardNum,
+		"updated_at":         time.Now().UTC().Format(time.RFC3339),
+	}, "return=minimal", nil)
+}
+
 func (s *Store) DeleteExtraCard(ctx context.Context, teacherUUID, cardID string) error {
+	var targetRows []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet, fmt.Sprintf("teacher_payout_cards?card_id=eq.%s&teacher_id=eq.%s&select=*&limit=1",
+		url.QueryEscape(cardID), url.QueryEscape(teacherUUID)), nil, "", &targetRows)
+	wasPrimary := len(targetRows) > 0 && boolVal(targetRows[0]["is_primary"], false)
+
 	err := s.DoREST(ctx, http.MethodDelete, fmt.Sprintf("teacher_payout_cards?card_id=eq.%s&teacher_id=eq.%s",
 		url.QueryEscape(cardID), url.QueryEscape(teacherUUID)), nil, "return=minimal", nil)
-	if err != nil && isMissingTableErr(err) {
-		return ErrMissingTable
+	if err != nil {
+		if isMissingTableErr(err) {
+			return ErrMissingTable
+		}
+		return err
 	}
-	return err
+
+	if wasPrimary {
+		var remaining []map[string]any
+		_ = s.DoREST(ctx, http.MethodGet, "teacher_payout_cards?teacher_id=eq."+url.QueryEscape(teacherUUID)+"&order=created_at.desc&limit=1", nil, "", &remaining)
+		if len(remaining) > 0 {
+			_ = s.SetPrimaryCard(ctx, teacherUUID, strVal(remaining[0]["card_id"]))
+		} else {
+			_ = s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(teacherUUID), map[string]any{
+				"payout_card_number": "",
+				"updated_at":         time.Now().UTC().Format(time.RFC3339),
+			}, "return=minimal", nil)
+		}
+	}
+	return nil
 }
 
 // =============================================================================
 // GROUPS, CURRICULUM UNITS & SCHEDULE CRUD
 // =============================================================================
+
+func parseHHMMToMinutes(t string) int {
+	clean := strings.TrimSpace(t)
+	if len(clean) >= 5 {
+		parts := strings.Split(clean[:5], ":")
+		if len(parts) == 2 {
+			h, err1 := strconv.Atoi(parts[0])
+			m, err2 := strconv.Atoi(parts[1])
+			if err1 == nil && err2 == nil {
+				return h*60 + m
+			}
+		}
+	}
+	return 480
+}
+
+func resolveGroupWeekdaysFromRow(row map[string]any) []string {
+	if custom := stringSliceVal(row["custom_days_list"]); len(custom) > 0 {
+		return custom
+	}
+	switch strings.ToLower(strings.TrimSpace(strVal(row["schedule_type"]))) {
+	case "even", "even_days":
+		return []string{"Seshanba", "Payshanba", "Shanba"}
+	case "daily":
+		return []string{"Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba"}
+	default:
+		return []string{"Dushanba", "Chorshanba", "Juma"}
+	}
+}
 
 func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map[string]any, meta ClientMeta) (string, error) {
 	code := strings.TrimSpace(strVal(payload["name"]))
@@ -324,6 +486,54 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 		price = 500000
 	}
 
+	// Enforce teacher's fixed assigned room & prevent overlapping time slots on shared weekdays
+	var existingGroups []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet,
+		"groups?main_teacher_id=eq."+url.QueryEscape(teacherUUID)+"&is_active=eq.true&select=group_id,group_code,room_number,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,lesson_end_time",
+		nil, "", &existingGroups)
+
+	fixedRoom := ""
+	newStartMin := parseHHMMToMinutes(startDB)
+	newEndMin := newStartMin + durMin
+	newDaysSet := make(map[string]bool, len(schedInfo.DaysList))
+	for _, d := range schedInfo.DaysList {
+		newDaysSet[strings.ToLower(strings.TrimSpace(d))] = true
+	}
+
+	for _, eg := range existingGroups {
+		if rm := strings.TrimSpace(strVal(eg["room_number"])); rm != "" && fixedRoom == "" {
+			fixedRoom = rm
+		}
+		egDays := resolveGroupWeekdaysFromRow(eg)
+		sharedDay := ""
+		for _, d := range egDays {
+			if newDaysSet[strings.ToLower(strings.TrimSpace(d))] {
+				sharedDay = d
+				break
+			}
+		}
+		if sharedDay == "" {
+			continue
+		}
+		egStart := parseHHMMToMinutes(strVal(eg["lesson_start_time"]))
+		egDur := int(numVal(eg["lesson_duration_min"], 90))
+		if egDur <= 0 {
+			egDur = 90
+		}
+		egEnd := egStart + egDur
+		if endStr := strings.TrimSpace(strVal(eg["lesson_end_time"])); endStr != "" {
+			if parsedEnd := parseHHMMToMinutes(endStr); parsedEnd > egStart {
+				egEnd = parsedEnd
+			}
+		}
+		if newStartMin < egEnd && egStart < newEndMin {
+			return "", fmt.Errorf("%w: %s kuni %s vaqtda sizning %s guruhingiz darsi bor. Bo'sh vaqtni tanlang",
+				ErrInvalidInput, sharedDay, strings.TrimSpace(strVal(payload["time"])), FirstNonEmptyStr(strVal(eg["group_code"]), "mavjud"))
+		}
+	}
+
+	assignedRoom := FirstNonEmptyStr(fixedRoom, strVal(payload["room"]), "1-xona")
+
 	body := map[string]any{
 		"group_code":          code,
 		"direction":           FirstNonEmptyStr(strVal(payload["direction"]), "General English"),
@@ -331,7 +541,7 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 		"schedule_type":       schedInfo.DBEnum,
 		"lesson_start_time":   startDB,
 		"lesson_duration_min": durMin,
-		"room_number":         FirstNonEmptyStr(strVal(payload["room"]), "1-xona"),
+		"room_number":         assignedRoom,
 		"main_teacher_id":     teacherUUID,
 		"monthly_price_som":   price,
 		"is_pinned":           boolVal(payload["pinned"], boolVal(payload["isPinned"], false)),
@@ -620,9 +830,193 @@ func (s *Store) UpsertCurriculumUnit(ctx context.Context, teacherUUID string, pa
 		return nil, err
 	}
 	if len(res) == 0 {
-		return nil, fmt.Errorf("mavzu bazaga yozilmadi")
+		return nil, fmt.Errorf("mavzu saqlanmadi")
 	}
 	return res[0], nil
+}
+
+// CreateGroupLessonPlan saves a pre-planned or extra lesson for a group into group_lesson_schedule (with best-effort curriculum_units link).
+func (s *Store) CreateGroupLessonPlan(ctx context.Context, teacherUUID, groupIDOrCode string, payload map[string]any, meta ClientMeta) (map[string]any, error) {
+	groupUUID, grpRow, err := s.ResolveGroupUUID(ctx, groupIDOrCode)
+	if err != nil {
+		return nil, err
+	}
+
+	lessonDate := strings.TrimSpace(strVal(payload["lessonDate"]))
+	if len(lessonDate) < 10 {
+		lessonDate = GetTashkentTimeMeta(time.Now()).TashkentDateIso
+	} else {
+		lessonDate = lessonDate[:10]
+	}
+
+	unitCode := strings.TrimSpace(strVal(payload["unitCode"]))
+	topic := strings.TrimSpace(strVal(payload["topic"]))
+	bookTitle := strings.TrimSpace(strVal(payload["bookTitle"]))
+	pagesRange := strings.TrimSpace(strVal(payload["pagesRange"]))
+	homework := strings.TrimSpace(FirstNonEmptyStr(strVal(payload["homework"]), strVal(payload["homeworkNote"])))
+	lessonTime := strings.TrimSpace(strVal(payload["lessonTime"]))
+	notes := strings.TrimSpace(strVal(payload["notes"]))
+	vocabCount := int(numVal(payload["vocabCount"], 0))
+	isExtra := boolVal(payload["isExtra"], false)
+
+	if unitCode == "" && topic == "" && bookTitle == "" {
+		return nil, fmt.Errorf("%w: Kamida mavzu nomi, Unit yoki kitob nomini kiriting", ErrInvalidInput)
+	}
+	if unitCode == "" {
+		if isExtra {
+			unitCode = "Qo'shimcha dars"
+		} else {
+			unitCode = "Dars rejasi"
+		}
+	}
+
+	levelEnum, _ := MapLevelInputToDB(FirstNonEmptyStr(strVal(payload["level"]), strVal(grpRow["level"])))
+	planMeta := LessonPlanMeta{
+		UnitCode:   unitCode,
+		Topic:      topic,
+		BookTitle:  bookTitle,
+		PagesRange: pagesRange,
+		VocabCount: vocabCount,
+		Homework:   homework,
+		LessonTime: lessonTime,
+		Notes:      notes,
+		IsExtra:    isExtra,
+	}
+	encodedCtx := EncodeLessonPlanContext(planMeta)
+	unitTitle := FirstNonEmptyStr(topic, unitCode)
+
+	// Best-effort lookup/create curriculum_units row (never fail lesson plan if schema lacks optional columns or has unique constraint)
+	unitID := ""
+	var existingUnits []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet, fmt.Sprintf("curriculum_units?level=eq.%s&unit_code=eq.%s&select=unit_id&limit=1",
+		url.QueryEscape(levelEnum), url.QueryEscape(unitCode)), nil, "", &existingUnits)
+	if len(existingUnits) > 0 {
+		unitID = strVal(existingUnits[0]["unit_id"])
+	} else {
+		var createdUnit []map[string]any
+		fullPayload := map[string]any{
+			"level":             levelEnum,
+			"unit_code":         unitCode,
+			"title":             unitTitle,
+			"ai_prompt_context": encodedCtx,
+		}
+		if insErr := s.DoREST(ctx, http.MethodPost, "curriculum_units", fullPayload, "return=representation", &createdUnit); insErr != nil && isMissingColumnErr(insErr) {
+			minPayload := map[string]any{
+				"level":     levelEnum,
+				"unit_code": unitCode,
+			}
+			_ = s.DoREST(ctx, http.MethodPost, "curriculum_units", minPayload, "return=representation", &createdUnit)
+		}
+		if len(createdUnit) > 0 {
+			unitID = strVal(createdUnit[0]["unit_id"])
+		}
+	}
+	if unitID == "" {
+		if curUID := strVal(grpRow["current_unit_id"]); IsUUID(curUID) {
+			unitID = curUID
+		}
+	}
+
+	// Read an existing schedule row as schema/enum template (e.g., category enum & fallback primary_unit_id)
+	var sampleSched []map[string]any
+	_ = s.DoREST(ctx, http.MethodGet, "group_lesson_schedule?select=category,primary_unit_id&limit=1", nil, "", &sampleSched)
+	if unitID == "" && len(sampleSched) > 0 {
+		if sampleUID := strVal(sampleSched[0]["primary_unit_id"]); IsUUID(sampleUID) {
+			unitID = sampleUID
+		}
+	}
+
+	// Check if a schedule row already exists on that exact date for this group
+	var existingSched []map[string]any
+	if !isExtra {
+		_ = s.DoREST(ctx, http.MethodGet, fmt.Sprintf("group_lesson_schedule?group_id=eq.%s&lesson_date=eq.%s&select=schedule_id&limit=1",
+			url.QueryEscape(groupUUID), url.QueryEscape(lessonDate)), nil, "", &existingSched)
+	}
+
+	startTimeRaw := FirstNonEmptyStr(strVal(grpRow["lesson_start_time"]), "09:00:00")
+	if len(startTimeRaw) == 5 {
+		startTimeRaw += ":00"
+	}
+	durMin := int(numVal(grpRow["lesson_duration_min"], 90))
+	if durMin <= 0 {
+		durMin = 90
+	}
+	tashkentLoc := time.FixedZone("Asia/Tashkent", 5*3600)
+	opensAt := lessonDate + "T" + startTimeRaw + "+05:00"
+	locksAt := opensAt
+	if parsedStart, pErr := time.ParseInLocation("2006-01-02T15:04:05", lessonDate+"T"+startTimeRaw, tashkentLoc); pErr == nil {
+		opensAt = parsedStart.Add(-15 * time.Minute).Format(time.RFC3339)
+		locksAt = parsedStart.Add(time.Duration(durMin) * time.Minute).Format(time.RFC3339)
+	}
+
+	schedRow := map[string]any{
+		"group_id":            groupUUID,
+		"lesson_date":         lessonDate,
+		"merged_unit_codes":   []string{unitCode, PlanMetaPrefix + encodedCtx},
+		"attendance_opens_at": opensAt,
+		"attendance_locks_at": locksAt,
+	}
+	if IsUUID(unitID) {
+		schedRow["primary_unit_id"] = unitID
+	}
+	if len(sampleSched) > 0 {
+		if cat := strings.TrimSpace(strVal(sampleSched[0]["category"])); cat != "" {
+			schedRow["category"] = cat
+		}
+	}
+
+	var savedSched []map[string]any
+	if len(existingSched) > 0 {
+		existingID := strVal(existingSched[0]["schedule_id"])
+		if err := s.DoREST(ctx, http.MethodPatch, "group_lesson_schedule?schedule_id=eq."+url.QueryEscape(existingID), schedRow, "return=representation", &savedSched); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.DoREST(ctx, http.MethodPost, "group_lesson_schedule", schedRow, "return=representation", &savedSched); err != nil {
+			// If unique(group_id, lesson_date) constraint hit, update existing row cleanly
+			var fallbackSched []map[string]any
+			_ = s.DoREST(ctx, http.MethodGet, fmt.Sprintf("group_lesson_schedule?group_id=eq.%s&lesson_date=eq.%s&select=schedule_id&limit=1",
+				url.QueryEscape(groupUUID), url.QueryEscape(lessonDate)), nil, "", &fallbackSched)
+			if len(fallbackSched) > 0 {
+				fid := strVal(fallbackSched[0]["schedule_id"])
+				if uErr := s.DoREST(ctx, http.MethodPatch, "group_lesson_schedule?schedule_id=eq."+url.QueryEscape(fid), schedRow, "return=representation", &savedSched); uErr != nil {
+					return nil, uErr
+				}
+			} else {
+				return nil, err
+			}
+		}
+	}
+
+	s.WriteAuditLog(ctx, teacherUUID, meta, "group_lesson_plan_saved", "group_lesson_schedule", groupUUID,
+		fmt.Sprintf("Dars rejasi saqlandi: %s (%s • %s)", strVal(grpRow["group_code"]), lessonDate, unitCode), schedRow)
+	if s.hub != nil {
+		s.hub.Broadcast("platform:sync", "*", map[string]any{"entity": "lesson_plans", "groupId": groupUUID})
+	}
+	if len(savedSched) > 0 {
+		return savedSched[0], nil
+	}
+	return schedRow, nil
+}
+
+// DeleteGroupLessonPlan deletes a pre-planned or extra lesson row from group_lesson_schedule.
+func (s *Store) DeleteGroupLessonPlan(ctx context.Context, teacherUUID, groupIDOrCode, scheduleID string, meta ClientMeta) error {
+	groupUUID, _, err := s.ResolveGroupUUID(ctx, groupIDOrCode)
+	if err != nil {
+		return err
+	}
+	if !IsUUID(scheduleID) {
+		return fmt.Errorf("%w: Dars rejasi identifikatori noto'g'ri", ErrInvalidInput)
+	}
+	if err := s.DoREST(ctx, http.MethodDelete, fmt.Sprintf("group_lesson_schedule?schedule_id=eq.%s&group_id=eq.%s",
+		url.QueryEscape(scheduleID), url.QueryEscape(groupUUID)), nil, "return=minimal", nil); err != nil {
+		return err
+	}
+	s.WriteAuditLog(ctx, teacherUUID, meta, "group_lesson_plan_deleted", "group_lesson_schedule", scheduleID, "Dars rejasi o'chirildi", nil)
+	if s.hub != nil {
+		s.hub.Broadcast("platform:sync", "*", map[string]any{"entity": "lesson_plans", "groupId": groupUUID})
+	}
+	return nil
 }
 
 func (s *Store) DeleteGroup(ctx context.Context, teacherUUID, groupIDOrCode string, meta ClientMeta) error {
@@ -677,10 +1071,10 @@ func (s *Store) ToggleGroupLive(ctx context.Context, teacherUUID, groupIDOrCode 
 			startText = fmt.Sprintf("⏰ %s guruhining darsi jadval bo'yicha avtomatik boshlandi (%s)!", groupCode, room)
 		}
 		_ = s.DoREST(ctx, http.MethodPost, "group_contextual_messages", map[string]any{
-			"group_id":     groupUUID,
-			"sender_id":    teacherUUID,
-			"message_text": startText,
-			"context_tag":  "Lesson Started",
+			"group_id":       groupUUID,
+			"sender_user_id": teacherUUID,
+			"message_text":   startText,
+			"message_type":   "system",
 		}, "return=minimal", nil)
 
 		// Also notify teacher
@@ -847,28 +1241,67 @@ func (s *Store) CloseGroupLesson(ctx context.Context, teacherUUID, groupIDOrCode
 // STUDENTS, ATTENDANCE, GRADES, SCORES, COINS, CONTACTS & PAYMENTS
 // =============================================================================
 
-func (s *Store) CreateStudent(ctx context.Context, teacherUUID string, payload map[string]any, meta ClientMeta) (string, error) {
+func (s *Store) CreateStudent(ctx context.Context, teacherUUID string, payload map[string]any, meta ClientMeta) (string, string, error) {
 	fullName := strings.TrimSpace(strVal(payload["name"]))
 	if fullName == "" {
-		return "", fmt.Errorf("%w: O'quvchi ismini kiriting", ErrInvalidInput)
+		return "", "", fmt.Errorf("%w: O'quvchi ismini kiriting", ErrInvalidInput)
 	}
 	groupRef := FirstNonEmptyStr(strVal(payload["groupId"]), strVal(payload["group"]))
 	groupUUID, grpRow, err := s.ResolveGroupUUID(ctx, groupRef)
 	if err != nil {
-		return "", fmt.Errorf("%w: Guruh topilmadi (%s)", ErrNotFound, groupRef)
+		return "", "", fmt.Errorf("%w: Guruh topilmadi (%s)", ErrNotFound, groupRef)
+	}
+
+	studentCode, codeErr := s.GenerateUniqueDisplayCode(ctx, "student")
+	if codeErr != nil || !IsStudentDisplayCode(studentCode) {
+		studentCode = fmt.Sprintf("S-%04d", 1001+int(time.Now().Unix()%8900))
 	}
 
 	newUserID := generateUUIDv4()
-	phone := FirstNonEmptyStr(strVal(payload["phone"]), "+998 90 000 00 00")
+	rawPhone := strings.TrimSpace(strVal(payload["phone"]))
+	dbPhone := rawPhone
+	if dbPhone == "" {
+		dbPhone = "no-phone:" + studentCode
+	}
 
-	if err := s.DoREST(ctx, http.MethodPost, "users", map[string]any{
-		"user_id":   newUserID,
-		"full_name": fullName,
-		"role":      "student",
-		"phone":     phone,
-		"is_active": true,
-	}, "return=representation", nil); err != nil {
-		return "", fmt.Errorf("o'quvchini users jadvaliga yozib bo'lmadi: %w", err)
+	userPayload := map[string]any{
+		"user_id":      newUserID,
+		"display_code": studentCode,
+		"full_name":    fullName,
+		"role":         "student",
+		"phone":        dbPhone,
+		"is_active":    true,
+	}
+	if err := s.DoREST(ctx, http.MethodPost, "users", userPayload, "return=representation", nil); err != nil {
+		lowerErr := strings.ToLower(err.Error())
+		if strings.Contains(lowerErr, "phone") && (strings.Contains(lowerErr, "duplicate") || strings.Contains(lowerErr, "23505")) {
+			// Check if an inactive student with this phone can be cleanly reactivated with their bound ID
+			var existingPhoneRows []map[string]any
+			_ = s.DoREST(ctx, http.MethodGet, "users?phone=eq."+url.QueryEscape(rawPhone)+"&select=user_id,role,display_code,is_active&limit=1", nil, "", &existingPhoneRows)
+			if len(existingPhoneRows) > 0 && strVal(existingPhoneRows[0]["role"]) == "student" && !boolVal(existingPhoneRows[0]["is_active"], true) {
+				newUserID = strVal(existingPhoneRows[0]["user_id"])
+				if existingCode := strings.TrimSpace(strVal(existingPhoneRows[0]["display_code"])); IsStudentDisplayCode(existingCode) {
+					studentCode = existingCode
+				}
+				reactivatePatch := map[string]any{
+					"full_name":    fullName,
+					"display_code": studentCode,
+					"is_active":    true,
+				}
+				err = s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(newUserID), reactivatePatch, "return=minimal", nil)
+			} else {
+				return "", "", fmt.Errorf("%w: Bu telefon raqamli foydalanuvchi allaqachon ro'yxatda bor. Boshqa raqam kiriting", ErrInvalidInput)
+			}
+		} else if strings.Contains(lowerErr, "display_code") || strings.Contains(lowerErr, "duplicate") {
+			if retryCode, rErr := s.GenerateUniqueDisplayCode(ctx, "student"); rErr == nil && IsStudentDisplayCode(retryCode) {
+				studentCode = retryCode
+				userPayload["display_code"] = studentCode
+				err = s.DoREST(ctx, http.MethodPost, "users", userPayload, "return=representation", nil)
+			}
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("o'quvchini saqlab bo'lmadi: %w", err)
+		}
 	}
 
 	fatherName := strings.TrimSpace(FirstNonEmptyStr(strVal(payload["fatherName"]), strVal(payload["parentName"])))
@@ -890,12 +1323,16 @@ func (s *Store) CreateStudent(ctx context.Context, teacherUUID string, payload m
 		}, "resolution=merge-duplicates,return=minimal", nil)
 	}
 
-	isTrial := boolVal(payload["isTrial"], false)
+	// New students default to Trial Period ("Sinov darsidagilar") and are NEVER marked as debtors initially
+	isTrial := boolVal(payload["isTrial"], true)
 	statusTag := "active"
 	if isTrial {
-		statusTag = "trial_period"
+		statusTag = "new_trial"
 	}
-	isPaid := strVal(payload["pay"]) != "debt" && strVal(payload["finance"]) != "unpaid"
+	isPaid := true
+	if !isTrial {
+		isPaid = strVal(payload["pay"]) != "debt" && strVal(payload["finance"]) != "unpaid"
+	}
 	quota := int(numVal(payload["monthlyLessonsQuota"], 12))
 	if quota <= 0 {
 		quota = 12
@@ -927,14 +1364,15 @@ func (s *Store) CreateStudent(ctx context.Context, teacherUUID string, payload m
 	if err := s.DoREST(ctx, http.MethodPost, "group_enrollments", enrBody, "return=representation", nil); err != nil {
 		// Roll back created user row so DB stays consistent
 		_ = s.DoREST(ctx, http.MethodDelete, "users?user_id=eq."+url.QueryEscape(newUserID), nil, "return=minimal", nil)
-		return "", fmt.Errorf("o'quvchini guruhga yozib bo'lmadi: %w", err)
+		return "", "", fmt.Errorf("o'quvchini guruhga yozib bo'lmadi: %w", err)
 	}
 
-	s.WriteAuditLog(ctx, teacherUUID, meta, "student_created", "users", newUserID, "Yangi o'quvchi qo'shildi: "+fullName, nil)
+	s.WriteAuditLog(ctx, teacherUUID, meta, "student_created", "users", studentCode,
+		fmt.Sprintf("Yangi o'quvchi qo'shildi: %s (%s)", fullName, studentCode), map[string]any{"studentId": studentCode})
 	if s.hub != nil {
-		s.hub.Broadcast("platform:sync", "*", map[string]any{"entity": "students", "action": "created", "studentUuid": newUserID})
+		s.hub.Broadcast("platform:sync", "*", map[string]any{"entity": "students", "action": "created", "studentUuid": newUserID, "studentId": studentCode})
 	}
-	return newUserID, nil
+	return newUserID, studentCode, nil
 }
 
 func (s *Store) UpdateStudent(ctx context.Context, teacherUUID, studentIDOrUUID string, patch map[string]any, meta ClientMeta) (string, error) {
@@ -987,10 +1425,14 @@ func (s *Store) UpdateStudent(ctx context.Context, teacherUUID, studentIDOrUUID 
 		enrPatch["payment_status"] = ternaryStr(strVal(v) == "paid", "paid", "overdue_locked")
 	}
 	if v, ok := patch["isTrial"]; ok {
-		enrPatch["status_tag"] = ternaryStr(boolVal(v, false), "trial_period", "active")
+		enrPatch["status_tag"] = ternaryStr(boolVal(v, false), "new_trial", "active")
 	}
 	if v, ok := patch["statusTag"]; ok && strings.TrimSpace(strVal(v)) != "" {
-		enrPatch["status_tag"] = strings.TrimSpace(strVal(v))
+		st := strings.TrimSpace(strVal(v))
+		if st == "trial_period" {
+			st = "new_trial"
+		}
+		enrPatch["status_tag"] = st
 	}
 
 	if len(enrPatch) > 0 {
@@ -1170,6 +1612,27 @@ func (s *Store) MarkStudentAttendance(ctx context.Context, teacherUUID, studentI
 		}
 	}
 
+	// Log keldi-ketdi event to student_attendance_events (004 schema)
+	eventType := "entered"
+	switch targetAtt {
+	case "absent":
+		eventType = "absent"
+	case "late":
+		eventType = "late"
+	case "excused":
+		eventType = "excused"
+	}
+	_ = s.DoREST(ctx, http.MethodPost, "student_attendance_events", map[string]any{
+		"student_id":          stuUUID,
+		"group_id":            groupUUID,
+		"schedule_id":         schedID,
+		"event_type":          eventType,
+		"event_at":            nowStr,
+		"source":              "teacher",
+		"recorded_by_user_id": teacherUUID,
+		"note":                nullIfEmpty(reason),
+	}, "return=minimal", nil)
+
 	unmarked, _ := s.ComputeGroupUnmarkedAttendance(ctx, groupUUID)
 	s.WriteAuditLog(ctx, teacherUUID, meta, "attendance_marked", "lesson_student_records", stuUUID,
 		fmt.Sprintf("Davomat belgilandi: %s", targetAtt), map[string]any{"attendance": targetAtt, "unmarkedCount": unmarked.UnmarkedCount})
@@ -1232,6 +1695,17 @@ func (s *Store) UpdateStudentGrade(ctx context.Context, teacherUUID, studentIDOr
 			return "", err
 		}
 	}
+	// Record grade history (006 schema)
+	_ = s.DoREST(ctx, http.MethodPost, "student_grade_history", map[string]any{
+		"student_id":          stuUUID,
+		"group_id":            groupUUID,
+		"recorded_by_user_id": teacherUUID,
+		"grade_kind":          "lesson_activity",
+		"grade_1_5":           grade,
+		"score_pct":           grade * 20,
+		"source_table":        "lesson_student_records",
+		"recorded_at":         nowStr,
+	}, "return=minimal", nil)
 	return stuUUID, nil
 }
 
@@ -1422,7 +1896,7 @@ func (s *Store) RecordTuitionPayment(ctx context.Context, teacherUUID, studentID
 	enr := enrolls[0]
 	groupUUID := strVal(enr["group_id"])
 	var grps []map[string]any
-	_ = s.DoREST(ctx, http.MethodGet, "groups?group_id=eq."+url.QueryEscape(groupUUID)+"&select=monthly_price_som,schedule_type&limit=1", nil, "", &grps)
+	_ = s.DoREST(ctx, http.MethodGet, "groups?group_id=eq."+url.QueryEscape(groupUUID)+"&select=monthly_price_som,schedule_type,main_teacher_id,teacher_share_pct,branch_id&limit=1", nil, "", &grps)
 	var grp map[string]any
 	if len(grps) > 0 {
 		grp = grps[0]
@@ -1433,9 +1907,16 @@ func (s *Store) RecordTuitionPayment(ctx context.Context, teacherUUID, studentID
 		quota = ternaryInt(strVal(grp["schedule_type"]) == "daily_1h", 20, 12)
 	}
 	nextRem := int(numVal(payload["remainingPaidLessons"], float64(quota)))
-	amount := numVal(payload["amount"], numVal(grp["monthly_price_som"], 500000))
+	expectedAmount := numVal(payload["expectedAmount"], numVal(grp["monthly_price_som"], 500000))
+	amount := numVal(payload["amount"], expectedAmount)
+	discountPct := numVal(payload["discountPct"], 0)
+	if discountPct <= 0 && expectedAmount > 0 && amount < expectedAmount {
+		discountPct = float64(RoundFloat(((expectedAmount - amount) / expectedAmount) * 100))
+	}
 	todayIso := GetTashkentTimeMeta(time.Now()).TashkentDateIso
+	billingMonth := FirstNonEmptyStr(strVal(payload["billingMonth"]), todayIso[:7])
 	paidUntil := FirstNonEmptyStr(strVal(payload["paidUntil"]), time.Now().UTC().Add(30*24*time.Hour).Format("2006-01-02"))
+	groupTeacherUUID := FirstNonEmptyStr(strVal(grp["main_teacher_id"]), teacherUUID)
 
 	if err := s.DoREST(ctx, http.MethodPatch, "group_enrollments?student_id=eq."+url.QueryEscape(stuUUID), map[string]any{
 		"payment_status":         "paid",
@@ -1448,19 +1929,84 @@ func (s *Store) RecordTuitionPayment(ctx context.Context, teacherUUID, studentID
 		return "", err
 	}
 
-	// Write ledger row to student_tuition_payments (if migration 002 applied)
-	payErr := s.DoREST(ctx, http.MethodPost, "student_tuition_payments", map[string]any{
+	// Write ledger row to student_tuition_payments (005_finance_tables.sql exact columns)
+	payBody := map[string]any{
 		"student_id":          stuUUID,
 		"group_id":            groupUUID,
-		"recorded_by_user_id": teacherUUID,
-		"amount_uzs":          RoundFloat(amount),
+		"teacher_id":          groupTeacherUUID,
+		"billing_month":       billingMonth,
+		"expected_amount_som": RoundFloat(expectedAmount),
+		"discount_pct":        discountPct,
+		"paid_amount_som":     RoundFloat(amount),
 		"payment_method":      FirstNonEmptyStr(strVal(payload["method"]), "card"),
+		"payment_status":      "paid",
 		"coverage_start_date": todayIso,
 		"coverage_end_date":   paidUntil,
-		"note_text":           FirstNonEmptyStr(strVal(payload["note"]), "Oylik to'lov"),
-	}, "return=minimal", nil)
+		"receipt_note":        FirstNonEmptyStr(strVal(payload["note"]), "Oylik to'lov"),
+		"recorded_by_user_id": teacherUUID,
+		"recorded_by_role":    "main_teacher",
+	}
+	if enrID := strVal(enr["enrollment_id"]); enrID != "" {
+		payBody["enrollment_id"] = enrID
+	}
+	if branchID := strVal(grp["branch_id"]); branchID != "" {
+		payBody["branch_id"] = branchID
+	}
+	payErr := s.DoREST(ctx, http.MethodPost, "student_tuition_payments", payBody, "return=minimal", nil)
 	if payErr != nil && !isMissingTableErr(payErr) {
 		return "", payErr
+	}
+
+	// Recalculate & upsert teacher_monthly_payouts for (teacher_id, group_id, billing_month)
+	sharePct := numVal(grp["teacher_share_pct"], 0)
+	if sharePct <= 0 {
+		var tRows []map[string]any
+		_ = s.DoREST(ctx, http.MethodGet, "users?user_id=eq."+url.QueryEscape(groupTeacherUUID)+"&select=base_salary_share_pct&limit=1", nil, "", &tRows)
+		if len(tRows) > 0 {
+			sharePct = numVal(tRows[0]["base_salary_share_pct"], 50)
+		} else {
+			sharePct = 50
+		}
+	}
+	var monthPayments []map[string]any
+	if err := s.DoREST(ctx, http.MethodGet, fmt.Sprintf("student_tuition_payments?group_id=eq.%s&billing_month=eq.%s&select=paid_amount_som,payment_status",
+		url.QueryEscape(groupUUID), url.QueryEscape(billingMonth)), nil, "", &monthPayments); err == nil {
+		gross := 0.0
+		refunded := 0.0
+		payCount := 0
+		for _, mp := range monthPayments {
+			amt := numVal(mp["paid_amount_som"], 0)
+			if strVal(mp["payment_status"]) == "refunded" {
+				refunded += amt
+			} else {
+				gross += amt
+				payCount++
+			}
+		}
+		teacherAmt := ComputeTeacherPayoutAmount(gross, refunded, sharePct)
+		var existingPayout []map[string]any
+		_ = s.DoREST(ctx, http.MethodGet, fmt.Sprintf("teacher_monthly_payouts?teacher_id=eq.%s&group_id=eq.%s&billing_month=eq.%s&select=payout_id&limit=1",
+			url.QueryEscape(groupTeacherUUID), url.QueryEscape(groupUUID), url.QueryEscape(billingMonth)), nil, "", &existingPayout)
+		payoutPayload := map[string]any{
+			"teacher_id":          groupTeacherUUID,
+			"group_id":            groupUUID,
+			"billing_month":       billingMonth,
+			"applied_share_pct":   sharePct,
+			"gross_collected_som": RoundFloat(gross),
+			"refunded_som":        RoundFloat(refunded),
+			"payments_count":      payCount,
+			"teacher_amount_som":  teacherAmt,
+			"updated_at":          time.Now().UTC().Format(time.RFC3339),
+		}
+		if branchID := strVal(grp["branch_id"]); branchID != "" {
+			payoutPayload["branch_id"] = branchID
+		}
+		if len(existingPayout) > 0 {
+			_ = s.DoREST(ctx, http.MethodPatch, "teacher_monthly_payouts?payout_id=eq."+url.QueryEscape(strVal(existingPayout[0]["payout_id"])), payoutPayload, "return=minimal", nil)
+		} else {
+			payoutPayload["status"] = "draft"
+			_ = s.DoREST(ctx, http.MethodPost, "teacher_monthly_payouts", payoutPayload, "return=minimal", nil)
+		}
 	}
 
 	s.WriteAuditLog(ctx, teacherUUID, meta, "tuition_payment_recorded", "group_enrollments", stuUUID,
@@ -1590,15 +2136,83 @@ func (s *Store) MarkNotificationRead(ctx context.Context, notifID string) error 
 	}, "return=minimal", nil)
 }
 
+func (s *Store) DeleteNotification(ctx context.Context, teacherUUID, notifID string) error {
+	if !IsUUID(notifID) {
+		return fmt.Errorf("%w: Bildirishnoma identifikatori noto'g'ri", ErrInvalidInput)
+	}
+	return s.DoREST(ctx, http.MethodDelete, fmt.Sprintf("teacher_notifications?notification_id=eq.%s&teacher_id=eq.%s",
+		url.QueryEscape(notifID), url.QueryEscape(teacherUUID)), nil, "return=minimal", nil)
+}
+
+func (s *Store) ClearReadNotifications(ctx context.Context, teacherUUID string) error {
+	return s.DoREST(ctx, http.MethodDelete, fmt.Sprintf("teacher_notifications?teacher_id=eq.%s&is_read=eq.true",
+		url.QueryEscape(teacherUUID)), nil, "return=minimal", nil)
+}
+
+const libraryMetaMarker = "\n<!--BIS_LIB_META:"
+
+func encodeLibraryDescriptionWithMeta(cleanDesc string, meta map[string]any) string {
+	hasMeta := false
+	for _, v := range meta {
+		if v != nil && fmt.Sprintf("%v", v) != "" {
+			hasMeta = true
+			break
+		}
+	}
+	if !hasMeta {
+		return cleanDesc
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return cleanDesc
+	}
+	return strings.TrimSpace(cleanDesc) + libraryMetaMarker + string(b) + "-->"
+}
+
+func decodeLibraryDescriptionAndMeta(raw string) (string, map[string]any) {
+	idx := strings.Index(raw, libraryMetaMarker)
+	if idx < 0 {
+		return raw, map[string]any{}
+	}
+	cleanDesc := strings.TrimSpace(raw[:idx])
+	tail := raw[idx+len(libraryMetaMarker):]
+	endIdx := strings.LastIndex(tail, "-->")
+	if endIdx > 0 {
+		tail = tail[:endIdx]
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(tail), &meta); err != nil || meta == nil {
+		return cleanDesc, map[string]any{}
+	}
+	return cleanDesc, meta
+}
+
 // Library Materials CRUD
 func (s *Store) CreateLibraryMaterial(ctx context.Context, teacherUUID, authorName string, payload map[string]any) (map[string]any, error) {
 	title := strings.TrimSpace(strVal(payload["title"]))
 	if title == "" {
 		return nil, fmt.Errorf("%w: Material nomini kiriting", ErrInvalidInput)
 	}
+	kind := FirstNonEmptyStr(strVal(payload["kind"]), "book")
+	isPrimary := boolVal(payload["isPrimary"], boolVal(payload["isRecommended"], false))
+	metaObj := map[string]any{}
+	if fn := strings.TrimSpace(strVal(payload["fileName"])); fn != "" {
+		metaObj["fileName"] = fn
+	}
+	if fs := strings.TrimSpace(strVal(payload["fileSize"])); fs != "" {
+		metaObj["fileSize"] = fs
+	}
+	if vu := strings.TrimSpace(strVal(payload["videoUrl"])); vu != "" {
+		metaObj["videoUrl"] = vu
+	}
+	if qq, ok := payload["quizQuestions"]; ok && qq != nil {
+		metaObj["quizQuestions"] = qq
+	}
+	fullDesc := encodeLibraryDescriptionWithMeta(strings.TrimSpace(strVal(payload["desc"])), metaObj)
+
 	var created []map[string]any
 	err := s.DoREST(ctx, http.MethodPost, "library_materials", map[string]any{
-		"kind":             FirstNonEmptyStr(strVal(payload["kind"]), "book"),
+		"kind":             kind,
 		"source_type":      "teacher",
 		"title":            title,
 		"level_label":      FirstNonEmptyStr(strVal(payload["level"]), "Pre-Intermediate"),
@@ -1607,10 +2221,10 @@ func (s *Store) CreateLibraryMaterial(ctx context.Context, teacherUUID, authorNa
 		"author_role":      "Ustoz tavsiyasi",
 		"duration_label":   FirstNonEmptyStr(strVal(payload["duration"]), strVal(payload["pagesOrDuration"]), "PDF"),
 		"pages_count":      int(numVal(payload["pagesCount"], 1)),
-		"description_text": strings.TrimSpace(strVal(payload["desc"])),
+		"description_text": fullDesc,
 		"cover_url":        nullIfEmpty(strVal(payload["cover"])),
-		"file_url":         nullIfEmpty(strVal(payload["fileUrl"])),
-		"is_recommended":   true,
+		"file_url":         nullIfEmpty(FirstNonEmptyStr(strVal(payload["fileUrl"]), strVal(payload["videoUrl"]))),
+		"is_recommended":   isPrimary,
 	}, "return=representation", &created)
 	if err != nil {
 		if isMissingTableErr(err) {
@@ -1619,9 +2233,19 @@ func (s *Store) CreateLibraryMaterial(ctx context.Context, teacherUUID, authorNa
 		return nil, err
 	}
 	if len(created) == 0 {
-		return nil, fmt.Errorf("material bazaga yozilmadi")
+		return nil, fmt.Errorf("material saqlanmadi")
 	}
 	return created[0], nil
+}
+
+func (s *Store) SetLibraryMaterialPrimary(ctx context.Context, materialID string, isPrimary bool) error {
+	err := s.DoREST(ctx, http.MethodPatch, "library_materials?material_id=eq."+url.QueryEscape(materialID), map[string]any{
+		"is_recommended": isPrimary,
+	}, "return=representation", nil)
+	if err != nil && isMissingTableErr(err) {
+		return ErrMissingTable
+	}
+	return err
 }
 
 func (s *Store) LikeLibraryMaterial(ctx context.Context, userUUID, materialID string) (int, error) {
@@ -1658,82 +2282,243 @@ func (s *Store) DeleteLibraryMaterial(ctx context.Context, materialID string) er
 }
 
 // =============================================================================
-// REAL-TIME CHAT (group_contextual_messages + direct_messages + Go WS Broadcast)
+// REAL-TIME CHAT (group_contextual_messages + direct_conversations/direct_messages +
+// message_reactions + message_read_receipts + chat_user_settings + user_online_status)
 // =============================================================================
+
+func (s *Store) EnsureDirectConversation(ctx context.Context, userA, userB string) (string, error) {
+	lowID, highID := CanonicalConversationPair(userA, userB)
+	if !IsUUID(lowID) || !IsUUID(highID) {
+		return "", fmt.Errorf("%w: Suhbatdosh UUID topilmadi", ErrInvalidInput)
+	}
+	var existing []map[string]any
+	err := s.DoREST(ctx, http.MethodGet, fmt.Sprintf("direct_conversations?user_low_id=eq.%s&user_high_id=eq.%s&select=conversation_id&limit=1",
+		url.QueryEscape(lowID), url.QueryEscape(highID)), nil, "", &existing)
+	if err != nil {
+		return "", err
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	if len(existing) > 0 {
+		convID := strVal(existing[0]["conversation_id"])
+		_ = s.DoREST(ctx, http.MethodPatch, "direct_conversations?conversation_id=eq."+url.QueryEscape(convID), map[string]any{
+			"last_message_at": nowStr,
+		}, "return=minimal", nil)
+		return convID, nil
+	}
+	var created []map[string]any
+	if err := s.DoREST(ctx, http.MethodPost, "direct_conversations", map[string]any{
+		"user_low_id":     lowID,
+		"user_high_id":    highID,
+		"last_message_at": nowStr,
+	}, "return=representation", &created); err != nil {
+		// Handle concurrent creation race gracefully by re-fetching
+		var retry []map[string]any
+		if rErr := s.DoREST(ctx, http.MethodGet, fmt.Sprintf("direct_conversations?user_low_id=eq.%s&user_high_id=eq.%s&select=conversation_id&limit=1",
+			url.QueryEscape(lowID), url.QueryEscape(highID)), nil, "", &retry); rErr == nil && len(retry) > 0 {
+			return strVal(retry[0]["conversation_id"]), nil
+		}
+		return "", err
+	}
+	if len(created) == 0 {
+		return "", fmt.Errorf("suhbat yaratilmadi")
+	}
+	return strVal(created[0]["conversation_id"]), nil
+}
+
+func (s *Store) resolveChatPeerUUID(ctx context.Context, currentUserUUID, chatKey string) (peerUUID string, isSaved bool, err error) {
+	trimmed := strings.TrimSpace(chatKey)
+	if trimmed == "" || strings.EqualFold(trimmed, "saved") {
+		return currentUserUUID, true, nil
+	}
+	if IsUUID(trimmed) {
+		return trimmed, trimmed == currentUserUUID, nil
+	}
+	if stuUUID, sErr := s.ResolveStudentUUID(ctx, trimmed); sErr == nil && stuUUID != "" {
+		return stuUUID, false, nil
+	}
+	var users []map[string]any
+	if uErr := s.DoREST(ctx, http.MethodGet, "users?display_code=eq."+url.QueryEscape(trimmed)+"&select=user_id&limit=1", nil, "", &users); uErr == nil && len(users) > 0 {
+		uid := strVal(users[0]["user_id"])
+		return uid, uid == currentUserUUID, nil
+	}
+	return "", false, fmt.Errorf("%w: Chat foydalanuvchisi topilmadi (%s)", ErrNotFound, trimmed)
+}
+
+func enrichChatMediaFields(out map[string]any, msgType, mediaURL string, rawMeta any) {
+	meta, _ := rawMeta.(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	t := strings.ToLower(strings.TrimSpace(msgType))
+	switch t {
+	case "photo", "image":
+		out["isPhoto"] = true
+		out["photoUrl"] = mediaURL
+		out["photoRevealed"] = true
+		if title := strVal(meta["photoTitle"]); title != "" {
+			out["photoTitle"] = title
+		}
+	case "video":
+		out["isVideo"] = true
+		out["videoUrl"] = mediaURL
+		if title := strVal(meta["videoTitle"]); title != "" {
+			out["videoTitle"] = title
+		}
+	case "document", "file":
+		out["isDoc"] = true
+		out["docUrl"] = mediaURL
+		out["docName"] = FirstNonEmptyStr(strVal(meta["docName"]), "Hujjat")
+		out["docSize"] = FirstNonEmptyStr(strVal(meta["docSize"]), "Fayl")
+	case "voice", "audio":
+		out["isVoice"] = true
+		out["voiceSrc"] = mediaURL
+		out["voiceDur"] = FirstNonEmptyStr(strVal(meta["voiceDur"]), "0:03")
+		out["voiceSeconds"] = int(numVal(meta["voiceSeconds"], 3))
+	}
+}
 
 func (s *Store) SendChatMessage(ctx context.Context, teacherUUID, teacherName, teacherAvatar, chatKey string, payload map[string]any) (map[string]any, error) {
 	text := strings.TrimSpace(strVal(payload["text"]))
 	msgType := FirstNonEmptyStr(strVal(payload["type"]), "text")
-	if text == "" && strVal(payload["mediaUrl"]) == "" {
+	mediaURL := strings.TrimSpace(FirstNonEmptyStr(
+		strVal(payload["mediaUrl"]),
+		strVal(payload["photoUrl"]),
+		strVal(payload["videoUrl"]),
+		strVal(payload["docUrl"]),
+		strVal(payload["voiceSrc"]),
+	))
+	replyToID := strings.TrimSpace(strVal(payload["replyToId"]))
+	clientMsgID := strings.TrimSpace(strVal(payload["clientMsgId"]))
+	if text == "" && mediaURL == "" {
 		return nil, fmt.Errorf("%w: Xabar matnini kiriting", ErrInvalidInput)
+	}
+
+	mediaMeta := map[string]any{}
+	if existingMeta, ok := payload["mediaMeta"].(map[string]any); ok {
+		for k, v := range existingMeta {
+			mediaMeta[k] = v
+		}
+	}
+	if v := strings.TrimSpace(strVal(payload["docName"])); v != "" {
+		mediaMeta["docName"] = v
+	}
+	if v := strings.TrimSpace(strVal(payload["docSize"])); v != "" {
+		mediaMeta["docSize"] = v
+	}
+	if v := strings.TrimSpace(strVal(payload["photoTitle"])); v != "" {
+		mediaMeta["photoTitle"] = v
+	}
+	if v := strings.TrimSpace(strVal(payload["videoTitle"])); v != "" {
+		mediaMeta["videoTitle"] = v
+	}
+	if v := strings.TrimSpace(strVal(payload["voiceDur"])); v != "" {
+		mediaMeta["voiceDur"] = v
+	}
+	if v := int(numVal(payload["voiceSeconds"], 0)); v > 0 {
+		mediaMeta["voiceSeconds"] = v
 	}
 
 	// Determine if chatKey refers to a real group
 	groupUUID, grpRow, grpErr := s.ResolveGroupUUID(ctx, chatKey)
 	if grpErr == nil && groupUUID != "" {
 		body := map[string]any{
-			"group_id":     groupUUID,
-			"sender_id":    teacherUUID,
-			"message_text": text,
-			"context_tag":  FirstNonEmptyStr(strVal(payload["context"]), "Group Chat"),
+			"group_id":       groupUUID,
+			"sender_user_id": teacherUUID,
+			"message_text":   text,
+			"message_type":   msgType,
 		}
-		extBody := make(map[string]any, len(body)+3)
-		for k, v := range body {
-			extBody[k] = v
+		if mediaURL != "" {
+			body["media_url"] = mediaURL
 		}
-		extBody["message_type"] = msgType
-		if mURL := strings.TrimSpace(strVal(payload["mediaUrl"])); mURL != "" {
-			extBody["media_url"] = mURL
+		if IsUUID(replyToID) {
+			body["reply_to_message_id"] = replyToID
+		}
+		if IsUUID(clientMsgID) {
+			body["client_msg_id"] = clientMsgID
+		}
+		if len(mediaMeta) > 0 {
+			body["media_meta"] = mediaMeta
 		}
 
 		var created []map[string]any
-		err := s.DoREST(ctx, http.MethodPost, "group_contextual_messages", extBody, "return=representation", &created)
+		err := s.DoREST(ctx, http.MethodPost, "group_contextual_messages", body, "return=representation", &created)
 		if err != nil && isMissingColumnErr(err) {
+			delete(body, "media_meta")
 			err = s.DoREST(ctx, http.MethodPost, "group_contextual_messages", body, "return=representation", &created)
 		}
 		if err != nil {
 			return nil, err
 		}
 		if len(created) == 0 {
-			return nil, fmt.Errorf("xabar bazaga yozilmadi")
+			return nil, fmt.Errorf("xabar saqlanmadi")
 		}
 		row := created[0]
+		ts := FirstNonEmptyStr(strVal(row["created_at"]), time.Now().UTC().Format(time.RFC3339))
+		resolvedChatKey := FirstNonEmptyStr(strVal(grpRow["group_code"]), chatKey)
 		outMsg := map[string]any{
-			"id":        strVal(row["message_id"]),
-			"dbTable":   "group_contextual_messages",
-			"chatKey":   FirstNonEmptyStr(strVal(grpRow["group_code"]), chatKey),
-			"sender":    teacherName,
-			"senderId":  teacherUUID,
-			"role":      "O'qituvchi",
-			"avatar":    teacherAvatar,
-			"me":        true,
-			"text":      text,
-			"type":      msgType,
-			"time":      extractHHMM(strVal(row["sent_at"])),
-			"sentAt":    strVal(row["sent_at"]),
-			"reactions": []any{},
+			"id":          strVal(row["message_id"]),
+			"dbTable":     "group_contextual_messages",
+			"chatKey":     resolvedChatKey,
+			"sender":      teacherName,
+			"senderId":    teacherUUID,
+			"role":        "O'qituvchi",
+			"avatar":      teacherAvatar,
+			"me":          true,
+			"mine":        true,
+			"text":        text,
+			"type":        msgType,
+			"mediaUrl":    mediaURL,
+			"mediaMeta":   mediaMeta,
+			"replyToId":   replyToID,
+			"clientMsgId": clientMsgID,
+			"time":        extractHHMM(ts),
+			"sentAt":      ts,
+			"status":      "sent",
+			"reactions":   []any{},
 		}
+		enrichChatMediaFields(outMsg, msgType, mediaURL, mediaMeta)
 		if s.hub != nil {
-			s.hub.Broadcast("chat:message", FirstNonEmptyStr(strVal(grpRow["group_code"]), chatKey), outMsg)
+			s.hub.Broadcast("chat:message", resolvedChatKey, outMsg)
 		}
 		return outMsg, nil
 	}
 
-	// Otherwise persist to direct_messages (teacher <-> student / staff / saved)
+	// Otherwise persist to normalized direct_conversations + direct_messages (004 schema)
+	peerUUID, isSaved, peerErr := s.resolveChatPeerUUID(ctx, teacherUUID, chatKey)
+	if peerErr != nil {
+		return nil, peerErr
+	}
+	convID, convErr := s.EnsureDirectConversation(ctx, teacherUUID, peerUUID)
+	if convErr != nil {
+		if isMissingTableErr(convErr) {
+			return nil, ErrMissingTable
+		}
+		return nil, convErr
+	}
 	dmBody := map[string]any{
-		"chat_key":     chatKey,
-		"sender_id":    teacherUUID,
-		"message_text": text,
-		"message_type": msgType,
+		"conversation_id": convID,
+		"sender_user_id":  teacherUUID,
+		"message_text":    text,
+		"message_type":    msgType,
 	}
-	if IsUUID(chatKey) {
-		dmBody["recipient_id"] = chatKey
+	if mediaURL != "" {
+		dmBody["media_url"] = mediaURL
 	}
-	if mURL := strings.TrimSpace(strVal(payload["mediaUrl"])); mURL != "" {
-		dmBody["media_url"] = mURL
+	if IsUUID(replyToID) {
+		dmBody["reply_to_message_id"] = replyToID
+	}
+	if IsUUID(clientMsgID) {
+		dmBody["client_msg_id"] = clientMsgID
+	}
+	if len(mediaMeta) > 0 {
+		dmBody["media_meta"] = mediaMeta
 	}
 	var created []map[string]any
 	err := s.DoREST(ctx, http.MethodPost, "direct_messages", dmBody, "return=representation", &created)
+	if err != nil && isMissingColumnErr(err) {
+		delete(dmBody, "media_meta")
+		err = s.DoREST(ctx, http.MethodPost, "direct_messages", dmBody, "return=representation", &created)
+	}
 	if err != nil {
 		if isMissingTableErr(err) {
 			return nil, ErrMissingTable
@@ -1741,28 +2526,248 @@ func (s *Store) SendChatMessage(ctx context.Context, teacherUUID, teacherName, t
 		return nil, err
 	}
 	if len(created) == 0 {
-		return nil, fmt.Errorf("shaxsiy xabar bazaga yozilmadi")
+		return nil, fmt.Errorf("shaxsiy xabar saqlanmadi")
 	}
 	row := created[0]
-	outMsg := map[string]any{
-		"id":        strVal(row["message_id"]),
-		"dbTable":   "direct_messages",
-		"chatKey":   chatKey,
-		"sender":    teacherName,
-		"senderId":  teacherUUID,
-		"role":      "O'qituvchi",
-		"avatar":    teacherAvatar,
-		"me":        true,
-		"text":      text,
-		"type":      msgType,
-		"time":      extractHHMM(strVal(row["sent_at"])),
-		"sentAt":    strVal(row["sent_at"]),
-		"reactions": []any{},
+	msgID := strVal(row["message_id"])
+	ts := FirstNonEmptyStr(strVal(row["created_at"]), time.Now().UTC().Format(time.RFC3339))
+
+	// Compute initial delivery status (read for saved, delivered if peer is currently online, else sent)
+	initialStatus := "sent"
+	if isSaved {
+		initialStatus = "read"
+	} else if s.hub != nil && s.hub.IsUserOnline(peerUUID) {
+		initialStatus = "delivered"
+		_ = s.DoREST(ctx, http.MethodPost, "message_read_receipts", map[string]any{
+			"direct_message_id": msgID,
+			"user_id":           peerUUID,
+			"delivered_at":      time.Now().UTC().Format(time.RFC3339),
+		}, "return=minimal", nil)
 	}
+
+	outMsg := map[string]any{
+		"id":             msgID,
+		"conversationId": convID,
+		"dbTable":        "direct_messages",
+		"chatKey":        chatKey,
+		"sender":         teacherName,
+		"senderId":       teacherUUID,
+		"role":           "O'qituvchi",
+		"avatar":         teacherAvatar,
+		"me":             true,
+		"mine":           true,
+		"text":           text,
+		"type":           msgType,
+		"mediaUrl":       mediaURL,
+		"mediaMeta":      mediaMeta,
+		"replyToId":      replyToID,
+		"clientMsgId":    clientMsgID,
+		"time":           extractHHMM(ts),
+		"sentAt":         ts,
+		"status":         initialStatus,
+		"reactions":      []any{},
+	}
+	enrichChatMediaFields(outMsg, msgType, mediaURL, mediaMeta)
 	if s.hub != nil {
 		s.hub.Broadcast("chat:message", chatKey, outMsg)
 	}
 	return outMsg, nil
+}
+
+func (s *Store) ToggleMessageReaction(ctx context.Context, userUUID, userName, userAvatar, chatKey, msgID, reactionVal, reactionKind string) (bool, error) {
+	val := strings.TrimSpace(reactionVal)
+	if val == "" || !IsUUID(msgID) {
+		return false, fmt.Errorf("%w: Reaksiya yoki xabar ID noto'g'ri", ErrInvalidInput)
+	}
+	kind := FirstNonEmptyStr(reactionKind, "emoji")
+	msgCol := "direct_message_id"
+	if _, _, err := s.ResolveGroupUUID(ctx, chatKey); err == nil {
+		msgCol = "group_message_id"
+	}
+
+	// Fetch ALL existing reactions by this user on this message (Telegram single-reaction semantics)
+	var existing []map[string]any
+	q := fmt.Sprintf("message_reactions?%s=eq.%s&user_id=eq.%s&select=reaction_id,reaction_value",
+		msgCol, url.QueryEscape(msgID), url.QueryEscape(userUUID))
+	if err := s.DoREST(ctx, http.MethodGet, q, nil, "", &existing); err != nil {
+		if isMissingTableErr(err) {
+			return false, ErrMissingTable
+		}
+		return false, err
+	}
+
+	sameClicked := false
+	previousEmoji := ""
+	for _, row := range existing {
+		prevVal := strings.TrimSpace(strVal(row["reaction_value"]))
+		if prevVal == val {
+			sameClicked = true
+		} else if previousEmoji == "" && prevVal != "" {
+			previousEmoji = prevVal
+		}
+	}
+
+	// Always remove any previous reaction(s) from this user on this message first
+	if len(existing) > 0 {
+		delQ := fmt.Sprintf("message_reactions?%s=eq.%s&user_id=eq.%s",
+			msgCol, url.QueryEscape(msgID), url.QueryEscape(userUUID))
+		if err := s.DoREST(ctx, http.MethodDelete, delQ, nil, "return=minimal", nil); err != nil {
+			return false, err
+		}
+	}
+
+	added := false
+	if sameClicked {
+		// Clicking the exact same reaction toggles it OFF
+		added = false
+		previousEmoji = val
+	} else {
+		// Selecting a new reaction replaces any previous one
+		body := map[string]any{
+			msgCol:           msgID,
+			"user_id":        userUUID,
+			"reaction_kind":  kind,
+			"reaction_value": val,
+		}
+		if err := s.DoREST(ctx, http.MethodPost, "message_reactions", body, "return=minimal", nil); err != nil {
+			return false, err
+		}
+		added = true
+	}
+
+	if s.hub != nil {
+		s.hub.Broadcast("chat:reaction", chatKey, map[string]any{
+			"chatKey":       chatKey,
+			"messageId":     msgID,
+			"emoji":         val,
+			"previousEmoji": previousEmoji,
+			"kind":          kind,
+			"added":         added,
+			"user": map[string]any{
+				"id":     userUUID,
+				"name":   userName,
+				"avatar": userAvatar,
+			},
+		})
+	}
+	return added, nil
+}
+
+func (s *Store) MarkChatMessagesRead(ctx context.Context, userUUID, chatKey string, msgIDs []string) (int, error) {
+	if !IsUUID(userUUID) {
+		return 0, ErrUnauthorized
+	}
+	isGroup := false
+	if _, _, err := s.ResolveGroupUUID(ctx, chatKey); err == nil {
+		isGroup = true
+	}
+	msgCol := "direct_message_id"
+	if isGroup {
+		msgCol = "group_message_id"
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	marked := make([]string, 0, len(msgIDs))
+	for _, rawID := range msgIDs {
+		mid := strings.TrimSpace(rawID)
+		if !IsUUID(mid) {
+			continue
+		}
+		var existing []map[string]any
+		q := fmt.Sprintf("message_read_receipts?%s=eq.%s&user_id=eq.%s&select=receipt_id,read_at&limit=1",
+			msgCol, url.QueryEscape(mid), url.QueryEscape(userUUID))
+		if err := s.DoREST(ctx, http.MethodGet, q, nil, "", &existing); err != nil {
+			if isMissingTableErr(err) {
+				return 0, ErrMissingTable
+			}
+			continue
+		}
+		if len(existing) > 0 {
+			if strVal(existing[0]["read_at"]) != "" {
+				continue
+			}
+			_ = s.DoREST(ctx, http.MethodPatch, "message_read_receipts?receipt_id=eq."+url.QueryEscape(strVal(existing[0]["receipt_id"])), map[string]any{
+				"read_at": nowStr,
+			}, "return=minimal", nil)
+			marked = append(marked, mid)
+		} else {
+			if err := s.DoREST(ctx, http.MethodPost, "message_read_receipts", map[string]any{
+				msgCol:         mid,
+				"user_id":      userUUID,
+				"delivered_at": nowStr,
+				"read_at":      nowStr,
+			}, "return=minimal", nil); err == nil {
+				marked = append(marked, mid)
+			}
+		}
+	}
+
+	// Best-effort update chat_user_settings.last_read_at
+	_ = s.UpdateChatSettings(ctx, userUUID, chatKey, map[string]any{"lastReadAt": nowStr})
+
+	if len(marked) > 0 && s.hub != nil {
+		s.hub.Broadcast("chat:read", chatKey, map[string]any{
+			"chatKey":    chatKey,
+			"readerId":   userUUID,
+			"messageIds": marked,
+			"readAt":     nowStr,
+		})
+	}
+	return len(marked), nil
+}
+
+func (s *Store) UpdateChatSettings(ctx context.Context, userUUID, chatKey string, payload map[string]any) error {
+	if !IsUUID(userUUID) || strings.TrimSpace(chatKey) == "" {
+		return ErrInvalidInput
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	var existing []map[string]any
+	q := fmt.Sprintf("chat_user_settings?user_id=eq.%s&chat_key=eq.%s&select=user_id&limit=1",
+		url.QueryEscape(userUUID), url.QueryEscape(chatKey))
+	if err := s.DoREST(ctx, http.MethodGet, q, nil, "", &existing); err != nil {
+		if isMissingTableErr(err) {
+			return nil
+		}
+		return err
+	}
+	patch := map[string]any{"updated_at": nowStr}
+	if v, ok := payload["isPinned"]; ok {
+		patch["is_pinned"] = boolVal(v, false)
+	}
+	if v, ok := payload["isMuted"]; ok {
+		patch["is_muted"] = boolVal(v, false)
+	}
+	if v, ok := payload["isArchived"]; ok {
+		patch["is_archived"] = boolVal(v, false)
+	}
+	if v, ok := payload["chatTheme"]; ok {
+		patch["chat_theme"] = strVal(v)
+	}
+	if v, ok := payload["lastReadAt"]; ok {
+		patch["last_read_at"] = strVal(v)
+	}
+	if len(existing) > 0 {
+		return s.DoREST(ctx, http.MethodPatch, fmt.Sprintf("chat_user_settings?user_id=eq.%s&chat_key=eq.%s",
+			url.QueryEscape(userUUID), url.QueryEscape(chatKey)), patch, "return=minimal", nil)
+	}
+	patch["user_id"] = userUUID
+	patch["chat_key"] = chatKey
+	return s.DoREST(ctx, http.MethodPost, "chat_user_settings", patch, "return=minimal", nil)
+}
+
+func (s *Store) UpdateUserPresence(ctx context.Context, userUUID string, isOnline bool, activeConns int, appMode string) error {
+	if !IsUUID(userUUID) {
+		return nil
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	body := map[string]any{
+		"user_id":            userUUID,
+		"is_online":          isOnline,
+		"active_connections": activeConns,
+		"current_app_mode":   FirstNonEmptyStr(appMode, "web_desktop"),
+		"last_seen_at":       nowStr,
+		"updated_at":         nowStr,
+	}
+	return s.DoREST(ctx, http.MethodPost, "user_online_status?on_conflict=user_id", body, "resolution=merge-duplicates,return=minimal", nil)
 }
 
 func (s *Store) EditChatMessage(ctx context.Context, chatKey, msgID, newText string) error {
@@ -1806,7 +2811,14 @@ func (s *Store) DeleteChatMessage(ctx context.Context, chatKey, msgID string) er
 	if _, _, err := s.ResolveGroupUUID(ctx, chatKey); err == nil {
 		table = "group_contextual_messages"
 	}
-	err := s.DoREST(ctx, http.MethodDelete, table+"?message_id=eq."+url.QueryEscape(msgID), nil, "return=minimal", nil)
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	err := s.DoREST(ctx, http.MethodPatch, table+"?message_id=eq."+url.QueryEscape(msgID), map[string]any{
+		"is_deleted": true,
+		"deleted_at": nowStr,
+	}, "return=minimal", nil)
+	if err != nil && isMissingColumnErr(err) {
+		err = s.DoREST(ctx, http.MethodDelete, table+"?message_id=eq."+url.QueryEscape(msgID), nil, "return=minimal", nil)
+	}
 	if err != nil {
 		if isMissingTableErr(err) {
 			return ErrMissingTable

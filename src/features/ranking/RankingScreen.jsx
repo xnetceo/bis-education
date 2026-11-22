@@ -367,7 +367,7 @@ export default function RankingScreen() {
               {visibleTeachers.length === 0 ? (
                 <tr>
                   <td colSpan={6} style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--text-muted)' }}>
-                    Hozircha reyting ma&apos;lumotlari shakllanmagan — o&apos;quvchilar va dars natijalari bazaga kiritilgach avtomatik hisoblanadi.
+                    Hozircha reyting ma&apos;lumotlari shakllanmagan — o&apos;quvchilar va dars natijalari kiritilgach avtomatik hisoblanadi.
                   </td>
                 </tr>
               ) : (

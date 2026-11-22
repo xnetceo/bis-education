@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Calendar, Clock, Plus, Users, X, ArrowUpRight } from 'lucide-react';
+import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCircle } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
+import { findGroupTimeConflict } from '../finance/financeUtils';
 
 const DAYS_ROWS = [
   {
@@ -64,8 +65,6 @@ const LEVEL_OPTIONS = [
   'Kids English',
 ];
 
-const ROOM_OPTIONS = ['1-xona', '2-xona', '3-xona', '4-xona'];
-
 function parseStartMin(timeStr) {
   const m = String(timeStr || '').match(/(\d{1,2}):(\d{2})/);
   if (!m) return 480;
@@ -79,11 +78,17 @@ function normalizeTimeKey(timeStr) {
 }
 
 export default function TimetableScreen() {
-  const { groups, students, jumpToJournalGroup, createGroup } = usePlatform();
+  const { groups, students, lessonPlans, jumpToJournalGroup, createGroup, openCurriculumEditorModal } = usePlatform();
 
   const todayReal = WEEKDAYS_UZ[new Date().getDay()];
   const todayDayObj =
     DAYS_ROWS.find((d) => d.name === todayReal) || DAYS_ROWS[0];
+
+  // Teacher's fixed room assigned by Reception
+  const assignedTeacherRoom = useMemo(() => {
+    const found = (groups || []).find((g) => String(g.room || '').trim());
+    return found?.room || '1-xona';
+  }, [groups]);
 
   // Create-group modal state
   const [createModal, setCreateModal] = useState(null); // { source: 'button' | 'slot', dayName, timeSlot }
@@ -93,7 +98,6 @@ export default function TimetableScreen() {
   const [isCustomTime, setIsCustomTime] = useState(false);
   const [customStart, setCustomStart] = useState('08:00');
   const [customEnd, setCustomEnd] = useState('09:30');
-  const [newRoom, setNewRoom] = useState('1-xona');
   const [newScheduleMode, setNewScheduleMode] = useState('odd');
   const [newSelectedDay, setNewSelectedDay] = useState('Dushanba');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -106,6 +110,25 @@ export default function TimetableScreen() {
     });
     return Array.from(set).sort((a, b) => parseStartMin(a) - parseStartMin(b));
   }, [groups]);
+
+  // Resolve candidate days list for conflict checks
+  const candidateDaysList = useMemo(() => {
+    if (newScheduleMode === 'even') return ['Seshanba', 'Payshanba', 'Shanba'];
+    if (newScheduleMode === 'daily') {
+      return ['Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba'];
+    }
+    if (newScheduleMode === 'single') return [newSelectedDay];
+    return ['Dushanba', 'Chorshanba', 'Juma'];
+  }, [newScheduleMode, newSelectedDay]);
+
+  const activeCandidateTime = isCustomTime
+    ? normalizeTimeKey(`${customStart || '08:00'} – ${customEnd || '09:30'}`)
+    : normalizeTimeKey(newTime || '08:00 – 09:30');
+
+  const activeConflict = useMemo(
+    () => findGroupTimeConflict(groups, candidateDaysList, activeCandidateTime),
+    [groups, candidateDaysList, activeCandidateTime]
+  );
 
   // Count students per group
   const studentCountByGroup = useMemo(() => {
@@ -121,7 +144,18 @@ export default function TimetableScreen() {
   const handleOpenCreateModal = (source, dayObj, slotStr) => {
     const randomNum = Math.floor(200 + Math.random() * 700);
     const targetDay = dayObj || DAYS_ROWS[0];
-    const targetTime = slotStr ? normalizeTimeKey(slotStr) : BASE_TIME_SLOTS[0];
+    const defaultSched = targetDay.schedDefault || 'odd';
+    const defaultDays =
+      defaultSched === 'even'
+        ? ['Seshanba', 'Payshanba', 'Shanba']
+        : ['Dushanba', 'Chorshanba', 'Juma'];
+
+    let targetTime = slotStr ? normalizeTimeKey(slotStr) : BASE_TIME_SLOTS[0];
+    // If opening from the top button, auto-pick the first free slot so it doesn't start on a conflict
+    if (source === 'button' && findGroupTimeConflict(groups, defaultDays, targetTime)) {
+      const freeSlot = timeColumns.find((s) => !findGroupTimeConflict(groups, defaultDays, s));
+      if (freeSlot) targetTime = freeSlot;
+    }
     const parts = targetTime.split('–').map((s) => s.trim());
 
     setNewCode(`ENG-${randomNum}`);
@@ -130,9 +164,8 @@ export default function TimetableScreen() {
     setIsCustomTime(false);
     setCustomStart(parts[0] || '08:00');
     setCustomEnd(parts[1] || '09:30');
-    setNewRoom('1-xona');
     setNewSelectedDay(targetDay.name);
-    setNewScheduleMode(targetDay.schedDefault || 'odd');
+    setNewScheduleMode(defaultSched);
     setCreateModal({
       source,
       dayName: targetDay.name,
@@ -170,9 +203,13 @@ export default function TimetableScreen() {
         : 'odd';
     }
 
+    if (findGroupTimeConflict(groups, daysList, resolvedTime)) {
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      await createGroup({
+      const ok = await createGroup({
         id: cleanCode,
         name: cleanCode,
         level: newLevel,
@@ -181,10 +218,12 @@ export default function TimetableScreen() {
         daysUz,
         daysList,
         sched,
-        room: newRoom || '1-xona',
+        room: assignedTeacherRoom,
         price: 500000,
       });
-      setCreateModal(null);
+      if (ok !== false) {
+        setCreateModal(null);
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -273,25 +312,62 @@ export default function TimetableScreen() {
                                 const stCount =
                                   studentCountByGroup[g.id] ??
                                   (Number(g.paidCount) || 0) + (Number(g.unpaidCount) || 0);
+                                const plannedCount = Array.isArray(lessonPlans)
+                                  ? lessonPlans.filter((lp) => lp.groupId === g.id).length
+                                  : 0;
                                 return (
-                                  <button
+                                  <div
                                     key={g.id}
-                                    type="button"
+                                    role="button"
+                                    tabIndex={0}
                                     onClick={() => jumpToJournalGroup(g.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        jumpToJournalGroup(g.id);
+                                      }
+                                    }}
                                     className={`tt-lesson-card tone-${dayObj.tone}`}
                                     title={`${g.name} (${g.level}) — Jurnalga o'tish`}
+                                    style={{ textAlign: 'left', cursor: 'pointer' }}
                                   >
                                     <div className="tt-lesson-top">
                                       <span className="tt-lesson-code">{g.name}</span>
                                       <ArrowUpRight size={13} className="tt-lesson-arrow" />
                                     </div>
                                     <div className="tt-lesson-level">{g.level}</div>
-                                    <div className="tt-lesson-footer">
-                                      <Users size={11} />
-                                      <span>{stCount} nafar</span>
-                                      {g.room && <span className="tt-lesson-room">• {g.room}</span>}
+                                    <div className="tt-lesson-footer" style={{ justifyContent: 'space-between' }}>
+                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                        <Users size={11} />
+                                        <span>{stCount} nafar</span>
+                                        {g.room && <span className="tt-lesson-room">• {g.room}</span>}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          openCurriculumEditorModal(g.id);
+                                        }}
+                                        title="Dars rejasi va mavzuni tahrirlash"
+                                        style={{
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: 3,
+                                          padding: '2px 6px',
+                                          borderRadius: 6,
+                                          border: '1px solid var(--border)',
+                                          background: 'var(--bg-card)',
+                                          color: 'var(--text-main)',
+                                          fontSize: 10.5,
+                                          fontWeight: 700,
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        <BookOpen size={10} />
+                                        <span>{plannedCount > 0 ? `Reja (${plannedCount})` : 'Reja'}</span>
+                                      </button>
                                     </div>
-                                  </button>
+                                  </div>
                                 );
                               })}
                             </div>
@@ -419,26 +495,61 @@ export default function TimetableScreen() {
                     </div>
                   ) : (
                     <select value={newTime} onChange={(e) => setNewTime(e.target.value)}>
-                      {timeColumns.map((slot) => (
-                        <option key={slot} value={slot}>
-                          {slot}
-                        </option>
-                      ))}
+                      {timeColumns.map((slot) => {
+                        const slotConflict = findGroupTimeConflict(groups, candidateDaysList, slot);
+                        return (
+                          <option key={slot} value={slot} disabled={Boolean(slotConflict)}>
+                            {slotConflict
+                              ? `${slot} (Band: ${slotConflict.name})`
+                              : slot}
+                          </option>
+                        );
+                      })}
                     </select>
                   )}
                 </div>
 
                 <label className="tt-field">
-                  <span>Xona</span>
-                  <select value={newRoom} onChange={(e) => setNewRoom(e.target.value)}>
-                    {ROOM_OPTIONS.map((rm) => (
-                      <option key={rm} value={rm}>
-                        {rm}
-                      </option>
-                    ))}
-                  </select>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <Lock size={12} />
+                    <span>Biriktirilgan xona</span>
+                  </span>
+                  <input
+                    type="text"
+                    value={`${assignedTeacherRoom} (Qabulxona belgilagan)`}
+                    readOnly
+                    style={{
+                      background: 'var(--bg-subtle)',
+                      color: 'var(--text-secondary)',
+                      cursor: 'not-allowed',
+                      fontWeight: 700,
+                    }}
+                  />
                 </label>
               </div>
+
+              {activeConflict && (
+                <div
+                  id="ttConflictWarning"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'rgba(220, 38, 38, 0.08)',
+                    border: '1px solid rgba(220, 38, 38, 0.28)',
+                    color: '#DC2626',
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                  }}
+                >
+                  <AlertCircle size={15} style={{ flexShrink: 0 }} />
+                  <span>
+                    Bu vaqtda sizning <strong>{activeConflict.name}</strong> guruhingiz bor ({activeConflict.time}). Boshqa bo&apos;sh vaqt tanlang.
+                  </span>
+                </div>
+              )}
 
               <div className="tt-field">
                 <span>Dars kunlari tartibi</span>
@@ -472,7 +583,7 @@ export default function TimetableScreen() {
                 <button
                   type="submit"
                   className="btn btn-indigo"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || Boolean(activeConflict)}
                 >
                   {isSubmitting ? "Qo'shilmoqda..." : "Jadvalga qo'shish"}
                 </button>

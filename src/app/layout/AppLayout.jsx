@@ -6,11 +6,6 @@ import PlatformOverlays from '../../features/platform/PlatformOverlays';
 import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
 import {
-  getDebtorStudents,
-  getPaidStudents,
-  getHighPerformingStudents,
-} from '../../features/finance/financeUtils';
-import {
   LayoutDashboard,
   ClipboardCheck,
   Wallet,
@@ -19,28 +14,51 @@ import {
   MessageSquare,
   Trophy,
   Bell,
+  BellRing,
   Eye,
   EyeOff,
   Coins,
   Moon,
   Sun,
   Users,
-  AlertTriangle,
-  CheckCircle2,
-  Award,
-  ChevronRight,
   GraduationCap,
   LogOut,
   Home,
   MessageCircle,
   User,
+  X,
+  ChevronDown,
+  Award,
+  CheckCircle2,
+  AlertTriangle,
+  Layers,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
   { id: 'home', label: 'Bosh sahifa', icon: LayoutDashboard, path: '/app/home' },
   { id: 'journal', label: 'Jurnal', icon: ClipboardCheck, path: '/app/journal' },
-  { id: 'students', label: "O'quvchilar", icon: Users, path: '/app/students', hasFlyout: true },
-  { id: 'finance', label: 'Moliya', icon: Wallet, path: '/app/finance', hasFlyout: true },
+  {
+    id: 'students',
+    label: "O'quvchilar",
+    icon: Users,
+    path: '/app/students/list',
+    children: [
+      { id: 'students-groups', label: 'Guruhlar', icon: Layers, path: '/app/students/groups' },
+      { id: 'students-list', label: "Barcha o'quvchilar", icon: GraduationCap, path: '/app/students/list' },
+      { id: 'students-top', label: "A'lochilar", icon: Award, path: '/app/students/top' },
+    ],
+  },
+  {
+    id: 'finance',
+    label: 'Moliya',
+    icon: Wallet,
+    path: '/app/finance/paid',
+    children: [
+      { id: 'finance-paid', label: "To'laganlar", icon: CheckCircle2, path: '/app/finance/paid' },
+      { id: 'finance-debtors', label: 'Qarzdorlar', icon: AlertTriangle, path: '/app/finance/debtors' },
+      { id: 'finance-salary', label: 'Oylik daromad', icon: Coins, path: '/app/finance/salary' },
+    ],
+  },
   { id: 'lessons', label: 'Kutubxona', icon: BookOpen, path: '/app/lessons' },
   { id: 'timetable', label: 'Dars jadvali', icon: Calendar, path: '/app/timetable' },
   { id: 'messages', label: 'Xabarlar', icon: MessageSquare, path: '/app/messages' },
@@ -51,13 +69,13 @@ const SCREEN_TITLES_MAP = {
   '/app/home': 'Bosh sahifa',
   '/app/journal': 'Jurnal',
   '/app/students': "O'quvchilar",
-  '/app/students/groups': 'Guruhlar',
+  '/app/students/groups': "O'quvchilar • Guruhlar",
   '/app/students/list': "O'quvchilar",
-  '/app/students/top': "A'lochilar",
+  '/app/students/top': "O'quvchilar • A'lochilar",
   '/app/finance': 'Moliya',
-  '/app/finance/paid': "To'laganlar",
-  '/app/finance/debtors': 'Qarzdorlar',
-  '/app/finance/salary': 'Oylik daromad',
+  '/app/finance/paid': "Moliya • To'laganlar",
+  '/app/finance/debtors': 'Moliya • Qarzdorlar',
+  '/app/finance/salary': 'Moliya • Oylik daromad',
   '/app/finance/groups': 'Guruhlar',
   '/app/finance/top': "A'lochilar",
   '/app/lessons': 'Kutubxona',
@@ -72,28 +90,36 @@ export default function AppLayout() {
   const {
     teacher,
     groups,
-    students,
     notifications,
     chatMeta,
     enableLessonNotifications,
     privacyMode,
     togglePrivacy,
-    showToast,
     openCoinsHistoryModal,
     openNotificationsDrawer,
     openLogoutConfirmModal,
-    jumpToFinanceTab,
+    jumpToJournalGroup,
+    liveNotifBanner,
+    dismissLiveNotifBanner,
   } = usePlatform();
 
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [openFlyoutId, setOpenFlyoutId] = useState(null);
+  const [openAccordions, setOpenAccordions] = useState(() => ({
+    students: location.pathname.startsWith('/app/students'),
+    finance: location.pathname.startsWith('/app/finance'),
+  }));
   const sidebarRef = useRef(null);
 
-  const debtorCount = getDebtorStudents(students).length;
-  const paidCount = getPaidStudents(students).length;
-  const topCount = getHighPerformingStudents(students, 70).length;
+  useEffect(() => {
+    if (location.pathname.startsWith('/app/students')) {
+      setOpenAccordions((prev) => ({ ...prev, students: true }));
+    } else if (location.pathname.startsWith('/app/finance')) {
+      setOpenAccordions((prev) => ({ ...prev, finance: true }));
+    }
+  }, [location.pathname]);
+
   const unreadNotifsCount = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read).length
     : 0;
@@ -104,49 +130,6 @@ export default function AppLayout() {
 
   // Active lesson: only shown in the top bar when a lesson is actively open/live
   const activeLiveGroup = groups.find((g) => g.isLive) || null;
-
-  const FLYOUT_MENUS = {
-    students: [
-      {
-        key: 'groups',
-        label: 'Guruhlar',
-        count: `${groups.length} ta`,
-        icon: Users,
-      },
-      {
-        key: 'list',
-        label: "O'quvchilar",
-        count: `${students.length} ta`,
-        icon: GraduationCap,
-      },
-      {
-        key: 'top',
-        label: "A'lochilar",
-        count: `${topCount} ta`,
-        icon: Award,
-      },
-    ],
-    finance: [
-      {
-        key: 'paid',
-        label: "To'laganlar",
-        count: `${paidCount} ta`,
-        icon: CheckCircle2,
-      },
-      {
-        key: 'debtors',
-        label: 'Qarzdorlar',
-        count: `${debtorCount} ta`,
-        icon: AlertTriangle,
-      },
-      {
-        key: 'salary',
-        label: 'Oylik daromad',
-        count: `${teacher.sharePct || 50}%`,
-        icon: Wallet,
-      },
-    ],
-  };
 
   useEffect(() => {
     socketService.connect().catch(() => {});
@@ -220,26 +203,18 @@ export default function AppLayout() {
 
   useEffect(() => {
     const onDocClick = (e) => {
-      if (
-        openFlyoutId &&
-        !e.target.closest('.finance-flyout-menu') &&
-        !e.target.closest('#nav-item-finance') &&
-        !e.target.closest('#nav-item-students')
-      ) {
-        setOpenFlyoutId(null);
-      }
       if (sidebarExpanded && sidebarRef.current && !sidebarRef.current.contains(e.target)) {
         setSidebarExpanded(false);
       }
     };
     document.addEventListener('click', onDocClick);
     return () => document.removeEventListener('click', onDocClick);
-  }, [openFlyoutId, sidebarExpanded]);
+  }, [sidebarExpanded]);
 
   const handleSidebarEmptyClick = (e) => {
     if (
       !e.target.closest(
-        '.nav-btn, .finance-flyout-menu, #btnToggleSidebarHamburger, #brandHomeBtn, #sidebarProfileCard, button, a'
+        '.nav-btn, #btnToggleSidebarHamburger, #brandHomeBtn, #sidebarProfileCard, button, a'
       )
     ) {
       e.stopPropagation();
@@ -276,10 +251,7 @@ export default function AppLayout() {
           <div
             className="bis-brand-row"
             id="brandHomeBtn"
-            onClick={() => {
-              setOpenFlyoutId(null);
-              navigate('/app/home');
-            }}
+            onClick={() => navigate('/app/home')}
             title="Bosh sahifa"
           >
             <div className="bis-emblem-box">
@@ -321,79 +293,82 @@ export default function AppLayout() {
           <ul className="nav-list" id="mainNavList">
             {NAV_ITEMS.map((item) => {
               const IconComp = item.icon;
-              const hasFlyout = Boolean(item.hasFlyout);
-              const isFlyoutOpen = openFlyoutId === item.id;
+              const hasChildren = Array.isArray(item.children) && item.children.length > 0;
               const active =
                 item.id === 'finance'
                   ? location.pathname.startsWith('/app/finance')
                   : item.id === 'students'
                   ? location.pathname.startsWith('/app/students')
                   : location.pathname === item.path;
-
-              const subItems = FLYOUT_MENUS[item.id] || [];
-              const isHighlighted = openFlyoutId ? isFlyoutOpen : active;
+              const isOpen = hasChildren && Boolean(openAccordions[item.id]);
 
               return (
-                <li key={item.id} style={{ position: 'relative' }}>
+                <li key={item.id} className="nav-item-li" style={{ position: 'relative' }}>
                   <button
                     type="button"
                     id={`nav-item-${item.id}`}
+                    aria-expanded={hasChildren ? isOpen : undefined}
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (hasFlyout) {
-                        setOpenFlyoutId((prev) => (prev === item.id ? null : item.id));
+                      if (hasChildren) {
+                        setOpenAccordions((prev) => ({
+                          ...prev,
+                          [item.id]: !prev[item.id],
+                        }));
+                        if (!active) {
+                          navigate(item.path);
+                        }
                       } else {
-                        setOpenFlyoutId(null);
                         navigate(item.path);
                       }
                     }}
-                    className={`nav-btn ${isHighlighted ? 'active' : ''}`}
+                    className={`nav-btn ${active ? 'active' : ''} ${hasChildren ? 'has-accordion' : ''}`}
                     title={item.label}
                   >
-                    <IconComp size={20} strokeWidth={2.2} />
+                    <span className="nav-icon-wrap">
+                      <IconComp size={20} strokeWidth={2.2} />
+                      {hasChildren && !sidebarExpanded && (
+                        <ChevronDown
+                          size={11}
+                          strokeWidth={2.6}
+                          className={`nav-collapsed-chevron ${isOpen ? 'is-open' : ''}`}
+                        />
+                      )}
+                    </span>
                     <span className="nav-label">{item.label}</span>
-                    {hasFlyout && (
-                      <ChevronRight
+                    {hasChildren && (
+                      <ChevronDown
                         size={15}
-                        className="nav-label"
-                        style={{ marginLeft: 'auto', opacity: 0.75 }}
+                        strokeWidth={2.3}
+                        className={`nav-accordion-chevron ${isOpen ? 'is-open' : ''}`}
                       />
                     )}
                   </button>
 
-                  {hasFlyout && isFlyoutOpen && (
-                    <div
-                      className="finance-flyout-menu"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="finance-flyout-list">
-                        {subItems.map((sub) => {
-                          const SubIcon = sub.icon;
-                          const isSubActive =
-                            location.pathname === `/app/finance/${sub.key}` ||
-                            location.pathname === `/app/students/${sub.key}`;
-                          return (
+                  {hasChildren && isOpen && (
+                    <ul className="nav-sublist" role="group" aria-label={`${item.label} bo'limlari`}>
+                      {item.children.map((sub) => {
+                        const SubIcon = sub.icon;
+                        const subActive = location.pathname === sub.path;
+                        return (
+                          <li key={sub.id}>
                             <button
-                              key={sub.key}
                               type="button"
-                              id={`flyout-item-${sub.key}`}
+                              id={`nav-sub-${sub.id}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setOpenFlyoutId(null);
-                                jumpToFinanceTab(sub.key);
+                                navigate(sub.path);
                               }}
-                              className={`finance-flyout-item ${isSubActive ? 'active' : ''}`}
+                              className={`nav-sub-btn ${subActive ? 'active' : ''}`}
+                              title={sub.label}
                             >
-                              <div className="finance-flyout-icon">
-                                <SubIcon size={16} strokeWidth={2.2} />
-                              </div>
-                              <span className="finance-flyout-title">{sub.label}</span>
-                              <span className="finance-flyout-count">{sub.count}</span>
+                              <SubIcon size={16} strokeWidth={2.2} />
+                              <span className="nav-sub-label">{sub.label}</span>
                             </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   )}
                 </li>
               );
@@ -407,7 +382,6 @@ export default function AppLayout() {
             id="nav-item-logout"
             onClick={(e) => {
               e.stopPropagation();
-              setOpenFlyoutId(null);
               openLogoutConfirmModal();
             }}
             className="nav-btn"
@@ -473,13 +447,51 @@ export default function AppLayout() {
               className="icon-action-btn"
               id="btnHeaderNotifications"
               onClick={openNotificationsDrawer}
-              title="Bildirishnomalar"
-              style={{ position: 'relative' }}
+              title={
+                unreadNotifsCount > 0
+                  ? `${unreadNotifsCount} ta o'qilmagan bildirishnoma`
+                  : 'Bildirishnomalar'
+              }
+              style={{
+                position: 'relative',
+                ...(unreadNotifsCount > 0
+                  ? {
+                      borderColor: 'rgba(220, 38, 38, 0.45)',
+                      background: 'rgba(220, 38, 38, 0.08)',
+                      color: '#DC2626',
+                    }
+                  : {}),
+              }}
             >
-              <Bell size={18} strokeWidth={2.2} />
+              {unreadNotifsCount > 0 ? (
+                <BellRing size={18} strokeWidth={2.3} />
+              ) : (
+                <Bell size={18} strokeWidth={2.2} />
+              )}
               {unreadNotifsCount > 0 && (
-                <span className="header-mini-badge">
-                  {unreadNotifsCount > 9 ? '9+' : unreadNotifsCount}
+                <span
+                  id="headerNotificationsUnreadBadge"
+                  style={{
+                    position: 'absolute',
+                    top: -5,
+                    right: -5,
+                    minWidth: 20,
+                    height: 20,
+                    padding: '0 5px',
+                    borderRadius: 999,
+                    background: '#DC2626',
+                    color: '#FFFFFF',
+                    fontSize: 11,
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    border: '2px solid var(--bg-card)',
+                    boxShadow: '0 2px 8px rgba(220, 38, 38, 0.42)',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {unreadNotifsCount > 99 ? '99+' : unreadNotifsCount}
                 </span>
               )}
             </button>
@@ -528,7 +540,9 @@ export default function AppLayout() {
                 )}
                 <div className="header-teacher-meta">
                   <span className="header-teacher-name js-teacher-name">{teacher.name}</span>
-                  <span className="header-teacher-role">O'qituvchi</span>
+                  <span className="header-teacher-role" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    O&apos;qituvchi {teacher.id ? `• ID: ${teacher.id}` : ''}
+                  </span>
                 </div>
               </button>
             )}
@@ -646,11 +660,105 @@ export default function AppLayout() {
         })}
       </nav>
 
+      {/* Live Noticeable Notification Alert Banner */}
+      {liveNotifBanner && (
+        <div
+          id="liveNotificationAlertBanner"
+          role="status"
+          aria-live="polite"
+          style={{
+            position: 'fixed',
+            top: 72,
+            right: 20,
+            zIndex: 1450,
+            maxWidth: 380,
+            width: 'calc(100vw - 32px)',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderLeft: `4px solid ${liveNotifBanner.tagColor || '#DC2626'}`,
+            borderRadius: 14,
+            boxShadow: '0 16px 38px rgba(15, 23, 42, 0.22)',
+            padding: '13px 14px',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 12,
+          }}
+        >
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 10,
+              background: 'rgba(220, 38, 38, 0.1)',
+              color: liveNotifBanner.tagColor || '#DC2626',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <BellRing size={18} strokeWidth={2.3} />
+          </div>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <strong style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--text-main)' }}>
+                {liveNotifBanner.name || 'Yangi bildirishnoma'}
+              </strong>
+              <button
+                type="button"
+                aria-label="Yopish"
+                onClick={dismissLiveNotifBanner}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  padding: 2,
+                  display: 'inline-flex',
+                }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12.5, lineHeight: 1.45, color: 'var(--text-secondary)', marginTop: 3 }}>
+              {liveNotifBanner.text}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9 }}>
+              <button
+                type="button"
+                className="btn btn-indigo btn-sm"
+                onClick={() => {
+                  const grp = liveNotifBanner.groupCode;
+                  dismissLiveNotifBanner();
+                  if (grp) {
+                    jumpToJournalGroup(grp);
+                  } else {
+                    openNotificationsDrawer();
+                  }
+                }}
+              >
+                Ko&apos;rish
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  dismissLiveNotifBanner();
+                  openNotificationsDrawer();
+                }}
+              >
+                Barcha xabarnomalar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modals, Drawers, Fullscreen TV Reader */}
       <PlatformOverlays />
 
-      {/* Floating AI Assistant */}
-      {location.pathname !== '/app/messages' && <AIAssistantPanel />}
+      {/* Spacious BIS AI Workspace Modal (launcher hidden inside Messenger so it never covers composer) */}
+      <AIAssistantPanel hideFloatingTrigger={location.pathname === '/app/messages'} />
     </div>
   );
 }

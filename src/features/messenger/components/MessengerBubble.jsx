@@ -1,7 +1,89 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, FileText, Forward, Pause, Play, Trash2 } from 'lucide-react';
-import { AVT } from '../../platform/mockData';
+import {
+  Check,
+  CheckCheck,
+  Clock,
+  Download,
+  FileText,
+  Forward,
+  Pause,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import { formatVoiceClock } from '../messengerConstants';
+
+/**
+ * Xabar holati indikatori:
+ * - sending: soatcha (yuborilmoqda)
+ * - sent: 1 ta pitichka (bazaga saqlandi)
+ * - delivered: 2 ta kulrang pitichka (qabul qiluvchiga yetkazildi)
+ * - read: 2 ta ko'k pitichka (o'qildi)
+ */
+function MessageDeliveryTick({ status }) {
+  const st = status || 'sent';
+  const [showSlowClock, setShowSlowClock] = useState(
+    () => typeof navigator !== 'undefined' && navigator.onLine === false
+  );
+
+  useEffect(() => {
+    if (st !== 'sending') {
+      setShowSlowClock(false);
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setShowSlowClock(true);
+      return;
+    }
+    const timer = setTimeout(() => setShowSlowClock(true), 420);
+    return () => clearTimeout(timer);
+  }, [st]);
+
+  if (st === 'sending') {
+    if (!showSlowClock) {
+      return <span className="inline-flex w-[13px] items-center" data-msg-status="sending-fast" />;
+    }
+    return (
+      <span
+        className="inline-flex items-center opacity-75"
+        title="Internet sekin — yuborilmoqda..."
+        data-msg-status="sending"
+      >
+        <Clock size={12} strokeWidth={2.3} />
+      </span>
+    );
+  }
+  if (st === 'read') {
+    return (
+      <span
+        className="inline-flex items-center text-sky-400"
+        title="O'qildi"
+        data-msg-status="read"
+      >
+        <CheckCheck size={14} strokeWidth={2.6} />
+      </span>
+    );
+  }
+  if (st === 'delivered') {
+    return (
+      <span
+        className="inline-flex items-center opacity-85"
+        title="Yetkazildi"
+        data-msg-status="delivered"
+      >
+        <CheckCheck size={14} strokeWidth={2.4} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center opacity-85"
+      title="Yuborildi"
+      data-msg-status="sent"
+    >
+      <Check size={13} strokeWidth={2.6} />
+    </span>
+  );
+}
 
 /**
  * Oddiy Telegram formatlash (**qalin**, *qiyshiq*, `kod`) ni xavfsiz React elementlariga aylantiradi
@@ -281,7 +363,7 @@ function getNormalizedReactions(msg) {
           {
             id: msg.reaction.isMine ? 'me' : 'peer',
             name: msg.reaction.user || 'Foydalanuvchi',
-            avatar: msg.reaction.avatar || AVT[0],
+            avatar: msg.reaction.avatar || '',
             isMine: Boolean(msg.reaction.isMine),
           },
         ],
@@ -310,7 +392,7 @@ export default function MessengerBubble({
   onOpenSenderProfile,
   onDeleteMessage,
 }) {
-  const [photoRevealed, setPhotoRevealed] = useState(() => Boolean(msg?.photoRevealed));
+  const [photoRevealed, setPhotoRevealed] = useState(() => Boolean(msg?.photoRevealed ?? msg?.photoUrl));
   const showDatePill = Boolean(msg.date && msg.date !== prevDate);
 
   if (msg.isSystem) {
@@ -328,8 +410,14 @@ export default function MessengerBubble({
     );
   }
 
-  const isMine = Boolean(msg.mine);
-  const avatarSrc = msg.avatar || AVT[0];
+  const isMine = Boolean(msg.mine ?? msg.me);
+  const avatarSrc = msg.avatar || '';
+  const senderInitials = String(msg.sender || 'F')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('') || 'F';
   const reactionsList = getNormalizedReactions(msg);
   const hasMediaOrDoc = Boolean(msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName);
   const isPurePhoto = Boolean(
@@ -390,11 +478,17 @@ export default function MessengerBubble({
             title={`${msg.sender || 'Foydalanuvchi'} profilini ko'rish`}
             className="chat-msg-avatar-btn shrink-0"
           >
-            <img
-              src={avatarSrc}
-              alt={msg.sender || 'Avatar'}
-              className="chat-msg-avatar"
-            />
+            {avatarSrc ? (
+              <img
+                src={avatarSrc}
+                alt={msg.sender || 'Avatar'}
+                className="chat-msg-avatar"
+              />
+            ) : (
+              <span className="chat-msg-avatar inline-flex items-center justify-center bg-indigo-500/85 text-[11px] font-extrabold text-white">
+                {senderInitials}
+              </span>
+            )}
           </button>
         )}
 
@@ -478,7 +572,7 @@ export default function MessengerBubble({
               {isPurePhoto && (
                 <span className="chat-photo-time-badge">
                   <span>{msg.time || '11:20'}</span>
-                  {isMine && <span className="font-bold">✓✓</span>}
+                  {isMine && <MessageDeliveryTick status={msg.status} />}
                 </span>
               )}
             </div>
@@ -556,15 +650,29 @@ export default function MessengerBubble({
                       >
                         <span className="react-emoji">{r.emoji}</span>
                         <span className="react-avatars-stack">
-                          {r.users.slice(0, 3).map((u, uIdx) => (
-                            <img
-                              key={`${u.id || uIdx}`}
-                              src={u.avatar || AVT[0]}
-                              alt={u.name || 'User'}
-                              className="react-avatar"
-                            />
-                          ))}
+                          {r.users.slice(0, 3).map((u, uIdx) =>
+                            u.avatar ? (
+                              <img
+                                key={`${u.id || uIdx}`}
+                                src={u.avatar}
+                                alt={u.name || 'User'}
+                                className="react-avatar"
+                              />
+                            ) : (
+                              <span
+                                key={`${u.id || uIdx}`}
+                                className="react-avatar inline-flex items-center justify-center bg-indigo-500/80 text-[9px] font-bold text-white"
+                              >
+                                {(u.name || 'U').trim().charAt(0).toUpperCase()}
+                              </span>
+                            )
+                          )}
                         </span>
+                        {r.users.length > 1 && (
+                          <span className="text-[11px] font-bold opacity-85">
+                            {r.users.length}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -574,7 +682,7 @@ export default function MessengerBubble({
               <span className="bubble-meta-float">
                 {msg.edited && <span>tahrirlandi •</span>}
                 <span>{msg.time || '14:00'}</span>
-                {isMine && <span className="font-bold tracking-tighter">✓✓</span>}
+                {isMine && <MessageDeliveryTick status={msg.status} />}
               </span>
             </div>
           )}

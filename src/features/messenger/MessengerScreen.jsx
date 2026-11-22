@@ -14,6 +14,7 @@ import {
   Forward,
   Image as ImageIcon,
   Italic,
+  Loader2,
   Mic,
   Minimize2,
   MoreVertical,
@@ -27,11 +28,13 @@ import {
   Send,
   Settings,
   Smile,
+  Sparkles,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
+import { uploadPlatformFile } from '../../services/nvidiaAiService';
 import MessengerBubble from './components/MessengerBubble';
 import { ChatSettingsSubview, FolderEditSubview } from './components/MessengerLeftSubviews';
 import {
@@ -251,6 +254,7 @@ export default function MessengerScreen() {
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,
+    markChatMessagesRead,
     clearChatHistory,
     deleteChat,
     toggleChatPin,
@@ -259,6 +263,7 @@ export default function MessengerScreen() {
     setAutoDeleteForChat,
     saveFolderConfig,
     openImagePreviewModal,
+    openAiModal,
     showToast,
   } = usePlatform();
 
@@ -294,7 +299,8 @@ export default function MessengerScreen() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [emojiMenuOpen, setEmojiMenuOpen] = useState(false);
   const [emojiCat, setEmojiCat] = useState('popular');
-  const [pendingMediaUpload, setPendingMediaUpload] = useState(null); // { isVideo, dataUrl, name, sizeLabel, initialCaption }
+  const [pendingMediaUpload, setPendingMediaUpload] = useState(null); // { isVideo, file, dataUrl, name, sizeLabel, initialCaption }
+  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
 
   // Message actions (Pin, Reply, Edit, Select, Forward, Confirm)
   const [pinnedMsgMap, setPinnedMsgMap] = useState({}); // Record<chatId, { idx, sender, text }>
@@ -436,6 +442,12 @@ export default function MessengerScreen() {
       }),
     [groups, allChatStudents, resolvedStaffList, customPeers, chatHistory, chatMeta, groupPhotosMap]
   );
+
+  useEffect(() => {
+    if (activeChatId && typeof markChatMessagesRead === 'function') {
+      markChatMessagesRead(activeChatId);
+    }
+  }, [activeChatId, markChatMessagesRead]);
 
   const folderRawLists = useMemo(() => {
     const customDirectList = Object.values(customPeers).filter((p) => p.folder === 'direct');
@@ -1020,12 +1032,35 @@ export default function MessengerScreen() {
     const durStr = formatVoiceClock(elapsedRealSec);
     const chatTargetId = activeChat.id;
 
-    const finalizeVoiceMessage = (voiceDataUrl) => {
+    const finalizeVoiceMessage = async (voiceBlobOrUrl, mimeType = 'audio/webm') => {
+      let resolvedUrl = typeof voiceBlobOrUrl === 'string' ? voiceBlobOrUrl : '';
+      if (voiceBlobOrUrl && typeof voiceBlobOrUrl !== 'string') {
+        setIsUploadingMedia(true);
+        try {
+          const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
+          const uploaded = await uploadPlatformFile(voiceBlobOrUrl, {
+            fileName: `voice-${Date.now()}.${ext}`,
+            mimeType,
+          });
+          resolvedUrl = uploaded.url;
+        } catch {
+          showToast("Ovozli xabar yuklanmadi, qayta urinib ko'ring", 'error');
+          return;
+        } finally {
+          setIsUploadingMedia(false);
+        }
+      }
+      if (!resolvedUrl) {
+        showToast("Ovoz yozib olinmadi, mikrofon ruxsatini tekshiring", 'error');
+        return;
+      }
+
       sendMessageToChat(chatTargetId, {
         isVoice: true,
         voiceDur: durStr,
         voiceSeconds: elapsedRealSec,
-        voiceSrc: voiceDataUrl || undefined,
+        voiceSrc: resolvedUrl,
+        mediaUrl: resolvedUrl,
       });
       setChatSharedMedia((prev) => [
         {
@@ -1036,7 +1071,6 @@ export default function MessengerScreen() {
         },
         ...prev,
       ]);
-      showToast(`Ovozli xabar yuborildi (${durStr})`);
       setTimeout(() => scrollToBottom(true), 40);
     };
 
@@ -1051,18 +1085,7 @@ export default function MessengerScreen() {
         if (chunks.length > 0) {
           const blob = new Blob(chunks, { type: mimeType });
           if (blob.size > 0) {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
-                finalizeVoiceMessage(reader.result);
-              } else {
-                finalizeVoiceMessage(URL.createObjectURL(blob));
-              }
-            };
-            reader.onerror = () => {
-              finalizeVoiceMessage(URL.createObjectURL(blob));
-            };
-            reader.readAsDataURL(blob);
+            finalizeVoiceMessage(blob, mimeType);
             return;
           }
         }
@@ -1099,7 +1122,7 @@ export default function MessengerScreen() {
     const isImage = file.type.startsWith('image/');
     const isVideo = file.type.startsWith('video/');
     if (!isImage && !isVideo) {
-      showToast('Faqat rasm yoki video fayl tanlang!');
+      showToast('Faqat rasm yoki video fayl tanlang', 'error');
       e.target.value = '';
       return;
     }
@@ -1114,6 +1137,7 @@ export default function MessengerScreen() {
       if (typeof reader.result === 'string') {
         setPendingMediaUpload({
           isVideo,
+          file,
           dataUrl: reader.result,
           name: file.name,
           sizeLabel,
@@ -1126,55 +1150,82 @@ export default function MessengerScreen() {
     setAttachMenuOpen(false);
   };
 
-  const handleConfirmSendPendingMedia = (captionText) => {
-    if (!pendingMediaUpload || !activeChat) return;
-    if (pendingMediaUpload.isVideo) {
-      sendMessageToChat(activeChat.id, {
-        isVideo: true,
-        videoUrl: pendingMediaUpload.dataUrl,
-        videoTitle: pendingMediaUpload.name,
-        text: captionText || undefined,
-      });
-    } else {
-      sendMessageToChat(activeChat.id, {
-        isPhoto: true,
-        photoUrl: pendingMediaUpload.dataUrl,
-        photoTitle: pendingMediaUpload.name,
-        text: captionText || undefined,
-      });
-    }
-
-    setChatSharedMedia((prev) => [
-      {
-        type: 'photo',
-        title: pendingMediaUpload.name,
-        url: pendingMediaUpload.dataUrl,
-        isVideo: pendingMediaUpload.isVideo,
-        date: `Bugun, ${getNowTimeStr()}`,
-      },
-      ...prev,
-    ]);
-
-    if (draftText.trim()) pushDraftChange('');
+  const handleConfirmSendPendingMedia = async (captionText) => {
+    if (!pendingMediaUpload || !activeChat || isUploadingMedia) return;
+    const uploadItem = pendingMediaUpload;
+    const chatTargetId = activeChat.id;
     setPendingMediaUpload(null);
-    showToast(pendingMediaUpload.isVideo ? 'Video yuborildi' : 'Rasm yuborildi');
-    setTimeout(() => scrollToBottom(true), 40);
+    if (draftText.trim()) pushDraftChange('');
+
+    setIsUploadingMedia(true);
+    try {
+      const uploaded = await uploadPlatformFile(uploadItem.file || uploadItem.dataUrl, {
+        fileName: uploadItem.name,
+        mimeType: uploadItem.file?.type,
+      });
+      const mediaUrl = uploaded.url;
+
+      if (uploadItem.isVideo) {
+        sendMessageToChat(chatTargetId, {
+          isVideo: true,
+          videoUrl: mediaUrl,
+          mediaUrl,
+          videoTitle: uploadItem.name,
+          text: captionText || undefined,
+        });
+      } else {
+        sendMessageToChat(chatTargetId, {
+          isPhoto: true,
+          photoUrl: mediaUrl,
+          mediaUrl,
+          photoTitle: uploadItem.name,
+          photoRevealed: true,
+          text: captionText || undefined,
+        });
+      }
+
+      setChatSharedMedia((prev) => [
+        {
+          type: 'photo',
+          title: uploadItem.name,
+          url: mediaUrl,
+          isVideo: uploadItem.isVideo,
+          date: `Bugun, ${getNowTimeStr()}`,
+        },
+        ...prev,
+      ]);
+
+      setTimeout(() => scrollToBottom(true), 40);
+    } catch {
+      showToast("Media fayl yuklanmadi, qayta urinib ko'ring", 'error');
+    } finally {
+      setIsUploadingMedia(false);
+    }
   };
 
-  const handleFileUpload = (e) => {
+  const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file || !activeChat) return;
+    const chatTargetId = activeChat.id;
     const sizeLabel =
       file.size >= 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.max(1, Math.round(file.size / 1024))} KB`;
-    const reader = new FileReader();
-    reader.onload = () => {
-      sendMessageToChat(activeChat.id, {
+    e.target.value = '';
+    setAttachMenuOpen(false);
+
+    setIsUploadingMedia(true);
+    try {
+      const uploaded = await uploadPlatformFile(file, {
+        fileName: file.name,
+        mimeType: file.type,
+      });
+      sendMessageToChat(chatTargetId, {
         isDoc: true,
         docName: file.name,
         docSize: sizeLabel,
-        docUrl: typeof reader.result === 'string' ? reader.result : undefined,
+        docUrl: uploaded.url,
+        mediaUrl: uploaded.url,
       });
       setChatSharedMedia((prev) => [
         {
@@ -1185,12 +1236,12 @@ export default function MessengerScreen() {
         },
         ...prev,
       ]);
-      showToast(`Hujjat yuborildi: ${file.name}`);
       setTimeout(() => scrollToBottom(true), 40);
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-    setAttachMenuOpen(false);
+    } catch {
+      showToast("Hujjat yuklanmadi, qayta urinib ko'ring", 'error');
+    } finally {
+      setIsUploadingMedia(false);
+    }
   };
 
   // Forward targets list
@@ -1608,11 +1659,21 @@ export default function MessengerScreen() {
                     </div>
                   </div>
 
-                  {/* O'ng tugmalar (Faqat Qidiruv va 3-nuqta — qo'ng'iroq tugmasi yo'q) */}
+                  {/* O'ng tugmalar: BIS AI, Qidiruv va 3-nuqta */}
                   <div
-                    className="relative flex items-center gap-1"
+                    className="relative flex items-center gap-1.5"
                     onClick={(e) => e.stopPropagation()}
                   >
+                    <button
+                      type="button"
+                      id="btnOpenBisAiFromChat"
+                      onClick={() => openAiModal()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-[12px] font-bold text-indigo-300 transition hover:bg-indigo-500/25"
+                      title="BIS AI Yordamchini ochish (barcha chatlarni tahlil qiladi)"
+                    >
+                      <Sparkles size={14} />
+                      <span>BIS AI</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => setInChatSearchOpen((prev) => !prev)}
@@ -2162,14 +2223,23 @@ export default function MessengerScreen() {
                                 <button
                                   type="button"
                                   id="btnChatAttach"
+                                  disabled={isUploadingMedia}
                                   onClick={() => {
                                     setAttachMenuOpen((prev) => !prev);
                                     setEmojiMenuOpen(false);
                                   }}
                                   className="chat-attach-btn"
-                                  title="Rasm, video yoki hujjat biriktirish"
+                                  title={
+                                    isUploadingMedia
+                                      ? 'Fayl yuklanmoqda...'
+                                      : 'Rasm, video yoki hujjat biriktirish'
+                                  }
                                 >
-                                  <Paperclip size={19} />
+                                  {isUploadingMedia ? (
+                                    <Loader2 size={18} className="animate-spin text-indigo-400" />
+                                  ) : (
+                                    <Paperclip size={19} />
+                                  )}
                                 </button>
 
                                 {attachMenuOpen && (

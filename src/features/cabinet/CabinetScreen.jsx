@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { detectCardNetwork } from '../../shared/utils/uxHelpers';
 import {
   User,
   Send,
@@ -26,6 +27,9 @@ import {
   Coins,
   Users,
   Trash2,
+  Plus,
+  Star,
+  Loader2,
 } from 'lucide-react';
 
 const LANGUAGE_LABELS = {
@@ -47,6 +51,7 @@ export default function CabinetScreen() {
     updateUiThemeMode,
     extraCards,
     createExtraCard,
+    setPrimaryCard,
     deleteExtraCard,
     groups,
     coinsLog,
@@ -60,13 +65,15 @@ export default function CabinetScreen() {
     openNotificationsDrawer,
   } = usePlatform();
 
-  const [name, setName] = useState(teacher.name);
-  const [phone, setPhone] = useState(teacher.phone);
-  const [telegram, setTelegram] = useState(teacher.telegram);
-  const [cardNumber, setCardNumber] = useState(teacher.cardNumber || '');
-  const [cardModalMode, setCardModalMode] = useState(null); // null | 'edit' | 'add'
+  const [phone, setPhone] = useState(teacher.phone || '');
+  const [telegram, setTelegram] = useState(teacher.telegram || '');
+  const [cardModalMode, setCardModalMode] = useState(null); // null | 'select' | 'add'
   const [modalCardNumber, setModalCardNumber] = useState('');
-  const [modalCardLabel, setModalCardLabel] = useState('UZCARD / HUMO');
+  const [modalCardLabel, setModalCardLabel] = useState('');
+  const [modalCardAsPrimary, setModalCardAsPrimary] = useState(true);
+  const [cardSaving, setCardSaving] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
   const [activeSheet, setActiveSheet] = useState(null);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
 
@@ -86,10 +93,8 @@ export default function CabinetScreen() {
   };
 
   useEffect(() => {
-    setName(teacher.name || '');
     setPhone(teacher.phone || '');
     setTelegram(teacher.telegram || '');
-    setCardNumber(formatCardNumberDigitsOnly(teacher.cardNumber || ''));
     setAvatarLoadError(false);
   }, [teacher.name, teacher.phone, teacher.telegram, teacher.cardNumber, teacher.avatar]);
 
@@ -114,47 +119,74 @@ export default function CabinetScreen() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       if (typeof ev.target?.result === 'string') {
         setAvatarLoadError(false);
-        saveTeacherProfile({ avatar: ev.target.result });
-        showToast('Profil rasmingiz yangilandi!');
+        setAvatarUploading(true);
+        try {
+          await saveTeacherProfile({ avatar: ev.target.result }, { silent: true });
+        } finally {
+          setAvatarUploading(false);
+        }
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
 
-  const handleRemoveAvatar = () => {
+  const handleRemoveAvatar = async () => {
     setAvatarLoadError(false);
-    saveTeacherProfile({ avatar: '' });
-    showToast("Profil rasmi o'chirildi");
+    setAvatarUploading(true);
+    try {
+      await saveTeacherProfile({ avatar: '' }, { silent: true });
+    } finally {
+      setAvatarUploading(false);
+    }
   };
 
-  const handleSaveChanges = () => {
-    const formattedCard = formatCardNumberDigitsOnly(cardNumber);
-    setCardNumber(formattedCard);
-    saveTeacherProfile({
-      name: name.trim() || teacher.name,
-      phone: phone.trim() || teacher.phone,
-      telegram: telegram.trim() || teacher.telegram,
-      cardNumber: formattedCard,
-    });
+  const handleLockedNameNotice = () => {
+    showToast("Ism-familiyani o'zgartirib bo'lmaydi. O'zgartirish uchun ma'muriyatga murojaat qiling.", 'error');
   };
 
-  const openEditCardModal = () => {
-    setModalCardNumber(formatCardNumberDigitsOnly(cardNumber || teacher.cardNumber || ''));
-    setModalCardLabel('Asosiy karta');
-    setCardModalMode('edit');
+  const normalizeTelegramInput = (raw) => {
+    const cleaned = String(raw || '').trim();
+    if (!cleaned) return '';
+    if (cleaned.startsWith('@') || cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
+      return cleaned;
+    }
+    return `@${cleaned.replace(/^@+/, '')}`;
+  };
+
+  const handleSaveChanges = async () => {
+    if (profileSaving) return;
+    const normalizedTg = normalizeTelegramInput(telegram);
+    setTelegram(normalizedTg);
+    setProfileSaving(true);
+    try {
+      await saveTeacherProfile(
+        {
+          phone: phone.trim() || teacher.phone,
+          telegram: normalizedTg,
+        },
+        { silent: true }
+      );
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const openSelectCardModal = () => {
+    setCardModalMode('select');
   };
 
   const openAddCardModal = () => {
     setModalCardNumber('');
-    setModalCardLabel("Qo'shimcha karta");
+    setModalCardLabel('');
+    setModalCardAsPrimary(true);
     setCardModalMode('add');
   };
 
-  const handleSaveCardModal = async (e) => {
+  const handleAddCardSubmit = async (e) => {
     e.preventDefault();
     const cleaned = formatCardNumberDigitsOnly(modalCardNumber);
     const digitsCount = cleaned.replace(/\D/g, '').length;
@@ -162,49 +194,73 @@ export default function CabinetScreen() {
       showToast("Karta raqami 16 ta raqamdan iborat bo'lishi kerak", 'error');
       return;
     }
-    if (cardModalMode === 'edit') {
-      setCardNumber(cleaned);
-      await saveTeacherProfile({ cardNumber: cleaned });
-      setCardModalMode(null);
-    } else {
-      const ok = await createExtraCard(cleaned, modalCardLabel || "Qo'shimcha karta");
+    const detectedNet = detectCardNetwork(cleaned);
+    const resolvedLabel =
+      modalCardLabel.trim() || (detectedNet !== 'PAYROLL' ? detectedNet : 'Plastik karta');
+    setCardSaving(true);
+    try {
+      const ok = await createExtraCard(cleaned, resolvedLabel, modalCardAsPrimary);
       if (ok) {
         setCardModalMode(null);
       }
+    } finally {
+      setCardSaving(false);
     }
   };
 
-  const handleSelectExtraCardAsMain = async (cardObj) => {
+  const handleSelectCardAsMain = async (cardObj) => {
     if (!cardObj?.number) return;
-    setCardNumber(cardObj.number);
-    await saveTeacherProfile({ cardNumber: cardObj.number });
+    setCardSaving(true);
+    try {
+      const ok = await setPrimaryCard(cardObj.id, cardObj.number);
+      if (ok) {
+        setCardModalMode(null);
+      }
+    } finally {
+      setCardSaving(false);
+    }
   };
 
   const handleDeleteExtraCard = async (cardId) => {
-    await deleteExtraCard(cardId);
+    if (cardId === 'primary-user-card') {
+      showToast("Asosiy kartani o'chirish uchun avval boshqa karta qo'shing", 'error');
+      return;
+    }
+    setCardSaving(true);
+    try {
+      await deleteExtraCard(cardId);
+    } finally {
+      setCardSaving(false);
+    }
   };
 
-  const handleSaveMobilePersonal = (e) => {
+  const handleSaveMobilePersonal = async (e) => {
     e.preventDefault();
-    const formattedCard = formatCardNumberDigitsOnly(cardNumber);
-    setCardNumber(formattedCard);
-    saveTeacherProfile({
-      name: name.trim() || teacher.name,
-      phone: phone.trim() || teacher.phone,
-      cardNumber: formattedCard,
-    });
-    setActiveSheet(null);
+    setProfileSaving(true);
+    try {
+      await saveTeacherProfile(
+        {
+          phone: phone.trim() || teacher.phone,
+        },
+        { silent: true }
+      );
+      setActiveSheet(null);
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
-  const handleSaveMobileSocial = (e) => {
+  const handleSaveMobileSocial = async (e) => {
     e.preventDefault();
-    const cleaned = telegram.trim();
-    const normalized =
-      cleaned && !cleaned.startsWith('@') && !cleaned.startsWith('http')
-        ? `@${cleaned}`
-        : cleaned || teacher.telegram;
-    saveTeacherProfile({ telegram: normalized });
-    setActiveSheet(null);
+    const normalized = normalizeTelegramInput(telegram);
+    setTelegram(normalized);
+    setProfileSaving(true);
+    try {
+      await saveTeacherProfile({ telegram: normalized }, { silent: true });
+      setActiveSheet(null);
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const openPasswordSheet = () => {
@@ -256,13 +312,39 @@ export default function CabinetScreen() {
     finance: 'Ish haqi va karta ma’lumotlari',
   };
 
-  const displayedCardNumber =
-    formatCardNumberDigitsOnly(teacher.cardNumber || cardNumber || '') || 'Karta biriktirilmagan';
-  const cardNetworkLabel = displayedCardNumber.startsWith('9860')
-    ? 'HUMO'
-    : displayedCardNumber.startsWith('8600')
-    ? 'UZCARD'
-    : 'PAYROLL';
+  const activeCardClean = formatCardNumberDigitsOnly(teacher.cardNumber || '');
+  const displayedCardNumber = activeCardClean || 'Karta biriktirilmagan';
+  const cardNetworkLabel = detectCardNetwork(activeCardClean);
+  const modalDetectedNetwork = detectCardNetwork(modalCardNumber);
+
+  const savedCardsList = (() => {
+    const list = Array.isArray(extraCards) ? [...extraCards] : [];
+    const activeDigits = activeCardClean.replace(/\D/g, '');
+    if (activeDigits.length >= 16) {
+      const hasPrimaryInList = list.some(
+        (c) => String(c.number || '').replace(/\D/g, '') === activeDigits
+      );
+      if (!hasPrimaryInList) {
+        list.unshift({
+          id: 'primary-user-card',
+          number: activeCardClean,
+          label: cardNetworkLabel !== 'PAYROLL' ? cardNetworkLabel : 'Asosiy karta',
+          network: cardNetworkLabel,
+          isPrimary: true,
+        });
+      }
+    }
+    return list.map((c) => {
+      const digits = String(c.number || '').replace(/\D/g, '');
+      const isMain = Boolean(c.isPrimary) || (activeDigits.length >= 16 && digits === activeDigits);
+      return {
+        ...c,
+        number: formatCardNumberDigitsOnly(c.number),
+        network: c.network || detectCardNetwork(c.number),
+        isPrimary: isMain,
+      };
+    });
+  })();
 
   return (
     <section className="screen-view active" id="screen-cabinet">
@@ -304,24 +386,44 @@ export default function CabinetScreen() {
                   type="button"
                   className="cabinet-cam-btn"
                   onClick={() => fileInputRef.current?.click()}
+                  disabled={avatarUploading}
                   title="Rasm yuklash"
                 >
-                  <Camera size={14} strokeWidth={2.3} />
+                  {avatarUploading ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Camera size={14} strokeWidth={2.3} />
+                  )}
                 </button>
               </div>
               <div style={{ flex: 1, minWidth: 180 }}>
                 <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--text-main)' }}>{teacher.name}</div>
                 <div className="page-subtitle" style={{ marginTop: 2 }}>
-                  O'qituvchi • {teacher.branch}
+                  O&apos;qituvchi • {teacher.branch}
                 </div>
+                {teacher.id && (
+                  <div
+                    id="cabinetTeacherIdDisplay"
+                    style={{
+                      marginTop: 4,
+                      fontSize: 12.5,
+                      fontWeight: 700,
+                      color: 'var(--text-secondary)',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    ID: {teacher.id}
+                  </div>
+                )}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
                   <button
                     type="button"
                     className="btn btn-outline btn-sm"
+                    disabled={avatarUploading}
                     onClick={() => fileInputRef.current?.click()}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
                   >
-                    <Camera size={14} />
+                    {avatarUploading ? <Loader2 size={14} className="animate-spin" /> : <Camera size={14} />}
                     <span>{teacher.avatar ? 'Rasmni almashtirish' : 'Rasm yuklash'}</span>
                   </button>
                   {teacher.avatar && !avatarLoadError && (
@@ -359,13 +461,40 @@ export default function CabinetScreen() {
                 Ustoz ma&apos;lumotlari
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                <div>
-                  <label className="page-subtitle">F.I.Sh.:</label>
+                <div style={{ gridColumn: '1 / -1' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <label className="page-subtitle">F.I.Sh.:</label>
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        fontSize: 11.5,
+                        color: 'var(--text-muted)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <Lock size={11} />
+                      <span>Ma&apos;muriyat belgilaydi</span>
+                    </span>
+                  </div>
                   <input
                     type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 600 }}
+                    value={teacher.name || ''}
+                    readOnly
+                    onClick={handleLockedNameNotice}
+                    title="Ism-familiyani o'zgartirish uchun ma'muriyatga murojaat qiling"
+                    style={{
+                      width: '100%',
+                      padding: '9px 12px',
+                      border: '1px solid var(--border)',
+                      borderRadius: 10,
+                      marginTop: 4,
+                      fontWeight: 600,
+                      background: 'var(--bg-subtle)',
+                      color: 'var(--text-secondary)',
+                      cursor: 'not-allowed',
+                    }}
                   />
                 </div>
                 <div>
@@ -386,27 +515,18 @@ export default function CabinetScreen() {
                     style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 600 }}
                   />
                 </div>
-                <div>
-                  <label className="page-subtitle">Plastik karta raqami (faqat raqam):</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    id="inputTeacherCardNumber"
-                    value={cardNumber}
-                    onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                    placeholder="8600 **** **** ****"
-                    maxLength={19}
-                    style={{ width: '100%', padding: '9px 12px', border: '1px solid var(--border)', borderRadius: 10, marginTop: 4, fontWeight: 700, fontFamily: 'var(--font-mono)', letterSpacing: '0.04em' }}
-                  />
-                </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
                 <button
                   type="button"
+                  id="btnSaveTeacherProfile"
                   className="btn btn-indigo"
+                  disabled={profileSaving}
                   onClick={handleSaveChanges}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
                 >
-                  Saqlash
+                  {profileSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
+                  <span>Saqlash</span>
                 </button>
                 {!teacher.notificationsEnabled && (
                   <button
@@ -502,7 +622,7 @@ export default function CabinetScreen() {
                 type="button"
                 id="btnEditTeacherCard"
                 className="btn btn-outline btn-sm"
-                onClick={openEditCardModal}
+                onClick={openSelectCardModal}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
               >
                 <CreditCard size={14} />
@@ -515,17 +635,18 @@ export default function CabinetScreen() {
                 onClick={openAddCardModal}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
               >
-                <span>+ Yangi karta qo&apos;shish</span>
+                <Plus size={14} />
+                <span>Yangi karta qo&apos;shish</span>
               </button>
             </div>
 
-            {extraCards.length > 0 && (
+            {savedCardsList.length > 1 && (
               <div className="card-box" style={{ padding: '14px 16px' }}>
                 <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-main)', marginBottom: 8 }}>
-                  Qo&apos;shimcha kartalar ({extraCards.length})
+                  Biriktirilgan kartalar ({savedCardsList.length})
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {extraCards.map((c) => (
+                  {savedCardsList.map((c) => (
                     <div
                       key={c.id}
                       style={{
@@ -536,31 +657,57 @@ export default function CabinetScreen() {
                         padding: '9px 12px',
                         borderRadius: 10,
                         background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border)',
+                        border: c.isPrimary ? '1px solid var(--indigo-500, #4F46E5)' : '1px solid var(--border)',
                       }}
                     >
-                      <div>
-                        <div style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)' }}>
-                          {c.number}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)' }}>
+                            {c.number}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 800,
+                              letterSpacing: '0.06em',
+                              padding: '2px 6px',
+                              borderRadius: 5,
+                              background: 'var(--bg-card)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {c.network}
+                          </span>
                         </div>
                         <div className="page-subtitle" style={{ fontSize: 11.5 }}>{c.label}</div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => handleSelectExtraCardAsMain(c)}
-                        >
-                          Asosiy qilish
-                        </button>
-                        <button
-                          type="button"
-                          className="act-svg-btn"
-                          onClick={() => handleDeleteExtraCard(c.id)}
-                          title="Kartani o'chirish"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {c.isPrimary ? (
+                          <span className="fin-capsule fin-paid" style={{ fontSize: 11.5 }}>
+                            Asosiy
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            disabled={cardSaving}
+                            onClick={() => handleSelectCardAsMain(c)}
+                          >
+                            Asosiy qilish
+                          </button>
+                        )}
+                        {c.id !== 'primary-user-card' && (
+                          <button
+                            type="button"
+                            className="act-svg-btn"
+                            disabled={cardSaving}
+                            onClick={() => handleDeleteExtraCard(c.id)}
+                            title="Kartani o'chirish"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -647,7 +794,10 @@ export default function CabinetScreen() {
           >
             <div className="mob-prof-hero-meta">
               <div className="mob-prof-hero-name">{teacher.name}</div>
-              <div className="mob-prof-hero-phone">{teacher.phone || '+998 (90) 380-01-30'}</div>
+              <div className="mob-prof-hero-phone" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {teacher.id ? `ID: ${teacher.id} • ` : ''}
+                {teacher.phone || '+998 (90) 380-01-30'}
+              </div>
             </div>
             <ChevronRight size={20} strokeWidth={2.1} className="mob-prof-chevron" />
           </button>
@@ -929,12 +1079,18 @@ export default function CabinetScreen() {
                   )}
                 </div>
                 <label className="mob-sheet-field">
-                  <span>F.I.Sh.</span>
+                  <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <span>F.I.Sh.</span>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <Lock size={11} /> O&apos;zgartirilmaydi
+                    </span>
+                  </span>
                   <input
                     type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ism familiya"
+                    value={teacher.name || ''}
+                    readOnly
+                    onClick={handleLockedNameNotice}
+                    style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)', cursor: 'not-allowed' }}
                   />
                 </label>
                 <label className="mob-sheet-field">
@@ -944,17 +1100,6 @@ export default function CabinetScreen() {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+998 (90) 380-01-30"
-                  />
-                </label>
-                <label className="mob-sheet-field">
-                  <span>Plastik karta raqami (faqat raqam)</span>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={cardNumber}
-                    onChange={(e) => setCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                    placeholder="8600 **** **** ****"
-                    maxLength={19}
                   />
                 </label>
                 <button type="submit" className="mob-sheet-primary-btn">
@@ -1178,7 +1323,7 @@ export default function CabinetScreen() {
                     className="mob-sheet-secondary-btn"
                     onClick={() => {
                       setActiveSheet(null);
-                      openEditCardModal();
+                      openSelectCardModal();
                     }}
                   >
                     Kartani o&apos;zgartirish
@@ -1237,7 +1382,7 @@ export default function CabinetScreen() {
         </div>
       )}
 
-      {/* ==================== CARD EDIT / ADD MODAL ==================== */}
+      {/* ==================== CARD SELECT / ADD MODAL ==================== */}
       {cardModalMode && (
         <div
           className="overlay-backdrop open"
@@ -1247,12 +1392,12 @@ export default function CabinetScreen() {
         >
           <div
             className="modal-window"
-            style={{ maxWidth: 440, width: '92%' }}
+            style={{ maxWidth: 460, width: '92%' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-header">
               <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
-                {cardModalMode === 'edit' ? "Karta raqamini o'zgartirish" : "Yangi plastik karta qo'shish"}
+                {cardModalMode === 'select' ? 'Asosiy kartani tanlash' : "Yangi plastik karta qo'shish"}
               </div>
               <button
                 type="button"
@@ -1263,34 +1408,185 @@ export default function CabinetScreen() {
                 <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleSaveCardModal} style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div>
-                <label className="page-subtitle">16 xonali karta raqami (faqat raqam):</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  id="inputModalCardNumber"
-                  value={modalCardNumber}
-                  onChange={(e) => setModalCardNumber(formatCardNumberDigitsOnly(e.target.value))}
-                  placeholder="8600 **** **** ****"
-                  maxLength={19}
-                  autoFocus
-                  style={{
-                    width: '100%',
-                    padding: '11px 14px',
-                    borderRadius: 10,
-                    border: '1px solid var(--border)',
-                    marginTop: 6,
-                    fontSize: 16,
-                    fontWeight: 800,
-                    fontFamily: 'var(--font-mono)',
-                    letterSpacing: '0.06em',
-                  }}
-                />
+
+            {cardModalMode === 'select' ? (
+              <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div className="page-subtitle" style={{ fontSize: 13, lineHeight: 1.45 }}>
+                  Qo&apos;shilgan kartalaringizdan birini asosiy oylik kartasi sifatida tanlang. Qayta raqam kiritish shart emas.
+                </div>
+
+                {savedCardsList.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '22px 16px',
+                      borderRadius: 12,
+                      border: '1px dashed var(--border)',
+                      background: 'var(--bg-subtle)',
+                      textAlign: 'center',
+                      color: 'var(--text-secondary)',
+                      fontSize: 13.5,
+                      fontWeight: 600,
+                    }}
+                  >
+                    Hozircha saqlangan plastik karta yo&apos;q. Yangi karta qo&apos;shing.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    {savedCardsList.map((c) => (
+                      <div
+                        key={c.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 12,
+                          padding: '12px 14px',
+                          borderRadius: 12,
+                          background: 'var(--bg-subtle)',
+                          border: c.isPrimary ? '1.5px solid #4F46E5' : '1px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span
+                              style={{
+                                fontFamily: 'var(--font-mono)',
+                                fontWeight: 800,
+                                fontSize: 14.5,
+                                color: 'var(--text-main)',
+                                letterSpacing: '0.04em',
+                              }}
+                            >
+                              {c.number}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                fontWeight: 800,
+                                letterSpacing: '0.06em',
+                                padding: '2px 6px',
+                                borderRadius: 5,
+                                background: 'var(--bg-card)',
+                                border: '1px solid var(--border)',
+                                color: 'var(--text-secondary)',
+                              }}
+                            >
+                              {c.network}
+                            </span>
+                          </div>
+                          <div className="page-subtitle" style={{ fontSize: 12, marginTop: 2 }}>
+                            {c.label}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          {c.isPrimary ? (
+                            <span
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 12,
+                                fontWeight: 800,
+                                color: '#16A34A',
+                                padding: '5px 10px',
+                                borderRadius: 8,
+                                background: 'rgba(22, 163, 74, 0.12)',
+                              }}
+                            >
+                              <Star size={12} fill="currentColor" />
+                              <span>Asosiy</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-indigo btn-sm"
+                              disabled={cardSaving}
+                              onClick={() => handleSelectCardAsMain(c)}
+                            >
+                              Asosiy qilish
+                            </button>
+                          )}
+                          {c.id !== 'primary-user-card' && (
+                            <button
+                              type="button"
+                              className="act-svg-btn"
+                              disabled={cardSaving}
+                              onClick={() => handleDeleteExtraCard(c.id)}
+                              title="Kartani o'chirish"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={openAddCardModal}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <Plus size={14} />
+                    <span>Yangi karta qo&apos;shish</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setCardModalMode(null)}
+                  >
+                    Yopish
+                  </button>
+                </div>
               </div>
-              {cardModalMode === 'add' && (
+            ) : (
+              <form onSubmit={handleAddCardSubmit} style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div>
-                  <label className="page-subtitle">Karta nomi / turi:</label>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <label className="page-subtitle">16 xonali karta raqami (faqat raqam):</label>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        letterSpacing: '0.07em',
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        background: modalDetectedNetwork !== 'PAYROLL' ? 'rgba(79, 70, 229, 0.12)' : 'var(--bg-subtle)',
+                        color: modalDetectedNetwork !== 'PAYROLL' ? '#4F46E5' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {modalDetectedNetwork}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    id="inputModalCardNumber"
+                    value={modalCardNumber}
+                    onChange={(e) => setModalCardNumber(formatCardNumberDigitsOnly(e.target.value))}
+                    placeholder="8600 0000 0000 0000"
+                    maxLength={19}
+                    autoFocus
+                    style={{
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: 10,
+                      border: '1px solid var(--border)',
+                      marginTop: 6,
+                      fontSize: 16,
+                      fontWeight: 800,
+                      fontFamily: 'var(--font-mono)',
+                      letterSpacing: '0.06em',
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label className="page-subtitle">Karta nomi (ixtiyoriy):</label>
                   <input
                     type="text"
                     value={modalCardLabel}
@@ -1306,20 +1602,45 @@ export default function CabinetScreen() {
                     }}
                   />
                 </div>
-              )}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
-                <button
-                  type="button"
-                  className="btn btn-outline"
-                  onClick={() => setCardModalMode(null)}
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                    cursor: 'pointer',
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: 'var(--text-main)',
+                  }}
                 >
-                  Bekor qilish
-                </button>
-                <button type="submit" className="btn btn-indigo">
-                  Saqlash
-                </button>
-              </div>
-            </form>
+                  <input
+                    type="checkbox"
+                    checked={modalCardAsPrimary}
+                    onChange={(e) => setModalCardAsPrimary(e.target.checked)}
+                    style={{ width: 16, height: 16, accentColor: '#4F46E5' }}
+                  />
+                  <span>Darhol asosiy karta sifatida belgilash</span>
+                </label>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => setCardModalMode(null)}
+                  >
+                    Bekor qilish
+                  </button>
+                  <button type="submit" id="btnSubmitAddCard" className="btn btn-indigo" disabled={cardSaving}>
+                    {cardSaving ? 'Saqlanmoqda...' : 'Kartani saqlash'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

@@ -296,12 +296,12 @@ export default function HomeScreen() {
       {!currGroup ? (
         <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center', marginTop: 16 }}>
           <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
-            {isPlatformLoading ? "Guruhlar bazadan yuklanmoqda..." : "Hozircha biriktirilgan guruhlar yo'q"}
+            {isPlatformLoading ? "Guruhlar yuklanmoqda..." : "Hozircha biriktirilgan guruhlar yo'q"}
           </div>
           <div className="page-subtitle" style={{ marginTop: 6 }}>
             {isPlatformLoading
-              ? "Supabase ma'lumotlar bazasi bilan sinxronizatsiya qilinmoqda."
-              : "Reception yoki Admin sizga guruh biriktirishi bilan bu yerda avtomatik paydo bo'ladi."}
+              ? "Ma'lumotlar tayyorlanmoqda, biroz kuting."
+              : "Qabulxona yoki Admin sizga guruh biriktirishi bilan bu yerda paydo bo'ladi."}
           </div>
         </div>
       ) : (
@@ -387,7 +387,7 @@ export default function HomeScreen() {
               type="button"
               id="btnEditCurriculumHome"
               onClick={() => openCurriculumEditorModal(currGroup.id)}
-              title="Dars jadvali va mavzuni tahrirlash (Supabase)"
+              title="Dars jadvali va mavzuni tahrirlash"
               aria-label="Dars jadvali va mavzuni tahrirlash"
               style={{
                 textAlign: 'center',
@@ -911,17 +911,45 @@ export default function HomeScreen() {
                           >
                             {idx + 1}
                           </span>
-                          <img
-                            src={s.avatar}
-                            alt={s.name}
-                            style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: 10,
-                              objectFit: 'cover',
-                              border: '1.5px solid var(--border)',
-                            }}
-                          />
+                          {(s.avatar || '').trim() ? (
+                            <img
+                              src={s.avatar}
+                              alt={s.name}
+                              style={{
+                                width: 34,
+                                height: 34,
+                                borderRadius: 10,
+                                objectFit: 'cover',
+                                border: '1.5px solid var(--border)',
+                                flexShrink: 0,
+                              }}
+                            />
+                          ) : (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                width: 34,
+                                height: 34,
+                                borderRadius: 10,
+                                background: 'rgba(79, 70, 229, 0.12)',
+                                color: '#4F46E5',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                fontWeight: 800,
+                                fontSize: 12.5,
+                                border: '1.5px solid rgba(79, 70, 229, 0.18)',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {(s.name || 'O')
+                                .trim()
+                                .split(/\s+/)
+                                .slice(0, 2)
+                                .map((p) => p[0]?.toUpperCase() || '')
+                                .join('')}
+                            </div>
+                          )}
                           <div style={{ minWidth: 0 }}>
                             <div
                               style={{
@@ -929,9 +957,15 @@ export default function HomeScreen() {
                                 fontSize: 13,
                                 color: 'var(--text-main)',
                                 whiteSpace: 'nowrap',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 6,
                               }}
                             >
-                              {s.name}
+                              <span>{s.name}</span>
+                              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                                {s.id}
+                              </span>
                             </div>
                             <div
                               style={{
@@ -1210,11 +1244,34 @@ export default function HomeScreen() {
                         className="mob-home-student-trigger"
                         onClick={() => openStudentProfileDrawer(s.id)}
                       >
-                        <img src={s.avatar} alt={s.name} className="mob-home-avatar" />
+                        {(s.avatar || '').trim() ? (
+                          <img src={s.avatar} alt={s.name} className="mob-home-avatar" />
+                        ) : (
+                          <div
+                            aria-hidden="true"
+                            className="mob-home-avatar"
+                            style={{
+                              background: 'rgba(79, 70, 229, 0.12)',
+                              color: '#4F46E5',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontWeight: 800,
+                              fontSize: 13,
+                            }}
+                          >
+                            {(s.name || 'O')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((p) => p[0]?.toUpperCase() || '')
+                              .join('')}
+                          </div>
+                        )}
                         <div className="mob-home-student-info">
                           <div className="mob-home-student-name">{s.name}</div>
                           <div className="mob-home-student-sub">
-                            {s.hwDone ? 'Vazifa bor' : 'Topshirmagan'} • {s.coins || 0} tanga
+                            {s.id} • {s.hwDone ? 'Vazifa bor' : 'Topshirmagan'} • {s.coins || 0} tanga
                           </div>
                         </div>
                       </button>

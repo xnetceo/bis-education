@@ -34,6 +34,13 @@ interface AuthContextType {
     identifierOrCreds: string | { identifier: string; password: string; role?: string },
     passwordArg?: string
   ) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
+  register: (payload: {
+    fullName: string;
+    phone: string;
+    password: string;
+    role?: 'main_teacher' | 'support_teacher';
+    branch?: string;
+  }) => Promise<{ ok: boolean; assignedId?: string; error?: string; user?: AuthUser }>;
   refreshSession: () => Promise<string | null>;
   logout: () => Promise<void>;
   updateAuthUser: (patch: Partial<AuthUser>) => void;
@@ -332,7 +339,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         data = await res.json();
       } catch {
-        const msg = "Server bilan bog'lanishda xatolik yuz berdi";
+        const msg = "Aloqa uzildi, internetni tekshirib qayta urinib ko'ring";
         if (isObjectCall) throw new Error(msg);
         return { ok: false, error: msg };
       }
@@ -356,6 +363,74 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(authUser);
 
       return { ok: true, user: authUser };
+    },
+    []
+  );
+
+  const register = useCallback(
+    async (payload: {
+      fullName: string;
+      phone: string;
+      password: string;
+      role?: 'main_teacher' | 'support_teacher';
+      branch?: string;
+    }): Promise<{ ok: boolean; assignedId?: string; error?: string; user?: AuthUser }> => {
+      const fullName = String(payload.fullName || '').trim();
+      const phone = String(payload.phone || '').trim();
+      const password = String(payload.password || '');
+
+      if (fullName.length < 3) {
+        throw new Error("To'liq ism-familiyangizni kiriting");
+      }
+      if (phone.replace(/\D/g, '').length < 9) {
+        throw new Error("To'g'ri telefon raqamini kiriting");
+      }
+      if (password.length < 6) {
+        throw new Error("Parol kamida 6 ta belgidan iborat bo'lishi kerak");
+      }
+
+      let res: Response;
+      let data: any;
+      try {
+        const appMode = detectClientAppMode();
+        res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-App-Mode': appMode,
+          },
+          body: JSON.stringify({
+            fullName,
+            phone,
+            password,
+            role: payload.role || 'main_teacher',
+            branch: payload.branch || 'Asosiy filial',
+            appMode,
+          }),
+        });
+        data = await res.json();
+      } catch {
+        throw new Error("Tarmoq xatoligi yuz berdi. Qayta urinib ko'ring.");
+      }
+
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || data?.message || "Ro'yxatdan o'tib bo'lmadi. Qayta urinib ko'ring.");
+      }
+
+      const accessToken = data.accessToken;
+      const refreshToken = data.refreshToken || '';
+      const authUser = normalizeAuthUser(data.user);
+      const assignedId = String(data.assignedId || authUser.id || '').trim();
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
+      if (refreshToken) {
+        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, refreshToken);
+      }
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(authUser));
+      setToken(accessToken);
+      setUser(authUser);
+
+      return { ok: true, assignedId, user: authUser };
     },
     []
   );
@@ -407,6 +482,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isAuthenticated: Boolean(user && token),
         isLoading,
         login,
+        register,
         refreshSession,
         logout,
         updateAuthUser,

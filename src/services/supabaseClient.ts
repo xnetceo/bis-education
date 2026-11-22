@@ -1,8 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const FALLBACK_SUPABASE_URL = 'https://igzufimpghtpbakifzkt.supabase.co';
-const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_WmjvhDwiEs6GMgs9q-yBew_k_SLmI3n';
-
 export function resolveValidSupabaseUrl(rawUrl: unknown): string {
   if (typeof rawUrl === 'string') {
     let trimmed = rawUrl.trim().replace(/^['"]+|['"]+$/g, '');
@@ -31,11 +28,11 @@ export function resolveValidSupabaseUrl(rawUrl: unknown): string {
           return `${parsed.protocol}//${parsed.host}`;
         }
       } catch {
-        // fall through to fallback
+        return '';
       }
     }
   }
-  return FALLBACK_SUPABASE_URL;
+  return '';
 }
 
 export function resolveValidSupabaseKey(rawKey: unknown): string {
@@ -43,11 +40,12 @@ export function resolveValidSupabaseKey(rawKey: unknown): string {
     typeof rawKey === 'string' &&
     rawKey.trim().length > 10 &&
     rawKey.trim() !== 'undefined' &&
-    rawKey.trim() !== 'null'
+    rawKey.trim() !== 'null' &&
+    !rawKey.includes('your-anon-key')
   ) {
     return rawKey.trim().replace(/^['"]+|['"]+$/g, '');
   }
-  return FALLBACK_SUPABASE_ANON_KEY;
+  return '';
 }
 
 export const SUPABASE_URL = resolveValidSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
@@ -55,6 +53,9 @@ export const SUPABASE_ANON_KEY = resolveValidSupabaseKey(import.meta.env.VITE_SU
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 function initSafeSupabaseClient(): SupabaseClient | null {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+    return null;
+  }
   try {
     return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       auth: {
@@ -63,16 +64,7 @@ function initSafeSupabaseClient(): SupabaseClient | null {
       },
     });
   } catch {
-    try {
-      return createClient(FALLBACK_SUPABASE_URL, FALLBACK_SUPABASE_ANON_KEY, {
-        auth: {
-          persistSession: true,
-          autoRefreshToken: true,
-        },
-      });
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 
@@ -102,10 +94,10 @@ export async function checkSupabaseConnection(): Promise<boolean> {
       return Boolean(data.supabaseConnected ?? data.ok ?? true);
     }
   } catch {
-    // fallback check
+    return false;
   }
 
-  return true;
+  return false;
 }
 
 export interface StudentContactRecord {

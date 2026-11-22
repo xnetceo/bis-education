@@ -89,11 +89,63 @@ export default function FinanceScreen() {
     return list.filter(
       (s) =>
         s.name.toLowerCase().includes(q) ||
+        (s.id || '').toLowerCase().includes(q) ||
         (s.parentName || '').toLowerCase().includes(q) ||
         s.group.toLowerCase().includes(q) ||
         (s.phone || '').toLowerCase().includes(q) ||
         (s.parentPhone || '').toLowerCase().includes(q) ||
         (s.parentTg || '').toLowerCase().includes(q)
+    );
+  };
+
+  const renderStudentAvatar = (s, className = '') => {
+    const src = (s?.avatar || '').trim();
+    if (src) {
+      return (
+        <img
+          src={src}
+          alt={s?.name || "O'quvchi"}
+          className={className || undefined}
+          style={
+            className
+              ? undefined
+              : {
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  objectFit: 'cover',
+                  flexShrink: 0,
+                }
+          }
+        />
+      );
+    }
+    const initials = (s?.name || 'O')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || '')
+      .join('');
+    return (
+      <div
+        className={className || undefined}
+        aria-hidden="true"
+        style={{
+          width: className ? undefined : 36,
+          height: className ? undefined : 36,
+          borderRadius: className ? undefined : 10,
+          background: 'rgba(79, 70, 229, 0.12)',
+          color: '#4F46E5',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontWeight: 800,
+          fontSize: 13,
+          flexShrink: 0,
+        }}
+      >
+        {initials || 'O'}
+      </div>
     );
   };
 
@@ -255,10 +307,12 @@ export default function FinanceScreen() {
             }
           }}
         >
-          <img src={s.avatar} alt={s.name} className="mob-student-card-avatar" />
+          {renderStudentAvatar(s, 'mob-student-card-avatar')}
           <div className="mob-student-card-body">
             <div className="mob-student-card-name">{s.name}</div>
             <div className="mob-student-card-meta">
+              <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{s.id}</span>
+              <span>•</span>
               <span>{s.group}</span>
               <span>•</span>
               <span>{s.rating}%</span>
@@ -293,7 +347,7 @@ export default function FinanceScreen() {
           }
         }}
       >
-        <img src={s.avatar} alt={s.name} className="mob-student-card-avatar" />
+        {renderStudentAvatar(s, 'mob-student-card-avatar')}
         <div className="mob-student-card-body">
           <div className="mob-student-card-name">{s.name}</div>
           <div className="mob-student-card-meta">
@@ -471,19 +525,13 @@ export default function FinanceScreen() {
                               gap: 10,
                             }}
                           >
-                            <img
-                              src={s.avatar}
-                              alt={s.name}
-                              style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 10,
-                                objectFit: 'cover',
-                              }}
-                            />
+                            {renderStudentAvatar(s)}
                             <div>
-                              <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                                {s.name}
+                              <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>{s.name}</span>
+                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                                  {s.id}
+                                </span>
                               </div>
                               {(formatStudentParentLabel(s) || s.parentName) && (
                                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
@@ -699,19 +747,13 @@ export default function FinanceScreen() {
                               gap: 10,
                             }}
                           >
-                            <img
-                              src={s.avatar}
-                              alt={s.name}
-                              style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 10,
-                                objectFit: 'cover',
-                              }}
-                            />
+                            {renderStudentAvatar(s)}
                             <div>
-                              <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                                {s.name}
+                              <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span>{s.name}</span>
+                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                                  {s.id}
+                                </span>
                               </div>
                               {(formatStudentParentLabel(s) || s.parentName) && (
                                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
@@ -858,19 +900,13 @@ export default function FinanceScreen() {
                             gap: 10,
                           }}
                         >
-                          <img
-                            src={s.avatar}
-                            alt={s.name}
-                            style={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: 10,
-                              objectFit: 'cover',
-                            }}
-                          />
+                          {renderStudentAvatar(s)}
                           <div>
-                            <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                              {s.name}
+                            <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <span>{s.name}</span>
+                              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                                {s.id}
+                              </span>
                             </div>
                             {(formatStudentParentLabel(s) || s.parentName) && (
                               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
@@ -1040,18 +1076,14 @@ export default function FinanceScreen() {
                               cursor: 'pointer',
                             }}
                           >
-                            <img
-                              src={s.avatar}
-                              alt={s.name}
-                              style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 10,
-                                objectFit: 'cover',
-                              }}
-                            />
-                            <div style={{ fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
-                              {s.name}
+                            {renderStudentAvatar(s)}
+                            <div>
+                              <div style={{ fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span>{s.name}</span>
+                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                                  {s.id}
+                                </span>
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -1138,52 +1170,57 @@ export default function FinanceScreen() {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-              gap: 16,
-              marginBottom: 18,
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: 12,
+              marginBottom: 16,
             }}
           >
-            <div className="card-box">
-              <div className="page-subtitle">Ustoz oylik maoshi ({formatSharePct()})</div>
+            <div className="card-box" style={{ padding: '14px 16px' }}>
+              <div className="page-subtitle" style={{ fontSize: 12.5 }}>
+                Mening oylik ulushim ({formatSharePct()})
+              </div>
               <div
                 style={{
-                  fontSize: 28,
+                  fontSize: 24,
                   fontWeight: 800,
                   color: 'var(--text-main)',
-                  marginTop: 6,
+                  marginTop: 4,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 {formatMoney(teacherShareAmount)}
               </div>
             </div>
-
-            <div className="card-box">
-              <div className="page-subtitle">Jami to&apos;langan tushum ({paidStudents.length} ta)</div>
+            <div className="card-box" style={{ padding: '14px 16px' }}>
+              <div className="page-subtitle" style={{ fontSize: 12.5 }}>
+                To&apos;langan tushum ({paidStudents.length} ta o&apos;quvchi)
+              </div>
               <div
                 style={{
-                  fontSize: 26,
+                  fontSize: 24,
                   fontWeight: 800,
-                  color: 'var(--text-main)',
-                  marginTop: 6,
+                  color: '#16A34A',
+                  marginTop: 4,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
                 {formatMoney(totalPaidAmount)}
               </div>
             </div>
-
-            <div className="card-box">
-              <div className="page-subtitle">
-                Kutilayotgan ulush ({debtorStudents.length} ta qarzdor)
+            <div className="card-box" style={{ padding: '14px 16px' }}>
+              <div className="page-subtitle" style={{ fontSize: 12.5 }}>
+                Qarzdorlik ({debtorStudents.length} ta) • Ulush +{formatMoney(expectedDebtShare)}
               </div>
               <div
                 style={{
-                  fontSize: 26,
+                  fontSize: 24,
                   fontWeight: 800,
-                  color: 'var(--text-main)',
-                  marginTop: 6,
+                  color: debtorStudents.length > 0 ? '#DC2626' : 'var(--text-main)',
+                  marginTop: 4,
+                  fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                +{formatMoney(expectedDebtShare)}
+                {formatMoney(totalDebtAmount)}
               </div>
             </div>
           </div>
@@ -1361,18 +1398,12 @@ export default function FinanceScreen() {
                           gap: 10,
                         }}
                       >
-                        <img
-                          src={s.avatar}
-                          alt={s.name}
-                          style={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 10,
-                            objectFit: 'cover',
-                          }}
-                        />
-                        <div style={{ fontWeight: 800, color: 'var(--text-main)' }}>
-                          {s.name}
+                        {renderStudentAvatar(s)}
+                        <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>{s.name}</span>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                            {s.id}
+                          </span>
                         </div>
                       </div>
                     </td>

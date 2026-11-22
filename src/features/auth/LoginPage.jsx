@@ -14,7 +14,7 @@ export default function LoginPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = async (e) => {
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
@@ -25,7 +25,6 @@ export default function LoginPage() {
 
     setIsLoading(true);
     try {
-      await new Promise((r) => setTimeout(r, 200));
       await login({
         identifier: identifier.trim(),
         password,
@@ -39,7 +38,7 @@ export default function LoginPage() {
     }
   };
 
-  const isFormReady = identifier.trim().length > 0 && password.length > 0;
+  const isLoginReady = identifier.trim().length > 0 && password.length > 0;
 
   return (
     <div className="v3-login-shell">
@@ -75,15 +74,15 @@ export default function LoginPage() {
               </div>
             )}
 
-            <form onSubmit={handleSubmit} noValidate>
+            <form onSubmit={handleLoginSubmit} noValidate>
               <div className="v3-input-field">
-                <label htmlFor="teacherIdInput">Foydalanuvchi ID</label>
+                <label htmlFor="teacherIdInput">ID raqami</label>
                 <input
                   id="teacherIdInput"
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value.trim())}
-                  placeholder="ID raqamingiz"
+                  placeholder="Masalan: 202601"
                   disabled={isLoading}
                   autoFocus
                   autoComplete="username"
@@ -117,8 +116,9 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                className={`v3-btn ${isFormReady ? 'is-ready' : 'is-idle'}`}
-                disabled={!isFormReady || isLoading}
+                id="btnSubmitLogin"
+                className={`v3-btn ${isLoginReady ? 'is-ready' : 'is-idle'}`}
+                disabled={!isLoginReady || isLoading}
               >
                 {isLoading ? (
                   <span className="v3-btn-loading">

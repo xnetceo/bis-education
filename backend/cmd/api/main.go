@@ -77,6 +77,15 @@ func main() {
 		logger,
 	)
 
+	// Persist real-time online/offline presence changes to Supabase user_online_status
+	wsHub.SetPresenceCallback(func(userID string, online bool, activeConnections int, appMode string) {
+		pCtx, pCancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer pCancel()
+		if err := platformStore.UpdateUserPresence(pCtx, userID, online, activeConnections, appMode); err != nil {
+			logger.Warn("presence_db_sync_failed", slog.String("userId", userID), slog.String("error", err.Error()))
+		}
+	})
+
 	// Start background Asia/Tashkent auto-lesson scheduler (auto-starts & auto-ends scheduled lessons)
 	lessonScheduler := platform.NewLessonScheduler(platformStore, logger)
 	lessonScheduler.Start(ctx)

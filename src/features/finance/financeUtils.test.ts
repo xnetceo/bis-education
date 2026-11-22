@@ -382,5 +382,101 @@ test('UUID teacher accounts resolve and authenticate with Xalilulloh09@ and cano
   assert.equal(byUuid2.uuid, SECONDARY_TEACHER_UUID);
 });
 
+test('new trial students are never classified as debtors even if unpaid or past due', () => {
+  assert.equal(
+    isStudentDebtor(
+      { status: 'new_trial', finance: 'unpaid', debt: 500000, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+  assert.equal(
+    isStudentDebtor(
+      { status: 'trial_period', finance: 'debtor', debt: 0, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+  assert.equal(
+    isStudentDebtor(
+      { isNew: true, finance: 'unpaid', debt: 300000, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+});
+
+test('findGroupTimeConflict blocks overlapping time slots on shared weekdays and allows non-overlapping schedules', async () => {
+  const { findGroupTimeConflict } = await import('./financeUtils');
+  const existing = [
+    { id: 'ENG-302', name: 'ENG-302', daysList: ['Dushanba', 'Chorshanba', 'Juma'], time: '14:00 – 15:30' },
+    { id: 'ENG-410', name: 'ENG-410', daysList: ['Seshanba', 'Payshanba', 'Shanba'], time: '10:30 – 12:00' },
+  ];
+
+  // Exact same slot on shared weekday -> conflict
+  const exactHit = findGroupTimeConflict(existing, ['Dushanba', 'Chorshanba', 'Juma'], '14:00 – 15:30');
+  assert.equal(exactHit?.id, 'ENG-302');
+
+  // Partial overlap (15:00 - 16:30 overlaps 14:00 - 15:30) -> conflict
+  const partialHit = findGroupTimeConflict(existing, ['Chorshanba'], '15:00 – 16:30');
+  assert.equal(partialHit?.id, 'ENG-302');
+
+  // Same time on different weekday (even vs odd) -> allowed
+  assert.equal(findGroupTimeConflict(existing, ['Seshanba', 'Payshanba', 'Shanba'], '14:00 – 15:30'), null);
+
+  // Back-to-back touching boundary (15:30 - 17:00 after 14:00 - 15:30) -> allowed
+  assert.equal(findGroupTimeConflict(existing, ['Dushanba', 'Chorshanba', 'Juma'], '15:30 – 17:00'), null);
+});
+
+
+test('new trial students are never classified as debtors even if unpaid or past due', () => {
+  assert.equal(
+    isStudentDebtor(
+      { status: 'new_trial', finance: 'unpaid', debt: 500000, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+  assert.equal(
+    isStudentDebtor(
+      { status: 'trial_period', finance: 'debtor', debt: 0, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+  assert.equal(
+    isStudentDebtor(
+      { isNew: true, finance: 'unpaid', debt: 300000, dueDate: '2026-10-01' },
+      '2026-11-15'
+    ),
+    false
+  );
+});
+
+test('findGroupTimeConflict blocks overlapping time slots on shared weekdays and allows non-overlapping schedules', async () => {
+  const { findGroupTimeConflict } = await import('./financeUtils');
+  const existing = [
+    { id: 'ENG-302', name: 'ENG-302', daysList: ['Dushanba', 'Chorshanba', 'Juma'], time: '14:00 – 15:30' },
+    { id: 'ENG-410', name: 'ENG-410', daysList: ['Seshanba', 'Payshanba', 'Shanba'], time: '10:30 – 12:00' },
+  ];
+
+  // Exact same slot on shared weekday -> conflict
+  const exactHit = findGroupTimeConflict(existing, ['Dushanba', 'Chorshanba', 'Juma'], '14:00 – 15:30');
+  assert.equal(exactHit?.group?.id, 'ENG-302');
+  assert.equal(exactHit?.day, 'Dushanba');
+
+  // Partial overlap (15:00 - 16:30 overlaps 14:00 - 15:30) -> conflict
+  const partialHit = findGroupTimeConflict(existing, ['Chorshanba'], '15:00 – 16:30');
+  assert.equal(partialHit?.group?.id, 'ENG-302');
+  assert.equal(partialHit?.day, 'Chorshanba');
+
+  // Same time on different weekday (even vs odd) -> allowed
+  assert.equal(findGroupTimeConflict(existing, ['Seshanba', 'Payshanba', 'Shanba'], '14:00 – 15:30'), null);
+
+  // Back-to-back touching boundary (15:30 - 17:00 after 14:00 - 15:30) -> allowed
+  assert.equal(findGroupTimeConflict(existing, ['Dushanba', 'Chorshanba', 'Juma'], '15:30 – 17:00'), null);
+});
+
+
 
 

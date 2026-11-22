@@ -495,6 +495,14 @@ export function isStudentDebtor(
   student: Partial<StudentRecord>,
   todayIso = getTodayIsoDate()
 ): boolean {
+  // Trial students ("Sinov darsidagilar") are NEVER debtors
+  if (
+    student.status === 'new_trial' ||
+    student.status === 'trial_period' ||
+    Boolean(student.isNew)
+  ) {
+    return false;
+  }
   if (
     student.finance === 'black' ||
     student.finance === 'pending' ||
@@ -710,6 +718,35 @@ export function parseGroupTimeRangeMinutes(timeStr?: string): {
   }
   const startLabel = `${String(startH).padStart(2, '0')}:${String(startM).padStart(2, '0')}`;
   return { startMin, endMin, startLabel };
+}
+
+/**
+ * Checks whether a candidate group schedule (daysList + timeRangeStr) overlaps
+ * any existing active group of the same teacher.
+ */
+export function findGroupTimeConflict(
+  existingGroups: Partial<GroupRecord>[],
+  candidateDays: string[],
+  candidateTimeStr: string
+): { group: Partial<GroupRecord>; day: string } | null {
+  const candRange = parseGroupTimeRangeMinutes(candidateTimeStr);
+  if (!candRange || !Array.isArray(candidateDays) || candidateDays.length === 0) return null;
+  const candDaySet = new Set(candidateDays.map((d) => String(d || '').trim().toLowerCase()));
+
+  for (const g of existingGroups || []) {
+    const gDays =
+      Array.isArray(g.daysList) && g.daysList.length > 0
+        ? g.daysList
+        : SCHED_FALLBACK_DAYS[g.sched || 'odd'] || [];
+    const sharedDay = gDays.find((d) => candDaySet.has(String(d || '').trim().toLowerCase()));
+    if (!sharedDay) continue;
+    const gRange = parseGroupTimeRangeMinutes(g.time);
+    if (!gRange) continue;
+    if (candRange.startMin < gRange.endMin && gRange.startMin < candRange.endMin) {
+      return { group: g, day: sharedDay };
+    }
+  }
+  return null;
 }
 
 export interface LessonEligibilityResult {
@@ -1106,7 +1143,7 @@ export function answerFromPlatformData(
       absent: 'Kelmadi',
       excused: 'Sababli',
     };
-    return `${matchedStudent.name} (${matchedStudent.group}) bo'yicha ma'lumotlar bazasidagi natija:\n• Guruh va vaqt: ${matchedStudent.group} (${grp?.level || ''}, ${grp?.time || ''}, 1-xona)\n• Ota-onasi: ${matchedStudent.parentName || 'Kiritilmagan'}\n• O'quvchi telefoni: ${matchedStudent.phone}\n• Ota-ona telefoni: ${matchedStudent.parentPhone || 'Kiritilmagan'}\n• Ota-ona Telegrami: ${matchedStudent.parentTg || 'Kiritilmagan'}\n• O'zlashtirish ko'rsatkichi: ${matchedStudent.rating}%\n• Uy vazifasi: ${matchedStudent.hwDone ? 'Bajarilgan' : 'Topshirmagan'}\n• Bugungi davomat: ${attMap[matchedStudent.att || 'present'] || matchedStudent.att}\n• To'lov holati: ${finLabel}\n• Diagnostika / E'tibor nuqtasi: ${matchedStudent.weak || "Mavzuni yaxshi o'zlashtirgan"}`;
+    return `${matchedStudent.name} (${matchedStudent.group}) bo'yicha joriy natija:\n• Guruh va vaqt: ${matchedStudent.group} (${grp?.level || ''}, ${grp?.time || ''}, 1-xona)\n• Ota-onasi: ${matchedStudent.parentName || 'Kiritilmagan'}\n• O'quvchi telefoni: ${matchedStudent.phone}\n• Ota-ona telefoni: ${matchedStudent.parentPhone || 'Kiritilmagan'}\n• Ota-ona Telegrami: ${matchedStudent.parentTg || 'Kiritilmagan'}\n• O'zlashtirish ko'rsatkichi: ${matchedStudent.rating}%\n• Uy vazifasi: ${matchedStudent.hwDone ? 'Bajarilgan' : 'Topshirmagan'}\n• Bugungi davomat: ${attMap[matchedStudent.att || 'present'] || matchedStudent.att}\n• To'lov holati: ${finLabel}\n• Diagnostika / E'tibor nuqtasi: ${matchedStudent.weak || "Mavzuni yaxshi o'zlashtirgan"}`;
   }
 
   // 2. Check if asking about a specific group
@@ -1141,7 +1178,7 @@ export function answerFromPlatformData(
           `${i + 1}. ${s.name} (${s.group}) — Natija: ${s.rating}%\n   • Sabab: ${s.weak}\n   • Holati: Uy vazifasi ${s.hwDone ? 'bajarilgan' : 'bajarilmagan'}, Davomat: ${s.att === 'absent' ? 'kelmagan' : s.att === 'late' ? 'kechikkan' : 'kelgan'}, To'lov: ${s.finance === 'paid' ? "to'langan" : 'qarzdor'}\n   • Ota-onasi: ${s.parentName} (${s.parentPhone || s.phone}, ${s.parentTg || "TG yo'q"})`
       )
       .join('\n\n');
-    return `Ma'lumotlar bazasi tahliliga ko'ra hozirda quyidagi ${attentionList.length} nafar o'quvchiga birinchi navbatda e'tibor qaratishingiz tavsiya etiladi:\n\n${lines}\n\nTavsiya: Aliyev Sardor (54%) va Akhmad Rakhimov (56%) bilan yordamchi ustoz (Support) darsini belgilash hamda ota-onalari bilan bog'lanish samarali bo'ladi.`;
+    return `Joriy tahlilga ko'ra quyidagi ${attentionList.length} nafar o'quvchiga birinchi navbatda e'tibor qaratishingiz tavsiya etiladi:\n\n${lines}`;
   }
 
   // 4. Check if asking about parents ("ota-ona", "ota onasi", "telegram")
@@ -1152,7 +1189,7 @@ export function answerFromPlatformData(
           `${i + 1}. ${s.name} (${s.group}) — Ota-onasi: ${s.parentName} | Tel: ${s.parentPhone || '—'} | TG: ${s.parentTg || '—'}`
       )
       .join('\n');
-    return `Bazadagi barcha ${students.length} nafar o'quvchining ota-onalari va aloqa ma'lumotlari:\n${lines}`;
+    return `Barcha ${students.length} nafar o'quvchining ota-onalari va aloqa ma'lumotlari:\n${lines}`;
   }
 
   // 5. Debtors
@@ -1164,7 +1201,7 @@ export function answerFromPlatformData(
           `${i + 1}. ${s.name} (${s.group}) — ${s.price.toLocaleString()} so'm | Ota-onasi: ${s.parentName} (${s.parentPhone || s.phone}, ${s.parentTg || "TG yo'q"})`
       )
       .join('\n');
-    return `Bazadagi ma'lumotlarga ko'ra oylik to'lov bermagan qarzdorlar ${debtors.length} nafar (Jami: ${totalDebt.toLocaleString()} so'm):\n${lines}`;
+    return `Oylik to'lov bermagan qarzdorlar ${debtors.length} nafar (Jami: ${totalDebt.toLocaleString()} so'm):\n${lines}`;
   }
 
   // 6. Paid / Finance / Salary
@@ -1174,7 +1211,7 @@ export function answerFromPlatformData(
     const share = Math.round(totalPaid * ((teacher.sharePct || 50) / 100));
     const expectedShare = Math.round(totalDebt * ((teacher.sharePct || 50) / 100));
     const paidNames = paidList.map((s) => `${s.name} (${s.group}, ${s.price.toLocaleString()} so'm)`).join(', ');
-    return `Moliya bazasi hisoboti (${teacher.name}):\n• Jami o'quvchilar: ${students.length} nafar (6 ta guruh)\n• To'lov qilganlar: ${paidList.length} nafar — Jami tushum: ${totalPaid.toLocaleString()} so'm\n• Sizning ${teacher.sharePct || 50}% oylik ulushingiz: ${share.toLocaleString()} so'm\n• Qarzdorlar: ${debtors.length} nafar (${totalDebt.toLocaleString()} so'm, kutilayotgan ulush: +${expectedShare.toLocaleString()} so'm)\n• To'lagan o'quvchilar: ${paidNames}`;
+    return `Moliyaviy hisobot (${teacher.name}):\n• Jami o'quvchilar: ${students.length} nafar (${syncedGroups.length} ta guruh)\n• To'lov qilganlar: ${paidList.length} nafar — Jami tushum: ${totalPaid.toLocaleString()} so'm\n• Sizning ${teacher.sharePct || 50}% oylik ulushingiz: ${share.toLocaleString()} so'm\n• Qarzdorlar: ${debtors.length} nafar (${totalDebt.toLocaleString()} so'm, kutilayotgan ulush: +${expectedShare.toLocaleString()} so'm)\n• To'lagan o'quvchilar: ${paidNames}`;
   }
 
   // 7. Top students (70%+)
@@ -1185,7 +1222,7 @@ export function answerFromPlatformData(
           `${i + 1}. ${s.name} (${s.group}) — ${s.rating}% | Ota-onasi: ${s.parentName} (${s.parentTg || "TG yo'q"})`
       )
       .join('\n');
-    return `Bazadagi natijasi 70% va undan yuqori bo'lgan faol o'quvchilar (${topList.length} nafar):\n${lines}`;
+    return `Natijasi 70% va undan yuqori bo'lgan faol o'quvchilar (${topList.length} nafar):\n${lines}`;
   }
 
   // 8. Groups & all students overview
@@ -1196,11 +1233,11 @@ export function answerFromPlatformData(
         return `${i + 1}. ${g.id} (${g.level}) — ${g.time} • 1-xona • ${grpStudents.length} nafar: ${grpStudents.map((s) => `${s.name} (${s.rating}%)`).join(', ')}`;
       })
       .join('\n');
-    return `Ma'lumotlar bazasida sizga biriktirilgan ${syncedGroups.length} ta guruh va ${students.length} nafar o'quvchi mavjud:\n${lines}`;
+    return `Sizga biriktirilgan ${syncedGroups.length} ta guruh va ${students.length} nafar o'quvchi:\n${lines}`;
   }
 
-  // 9. General / conversational response with live database summary
+  // 9. General / conversational response
   const totalPaid = paidList.reduce((acc, s) => acc + s.price, 0);
   const share = Math.round(totalPaid * ((teacher.sharePct || 50) / 100));
-  return `Assalomu alaykum, ${teacher.name}! Ma'lumotlar bazasidagi joriy holatingiz:\n• 6 ta guruh (ENG-253, GEN-210, ENG-512, ENG-754, KIDS-105, IELTS-104) va 12 nafar o'quvchi.\n• To'lov qilganlar: ${paidList.length} nafar (Sizning ${teacher.sharePct || 50}% ulushingiz: ${share.toLocaleString()} so'm).\n• Qarzdor va alohida e'tibor talab qiladigan o'quvchilar: ${attentionList.length} nafar (${attentionList.map((s) => `${s.name} ${s.rating}%`).join(', ')}).\n\nIstalgan o'quvchi, uning ota-onasi, kimga ko'proq e'tibor berish kerakligi yoki dars jarayoni haqida so'rashingiz mumkin.`;
+  return `Assalomu alaykum, ${teacher.name}! Joriy holatingiz:\n• ${syncedGroups.length} ta guruh va ${students.length} nafar o'quvchi.\n• To'lov qilganlar: ${paidList.length} nafar (Sizning ${teacher.sharePct || 50}% ulushingiz: ${share.toLocaleString()} so'm).\n• E'tibor talab qiladigan o'quvchilar: ${attentionList.length} nafar.\n\nIstalgan o'quvchi, ota-onalar bilan aloqa yoki dars jarayoni haqida so'rashingiz mumkin.`;
 }

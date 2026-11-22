@@ -156,6 +156,8 @@
   display: none !important;
 }
 .sidebar:not(.expanded) .nav-label,
+.sidebar:not(.expanded) .nav-sub-label,
+.sidebar:not(.expanded) .nav-accordion-chevron,
 .sidebar:not(.expanded) .nav-pill-badge,
 .sidebar:not(.expanded) .sidebar-user-info {
   display: none !important;
@@ -163,11 +165,24 @@
 
 .sidebar-nav { flex: 1; padding: 14px 10px; overflow-y: auto; overflow-x: hidden; cursor: pointer; }
 .nav-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.nav-item-li { display: flex; flex-direction: column; gap: 4px; }
 .nav-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 11px 0; border-radius: 12px; color: rgba(255, 255, 255, 0.78); font-weight: 600; font-size: 13.5px; text-align: left; white-space: nowrap; transition: all 0.16s ease; }
 .sidebar.expanded .nav-btn { justify-content: flex-start; padding: 11px 14px; }
 .nav-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
 .nav-btn.active { background: #FFFFFF !important; color: #1E1B4B !important; font-weight: 800; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
 .nav-btn.active svg { stroke: #4338CA !important; }
+.nav-icon-wrap { position: relative; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; flex-shrink: 0; }
+.nav-collapsed-chevron { opacity: 0.78; transition: transform 0.18s ease; margin-top: 1px; }
+.nav-collapsed-chevron.is-open { transform: rotate(180deg); opacity: 1; }
+.nav-accordion-chevron { margin-left: auto; opacity: 0.75; transition: transform 0.18s ease; flex-shrink: 0; }
+.nav-accordion-chevron.is-open { transform: rotate(180deg); opacity: 1; }
+.nav-sublist { list-style: none; display: flex; flex-direction: column; gap: 4px; padding: 4px 0 4px 12px; margin-left: 16px; border-left: 1px solid rgba(255, 255, 255, 0.14); }
+.sidebar:not(.expanded) .nav-sublist { padding: 4px 0; margin-left: 0; border-left: none; align-items: center; background: rgba(255, 255, 255, 0.05); border-radius: 12px; }
+.nav-sub-btn { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px; color: rgba(255, 255, 255, 0.74); font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; transition: all 0.15s ease; }
+.sidebar:not(.expanded) .nav-sub-btn { width: 42px; height: 36px; padding: 0; justify-content: center; }
+.nav-sub-btn:hover { background: rgba(255, 255, 255, 0.12); color: #FFFFFF; }
+.nav-sub-btn.active { background: rgba(99, 102, 241, 0.28); color: #FFFFFF; font-weight: 700; }
+.nav-sub-btn.active svg { stroke: #A5B4FC !important; }
 .nav-pill-badge { margin-left: auto; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: rgba(255, 255, 255, 0.15); color: #FFFFFF; }
 .nav-btn.active .nav-pill-badge { background: #E0E7FF; color: #312E81; }
 .nav-pill-badge.badge-live { background: #10B981 !important; color: #FFFFFF !important; }

@@ -25,27 +25,34 @@ type Event struct {
 	Timestamp string `json:"timestamp"`
 }
 
+// PresenceCallback is invoked asynchronously whenever a user's online status or connection count changes.
+type PresenceCallback func(userID string, online bool, activeConnections int, appMode string)
+
 type client struct {
-	hub    *Hub
-	conn   *websocket.Conn
-	send   chan []byte
-	userID string
-	rooms  map[string]bool
-	mu     sync.RWMutex
+	hub     *Hub
+	conn    *websocket.Conn
+	send    chan []byte
+	userID  string
+	appMode string
+	rooms   map[string]bool
+	mu      sync.RWMutex
 }
 
-// Hub manages active WebSocket connections and broadcasts real-time platform events.
+// Hub manages active WebSocket connections, real-time online presence, and platform events.
 type Hub struct {
-	mu       sync.RWMutex
-	clients  map[*client]bool
-	upgrader websocket.Upgrader
-	logger   *slog.Logger
+	mu               sync.RWMutex
+	clients          map[*client]bool
+	userConnections  map[string]int
+	upgrader         websocket.Upgrader
+	logger           *slog.Logger
+	onPresenceChange PresenceCallback
 }
 
 func NewHub(logger *slog.Logger) *Hub {
 	return &Hub{
-		clients: make(map[*client]bool),
-		logger:  logger,
+		clients:         make(map[*client]bool),
+		userConnections: make(map[string]int),
+		logger:          logger,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
@@ -54,6 +61,36 @@ func NewHub(logger *slog.Logger) *Hub {
 			},
 		},
 	}
+}
+
+// SetPresenceCallback registers a persistence hook invoked on connect/disconnect.
+func (h *Hub) SetPresenceCallback(cb PresenceCallback) {
+	h.mu.Lock()
+	h.onPresenceChange = cb
+	h.mu.Unlock()
+}
+
+// OnlineUserIDs returns a snapshot copy of currently connected userIDs -> active connection count.
+func (h *Hub) OnlineUserIDs() map[string]int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make(map[string]int, len(h.userConnections))
+	for uid, count := range h.userConnections {
+		if count > 0 {
+			out[uid] = count
+		}
+	}
+	return out
+}
+
+// IsUserOnline returns true if the given userID has at least one active WebSocket connection.
+func (h *Hub) IsUserOnline(userID string) bool {
+	if userID == "" || userID == "guest" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.userConnections[userID] > 0
 }
 
 // Broadcast sends an event to all connected clients (or those subscribed to room if room != "").
@@ -95,8 +132,44 @@ func (h *Hub) ConnectedCount() int {
 	return len(h.clients)
 }
 
-// ServeWS upgrades an HTTP connection to WebSocket and starts read/write pumps.
+func (h *Hub) registerClient(c *client) (int, PresenceCallback) {
+	h.mu.Lock()
+	h.clients[c] = true
+	count := 0
+	if c.userID != "" && c.userID != "guest" {
+		h.userConnections[c.userID]++
+		count = h.userConnections[c.userID]
+	}
+	cb := h.onPresenceChange
+	h.mu.Unlock()
+	return count, cb
+}
+
+func (h *Hub) unregisterClient(c *client) (int, PresenceCallback) {
+	h.mu.Lock()
+	delete(h.clients, c)
+	count := 0
+	if c.userID != "" && c.userID != "guest" {
+		if cur := h.userConnections[c.userID]; cur > 1 {
+			h.userConnections[c.userID] = cur - 1
+			count = cur - 1
+		} else {
+			delete(h.userConnections, c.userID)
+			count = 0
+		}
+	}
+	cb := h.onPresenceChange
+	h.mu.Unlock()
+	return count, cb
+}
+
+// ServeWS upgrades an HTTP connection to WebSocket with default appMode.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string) {
+	h.ServeWSWithMeta(w, r, userID, "web_desktop")
+}
+
+// ServeWSWithMeta upgrades an HTTP connection to WebSocket, tracks presence, and starts read/write pumps.
+func (h *Hub) ServeWSWithMeta(w http.ResponseWriter, r *http.Request, userID, appMode string) {
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		if h.logger != nil {
@@ -104,28 +177,47 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string) {
 		}
 		return
 	}
-
-	c := &client{
-		hub:    h,
-		conn:   conn,
-		send:   make(chan []byte, 64),
-		userID: userID,
-		rooms:  map[string]bool{"*": true},
+	if appMode == "" {
+		appMode = "web_desktop"
 	}
 
-	h.mu.Lock()
-	h.clients[c] = true
-	h.mu.Unlock()
+	c := &client{
+		hub:     h,
+		conn:    conn,
+		send:    make(chan []byte, 64),
+		userID:  userID,
+		appMode: appMode,
+		rooms:   map[string]bool{"*": true},
+	}
+
+	activeCount, cb := h.registerClient(c)
+	nowIso := time.Now().UTC().Format(time.RFC3339)
 
 	welcome, _ := json.Marshal(Event{
 		Type: "ws:connected",
 		Payload: map[string]any{
-			"userId":    userID,
-			"connected": true,
+			"userId":            userID,
+			"connected":         true,
+			"activeConnections": activeCount,
+			"onlineUsers":       h.OnlineUserIDs(),
 		},
-		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Timestamp: nowIso,
 	})
 	c.send <- welcome
+
+	if userID != "" && userID != "guest" {
+		h.Broadcast("presence:update", "*", map[string]any{
+			"userId":            userID,
+			"isOnline":          true,
+			"online":            true,
+			"activeConnections": activeCount,
+			"appMode":           appMode,
+			"lastSeenAt":        nowIso,
+		})
+		if cb != nil {
+			go cb(userID, true, activeCount, appMode)
+		}
+	}
 
 	go c.writePump()
 	go c.readPump()
@@ -133,10 +225,23 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, userID string) {
 
 func (c *client) readPump() {
 	defer func() {
-		c.hub.mu.Lock()
-		delete(c.hub.clients, c)
-		c.hub.mu.Unlock()
+		remaining, cb := c.hub.unregisterClient(c)
 		_ = c.conn.Close()
+		if c.userID != "" && c.userID != "guest" {
+			nowIso := time.Now().UTC().Format(time.RFC3339)
+			isOnline := remaining > 0
+			c.hub.Broadcast("presence:update", "*", map[string]any{
+				"userId":            c.userID,
+				"isOnline":          isOnline,
+				"online":            isOnline,
+				"activeConnections": remaining,
+				"appMode":           c.appMode,
+				"lastSeenAt":        nowIso,
+			})
+			if cb != nil {
+				go cb(c.userID, isOnline, remaining, c.appMode)
+			}
+		}
 	}()
 
 	c.conn.SetReadLimit(maxMessageSize)
@@ -179,6 +284,17 @@ func (c *client) readPump() {
 			if incoming.Room != "" {
 				c.hub.Broadcast("chat:typing", incoming.Room, incoming.Payload)
 			}
+		case "chat:delivered", "chat:read":
+			room := incoming.Room
+			if room == "" {
+				room = "*"
+			}
+			payload := incoming.Payload
+			if payload == nil {
+				payload = map[string]any{}
+			}
+			payload["userId"] = c.userID
+			c.hub.Broadcast(incoming.Type, room, payload)
 		}
 	}
 }

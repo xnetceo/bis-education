@@ -293,6 +293,10 @@ func (s *Store) Login(ctx context.Context, identifier, password string, meta Cli
 		return nil, fmt.Errorf("%w: ID raqam va parolni kiriting", ErrInvalidInput)
 	}
 
+	if IsStudentDisplayCode(idClean) {
+		return nil, fmt.Errorf("%w: Bu o'quvchi ID raqami. Ustozlar paneliga faqat o'qituvchi ID raqami bilan kiriladi.", ErrInvalidInput)
+	}
+
 	var staff []map[string]any
 	if err := s.DoREST(ctx, http.MethodGet, "users?role=in.(main_teacher,support_teacher,reception,admin,director)&select=*&order=created_at.asc", nil, "", &staff); err != nil {
 		return nil, err
@@ -410,11 +414,184 @@ func (s *Store) Login(ctx context.Context, identifier, password string, meta Cli
 			"appMode": meta.AppMode,
 		})
 
+	// Persist missing display_code permanently on login so Teacher IDs are always locked in public.users
+	if strVal(matched["display_code"]) == "" && fallbackCode != "" && !IsStudentDisplayCode(fallbackCode) {
+		if patchErr := s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(userUUID), map[string]any{
+			"display_code": fallbackCode,
+		}, "return=minimal", nil); patchErr == nil {
+			matched["display_code"] = fallbackCode
+		}
+	}
+
 	return &LoginResult{
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt,
 		User:         MapUserRowToProfile(matched, 0, 0, fallbackCode),
+	}, nil
+}
+
+// GenerateUniqueDisplayCode allocates the next guaranteed unique, strictly non-overlapping display_code for a role.
+func (s *Store) GenerateUniqueDisplayCode(ctx context.Context, role string) (string, error) {
+	var allUsers []map[string]any
+	if err := s.DoREST(ctx, http.MethodGet, "users?select=user_id,role,display_code", nil, "", &allUsers); err != nil {
+		return "", err
+	}
+	existingCodes := make([]string, 0, len(allUsers))
+	roleCount := 0
+	normTarget := strings.ToLower(strings.TrimSpace(role))
+	for _, u := range allUsers {
+		if dc := strings.TrimSpace(strVal(u["display_code"])); dc != "" {
+			existingCodes = append(existingCodes, dc)
+		}
+		if strings.ToLower(strings.TrimSpace(strVal(u["role"]))) == normTarget {
+			roleCount++
+		}
+	}
+	return NextRoleDisplayCode(role, existingCodes, roleCount), nil
+}
+
+// RegisterTeacher registers a new teacher account with bcrypt password hashing and a guaranteed non-overlapping Teacher ID.
+func (s *Store) RegisterTeacher(ctx context.Context, payload map[string]any, meta ClientMeta) (*LoginResult, error) {
+	fullName := strings.TrimSpace(FirstNonEmptyStr(strVal(payload["fullName"]), strVal(payload["name"])))
+	if len([]rune(fullName)) < 3 || len([]rune(fullName)) > 100 {
+		return nil, fmt.Errorf("%w: To'liq ism-familiyangizni kiriting (kamida 3 ta harf)", ErrInvalidInput)
+	}
+	rawPhone := strings.TrimSpace(strVal(payload["phone"]))
+	phoneDigits := digitsOnly(rawPhone)
+	if len(phoneDigits) < 9 {
+		return nil, fmt.Errorf("%w: To'g'ri telefon raqamini kiriting", ErrInvalidInput)
+	}
+	password := strings.TrimSpace(strVal(payload["password"]))
+	if len(password) < 6 {
+		return nil, fmt.Errorf("%w: Parol kamida 6 ta belgidan iborat bo'lishi kerak", ErrInvalidInput)
+	}
+
+	// Strictly allowlist self-registration roles (never permit admin/director/student self-escalation)
+	reqRole := strings.ToLower(strings.TrimSpace(strVal(payload["role"])))
+	dbRole := "main_teacher"
+	switch reqRole {
+	case "", "main_teacher", "teacher":
+		dbRole = "main_teacher"
+	case "support_teacher", "support":
+		dbRole = "support_teacher"
+	default:
+		return nil, fmt.Errorf("%w: Faqat o'qituvchi yoki yordamchi o'qituvchi sifatida ro'yxatdan o'tish mumkin", ErrInvalidInput)
+	}
+
+	branchName := FirstNonEmptyStr(strings.TrimSpace(strVal(payload["branch"])), "Asosiy filial")
+	email := strings.TrimSpace(strings.ToLower(strVal(payload["email"])))
+
+	// Check for duplicate phone or email across existing users
+	var allUsers []map[string]any
+	if err := s.DoREST(ctx, http.MethodGet, "users?select=user_id,role,display_code,phone,email", nil, "", &allUsers); err != nil {
+		return nil, err
+	}
+	existingCodes := make([]string, 0, len(allUsers))
+	roleCount := 0
+	for _, u := range allUsers {
+		if dc := strings.TrimSpace(strVal(u["display_code"])); dc != "" {
+			existingCodes = append(existingCodes, dc)
+		}
+		if strings.EqualFold(strVal(u["role"]), dbRole) {
+			roleCount++
+		}
+		if existingDigits := digitsOnly(strVal(u["phone"])); existingDigits != "" && existingDigits == phoneDigits {
+			return nil, fmt.Errorf("%w: Ushbu telefon raqami allaqachon ro'yxatdan o'tgan. Tizimga kirish bo'limidan foydalaning.", ErrInvalidInput)
+		}
+		if email != "" && strings.EqualFold(strings.TrimSpace(strVal(u["email"])), email) {
+			return nil, fmt.Errorf("%w: Ushbu elektron pochta allaqachon ro'yxatdan o'tgan.", ErrInvalidInput)
+		}
+	}
+
+	assignedCode := NextRoleDisplayCode(dbRole, existingCodes, roleCount)
+	if IsStudentDisplayCode(assignedCode) {
+		return nil, fmt.Errorf("o'qituvchi ID generatsiyasida xatolik")
+	}
+
+	hashed, err := HashPasswordBcrypt(password)
+	if err != nil {
+		return nil, fmt.Errorf("parolni xavfsiz saqlashda xatolik: %w", err)
+	}
+
+	newUserID := generateUUIDv4()
+	userBody := map[string]any{
+		"user_id":       newUserID,
+		"display_code":  assignedCode,
+		"full_name":     fullName,
+		"role":          dbRole,
+		"phone":         rawPhone,
+		"branch_name":   branchName,
+		"password_hash": hashed,
+		"is_active":     true,
+		"ui_theme_mode": "light",
+		"ui_language":   "uz",
+	}
+	if email != "" {
+		userBody["email"] = email
+	}
+
+	var inserted []map[string]any
+	if err := s.DoREST(ctx, http.MethodPost, "users", userBody, "return=representation", &inserted); err != nil {
+		// Retry once with next sequential code if concurrent registration caused display_code conflict
+		if strings.Contains(strings.ToLower(err.Error()), "display_code") || strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+			existingCodes = append(existingCodes, assignedCode)
+			assignedCode = NextRoleDisplayCode(dbRole, existingCodes, roleCount+1)
+			userBody["display_code"] = assignedCode
+			err = s.DoREST(ctx, http.MethodPost, "users", userBody, "return=representation", &inserted)
+		}
+		if err != nil && isMissingColumnErr(err) {
+			delete(userBody, "ui_language")
+			delete(userBody, "branch_name")
+			err = s.DoREST(ctx, http.MethodPost, "users", userBody, "return=representation", &inserted)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	createdRow := userBody
+	if len(inserted) > 0 {
+		createdRow = inserted[0]
+	}
+
+	accessToken, err := randomHexToken("bis_at_", 24)
+	if err != nil {
+		return nil, err
+	}
+	refreshToken, err := randomHexToken("bis_rt_", 32)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	expiresAt := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+
+	sessBody := map[string]any{
+		"user_id":            newUserID,
+		"access_token_hash":  SHA256Hex(accessToken),
+		"refresh_token_hash": SHA256Hex(refreshToken),
+		"ip_address":         FirstNonEmptyStr(meta.IPAddress, "127.0.0.1"),
+		"user_agent":         FirstNonEmptyStr(meta.UserAgent, "BIS-Browser"),
+		"app_mode":           FirstNonEmptyStr(meta.AppMode, "web_desktop"),
+		"is_revoked":         false,
+		"last_active_at":     now.Format(time.RFC3339),
+		"expires_at":         expiresAt,
+	}
+	if err := s.DoREST(ctx, http.MethodPost, "auth_sessions_and_ip_logs", sessBody, "return=minimal", nil); err != nil {
+		return nil, fmt.Errorf("sessiya yaratishda xatolik: %w", err)
+	}
+
+	s.WriteAuditLog(ctx, newUserID, meta, "user_registered", "users", assignedCode,
+		fmt.Sprintf("Yangi ustoz ro'yxatdan o'tdi: %s (%s)", fullName, assignedCode), map[string]any{
+			"role":        dbRole,
+			"displayCode": assignedCode,
+		})
+
+	return &LoginResult{
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt,
+		User:         MapUserRowToProfile(createdRow, 0, 0, assignedCode),
 	}, nil
 }
 
@@ -662,26 +839,113 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 	allTickets := loadOptional("support_and_reception_tickets?select=*&order=created_at.desc", "support_and_reception_tickets")
 	allKPI := loadOptional("teacher_kpi_and_leaderboard?select=*&order=total_kpi_pct.desc", "teacher_kpi_and_leaderboard")
 	allNotifs := loadOptional("teacher_notifications?select=*&order=created_at.desc&limit=100", "teacher_notifications")
-	allGroupMsgs := loadOptional("group_contextual_messages?select=*&order=sent_at.asc", "group_contextual_messages")
-	allDirectMsgs := loadOptional("direct_messages?select=*&order=sent_at.asc", "direct_messages")
+	allGroupMsgs := loadOptional("group_contextual_messages?select=*&order=created_at.asc", "group_contextual_messages")
+	allDirectConvs := loadOptional("direct_conversations?select=*&order=last_message_at.desc", "direct_conversations")
+	allDirectMsgs := loadOptional("direct_messages?select=*&order=created_at.asc", "direct_messages")
+	allReactions := loadOptional("message_reactions?select=*&order=created_at.asc", "message_reactions")
+	allReceipts := loadOptional("message_read_receipts?select=*", "message_read_receipts")
+	allOnlineStatus := loadOptional("user_online_status?select=*", "user_online_status")
+	chatSettingsQuery := "chat_user_settings?select=*"
+	if strings.TrimSpace(teacherUUID) != "" {
+		chatSettingsQuery = "chat_user_settings?user_id=eq." + url.QueryEscape(teacherUUID) + "&select=*"
+	}
+	allChatSettings := loadOptional(chatSettingsQuery, "chat_user_settings")
+	allMonthlyPayouts := loadOptional("teacher_monthly_payouts?select=*&order=billing_month.desc", "teacher_monthly_payouts")
 	allLibrary := loadOptional("library_materials?select=*&order=created_at.desc", "library_materials")
 	allCoinsLedger := loadOptional("coins_ledger?select=*&order=created_at.desc&limit=100", "coins_ledger")
 	allSupportSlots := loadOptional("support_slots?select=*&order=slot_date.asc,slot_time.asc", "support_slots")
 	allExtraCards := loadOptional("teacher_payout_cards?select=*&order=created_at.desc", "teacher_payout_cards")
 	allWeeklyRatings := loadOptional("student_weekly_ratings?select=*&order=week_start_date.asc", "student_weekly_ratings")
 
+	// Live presence map combining DB user_online_status + active Go WebSocket connections
+	liveHubOnline := map[string]int{}
+	if s.hub != nil {
+		liveHubOnline = s.hub.OnlineUserIDs()
+	}
+	presenceByUser := make(map[string]map[string]any, len(allOnlineStatus)+len(liveHubOnline))
+	for _, row := range allOnlineStatus {
+		uid := strVal(row["user_id"])
+		if uid == "" {
+			continue
+		}
+		presenceByUser[uid] = map[string]any{
+			"isOnline":          boolVal(row["is_online"], false) || liveHubOnline[uid] > 0,
+			"activeConnections": int(numVal(row["active_connections"], float64(liveHubOnline[uid]))),
+			"appMode":           strVal(row["current_app_mode"]),
+			"lastSeenAt":        strVal(row["last_seen_at"]),
+		}
+	}
+	for uid, cnt := range liveHubOnline {
+		if cnt <= 0 {
+			continue
+		}
+		if cur, ok := presenceByUser[uid]; ok {
+			cur["isOnline"] = true
+			if int(numVal(cur["activeConnections"], 0)) < cnt {
+				cur["activeConnections"] = cnt
+			}
+		} else {
+			presenceByUser[uid] = map[string]any{
+				"isOnline":          true,
+				"activeConnections": cnt,
+				"appMode":           "web_desktop",
+				"lastSeenAt":        time.Now().UTC().Format(time.RFC3339),
+			}
+		}
+	}
+	isUserOnline := func(uid string) bool {
+		if p, ok := presenceByUser[uid]; ok {
+			return boolVal(p["isOnline"], false)
+		}
+		return false
+	}
+	userLastSeen := func(uid string) string {
+		if p, ok := presenceByUser[uid]; ok {
+			if boolVal(p["isOnline"], false) {
+				return "Hozir onlayn"
+			}
+			if ls := strVal(p["lastSeenAt"]); ls != "" {
+				return "Oxirgi faollik: " + extractHHMM(ls)
+			}
+		}
+		return "Oflayn"
+	}
+
 	userMap := make(map[string]map[string]any, len(allUsers))
 	mainTeachers := make([]map[string]any, 0)
 	staffUsers := make([]map[string]any, 0)
+	allExistingCodes := make([]string, 0, len(allUsers))
 	for _, u := range allUsers {
 		uid := strVal(u["user_id"])
 		userMap[uid] = u
+		if dc := strings.TrimSpace(strVal(u["display_code"])); dc != "" {
+			allExistingCodes = append(allExistingCodes, dc)
+		}
 		role := strVal(u["role"])
 		if role == "main_teacher" {
 			mainTeachers = append(mainTeachers, u)
 		}
 		if role != "student" && role != "parent" {
 			staffUsers = append(staffUsers, u)
+		}
+	}
+
+	// Ensure every main_teacher has a permanently bound display_code (never overlapping students)
+	for idx, t := range mainTeachers {
+		if strings.TrimSpace(strVal(t["display_code"])) == "" {
+			uid := strVal(t["user_id"])
+			assigned := fmt.Sprintf("2026%02d", idx+1)
+			for _, ex := range allExistingCodes {
+				if strings.EqualFold(ex, assigned) {
+					assigned = NextRoleDisplayCode("main_teacher", allExistingCodes, idx+1)
+					break
+				}
+			}
+			t["display_code"] = assigned
+			allExistingCodes = append(allExistingCodes, assigned)
+			_ = s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(uid), map[string]any{
+				"display_code": assigned,
+			}, "return=minimal", nil)
 		}
 	}
 
@@ -792,7 +1056,7 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			}
 		}
 		if latestSch, ok := latestSchedByGroup[gid]; ok {
-			schMerged := stringSliceVal(latestSch["merged_unit_codes"])
+			schMerged := StripPlanMetaFromMergedCodes(stringSliceVal(latestSch["merged_unit_codes"]))
 			if len(mergedCodes) == 0 && len(schMerged) > 1 {
 				mergedCodes = schMerged
 			}
@@ -1009,10 +1273,13 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		}
 		priceNum := numVal(grp["monthlyPrice"], 500000)
 		debtAmount := numVal(enr["debt_amount_som"], 0)
-		if debtAmount == 0 && (isOverdue || remLessons <= 0) {
+		if isTrial {
+			isOverdue = false
+			debtAmount = 0
+		} else if debtAmount == 0 && (isOverdue || remLessons <= 0) {
 			debtAmount = priceNum
 		}
-		isPaid := !isOverdue && remLessons > 0 && debtAmount <= 0
+		isPaid := isTrial || (!isOverdue && remLessons > 0 && debtAmount <= 0)
 
 		fatherName := strVal(contact["father_name"])
 		fatherPhone := strVal(contact["father_phone"])
@@ -1093,13 +1360,28 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			mainExamScore,
 		}
 
-		shortID := FirstNonEmptyStr(strVal(u["display_code"]), fmt.Sprintf("S-%d", 101+idx))
+		shortID := strings.TrimSpace(strVal(u["display_code"]))
+		if shortID == "" || !IsStudentDisplayCode(shortID) {
+			shortID = NextRoleDisplayCode("student", allExistingCodes, idx)
+			allExistingCodes = append(allExistingCodes, shortID)
+			if u != nil {
+				u["display_code"] = shortID
+			}
+			_ = s.DoREST(ctx, http.MethodPatch, "users?user_id=eq."+url.QueryEscape(stuUUID), map[string]any{
+				"display_code": shortID,
+			}, "return=minimal", nil)
+		}
+		stuPhone := strVal(u["phone"])
+		if strings.HasPrefix(stuPhone, "no-phone:") {
+			stuPhone = ""
+		}
 		stuObj := map[string]any{
 			"id":                    shortID,
+			"studentCode":           shortID,
 			"uuid":                  stuUUID,
 			"enrollmentId":          strVal(enr["enrollment_id"]),
 			"name":                  FirstNonEmptyStr(strVal(u["full_name"]), fmt.Sprintf("O'quvchi %d", idx+1)),
-			"phone":                 strVal(u["phone"]),
+			"phone":                 stuPhone,
 			"parentName":            parentName,
 			"parentPhone":           parentPhone,
 			"fatherName":            fatherName,
@@ -1166,6 +1448,8 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			"mainExamScore":         mainExamScore,
 			"scores":                fiveScores,
 			"scoresByMonth":         scoresByMonth,
+			"online":                isUserOnline(stuUUID),
+			"lastSeen":              userLastSeen(stuUUID),
 		}
 		students = append(students, stuObj)
 		studentByUUID[stuUUID] = stuObj
@@ -1209,7 +1493,8 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			"phone":    strVal(stf["phone"]),
 			"telegram": strVal(stf["telegram_handle"]),
 			"avatar":   strVal(stf["avatar_gcs_url"]),
-			"online":   boolVal(stf["is_active"], true),
+			"online":   isUserOnline(uid),
+			"lastSeen": userLastSeen(uid),
 		})
 	}
 
@@ -1255,17 +1540,24 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		if len(paidAt) >= 10 {
 			paidAt = paidAt[:10]
 		}
+		paidAmt := numVal(p["paid_amount_som"], numVal(p["amount_uzs"], 0))
+		expectedAmt := numVal(p["expected_amount_som"], paidAmt)
 		paymentHistory = append(paymentHistory, map[string]any{
-			"id":          strVal(p["payment_id"]),
-			"studentId":   FirstNonEmptyStr(strVal(stu["id"]), sid),
-			"studentUuid": sid,
-			"studentName": FirstNonEmptyStr(strVal(stu["name"]), strVal(userMap[sid]["full_name"]), "O'quvchi"),
-			"groupName":   FirstNonEmptyStr(strVal(grp["name"]), gid),
-			"amount":      RoundFloat(numVal(p["amount_uzs"], 0)),
-			"paidUntil":   strVal(p["coverage_end_date"]),
-			"paidAt":      FirstNonEmptyStr(paidAt, timeMeta.TashkentDateIso),
-			"method":      FirstNonEmptyStr(strVal(p["payment_method"]), "card"),
-			"note":        FirstNonEmptyStr(strVal(p["note_text"]), "Oylik to'lov"),
+			"id":             strVal(p["payment_id"]),
+			"studentId":      FirstNonEmptyStr(strVal(stu["id"]), sid),
+			"studentUuid":    sid,
+			"studentName":    FirstNonEmptyStr(strVal(stu["name"]), strVal(userMap[sid]["full_name"]), "O'quvchi"),
+			"groupName":      FirstNonEmptyStr(strVal(grp["name"]), gid),
+			"amount":         RoundFloat(paidAmt),
+			"expectedAmount": RoundFloat(expectedAmt),
+			"discountPct":    numVal(p["discount_pct"], 0),
+			"billingMonth":   strVal(p["billing_month"]),
+			"receiptNo":      strVal(p["receipt_no"]),
+			"status":         FirstNonEmptyStr(strVal(p["payment_status"]), "paid"),
+			"paidUntil":      strVal(p["coverage_end_date"]),
+			"paidAt":         FirstNonEmptyStr(paidAt, timeMeta.TashkentDateIso),
+			"method":         FirstNonEmptyStr(strVal(p["payment_method"]), "card"),
+			"note":           FirstNonEmptyStr(strVal(p["receipt_note"]), strVal(p["note_text"]), "Oylik to'lov"),
 		})
 	}
 
@@ -1332,17 +1624,32 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		}
 		sid := strVal(n["student_id"])
 		stu := studentByUUID[sid]
+		gid := strVal(n["group_id"])
+		grp := groupByUUID[gid]
 		isRead := boolVal(n["is_read"], false)
 		titleStr := FirstNonEmptyStr(strVal(n["title_text"]), "Bildirishnoma")
 		bodyStr := strVal(n["body_text"])
+		tagStr := FirstNonEmptyStr(strVal(n["category_tag"]), "Tizim xabari")
+		category := ClassifyNotificationCategory(tagStr, titleStr, bodyStr)
+		tagColor := "#4F46E5"
+		switch category {
+		case "lesson":
+			tagColor = "#0284C7"
+		case "payment":
+			tagColor = "#059669"
+		case "reception":
+			tagColor = "#D97706"
+		case "attendance":
+			tagColor = "#DC2626"
+		}
 		timeStr := extractHHMM(strVal(n["created_at"]))
 		notifications = append(notifications, map[string]any{
 			"id":        strVal(n["notification_id"]),
 			"name":      FirstNonEmptyStr(strVal(stu["name"]), titleStr),
-			"avatar":    FirstNonEmptyStr(strVal(stu["avatar"]), strVal(teacherProfile["avatar"])),
-			"icon":      "🔔",
-			"tag":       FirstNonEmptyStr(strVal(n["category_tag"]), "Tizim xabari"),
-			"tagColor":  "#4F46E5",
+			"avatar":    FirstNonEmptyStr(strVal(stu["avatar"]), ""),
+			"tag":       tagStr,
+			"category":  category,
+			"tagColor":  tagColor,
 			"tagClass":  "nt-tag-purple",
 			"time":      timeStr,
 			"title":     titleStr,
@@ -1351,12 +1658,79 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			"read":      isRead,
 			"unread":    !isRead,
 			"studentId": FirstNonEmptyStr(strVal(stu["id"]), sid),
-			"groupId":   strVal(n["group_id"]),
+			"groupId":   gid,
+			"groupCode": strVal(grp["id"]),
 			"createdAt": strVal(n["created_at"]),
 		})
 	}
 
-	// Chat messages (group_contextual_messages + direct_messages)
+	// Index reactions & read receipts by message_id for O(1) chat hydration
+	reactionsByGroupMsg := make(map[string][]map[string]any)
+	reactionsByDirectMsg := make(map[string][]map[string]any)
+	for _, rx := range allReactions {
+		if gmID := strVal(rx["group_message_id"]); gmID != "" {
+			reactionsByGroupMsg[gmID] = append(reactionsByGroupMsg[gmID], rx)
+		}
+		if dmID := strVal(rx["direct_message_id"]); dmID != "" {
+			reactionsByDirectMsg[dmID] = append(reactionsByDirectMsg[dmID], rx)
+		}
+	}
+	receiptsByGroupMsg := make(map[string][]map[string]any)
+	receiptsByDirectMsg := make(map[string][]map[string]any)
+	for _, rc := range allReceipts {
+		if gmID := strVal(rc["group_message_id"]); gmID != "" {
+			receiptsByGroupMsg[gmID] = append(receiptsByGroupMsg[gmID], rc)
+		}
+		if dmID := strVal(rc["direct_message_id"]); dmID != "" {
+			receiptsByDirectMsg[dmID] = append(receiptsByDirectMsg[dmID], rc)
+		}
+	}
+	buildGroupedReactions := func(rawList []map[string]any) []map[string]any {
+		if len(rawList) == 0 {
+			return []map[string]any{}
+		}
+		order := make([]string, 0)
+		byVal := make(map[string]map[string]any)
+		for _, rx := range rawList {
+			val := strVal(rx["reaction_value"])
+			if val == "" {
+				continue
+			}
+			uid := strVal(rx["user_id"])
+			uRow := userMap[uid]
+			entry, exists := byVal[val]
+			if !exists {
+				entry = map[string]any{
+					"emoji": val,
+					"kind":  FirstNonEmptyStr(strVal(rx["reaction_kind"]), "emoji"),
+					"users": []map[string]any{},
+				}
+				byVal[val] = entry
+				order = append(order, val)
+			}
+			usersSlice := entry["users"].([]map[string]any)
+			usersSlice = append(usersSlice, map[string]any{
+				"id":     uid,
+				"name":   FirstNonEmptyStr(strVal(uRow["full_name"]), "Foydalanuvchi"),
+				"avatar": strVal(uRow["avatar_gcs_url"]),
+				"isMine": uid == currentTeacherUUID,
+			})
+			entry["users"] = usersSlice
+		}
+		res := make([]map[string]any, 0, len(order))
+		for _, k := range order {
+			res = append(res, byVal[k])
+		}
+		return res
+	}
+
+	// Map direct_conversations by conversation_id
+	convByID := make(map[string]map[string]any, len(allDirectConvs))
+	for _, cv := range allDirectConvs {
+		convByID[strVal(cv["conversation_id"])] = cv
+	}
+
+	// Chat messages (group_contextual_messages + normalized direct_conversations/direct_messages)
 	chatMessages := make(map[string][]map[string]any)
 	for _, msg := range allGroupMsgs {
 		if boolVal(msg["is_deleted"], false) {
@@ -1368,52 +1742,151 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			continue
 		}
 		key := FirstNonEmptyStr(strVal(grp["id"]), gid)
-		senderUUID := strVal(msg["sender_id"])
+		msgID := strVal(msg["message_id"])
+		senderUUID := FirstNonEmptyStr(strVal(msg["sender_user_id"]), strVal(msg["sender_id"]))
 		sender := userMap[senderUUID]
 		isMe := senderUUID == currentTeacherUUID
-		chatMessages[key] = append(chatMessages[key], map[string]any{
-			"id":        strVal(msg["message_id"]),
-			"dbTable":   "group_contextual_messages",
-			"sender":    FirstNonEmptyStr(strVal(sender["full_name"]), "Foydalanuvchi"),
-			"senderId":  senderUUID,
-			"role":      mapRoleLabel(strVal(sender["role"])),
-			"avatar":    strVal(sender["avatar_gcs_url"]),
-			"me":        isMe,
-			"text":      strVal(msg["message_text"]),
-			"type":      FirstNonEmptyStr(strVal(msg["message_type"]), "text"),
-			"context":   strVal(msg["context_tag"]),
-			"time":      extractHHMM(strVal(msg["sent_at"])),
-			"sentAt":    strVal(msg["sent_at"]),
-			"reactions": msg["reactions_json"],
-			"edited":    boolVal(msg["is_edited"], false),
-		})
+		ts := FirstNonEmptyStr(strVal(msg["created_at"]), strVal(msg["sent_at"]))
+		status := ComputeMessageDeliveryStatus(senderUUID, false, receiptsByGroupMsg[msgID])
+		msgType := FirstNonEmptyStr(strVal(msg["message_type"]), "text")
+		mediaURL := strVal(msg["media_url"])
+		msgObj := map[string]any{
+			"id":          msgID,
+			"dbTable":     "group_contextual_messages",
+			"sender":      FirstNonEmptyStr(strVal(sender["full_name"]), "Foydalanuvchi"),
+			"senderId":    senderUUID,
+			"role":        mapRoleLabel(strVal(sender["role"])),
+			"avatar":      strVal(sender["avatar_gcs_url"]),
+			"me":          isMe,
+			"mine":        isMe,
+			"text":        strVal(msg["message_text"]),
+			"type":        msgType,
+			"mediaUrl":    mediaURL,
+			"mediaMeta":   msg["media_meta"],
+			"replyToId":   strVal(msg["reply_to_message_id"]),
+			"clientMsgId": strVal(msg["client_msg_id"]),
+			"time":        extractHHMM(ts),
+			"sentAt":      ts,
+			"status":      status,
+			"reactions":   buildGroupedReactions(reactionsByGroupMsg[msgID]),
+			"edited":      boolVal(msg["is_edited"], false),
+		}
+		enrichChatMediaFields(msgObj, msgType, mediaURL, msg["media_meta"])
+		chatMessages[key] = append(chatMessages[key], msgObj)
 	}
 	for _, msg := range allDirectMsgs {
 		if boolVal(msg["is_deleted"], false) {
 			continue
 		}
+		msgID := strVal(msg["message_id"])
+		senderUUID := FirstNonEmptyStr(strVal(msg["sender_user_id"]), strVal(msg["sender_id"]))
+		convID := strVal(msg["conversation_id"])
 		key := strVal(msg["chat_key"])
-		senderUUID := strVal(msg["sender_id"])
-		recipUUID := strVal(msg["recipient_id"])
-		if senderUUID != currentTeacherUUID && recipUUID != currentTeacherUUID && !isCenterWide {
+		isSavedChat := false
+
+		if conv, ok := convByID[convID]; ok {
+			lowID := strVal(conv["user_low_id"])
+			highID := strVal(conv["user_high_id"])
+			if lowID != currentTeacherUUID && highID != currentTeacherUUID && !isCenterWide {
+				continue
+			}
+			if lowID == currentTeacherUUID && highID == currentTeacherUUID {
+				key = "saved"
+				isSavedChat = true
+			} else {
+				peerUUID := highID
+				if peerUUID == currentTeacherUUID {
+					peerUUID = lowID
+				}
+				if stu, ok := studentByUUID[peerUUID]; ok {
+					key = FirstNonEmptyStr(strVal(stu["id"]), peerUUID)
+				} else {
+					key = peerUUID
+				}
+			}
+		} else {
+			recipUUID := strVal(msg["recipient_id"])
+			if senderUUID != currentTeacherUUID && recipUUID != currentTeacherUUID && !isCenterWide {
+				continue
+			}
+			if key == "saved" {
+				isSavedChat = true
+			}
+		}
+		if key == "" {
 			continue
 		}
 		sender := userMap[senderUUID]
 		isMe := senderUUID == currentTeacherUUID
-		chatMessages[key] = append(chatMessages[key], map[string]any{
-			"id":        strVal(msg["message_id"]),
-			"dbTable":   "direct_messages",
-			"sender":    FirstNonEmptyStr(strVal(sender["full_name"]), "Foydalanuvchi"),
-			"senderId":  senderUUID,
-			"role":      mapRoleLabel(strVal(sender["role"])),
-			"avatar":    strVal(sender["avatar_gcs_url"]),
-			"me":        isMe,
-			"text":      strVal(msg["message_text"]),
-			"type":      FirstNonEmptyStr(strVal(msg["message_type"]), "text"),
-			"time":      extractHHMM(strVal(msg["sent_at"])),
-			"sentAt":    strVal(msg["sent_at"]),
-			"reactions": msg["reactions_json"],
-			"edited":    boolVal(msg["is_edited"], false),
+		ts := FirstNonEmptyStr(strVal(msg["created_at"]), strVal(msg["sent_at"]))
+		status := ComputeMessageDeliveryStatus(senderUUID, isSavedChat, receiptsByDirectMsg[msgID])
+		msgType := FirstNonEmptyStr(strVal(msg["message_type"]), "text")
+		mediaURL := strVal(msg["media_url"])
+		dmObj := map[string]any{
+			"id":             msgID,
+			"conversationId": convID,
+			"dbTable":        "direct_messages",
+			"sender":         FirstNonEmptyStr(strVal(sender["full_name"]), "Foydalanuvchi"),
+			"senderId":       senderUUID,
+			"role":           mapRoleLabel(strVal(sender["role"])),
+			"avatar":         strVal(sender["avatar_gcs_url"]),
+			"me":             isMe,
+			"mine":           isMe,
+			"text":           strVal(msg["message_text"]),
+			"type":           msgType,
+			"mediaUrl":       mediaURL,
+			"mediaMeta":      msg["media_meta"],
+			"replyToId":      strVal(msg["reply_to_message_id"]),
+			"clientMsgId":    strVal(msg["client_msg_id"]),
+			"time":           extractHHMM(ts),
+			"sentAt":         ts,
+			"status":         status,
+			"reactions":      buildGroupedReactions(reactionsByDirectMsg[msgID]),
+			"edited":         boolVal(msg["is_edited"], false),
+		}
+		enrichChatMediaFields(dmObj, msgType, mediaURL, msg["media_meta"])
+		chatMessages[key] = append(chatMessages[key], dmObj)
+	}
+
+	// Chat user settings keyed by chat_key
+	chatSettingsMap := make(map[string]map[string]any, len(allChatSettings))
+	for _, cs := range allChatSettings {
+		ck := strVal(cs["chat_key"])
+		if ck == "" {
+			continue
+		}
+		chatSettingsMap[ck] = map[string]any{
+			"isPinned":      boolVal(cs["is_pinned"], false),
+			"isMuted":       boolVal(cs["is_muted"], false),
+			"isArchived":    boolVal(cs["is_archived"], false),
+			"autoDeleteTtl": int(numVal(cs["auto_delete_ttl"], 0)),
+			"chatTheme":     strVal(cs["chat_theme"]),
+			"lastReadAt":    strVal(cs["last_read_at"]),
+		}
+	}
+
+	// Teacher monthly payouts from teacher_monthly_payouts
+	monthlyPayouts := make([]map[string]any, 0)
+	for _, mp := range allMonthlyPayouts {
+		if strVal(mp["teacher_id"]) != currentTeacherUUID && !isCenterWide {
+			continue
+		}
+		gid := strVal(mp["group_id"])
+		grp := groupByUUID[gid]
+		monthlyPayouts = append(monthlyPayouts, map[string]any{
+			"id":               strVal(mp["payout_id"]),
+			"groupId":          FirstNonEmptyStr(strVal(grp["id"]), gid),
+			"groupUuid":        gid,
+			"billingMonth":     strVal(mp["billing_month"]),
+			"appliedSharePct":  numVal(mp["applied_share_pct"], 50),
+			"grossCollected":   RoundFloat(numVal(mp["gross_collected_som"], 0)),
+			"refunded":         RoundFloat(numVal(mp["refunded_som"], 0)),
+			"paymentsCount":    int(numVal(mp["payments_count"], 0)),
+			"teacherAmountSom": RoundFloat(numVal(mp["teacher_amount_som"], 0)),
+			"status":           FirstNonEmptyStr(strVal(mp["status"]), "draft"),
+			"needsReview":      boolVal(mp["needs_review"], false),
+			"paidAt":           strVal(mp["paid_at"]),
+			"note":             strVal(mp["note"]),
 		})
 	}
 
@@ -1439,9 +1912,11 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		})
 	}
 
-	// Library materials (100% live from DB — zero hardcoded fake materials!)
+	// Library materials (live from DB with parsed file/video/quiz/primary metadata)
 	libraryMaterials := make([]map[string]any, 0, len(allLibrary))
 	for _, m := range allLibrary {
+		cleanDesc, libMeta := decodeLibraryDescriptionAndMeta(strVal(m["description_text"]))
+		isPrim := boolVal(m["is_recommended"], false)
 		libraryMaterials = append(libraryMaterials, map[string]any{
 			"id":            strVal(m["material_id"]),
 			"kind":          FirstNonEmptyStr(strVal(m["kind"]), "book"),
@@ -1453,10 +1928,15 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 			"authorRole":    FirstNonEmptyStr(strVal(m["author_role"]), "Ustoz"),
 			"duration":      FirstNonEmptyStr(strVal(m["duration_label"]), "PDF"),
 			"pagesCount":    int(numVal(m["pages_count"], 1)),
-			"desc":          strVal(m["description_text"]),
+			"desc":          cleanDesc,
 			"cover":         strVal(m["cover_url"]),
 			"fileUrl":       strVal(m["file_url"]),
-			"isRecommended": boolVal(m["is_recommended"], false),
+			"fileName":      strVal(libMeta["fileName"]),
+			"fileSize":      strVal(libMeta["fileSize"]),
+			"videoUrl":      FirstNonEmptyStr(strVal(libMeta["videoUrl"]), strVal(m["file_url"])),
+			"quizQuestions": libMeta["quizQuestions"],
+			"isRecommended": isPrim,
+			"isPrimary":     isPrim,
 			"likes":         int(numVal(m["likes_count"], 0)),
 			"views":         int(numVal(m["views_count"], 0)),
 			"createdAt":     strVal(m["created_at"]),
@@ -1481,17 +1961,85 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		})
 	}
 
-	// Extra payout cards for current teacher
+	// Extra payout cards for current teacher (with live card network & primary flag)
+	teacherCardDigits := digitsOnly(strVal(teacherProfile["cardNumber"]))
 	extraCards := make([]map[string]any, 0)
+	primaryFoundInList := false
 	for _, c := range allExtraCards {
 		if strVal(c["teacher_id"]) != currentTeacherUUID {
 			continue
 		}
+		numStr := strVal(c["card_number"])
+		isPrim := boolVal(c["is_primary"], false) || (teacherCardDigits != "" && digitsOnly(numStr) == teacherCardDigits)
+		if isPrim {
+			primaryFoundInList = true
+		}
+		net := DetectCardNetwork(numStr)
 		extraCards = append(extraCards, map[string]any{
 			"id":        strVal(c["card_id"]),
-			"number":    strVal(c["card_number"]),
-			"label":     FirstNonEmptyStr(strVal(c["card_label"]), "Qo'shimcha karta"),
-			"isPrimary": boolVal(c["is_primary"], false),
+			"number":    numStr,
+			"label":     FirstNonEmptyStr(strVal(c["card_label"]), net+" karta"),
+			"network":   net,
+			"isPrimary": isPrim,
+		})
+	}
+	if !primaryFoundInList && len(teacherCardDigits) == 16 {
+		formattedPrimary := fmt.Sprintf("%s %s %s %s", teacherCardDigits[0:4], teacherCardDigits[4:8], teacherCardDigits[8:12], teacherCardDigits[12:16])
+		net := DetectCardNetwork(formattedPrimary)
+		extraCards = append([]map[string]any{{
+			"id":        "primary-user-card",
+			"number":    formattedPrimary,
+			"label":     net + " asosiy karta",
+			"network":   net,
+			"isPrimary": true,
+			"isProfile": true,
+		}}, extraCards...)
+	}
+
+	// Pre-planned & extra lessons per group from group_lesson_schedule + curriculum_units
+	lessonPlans := make([]map[string]any, 0)
+	for _, sch := range allSchedule {
+		gid := strVal(sch["group_id"])
+		grp, ok := groupByUUID[gid]
+		if !ok && !isCenterWide {
+			continue
+		}
+		unitRow := unitByID[strVal(sch["primary_unit_id"])]
+		rawMerged := stringSliceVal(sch["merged_unit_codes"])
+		cleanMerged := StripPlanMetaFromMergedCodes(rawMerged)
+
+		meta, hasMergedMeta := ExtractPlanMetaFromMergedCodes(rawMerged)
+		if !hasMergedMeta {
+			meta = DecodeLessonPlanContext(strVal(unitRow["ai_prompt_context"]))
+		}
+		unitCode := FirstNonEmptyStr(meta.UnitCode, strVal(unitRow["unit_code"]))
+		if unitCode == "" && len(cleanMerged) > 0 {
+			unitCode = cleanMerged[0]
+		}
+		topic := FirstNonEmptyStr(meta.Topic, strVal(unitRow["title"]))
+		// Include rows that carry structured lesson plan info or future/extra lessons
+		if meta.BookTitle == "" && meta.PagesRange == "" && meta.VocabCount == 0 && meta.Homework == "" && !meta.IsExtra && unitCode == "" && topic == "" {
+			continue
+		}
+		lessonPlans = append(lessonPlans, map[string]any{
+			"id":           strVal(sch["schedule_id"]),
+			"scheduleId":   strVal(sch["schedule_id"]),
+			"groupId":      FirstNonEmptyStr(strVal(grp["id"]), gid),
+			"groupUuid":    gid,
+			"groupName":    FirstNonEmptyStr(strVal(grp["name"]), gid),
+			"lessonDate":   strVal(sch["lesson_date"]),
+			"dateLabel":    FormatFullDisplayDateUz(strVal(sch["lesson_date"])),
+			"unitCode":     unitCode,
+			"topic":        topic,
+			"bookTitle":    meta.BookTitle,
+			"pagesRange":   meta.PagesRange,
+			"vocabCount":   meta.VocabCount,
+			"homework":     meta.Homework,
+			"homeworkNote": meta.Homework,
+			"lessonTime":   FirstNonEmptyStr(meta.LessonTime, strVal(grp["time"])),
+			"notes":        meta.Notes,
+			"isExtra":      meta.IsExtra,
+			"isCompleted":  boolVal(sch["is_completed"], false),
 		})
 	}
 
@@ -1578,15 +2126,19 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		"students":               students,
 		"curriculumUnits":        curriculumUnits,
 		"lessons":                curriculumUnits,
+		"lessonPlans":            lessonPlans,
 		"calendarColsByMonth":    calendarColsByMonth,
 		"schedule":               scheduleList,
 		"notifications":          notifications,
 		"coinsLog":               coinsLog,
 		"savedMessages":          chatMessages["saved"],
 		"chatMessages":           chatMessages,
+		"chatSettings":           chatSettingsMap,
+		"onlineUsers":            presenceByUser,
 		"libraryMaterials":       libraryMaterials,
 		"rankingData":            rankingData,
 		"paymentHistory":         paymentHistory,
+		"monthlyPayouts":         monthlyPayouts,
 		"receptionGateAlerts":    receptionGateAlerts,
 		"supportDispatchQueue":   supportDispatchQueue,
 		"supportSlots":           supportSlots,

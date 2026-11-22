@@ -3,6 +3,7 @@ package platform
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -383,3 +384,288 @@ func FirstNonEmptyStr(vals ...string) string {
 	}
 	return ""
 }
+
+// CanonicalConversationPair sorts two user UUIDs deterministically (user_low_id <= user_high_id)
+// to match direct_conversations' UNIQUE(user_low_id, user_high_id) and CHECK constraint.
+func CanonicalConversationPair(userA, userB string) (lowID string, highID string) {
+	a := strings.TrimSpace(userA)
+	b := strings.TrimSpace(userB)
+	if b == "" {
+		return a, a
+	}
+	if a == "" {
+		return b, b
+	}
+	if a <= b {
+		return a, b
+	}
+	return b, a
+}
+
+// ComputeTeacherPayoutAmount computes teacher's net payout in som from gross collected minus refunds
+// using the applied share percentage (clamped to [0, 100]).
+func ComputeTeacherPayoutAmount(grossSom, refundedSom, sharePct float64) int {
+	net := grossSom - refundedSom
+	if net < 0 {
+		net = 0
+	}
+	pct := sharePct
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return RoundFloat(net * pct / 100.0)
+}
+
+// ComputeMessageDeliveryStatus derives Telegram-style message status ("sent" | "delivered" | "read")
+// from read receipt rows belonging to non-sender participants (or "read" for self/saved notes).
+func ComputeMessageDeliveryStatus(senderUUID string, isSavedChat bool, receipts []map[string]any) string {
+	if isSavedChat {
+		return "read"
+	}
+	hasDelivered := false
+	for _, rec := range receipts {
+		uid := strings.TrimSpace(fmt.Sprint(rec["user_id"]))
+		if uid == "" || uid == "<nil>" || uid == senderUUID {
+			continue
+		}
+		if rAt, ok := rec["read_at"].(string); ok && strings.TrimSpace(rAt) != "" {
+			return "read"
+		}
+		if dAt, ok := rec["delivered_at"].(string); ok && strings.TrimSpace(dAt) != "" {
+			hasDelivered = true
+		}
+	}
+	if hasDelivered {
+		return "delivered"
+	}
+	return "sent"
+}
+
+// DetectCardNetwork infers the Uzbekistan/international card brand from the 16-digit PAN prefix.
+func DetectCardNetwork(cardNumber string) string {
+	digits := digitsOnly(cardNumber)
+	if len(digits) < 4 {
+		return "PAYROLL"
+	}
+	switch {
+	case strings.HasPrefix(digits, "8600"), strings.HasPrefix(digits, "5614"):
+		return "UZCARD"
+	case strings.HasPrefix(digits, "9860"):
+		return "HUMO"
+	case strings.HasPrefix(digits, "4"):
+		return "VISA"
+	case strings.HasPrefix(digits, "51"), strings.HasPrefix(digits, "52"),
+		strings.HasPrefix(digits, "53"), strings.HasPrefix(digits, "54"),
+		strings.HasPrefix(digits, "55"), strings.HasPrefix(digits, "22"):
+		return "MASTERCARD"
+	case strings.HasPrefix(digits, "62"):
+		return "UNIONPAY"
+	default:
+		return "PAYROLL"
+	}
+}
+
+const PlanMetaPrefix = "__plan__:"
+
+// LessonPlanMeta holds structured pre-planned / extra lesson metadata stored inside group_lesson_schedule.merged_unit_codes or curriculum_units.ai_prompt_context.
+type LessonPlanMeta struct {
+	UnitCode   string `json:"unitCode,omitempty"`
+	Topic      string `json:"topic,omitempty"`
+	BookTitle  string `json:"bookTitle,omitempty"`
+	PagesRange string `json:"pagesRange,omitempty"`
+	VocabCount int    `json:"vocabCount,omitempty"`
+	Homework   string `json:"homework,omitempty"`
+	LessonTime string `json:"lessonTime,omitempty"`
+	Notes      string `json:"notes,omitempty"`
+	IsExtra    bool   `json:"isExtra,omitempty"`
+}
+
+// EncodeLessonPlanContext serializes structured lesson plan details into a compact JSON string.
+func EncodeLessonPlanContext(meta LessonPlanMeta) string {
+	meta.UnitCode = strings.TrimSpace(meta.UnitCode)
+	meta.Topic = strings.TrimSpace(meta.Topic)
+	meta.BookTitle = strings.TrimSpace(meta.BookTitle)
+	meta.PagesRange = strings.TrimSpace(meta.PagesRange)
+	meta.Homework = strings.TrimSpace(meta.Homework)
+	meta.LessonTime = strings.TrimSpace(meta.LessonTime)
+	meta.Notes = strings.TrimSpace(meta.Notes)
+	if meta.VocabCount < 0 {
+		meta.VocabCount = 0
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return meta.Topic
+	}
+	return string(b)
+}
+
+// DecodeLessonPlanContext parses either JSON LessonPlanMeta or legacy plain-text ai_prompt_context.
+func DecodeLessonPlanContext(raw string) LessonPlanMeta {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return LessonPlanMeta{}
+	}
+	trimmed = strings.TrimPrefix(trimmed, PlanMetaPrefix)
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
+		var meta LessonPlanMeta
+		if err := json.Unmarshal([]byte(trimmed), &meta); err == nil {
+			return meta
+		}
+	}
+	return LessonPlanMeta{Topic: trimmed}
+}
+
+// ExtractPlanMetaFromMergedCodes extracts encoded LessonPlanMeta from group_lesson_schedule.merged_unit_codes.
+func ExtractPlanMetaFromMergedCodes(codes []string) (LessonPlanMeta, bool) {
+	for _, c := range codes {
+		if strings.HasPrefix(c, PlanMetaPrefix) {
+			return DecodeLessonPlanContext(c), true
+		}
+	}
+	return LessonPlanMeta{}, false
+}
+
+// StripPlanMetaFromMergedCodes removes internal __plan__:* entries so only human-readable unit codes remain.
+func StripPlanMetaFromMergedCodes(codes []string) []string {
+	out := make([]string, 0, len(codes))
+	for _, c := range codes {
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" || strings.HasPrefix(trimmed, PlanMetaPrefix) {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
+// IsStudentDisplayCode returns true when a display_code belongs strictly to the Student namespace (S-xxxx).
+func IsStudentDisplayCode(code string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	return strings.HasPrefix(upper, "S-") && len(upper) >= 4
+}
+
+// NextRoleDisplayCode allocates the next guaranteed unique, strictly non-overlapping display_code per role:
+//   - student:         S-1001, S-1002, ...
+//   - main_teacher:    202601, 202602, 202603, ...
+//   - support_teacher: SP-202601, SP-202602, ...
+//   - reception:       RC-202601, RC-202602, ...
+//   - admin/director:  AD-202601, AD-202602, ...
+func NextRoleDisplayCode(role string, existingCodes []string, existingRoleCount int) string {
+	used := make(map[string]bool, len(existingCodes))
+	for _, raw := range existingCodes {
+		c := strings.ToUpper(strings.TrimSpace(raw))
+		if c != "" {
+			used[c] = true
+		}
+	}
+
+	normRole := strings.ToLower(strings.TrimSpace(role))
+	switch normRole {
+	case "student":
+		maxNum := 1000
+		if existingRoleCount > 0 && 1000+existingRoleCount > maxNum {
+			maxNum = 1000 + existingRoleCount
+		}
+		for _, raw := range existingCodes {
+			c := strings.ToUpper(strings.TrimSpace(raw))
+			if strings.HasPrefix(c, "S-") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(c, "S-")); err == nil && n > maxNum {
+					maxNum = n
+				}
+			}
+		}
+		for candidate := maxNum + 1; ; candidate++ {
+			code := fmt.Sprintf("S-%04d", candidate)
+			if !used[strings.ToUpper(code)] {
+				return code
+			}
+		}
+	case "support_teacher":
+		maxSeq := existingRoleCount
+		for _, raw := range existingCodes {
+			c := strings.ToUpper(strings.TrimSpace(raw))
+			if strings.HasPrefix(c, "SP-2026") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(c, "SP-2026")); err == nil && n > maxSeq {
+					maxSeq = n
+				}
+			}
+		}
+		for seq := maxSeq + 1; ; seq++ {
+			code := fmt.Sprintf("SP-2026%02d", seq)
+			if !used[strings.ToUpper(code)] {
+				return code
+			}
+		}
+	case "reception":
+		maxSeq := existingRoleCount
+		for _, raw := range existingCodes {
+			c := strings.ToUpper(strings.TrimSpace(raw))
+			if strings.HasPrefix(c, "RC-2026") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(c, "RC-2026")); err == nil && n > maxSeq {
+					maxSeq = n
+				}
+			}
+		}
+		for seq := maxSeq + 1; ; seq++ {
+			code := fmt.Sprintf("RC-2026%02d", seq)
+			if !used[strings.ToUpper(code)] {
+				return code
+			}
+		}
+	case "admin", "director":
+		maxSeq := existingRoleCount
+		for _, raw := range existingCodes {
+			c := strings.ToUpper(strings.TrimSpace(raw))
+			if strings.HasPrefix(c, "AD-2026") {
+				if n, err := strconv.Atoi(strings.TrimPrefix(c, "AD-2026")); err == nil && n > maxSeq {
+					maxSeq = n
+				}
+			}
+		}
+		for seq := maxSeq + 1; ; seq++ {
+			code := fmt.Sprintf("AD-2026%02d", seq)
+			if !used[strings.ToUpper(code)] {
+				return code
+			}
+		}
+	default: // main_teacher
+		maxSeq := existingRoleCount
+		for _, raw := range existingCodes {
+			c := strings.ToUpper(strings.TrimSpace(raw))
+			if strings.HasPrefix(c, "2026") && len(c) >= 6 {
+				if n, err := strconv.Atoi(strings.TrimPrefix(c, "2026")); err == nil && n > maxSeq {
+					maxSeq = n
+				}
+			}
+		}
+		for seq := maxSeq + 1; ; seq++ {
+			code := fmt.Sprintf("2026%02d", seq)
+			if !used[strings.ToUpper(code)] {
+				return code
+			}
+		}
+	}
+}
+
+// ClassifyNotificationCategory maps notification tags/titles into stable UI filter categories.
+func ClassifyNotificationCategory(tag, title, body string) string {
+	combined := strings.ToLower(strings.TrimSpace(tag + " " + title + " " + body))
+	switch {
+	case strings.Contains(combined, "to'lov") || strings.Contains(combined, "tolov") || strings.Contains(combined, "qarz") || strings.Contains(combined, "oylik"):
+		return "payment"
+	case strings.Contains(combined, "qabulxona") || strings.Contains(combined, "reception") || strings.Contains(combined, "support") || strings.Contains(combined, "yordamchi"):
+		return "reception"
+	case strings.Contains(combined, "davomat") || strings.Contains(combined, "yo'qlama") || strings.Contains(combined, "kelmagan"):
+		return "attendance"
+	case strings.Contains(combined, "dars") || strings.Contains(combined, "avto-dars") || strings.Contains(combined, "jonli") || strings.Contains(combined, "jadval"):
+		return "lesson"
+	default:
+		return "system"
+	}
+}
+
+
+

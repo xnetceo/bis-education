@@ -36,6 +36,7 @@ func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
 
 	// Public auth routes
 	r.Post("/api/auth/login", p.handleLogin)
+	r.Post("/api/auth/register", p.handleRegister)
 	r.Post("/api/auth/refresh", p.handleRefresh)
 	r.Post("/api/auth/logout", p.handleLogout)
 
@@ -53,15 +54,18 @@ func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
 		pr.Post("/api/storage/avatar", p.handleUploadAvatar)
 		pr.Post("/api/teacher/notifications", p.handleTeacherNotifications)
 		pr.Post("/api/teacher/cards", p.handleCreateCard)
+		pr.Post("/api/teacher/cards/{cardId}/primary", p.handleSetPrimaryCard)
 		pr.Delete("/api/teacher/cards/{cardId}", p.handleDeleteCard)
 
-		// Groups, Curriculum Units & Lesson Schedule
+		// Groups, Curriculum Units & Lesson Schedule / Pre-planned & Extra Lessons
 		pr.Post("/api/groups", p.handleCreateGroup)
 		pr.Put("/api/groups/{id}", p.handleUpdateGroup)
 		pr.Delete("/api/groups/{id}", p.handleDeleteGroup)
 		pr.Post("/api/groups/{id}/toggle-pin", p.handleToggleGroupPin)
 		pr.Post("/api/groups/{id}/toggle-live", p.handleToggleGroupLive)
 		pr.Put("/api/groups/{id}/curriculum", p.handleSaveGroupCurriculum)
+		pr.Post("/api/groups/{id}/lessons", p.handleCreateGroupLessonPlan)
+		pr.Delete("/api/groups/{id}/lessons/{scheduleId}", p.handleDeleteGroupLessonPlan)
 		pr.Post("/api/groups/{id}/mark-all-present", p.handleMarkAllPresent)
 		pr.Post("/api/groups/{id}/close-lesson", p.handleCloseLesson)
 
@@ -92,20 +96,29 @@ func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
 
 		// Notifications
 		pr.Post("/api/notifications/mark-all-read", p.handleMarkAllNotifsRead)
+		pr.Post("/api/notifications/clear-read", p.handleClearReadNotifs)
 		pr.Post("/api/notifications/{id}/read", p.handleMarkNotifRead)
+		pr.Delete("/api/notifications/{id}", p.handleDeleteNotif)
 
 		// Library Materials
 		pr.Post("/api/library/materials", p.handleCreateLibraryMaterial)
+		pr.Patch("/api/library/materials/{id}/primary", p.handleSetLibraryMaterialPrimary)
 		pr.Post("/api/library/materials/{id}/like", p.handleLikeLibraryMaterial)
 		pr.Delete("/api/library/materials/{id}", p.handleDeleteLibraryMaterial)
 
-		// Real-Time Chat Messages
+		// Real-Time Chat Messages, Reactions, Read Receipts & Chat Settings
 		pr.Post("/api/chat/{chatKey}/messages", p.handleSendChatMessage)
 		pr.Patch("/api/chat/{chatKey}/messages/{msgId}", p.handleEditChatMessage)
 		pr.Delete("/api/chat/{chatKey}/messages/{msgId}", p.handleDeleteChatMessage)
+		pr.Post("/api/chat/{chatKey}/messages/{msgId}/reactions", p.handleToggleChatReaction)
+		pr.Post("/api/chat/{chatKey}/read", p.handleMarkChatRead)
+		pr.Put("/api/chat/{chatKey}/settings", p.handleUpdateChatSettings)
 
-		// AI Assistant (Server-side Gemini with live DB context)
+		// AI Assistant & Saved Conversations History
 		pr.Post("/api/ai/chat", p.handleAIChat)
+		pr.Get("/api/ai/conversations", p.handleListAIConversations)
+		pr.Post("/api/ai/conversations/persist", p.handlePersistAIConversation)
+		pr.Delete("/api/ai/conversations/{id}", p.handleDeleteAIConversation)
 	})
 }
 
@@ -135,25 +148,27 @@ func (p *PlatformAPIHandler) handlePlatformErr(w http.ResponseWriter, op string,
 		return
 	}
 	if errors.Is(err, platform.ErrUnauthorized) {
-		p.writeErr(w, http.StatusUnauthorized, err.Error())
+		p.writeErr(w, http.StatusUnauthorized, "Sessiya muddati tugagan. Iltimos, qaytadan tizimga kiring.")
 		return
 	}
 	if errors.Is(err, platform.ErrInvalidInput) {
-		p.writeErr(w, http.StatusBadRequest, err.Error())
+		clean := strings.TrimPrefix(err.Error(), platform.ErrInvalidInput.Error()+": ")
+		p.writeErr(w, http.StatusBadRequest, clean)
 		return
 	}
 	if errors.Is(err, platform.ErrNotFound) {
-		p.writeErr(w, http.StatusNotFound, err.Error())
+		clean := strings.TrimPrefix(err.Error(), platform.ErrNotFound.Error()+": ")
+		p.writeErr(w, http.StatusNotFound, clean)
 		return
 	}
 	if errors.Is(err, platform.ErrMissingTable) {
-		p.writeErr(w, http.StatusServiceUnavailable, err.Error())
+		p.writeErr(w, http.StatusServiceUnavailable, "Xizmat vaqtincha mavjud emas. Birozdan so'ng qayta urinib ko'ring.")
 		return
 	}
 	if p.logger != nil {
 		p.logger.Error("platform_api_error", slog.String("op", op), slog.String("error", err.Error()))
 	}
-	p.writeErr(w, http.StatusInternalServerError, err.Error())
+	p.writeErr(w, http.StatusInternalServerError, "Ma'lumotni saqlab bo'lmadi. Qayta urinib ko'ring.")
 }
 
 func extractMeta(r *http.Request) platform.ClientMeta {
@@ -255,15 +270,16 @@ func (p *PlatformAPIHandler) handleWebSocket(w http.ResponseWriter, r *http.Requ
 	if token == "" {
 		token = extractBearer(r)
 	}
+	meta := extractMeta(r)
 	userID := "guest"
 	if token != "" {
-		if u, err := p.store.VerifySessionToken(r.Context(), token, extractMeta(r)); err == nil && u != nil {
+		if u, err := p.store.VerifySessionToken(r.Context(), token, meta); err == nil && u != nil {
 			if uid, ok := u["uuid"].(string); ok && uid != "" {
 				userID = uid
 			}
 		}
 	}
-	p.store.Hub().ServeWS(w, r, userID)
+	p.store.Hub().ServeWSWithMeta(w, r, userID, meta.AppMode)
 }
 
 func (p *PlatformAPIHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -282,6 +298,31 @@ func (p *PlatformAPIHandler) handleLogin(w http.ResponseWriter, r *http.Request)
 		"refreshToken":    res.RefreshToken,
 		"expiresAt":       res.ExpiresAt,
 		"user":            res.User,
+		"serverTimeMs":    meta.ServerTimeMs,
+		"tashkentDateIso": meta.TashkentDateIso,
+		"tashkentTimeStr": meta.TashkentTimeStr,
+		"weekdayUz":       meta.WeekdayUz,
+		"timezone":        meta.Timezone,
+	})
+}
+
+func (p *PlatformAPIHandler) handleRegister(w http.ResponseWriter, r *http.Request) {
+	body := decodeBodyMap(r)
+	res, err := p.store.RegisterTeacher(r.Context(), body, extractMeta(r))
+	if err != nil {
+		p.handlePlatformErr(w, "RegisterTeacher", err)
+		return
+	}
+	meta := platform.GetTashkentTimeMeta(time.Now())
+	assignedID, _ := res.User["id"].(string)
+	p.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"assignedId":      assignedID,
+		"accessToken":     res.AccessToken,
+		"refreshToken":    res.RefreshToken,
+		"expiresAt":       res.ExpiresAt,
+		"user":            res.User,
+		"message":         "Ro'yxatdan o'tish muvaffaqiyatli yakunlandi. Sizning ID: " + assignedID,
 		"serverTimeMs":    meta.ServerTimeMs,
 		"tashkentDateIso": meta.TashkentDateIso,
 		"tashkentTimeStr": meta.TashkentTimeStr,
@@ -346,7 +387,7 @@ func (p *PlatformAPIHandler) handleChangePassword(w http.ResponseWriter, r *http
 		p.handlePlatformErr(w, "ChangePassword", err)
 		return
 	}
-	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Parol xavfsiz (bcrypt) tarzda bazaga saqlandi"})
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Parol muvaffaqiyatli yangilandi"})
 }
 
 func (p *PlatformAPIHandler) handlePlatformState(w http.ResponseWriter, r *http.Request) {
@@ -391,7 +432,7 @@ func (p *PlatformAPIHandler) handleUpdateTeacher(w http.ResponseWriter, r *http.
 		p.handlePlatformErr(w, "UpdateTeacherProfile", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Profil bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Profil saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleUploadAvatar(w http.ResponseWriter, r *http.Request) {
@@ -424,20 +465,45 @@ func (p *PlatformAPIHandler) handleTeacherNotifications(w http.ResponseWriter, r
 		p.handlePlatformErr(w, "TeacherNotifications", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Bildirishnoma sozlamasi bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Bildirishnoma sozlamasi saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleCreateCard(w http.ResponseWriter, r *http.Request) {
 	teacherUUID, _, _, _ := getPlatformUser(r)
 	body := decodeBodyMap(r)
-	cardNum, _ := body["number"].(string)
-	label, _ := body["label"].(string)
-	card, err := p.store.CreateExtraCard(r.Context(), teacherUUID, cardNum, label)
+	cardNum := ""
+	if v, ok := body["cardNumber"].(string); ok && strings.TrimSpace(v) != "" {
+		cardNum = v
+	} else if v, ok := body["number"].(string); ok {
+		cardNum = v
+	}
+	label := ""
+	if v, ok := body["cardLabel"].(string); ok && strings.TrimSpace(v) != "" {
+		label = v
+	} else if v, ok := body["label"].(string); ok {
+		label = v
+	}
+	setAsPrimary := false
+	if v, ok := body["setAsPrimary"].(bool); ok {
+		setAsPrimary = v
+	} else if v, ok := body["isPrimary"].(bool); ok {
+		setAsPrimary = v
+	}
+	card, err := p.store.CreateExtraCard(r.Context(), teacherUUID, cardNum, label, setAsPrimary)
 	if err != nil {
 		p.handlePlatformErr(w, "CreateExtraCard", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"card": card, "message": "Karta bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"card": card, "message": "Karta muvaffaqiyatli qo'shildi"})
+}
+
+func (p *PlatformAPIHandler) handleSetPrimaryCard(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.SetPrimaryCard(r.Context(), teacherUUID, chi.URLParam(r, "cardId")); err != nil {
+		p.handlePlatformErr(w, "SetPrimaryCard", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Asosiy karta yangilandi"})
 }
 
 func (p *PlatformAPIHandler) handleDeleteCard(w http.ResponseWriter, r *http.Request) {
@@ -446,7 +512,44 @@ func (p *PlatformAPIHandler) handleDeleteCard(w http.ResponseWriter, r *http.Req
 		p.handlePlatformErr(w, "DeleteExtraCard", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Karta bazadan o'chirildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Karta o'chirildi"})
+}
+
+func (p *PlatformAPIHandler) handleCreateGroupLessonPlan(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	plan, err := p.store.CreateGroupLessonPlan(r.Context(), teacherUUID, chi.URLParam(r, "id"), decodeBodyMap(r), extractMeta(r))
+	if err != nil {
+		p.handlePlatformErr(w, "CreateGroupLessonPlan", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"lessonPlan": plan, "message": "Dars rejasi saqlandi"})
+}
+
+func (p *PlatformAPIHandler) handleDeleteGroupLessonPlan(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.DeleteGroupLessonPlan(r.Context(), teacherUUID, chi.URLParam(r, "id"), chi.URLParam(r, "scheduleId"), extractMeta(r)); err != nil {
+		p.handlePlatformErr(w, "DeleteGroupLessonPlan", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Dars rejasi o'chirildi"})
+}
+
+func (p *PlatformAPIHandler) handleDeleteNotif(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.DeleteNotification(r.Context(), teacherUUID, chi.URLParam(r, "id")); err != nil {
+		p.handlePlatformErr(w, "DeleteNotification", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Bildirishnoma o'chirildi"})
+}
+
+func (p *PlatformAPIHandler) handleClearReadNotifs(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.ClearReadNotifications(r.Context(), teacherUUID); err != nil {
+		p.handlePlatformErr(w, "ClearReadNotifications", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "O'qilgan bildirishnomalar tozalandi"})
 }
 
 func (p *PlatformAPIHandler) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
@@ -456,7 +559,7 @@ func (p *PlatformAPIHandler) handleCreateGroup(w http.ResponseWriter, r *http.Re
 		p.handlePlatformErr(w, "CreateGroup", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": newID, "message": "Yangi guruh bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": newID, "message": "Yangi guruh yaratildi"})
 }
 
 func (p *PlatformAPIHandler) handleUpdateGroup(w http.ResponseWriter, r *http.Request) {
@@ -466,7 +569,7 @@ func (p *PlatformAPIHandler) handleUpdateGroup(w http.ResponseWriter, r *http.Re
 		p.handlePlatformErr(w, "UpdateGroup", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": gid, "message": "Guruh bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": gid, "message": "Guruh ma'lumotlari saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleSaveGroupCurriculum(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +579,7 @@ func (p *PlatformAPIHandler) handleSaveGroupCurriculum(w http.ResponseWriter, r 
 		p.handlePlatformErr(w, "SaveGroupCurriculum", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": gid, "message": "Dars jadvali va mavzu Supabase bazasiga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"groupUuid": gid, "message": "Dars jadvali va mavzu saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleUpsertCurriculumUnit(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +593,7 @@ func (p *PlatformAPIHandler) handleUpsertCurriculumUnit(w http.ResponseWriter, r
 		p.handlePlatformErr(w, "UpsertCurriculumUnit", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"unit": unit, "message": "O'quv mavzusi bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"unit": unit, "message": "O'quv mavzusi saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
@@ -499,7 +602,7 @@ func (p *PlatformAPIHandler) handleDeleteGroup(w http.ResponseWriter, r *http.Re
 		p.handlePlatformErr(w, "DeleteGroup", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Guruh bazadan o'chirildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Guruh o'chirildi"})
 }
 
 func (p *PlatformAPIHandler) handleToggleGroupPin(w http.ResponseWriter, r *http.Request) {
@@ -544,7 +647,7 @@ func (p *PlatformAPIHandler) handleMarkAllPresent(w http.ResponseWriter, r *http
 		p.handlePlatformErr(w, "MarkAllPresent", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Barcha o'quvchilar keldi deb bazaga yozildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Barcha o'quvchilar keldi deb belgilandi"})
 }
 
 func (p *PlatformAPIHandler) handleCloseLesson(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +657,7 @@ func (p *PlatformAPIHandler) handleCloseLesson(w http.ResponseWriter, r *http.Re
 		p.handlePlatformErr(w, "CloseLesson", err)
 		return
 	}
-	msg := "Dars muvaffaqiyatli yakunlandi va saqlandi"
+	msg := "Dars muvaffaqiyatli yakunlandi"
 	if unmarked.UnmarkedCount > 0 {
 		msg = "Dars yakunlandi. " + unmarked.ReminderText
 	}
@@ -563,12 +666,16 @@ func (p *PlatformAPIHandler) handleCloseLesson(w http.ResponseWriter, r *http.Re
 
 func (p *PlatformAPIHandler) handleCreateStudent(w http.ResponseWriter, r *http.Request) {
 	teacherUUID, _, _, _ := getPlatformUser(r)
-	stuUUID, err := p.store.CreateStudent(r.Context(), teacherUUID, decodeBodyMap(r), extractMeta(r))
+	stuUUID, stuCode, err := p.store.CreateStudent(r.Context(), teacherUUID, decodeBodyMap(r), extractMeta(r))
 	if err != nil {
 		p.handlePlatformErr(w, "CreateStudent", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "O'quvchi bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{
+		"studentUuid": stuUUID,
+		"studentId":   stuCode,
+		"message":     "O'quvchi qo'shildi (ID: " + stuCode + ")",
+	})
 }
 
 func (p *PlatformAPIHandler) handleUpdateStudent(w http.ResponseWriter, r *http.Request) {
@@ -607,7 +714,7 @@ func (p *PlatformAPIHandler) handleStudentFlags(w http.ResponseWriter, r *http.R
 		p.handlePlatformErr(w, "UpdateStudentFlags", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Holat bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Holat saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleStudentAttendance(w http.ResponseWriter, r *http.Request) {
@@ -620,7 +727,7 @@ func (p *PlatformAPIHandler) handleStudentAttendance(w http.ResponseWriter, r *h
 	p.respondWithFreshState(w, r, teacherUUID, map[string]any{
 		"studentUuid": stuUUID,
 		"unmarked":    unmarked,
-		"message":     "Davomat bazaga saqlandi",
+		"message":     "Davomat belgilandi",
 	})
 }
 
@@ -638,7 +745,7 @@ func (p *PlatformAPIHandler) handleStudentGrade(w http.ResponseWriter, r *http.R
 		p.handlePlatformErr(w, "UpdateStudentGrade", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Baho bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Baho saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleStudentScores(w http.ResponseWriter, r *http.Request) {
@@ -648,7 +755,7 @@ func (p *PlatformAPIHandler) handleStudentScores(w http.ResponseWriter, r *http.
 		p.handlePlatformErr(w, "UpdateStudentScores", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Ballar bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Ballar saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleStudentCoins(w http.ResponseWriter, r *http.Request) {
@@ -664,7 +771,7 @@ func (p *PlatformAPIHandler) handleStudentCoins(w http.ResponseWriter, r *http.R
 		p.handlePlatformErr(w, "AwardStudentCoins", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Coin bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Tanga qo'shildi"})
 }
 
 func (p *PlatformAPIHandler) handleStudentContact(w http.ResponseWriter, r *http.Request) {
@@ -674,7 +781,7 @@ func (p *PlatformAPIHandler) handleStudentContact(w http.ResponseWriter, r *http
 		p.handlePlatformErr(w, "UpdateStudentContact", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Aloqa ma'lumotlari bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "Aloqa ma'lumotlari saqlandi"})
 }
 
 func (p *PlatformAPIHandler) handleStudentPayment(w http.ResponseWriter, r *http.Request) {
@@ -684,7 +791,7 @@ func (p *PlatformAPIHandler) handleStudentPayment(w http.ResponseWriter, r *http
 		p.handlePlatformErr(w, "RecordTuitionPayment", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "To'lov bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"studentUuid": stuUUID, "message": "To'lov qabul qilindi"})
 }
 
 func (p *PlatformAPIHandler) handleCreateReceptionAlert(w http.ResponseWriter, r *http.Request) {
@@ -693,7 +800,7 @@ func (p *PlatformAPIHandler) handleCreateReceptionAlert(w http.ResponseWriter, r
 		p.handlePlatformErr(w, "CreateReceptionAlert", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Receptionga ogohlantirish yuborildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Qabulxonaga ogohlantirish yuborildi"})
 }
 
 func (p *PlatformAPIHandler) handleCreateSupportTicket(w http.ResponseWriter, r *http.Request) {
@@ -702,7 +809,7 @@ func (p *PlatformAPIHandler) handleCreateSupportTicket(w http.ResponseWriter, r 
 		p.handlePlatformErr(w, "CreateSupportTicket", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Support ustozga yo'naltirildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Yordamchi ustozga yo'naltirildi"})
 }
 
 func (p *PlatformAPIHandler) handleUpdateTicketStatus(w http.ResponseWriter, r *http.Request) {
@@ -713,7 +820,7 @@ func (p *PlatformAPIHandler) handleUpdateTicketStatus(w http.ResponseWriter, r *
 		p.handlePlatformErr(w, "UpdateTicketStatus", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Holat bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Holat yangilandi"})
 }
 
 func (p *PlatformAPIHandler) handleMarkAllNotifsRead(w http.ResponseWriter, r *http.Request) {
@@ -741,7 +848,7 @@ func (p *PlatformAPIHandler) handleCreateLibraryMaterial(w http.ResponseWriter, 
 		p.handlePlatformErr(w, "CreateLibraryMaterial", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"material": mat, "message": "Material kutubxona bazasiga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"material": mat, "message": "Material kutubxonaga qo'shildi"})
 }
 
 func (p *PlatformAPIHandler) handleLikeLibraryMaterial(w http.ResponseWriter, r *http.Request) {
@@ -751,7 +858,18 @@ func (p *PlatformAPIHandler) handleLikeLibraryMaterial(w http.ResponseWriter, r 
 		p.handlePlatformErr(w, "LikeLibraryMaterial", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"likes": likes, "message": "Ovoz bazaga saqlandi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"likes": likes, "message": "Ovoz saqlandi"})
+}
+
+func (p *PlatformAPIHandler) handleSetLibraryMaterialPrimary(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	body := decodeBodyMap(r)
+	isPrimary, _ := body["isPrimary"].(bool)
+	if err := p.store.SetLibraryMaterialPrimary(r.Context(), chi.URLParam(r, "id"), isPrimary); err != nil {
+		p.handlePlatformErr(w, "SetLibraryMaterialPrimary", err)
+		return
+	}
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Material holati yangilandi"})
 }
 
 func (p *PlatformAPIHandler) handleDeleteLibraryMaterial(w http.ResponseWriter, r *http.Request) {
@@ -760,7 +878,7 @@ func (p *PlatformAPIHandler) handleDeleteLibraryMaterial(w http.ResponseWriter, 
 		p.handlePlatformErr(w, "DeleteLibraryMaterial", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Material bazadan o'chirildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Material o'chirildi"})
 }
 
 func (p *PlatformAPIHandler) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
@@ -771,7 +889,7 @@ func (p *PlatformAPIHandler) handleSendChatMessage(w http.ResponseWriter, r *htt
 		p.handlePlatformErr(w, "SendChatMessage", err)
 		return
 	}
-	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"sentMessage": msg, "message": "Xabar bazaga yozildi"})
+	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"sentMessage": msg, "message": "Xabar yuborildi"})
 }
 
 func (p *PlatformAPIHandler) handleEditChatMessage(w http.ResponseWriter, r *http.Request) {
@@ -794,6 +912,57 @@ func (p *PlatformAPIHandler) handleDeleteChatMessage(w http.ResponseWriter, r *h
 	p.respondWithFreshState(w, r, teacherUUID, map[string]any{"message": "Xabar o'chirildi"})
 }
 
+func (p *PlatformAPIHandler) handleToggleChatReaction(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, teacherName, teacherAvatar, _ := getPlatformUser(r)
+	body := decodeBodyMap(r)
+	emoji, _ := body["emoji"].(string)
+	if emoji == "" {
+		emoji, _ = body["value"].(string)
+	}
+	kind, _ := body["kind"].(string)
+	added, err := p.store.ToggleMessageReaction(r.Context(), teacherUUID, teacherName, teacherAvatar, chi.URLParam(r, "chatKey"), chi.URLParam(r, "msgId"), emoji, kind)
+	if err != nil {
+		p.handlePlatformErr(w, "ToggleMessageReaction", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"added":   added,
+		"message": "Reaksiya yangilandi",
+	})
+}
+
+func (p *PlatformAPIHandler) handleMarkChatRead(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	body := decodeBodyMap(r)
+	var msgIDs []string
+	if rawList, ok := body["messageIds"].([]any); ok {
+		for _, item := range rawList {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				msgIDs = append(msgIDs, strings.TrimSpace(s))
+			}
+		}
+	}
+	markedCount, err := p.store.MarkChatMessagesRead(r.Context(), teacherUUID, chi.URLParam(r, "chatKey"), msgIDs)
+	if err != nil {
+		p.handlePlatformErr(w, "MarkChatMessagesRead", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"markedCount": markedCount,
+	})
+}
+
+func (p *PlatformAPIHandler) handleUpdateChatSettings(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.UpdateChatSettings(r.Context(), teacherUUID, chi.URLParam(r, "chatKey"), decodeBodyMap(r)); err != nil {
+		p.handlePlatformErr(w, "UpdateChatSettings", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Chat sozlamalari saqlandi"})
+}
+
 func (p *PlatformAPIHandler) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	teacherUUID, _, _, _ := getPlatformUser(r)
 	body := decodeBodyMap(r)
@@ -807,4 +976,38 @@ func (p *PlatformAPIHandler) handleAIChat(w http.ResponseWriter, r *http.Request
 		return
 	}
 	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reply": reply})
+}
+
+func (p *PlatformAPIHandler) handleListAIConversations(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	list, err := p.store.ListAIConversations(r.Context(), teacherUUID)
+	if err != nil {
+		p.handlePlatformErr(w, "ListAIConversations", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversations": list})
+}
+
+func (p *PlatformAPIHandler) handlePersistAIConversation(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	body := decodeBodyMap(r)
+	convID, _ := body["conversationId"].(string)
+	title, _ := body["title"].(string)
+	userText, _ := body["userText"].(string)
+	assistantText, _ := body["assistantText"].(string)
+	savedID, err := p.store.PersistAIMessagePair(r.Context(), teacherUUID, convID, title, userText, assistantText)
+	if err != nil {
+		p.handlePlatformErr(w, "PersistAIMessagePair", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conversationId": savedID})
+}
+
+func (p *PlatformAPIHandler) handleDeleteAIConversation(w http.ResponseWriter, r *http.Request) {
+	teacherUUID, _, _, _ := getPlatformUser(r)
+	if err := p.store.DeleteAIConversation(r.Context(), teacherUUID, chi.URLParam(r, "id")); err != nil {
+		p.handlePlatformErr(w, "DeleteAIConversation", err)
+		return
+	}
+	p.writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

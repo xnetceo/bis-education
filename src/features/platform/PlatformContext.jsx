@@ -21,8 +21,41 @@ import {
   evaluateAttendanceEligibility,
   getUnmarkedAttendanceReminder,
 } from '../finance/financeUtils';
+import {
+  humanizeApiError,
+  applySingleUserReaction,
+} from '../../shared/utils/uxHelpers';
 
 const PlatformContext = createContext(null);
+
+function playSoftNotificationChime() {
+  try {
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext || window.webkitAudioContext
+        : null;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    osc.frequency.setValueAtTime(880, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.29);
+    setTimeout(() => {
+      if (ctx.state !== 'closed') ctx.close().catch(() => {});
+    }, 400);
+  } catch {
+    // ignore autoplay restriction before first user interaction
+  }
+}
 
 const EMPTY_TEACHER_SHELL = {
   id: '',
@@ -114,7 +147,7 @@ export function PlatformProvider({ children }) {
       email: user.email ?? prev.email,
       branch: user.branch ?? prev.branch,
       title: user.title ?? prev.title,
-      telegram: user.telegram ?? prev.telegram,
+      telegram: user.telegram || prev.telegram,
       cardNumber: user.cardNumber ?? prev.cardNumber,
       sharePct: Number(user.sharePct || prev.sharePct || 50),
       notificationsEnabled:
@@ -167,6 +200,8 @@ export function PlatformProvider({ children }) {
   });
   const [supportDispatchQueue, setSupportDispatchQueue] = useState([]);
   const [notifications, setNotifications] = useState([]);
+  const [liveNotifBanner, setLiveNotifBanner] = useState(null);
+  const [lessonPlans, setLessonPlans] = useState([]);
   const [coinsLog, setCoinsLog] = useState([]);
   const [appLanguage, setAppLanguage] = useState(() => {
     try {
@@ -204,9 +239,41 @@ export function PlatformProvider({ children }) {
   // Global overlays state
   const [modalState, setModalState] = useState(null);
   const [drawerState, setDrawerState] = useState(null);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
 
   const syncTimerRef = useRef(null);
   const themeSyncedOnceRef = useRef(false);
+  const seenNotifIdsRef = useRef(new Set());
+  const notifsInitializedRef = useRef(false);
+  const bannerTimerRef = useRef(null);
+
+  const dismissLiveNotifBanner = useCallback(() => {
+    setLiveNotifBanner(null);
+    if (bannerTimerRef.current) {
+      clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
+  }, []);
+
+  const triggerLiveNotifBanner = useCallback((notifObj) => {
+    if (!notifObj) return;
+    setLiveNotifBanner(notifObj);
+    playSoftNotificationChime();
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = setTimeout(() => {
+      setLiveNotifBanner(null);
+    }, 7500);
+    try {
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        new Notification(notifObj.title || notifObj.name || 'BIS Bildirishnoma', {
+          body: notifObj.text || notifObj.desc || '',
+        });
+      }
+    } catch {
+      // ignore browser notification block
+    }
+  }, []);
 
   const showToast = useCallback(
     (msg, secondArg) => {
@@ -255,6 +322,9 @@ export function PlatformProvider({ children }) {
       if (Array.isArray(stateObj.curriculumUnits)) {
         setCurriculumUnits(stateObj.curriculumUnits);
       }
+      if (Array.isArray(stateObj.lessonPlans)) {
+        setLessonPlans(stateObj.lessonPlans);
+      }
       if (Array.isArray(stateObj.libraryMaterials)) {
         setLibraryMaterials(stateObj.libraryMaterials);
       }
@@ -288,15 +358,58 @@ export function PlatformProvider({ children }) {
         setSupportDispatchQueue(stateObj.supportDispatchQueue);
       }
       if (Array.isArray(stateObj.notifications)) {
-        setNotifications(stateObj.notifications);
+        const incomingList = stateObj.notifications;
+        if (!notifsInitializedRef.current) {
+          incomingList.forEach((n) => {
+            if (n?.id) seenNotifIdsRef.current.add(n.id);
+          });
+          notifsInitializedRef.current = true;
+        } else {
+          const brandNewUnread = incomingList.find(
+            (n) => n?.id && !n.read && !seenNotifIdsRef.current.has(n.id)
+          );
+          incomingList.forEach((n) => {
+            if (n?.id) seenNotifIdsRef.current.add(n.id);
+          });
+          if (brandNewUnread) {
+            triggerLiveNotifBanner(brandNewUnread);
+          }
+        }
+        setNotifications(incomingList);
       }
       if (Array.isArray(stateObj.coinsLog)) {
         setCoinsLog(stateObj.coinsLog);
       }
       if (stateObj.chatMessages && typeof stateObj.chatMessages === 'object') {
-        setChatHistory(stateObj.chatMessages);
+        const currentTeacherUUID = stateObj.teacher?.uuid || teacher.uuid || '';
+        const normalizedChats = {};
+        Object.entries(stateObj.chatMessages).forEach(([k, list]) => {
+          normalizedChats[k] = Array.isArray(list)
+            ? list.map((m) => ({
+                ...m,
+                mine: Boolean(m.mine ?? m.me),
+                status: m.status || 'sent',
+                reactions: Array.isArray(m.reactions)
+                  ? m.reactions.map((r) => ({
+                      ...r,
+                      users: Array.isArray(r.users)
+                        ? r.users.map((u) => ({
+                            ...u,
+                            isMine: Boolean(
+                              u.isMine ||
+                                u.id === 'me' ||
+                                (currentTeacherUUID && u.id === currentTeacherUUID)
+                            ),
+                          }))
+                        : [],
+                    }))
+                  : [],
+              }))
+            : [];
+        });
+        setChatHistory(normalizedChats);
         setChatMeta((prev) => {
-          const fresh = buildChatMetaFromMessages(stateObj.chatMessages);
+          const fresh = buildChatMetaFromMessages(normalizedChats);
           const merged = { ...fresh };
           Object.keys(prev).forEach((k) => {
             if (!merged[k]) merged[k] = prev[k];
@@ -306,6 +419,16 @@ export function PlatformProvider({ children }) {
           });
           return merged;
         });
+      }
+      if (stateObj.chatSettings && typeof stateObj.chatSettings === 'object') {
+        const pinned = {};
+        const muted = {};
+        Object.entries(stateObj.chatSettings).forEach(([ck, cfg]) => {
+          if (cfg?.isPinned) pinned[ck] = true;
+          if (cfg?.isMuted) muted[ck] = true;
+        });
+        setChatPinnedMap((prev) => ({ ...prev, ...pinned }));
+        setChatMutedMap((prev) => ({ ...prev, ...muted }));
       }
       if (stateObj.teacher) {
         const normalizedRole = String(stateObj.teacher.role || '').includes('IELTS')
@@ -346,7 +469,7 @@ export function PlatformProvider({ children }) {
         }));
       }
     },
-    [setTheme]
+    [setTheme, teacher.uuid, triggerLiveNotifBanner]
   );
 
   // Remove legacy localStorage caches once so browser storage never overrides server DB
@@ -445,7 +568,7 @@ export function PlatformProvider({ children }) {
         }
       } catch {
         if (mounted) {
-          showToast("Server bilan bog'lanib bo'lmadi", 'error');
+          showToast("Aloqa uzildi, iltimos qayta urinib ko'ring", 'error');
         }
       } finally {
         if (mounted) {
@@ -477,7 +600,15 @@ export function PlatformProvider({ children }) {
 
       if (evt.type === 'lesson:auto_started') {
         const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
-        showToast(`${gName} darsi jadval bo'yicha avtomatik boshlandi!`, 'success');
+        triggerLiveNotifBanner({
+          id: `auto-start-${Date.now()}`,
+          title: `${gName} darsi boshlandi`,
+          text: `${gName} guruhining darsi jadval bo'yicha avtomatik boshlandi.`,
+          tag: 'Avto-dars',
+          category: 'lesson',
+          groupCode: gName,
+          time: getNowTimeStr(),
+        });
         scheduleSilentSync();
         return;
       }
@@ -485,12 +616,15 @@ export function PlatformProvider({ children }) {
       if (evt.type === 'lesson:auto_ended') {
         const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
         const rem = evt.payload?.attendanceReminder;
-        showToast(
-          rem
-            ? `${gName} darsi yakunlandi. ${rem}`
-            : `${gName} darsi jadval bo'yicha avtomatik yakunlandi`,
-          rem ? 'warning' : 'info'
-        );
+        triggerLiveNotifBanner({
+          id: `auto-end-${Date.now()}`,
+          title: `${gName} darsi yakunlandi`,
+          text: rem || `${gName} darsi jadval bo'yicha avtomatik yakunlandi.`,
+          tag: rem ? 'Davomat eslatmasi' : 'Dars yakunlandi',
+          category: rem ? 'attendance' : 'lesson',
+          groupCode: gName,
+          time: getNowTimeStr(),
+        });
         scheduleSilentSync();
         return;
       }
@@ -501,13 +635,26 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:message') {
-        if (evt.source === 'go_ws' && evt.payload?.chatKey && evt.payload?.message) {
-          const chatKey = evt.payload.chatKey;
-          const incoming = evt.payload.message;
+        const rawMsg = evt.payload?.message || (evt.payload?.id ? evt.payload : null);
+        const chatKey = evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
+        if (evt.source === 'go_ws' && chatKey && rawMsg) {
+          const incoming = {
+            ...rawMsg,
+            mine: Boolean(rawMsg.mine ?? rawMsg.me ?? (rawMsg.senderId && rawMsg.senderId === teacher.uuid)),
+            status: rawMsg.status || 'sent',
+          };
           setChatHistory((prev) => {
             const list = prev[chatKey] || [];
-            if (incoming.id && list.some((m) => m.id === incoming.id)) {
-              return prev;
+            // Deduplicate by DB id OR optimistic clientMsgId
+            const existingIdx = list.findIndex(
+              (m) =>
+                (incoming.id && m.id === incoming.id) ||
+                (incoming.clientMsgId && (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+            );
+            if (existingIdx !== -1) {
+              const updated = [...list];
+              updated[existingIdx] = { ...updated[existingIdx], ...incoming };
+              return { ...prev, [chatKey]: updated };
             }
             return { ...prev, [chatKey]: [...list, incoming] };
           });
@@ -518,7 +665,9 @@ export function PlatformProvider({ children }) {
               lastMessageTime: Date.now(),
               lastText: incoming.text || 'Yangi xabar',
               unreadCount:
-                chatKey === activeChatId ? 0 : (prev[chatKey]?.unreadCount || 0) + 1,
+                chatKey === activeChatId || incoming.mine
+                  ? 0
+                  : (prev[chatKey]?.unreadCount || 0) + 1,
             },
           }));
         } else {
@@ -527,13 +676,91 @@ export function PlatformProvider({ children }) {
         return;
       }
 
-      if (evt.type === 'chat:edited' || evt.type === 'chat:deleted') {
+      if (evt.type === 'chat:read') {
+        const chatKey = evt.payload?.chatKey || evt.room;
+        const readIds = Array.isArray(evt.payload?.messageIds) ? evt.payload.messageIds : [];
+        if (evt.source === 'go_ws' && chatKey && readIds.length > 0) {
+          const idSet = new Set(readIds);
+          setChatHistory((prev) => {
+            const list = prev[chatKey];
+            if (!Array.isArray(list)) return prev;
+            return {
+              ...prev,
+              [chatKey]: list.map((m) =>
+                idSet.has(m.id) ? { ...m, status: 'read' } : m
+              ),
+            };
+          });
+        } else {
+          scheduleSilentSync();
+        }
+        return;
+      }
+
+      if (evt.type === 'chat:reaction') {
         scheduleSilentSync();
         return;
       }
 
+      if (evt.type === 'presence:update') {
+        const uid = evt.payload?.userId;
+        if (uid) {
+          const isOnline = Boolean(evt.payload?.isOnline ?? evt.payload?.online);
+          const lastSeen = isOnline ? 'Hozir onlayn' : 'Oflayn';
+          setStaffUsers((prev) =>
+            prev.map((u) =>
+              u.id === uid || u.uuid === uid ? { ...u, online: isOnline, lastSeen } : u
+            )
+          );
+          setStudents((prev) =>
+            prev.map((s) =>
+              s.id === uid || s.uuid === uid ? { ...s, online: isOnline, lastSeen } : s
+            )
+          );
+        }
+        return;
+      }
+
+      if (evt.type === 'chat:edited') {
+        const chatKey = evt.payload?.chatKey || evt.room;
+        const msgId = evt.payload?.messageId;
+        const newText = evt.payload?.text;
+        if (evt.source === 'go_ws' && chatKey && msgId && typeof newText === 'string') {
+          setChatHistory((prev) => {
+            const list = prev[chatKey];
+            if (!Array.isArray(list)) return prev;
+            return {
+              ...prev,
+              [chatKey]: list.map((m) =>
+                m.id === msgId ? { ...m, text: newText, edited: true } : m
+              ),
+            };
+          });
+        } else {
+          scheduleSilentSync();
+        }
+        return;
+      }
+
+      if (evt.type === 'chat:deleted') {
+        const chatKey = evt.payload?.chatKey || evt.room;
+        const msgId = evt.payload?.messageId;
+        if (evt.source === 'go_ws' && chatKey && msgId) {
+          setChatHistory((prev) => {
+            const list = prev[chatKey];
+            if (!Array.isArray(list)) return prev;
+            return {
+              ...prev,
+              [chatKey]: list.filter((m) => m.id !== msgId),
+            };
+          });
+        } else {
+          scheduleSilentSync();
+        }
+        return;
+      }
+
       if (evt.type === 'platform:sync') {
-        // E.g. Reception inserted a new student into Supabase `group_enrollments` or `users`!
         scheduleSilentSync();
       }
     });
@@ -543,7 +770,7 @@ export function PlatformProvider({ children }) {
       unsubEvents();
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
-  }, [isAuthenticated, accessToken, activeChatId, scheduleSilentSync, showToast]);
+  }, [isAuthenticated, accessToken, activeChatId, scheduleSilentSync, showToast, triggerLiveNotifBanner]);
 
   const formatMoney = useCallback(
     (num) => baseFormatMoney(num, privacyMode),
@@ -633,14 +860,14 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Guruh yaratib bo'lmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Guruh yaratib bo'lmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${d?.group?.name || 'Yangi guruh'} bazaga saqlandi`, 'success');
+        showToast(d?.message || `${d?.group?.name || 'Yangi guruh'} saqlandi`, 'success');
         return d?.group || null;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan bog'lanishda xatolik", 'error');
+        showToast("Saqlanmadi, internetni tekshirib qayta urinib ko'ring", 'error');
         return null;
       }
     },
@@ -662,15 +889,15 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setRawGroups(prevGroups);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Guruh yangilanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Guruh yangilanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${groupId} guruhi bazaga saqlandi`, 'success');
+        showToast(d?.message || `${groupId} guruhi saqlandi`, 'success');
         return true;
       } catch {
         setRawGroups(prevGroups);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -688,15 +915,15 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Jadval va mavzu saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Jadval va mavzu saqlanmadi, qayta urinib ko'ring"), 'error');
           return { ok: false, error: d?.error || d?.message };
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || 'Dars jadvali va mavzu bazaga saqlandi', 'success');
+        showToast(d?.message || 'Dars jadvali va mavzu saqlandi', 'success');
         return { ok: true, state: d?.state };
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
-        return { ok: false, error: "Server bilan aloqa yo'q" };
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
+        return { ok: false, error: "Saqlanmadi, qayta urinib ko'ring" };
       }
     },
     [teacherFetch, applyBackendState, showToast]
@@ -715,14 +942,14 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setRawGroups(prevGroups);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Qadash saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Saqlanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
         return true;
       } catch {
         setRawGroups(prevGroups);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -740,15 +967,15 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setRawGroups(prevGroups);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Guruh o'chirilmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Guruh o'chirilmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${groupId} guruhi bazadan o'chirildi`, 'success');
+        showToast(d?.message || `${groupId} guruhi o'chirildi`, 'success');
         return true;
       } catch {
         setRawGroups(prevGroups);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("O'chirilmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -783,7 +1010,7 @@ export function PlatformProvider({ children }) {
             prev.map((g) => (g.id === groupId ? { ...g, isLive: targetGroup.isLive } : g))
           );
           showToast(
-            `Bazaga yozilmadi: ${d?.error || d?.message || "Dars holatini o'zgartirib bo'lmadi"}`,
+            humanizeApiError(d?.error || d?.message, "Dars holatini o'zgartirib bo'lmadi, qayta urinib ko'ring"),
             'error'
           );
           return false;
@@ -801,7 +1028,7 @@ export function PlatformProvider({ children }) {
           if (reminderText) {
             showToast(`${targetGroup.name} darsi yakunlandi. ${reminderText}`, 'warning');
           } else {
-            showToast(d?.message || `${targetGroup.name}: Dars yakunlandi va bazaga saqlandi`, 'success');
+            showToast(d?.message || `${targetGroup.name}: Dars yakunlandi va saqlandi`, 'success');
           }
         }
         return true;
@@ -809,7 +1036,7 @@ export function PlatformProvider({ children }) {
         setRawGroups((prev) =>
           prev.map((g) => (g.id === groupId ? { ...g, isLive: targetGroup.isLive } : g))
         );
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -826,7 +1053,7 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Dars yopilmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Dars yopilmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
@@ -840,7 +1067,7 @@ export function PlatformProvider({ children }) {
         }
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -858,14 +1085,14 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "O'quvchi qo'shilmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "O'quvchi qo'shilmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${d?.student?.name || "Yangi o'quvchi"} bazaga saqlandi`, 'success');
+        showToast(d?.message || `${d?.student?.name || "Yangi o'quvchi"} saqlandi`, 'success');
         return d?.student || null;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return null;
       }
     },
@@ -887,15 +1114,15 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setStudents(prevStudents);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "O'quvchi yangilanmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "O'quvchi yangilanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || "O'quvchi ma'lumotlari bazaga saqlandi", 'success');
+        showToast(d?.message || "O'quvchi ma'lumotlari saqlandi", 'success');
         return true;
       } catch {
         setStudents(prevStudents);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -913,14 +1140,14 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "To'lov saqlanmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "To'lov saqlanmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${target?.name || "O'quvchi"} to'lovi bazaga saqlandi`, 'success');
+        showToast(d?.message || `${target?.name || "O'quvchi"} to'lovi saqlandi`, 'success');
         return d?.student || null;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return null;
       }
     },
@@ -1024,7 +1251,7 @@ export function PlatformProvider({ children }) {
                 prev.map((s) => (s.id === studentId ? { ...s, ...prevSnapshot } : s))
               );
             }
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Davomat saqlanmadi'}`, 'error');
+            showToast(humanizeApiError(d?.error || d?.message, "Davomat saqlanmadi, qayta urinib ko'ring"), 'error');
             return;
           }
           if (d?.state) applyBackendState(d.state);
@@ -1035,7 +1262,7 @@ export function PlatformProvider({ children }) {
             absent: 'Kelmadi',
           };
           const remCount = Number(d?.unmarkedSummary?.unmarkedCount || 0);
-          const baseMsg = `${targetStudent?.name || "O'quvchi"}: davomat «${attLabels[att] || att}» bazaga saqlandi`;
+          const baseMsg = `${targetStudent?.name || "O'quvchi"}: davomat «${attLabels[att] || att}» saqlandi`;
           if (remCount > 0) {
             showToast(`${baseMsg} • Eslatma: yana ${remCount} ta o'quvchi belgilanmagan`, 'success');
           } else {
@@ -1048,7 +1275,7 @@ export function PlatformProvider({ children }) {
               prev.map((s) => (s.id === studentId ? { ...s, ...prevSnapshot } : s))
             );
           }
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         });
       return true;
     },
@@ -1087,15 +1314,15 @@ export function PlatformProvider({ children }) {
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d?.ok === false) {
             setStudents(prevStudents);
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Yo'qlama saqlanmadi"}`, 'error');
+            showToast(humanizeApiError(d?.error || d?.message, "Yo'qlama saqlanmadi, qayta urinib ko'ring"), 'error');
             return;
           }
           if (d?.state) applyBackendState(d.state);
-          showToast(d?.message || `${groupId}: barcha o'quvchilar «Keldi» deb bazaga saqlandi`, 'success');
+          showToast(d?.message || `${groupId}: barcha o'quvchilar «Keldi» deb saqlandi`, 'success');
         })
         .catch(() => {
           setStudents(prevStudents);
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         });
       return true;
     },
@@ -1123,20 +1350,20 @@ export function PlatformProvider({ children }) {
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d?.ok === false) {
             setStudents(prevStudents);
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Baho saqlanmadi'}`, 'error');
+            showToast(humanizeApiError(d?.error || d?.message, "Baho saqlanmadi, qayta urinib ko'ring"), 'error');
             return;
           }
           if (d?.state) applyBackendState(d.state);
           showToast(
             act === 5
-              ? `${target?.name || "O'quvchi"}: 5 baho va +5 tanga bazaga saqlandi`
-              : `${target?.name || "O'quvchi"}: faollik ${act} baho bazaga saqlandi`,
+              ? `${target?.name || "O'quvchi"}: 5 baho va +5 tanga saqlandi`
+              : `${target?.name || "O'quvchi"}: faollik ${act} baho saqlandi`,
             'success'
           );
         })
         .catch(() => {
           setStudents(prevStudents);
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         });
     },
     [students, showToast, applyBackendState, teacherFetch]
@@ -1152,14 +1379,14 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Ballar saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Ballar saqlanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || 'Natijalar bazaga saqlandi', 'success');
+        showToast(d?.message || 'Natijalar saqlandi', 'success');
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1183,18 +1410,18 @@ export function PlatformProvider({ children }) {
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d?.ok === false) {
             setStudents(prevStudents);
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Tanga qo'shilmadi"}`, 'error');
+            showToast(humanizeApiError(d?.error || d?.message, "Tanga qo'shilmadi, qayta urinib ko'ring"), 'error');
             return;
           }
           if (d?.state) applyBackendState(d.state);
           showToast(
-            d?.message || `${target?.name || "O'quvchi"}ga +${delta} tanga bazaga saqlandi`,
+            d?.message || `${target?.name || "O'quvchi"}ga +${delta} tanga qo'shildi`,
             'success'
           );
         })
         .catch(() => {
           setStudents(prevStudents);
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         });
     },
     [students, showToast, applyBackendState, teacherFetch]
@@ -1250,18 +1477,18 @@ export function PlatformProvider({ children }) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.ok === false) {
           setStudents(prevStudents);
-          showToast(`Bazaga yozilmadi: ${data?.error || data?.message || 'Kontakt saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(data?.error || data?.message, "Kontakt saqlanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (data?.state) applyBackendState(data.state);
         showToast(
-          `${updatedFields.name || target?.name || "O'quvchi"} ma'lumotlari bazaga saqlandi`,
+          `${updatedFields.name || target?.name || "O'quvchi"} ma'lumotlari saqlandi`,
           'success'
         );
         return true;
       } catch {
         setStudents(prevStudents);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1283,7 +1510,7 @@ export function PlatformProvider({ children }) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${data?.error || data?.message || 'Xabar yuborilmadi'}`, 'error');
+          showToast(humanizeApiError(data?.error || data?.message, "Xabar yuborilmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (data?.state) applyBackendState(data.state);
@@ -1291,12 +1518,12 @@ export function PlatformProvider({ children }) {
           setModalState({ type: 'receptionGate', payload: { alert: alertObj } });
         }
         showToast(
-          `Qabulxonaga yuborildi va bazaga saqlandi: ${student.name}`,
+          `Qabulxonaga yuborildi: ${student.name}`,
           'success'
         );
         return alertObj;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Yuborilmadi, qayta urinib ko'ring", 'error');
         return null;
       }
     },
@@ -1318,16 +1545,16 @@ export function PlatformProvider({ children }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.ok === false) {
-        showToast(`Bazaga yozilmadi: ${data?.error || data?.message || "Ro'yxat yuborilmadi"}`, 'error');
+        showToast(humanizeApiError(data?.error || data?.message, "Ro'yxat yuborilmadi, qayta urinib ko'ring"), 'error');
         return;
       }
       if (data?.state) applyBackendState(data.state);
       showToast(
-        `Barcha ${debtors.length} nafar qarzdor Qabulxonaga yuborildi va bazaga saqlandi`,
+        `Barcha ${debtors.length} nafar qarzdor Qabulxonaga yuborildi`,
         'success'
       );
     } catch {
-      showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+      showToast("Yuborilmadi, qayta urinib ko'ring", 'error');
     }
   }, [students, showToast, applyBackendState, teacherFetch]);
 
@@ -1347,7 +1574,7 @@ export function PlatformProvider({ children }) {
           const d = await r.json().catch(() => ({}));
           if (!r.ok || d?.ok === false) {
             setStudents(prevStudents);
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "O'quvchi o'chirilmadi"}`, 'error');
+            showToast(humanizeApiError(d?.error || d?.message, "O'quvchi o'chirilmadi, qayta urinib ko'ring"), 'error');
             return;
           }
           if (d?.state) applyBackendState(d.state);
@@ -1360,20 +1587,20 @@ export function PlatformProvider({ children }) {
               .then(async (res2) => {
                 const d2 = await res2.json().catch(() => ({}));
                 if (!res2.ok || d2?.ok === false) {
-                  showToast(`Qayta tiklab bo'lmadi: ${d2?.error || d2?.message || ''}`, 'error');
+                  showToast(humanizeApiError(d2?.error || d2?.message, "Qayta tiklab bo'lmadi, qayta urinib ko'ring"), 'error');
                   return;
                 }
                 if (d2?.state) applyBackendState(d2.state);
                 showToast(`${removed.name} guruhga qayta tiklandi`, 'success');
               })
               .catch(() => {
-                showToast("Bazaga yozilmadi: Qayta tiklab bo'lmadi", 'error');
+                showToast("Qayta tiklab bo'lmadi, qayta urinib ko'ring", 'error');
               });
           });
         })
         .catch(() => {
           setStudents(prevStudents);
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          showToast("O'chirilmadi, qayta urinib ko'ring", 'error');
         });
     },
     [students, showToast, teacherFetch, applyBackendState]
@@ -1408,28 +1635,28 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setStudents(prevStudents);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Holat saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Holat saqlanmadi, qayta urinib ko'ring"), 'error');
           return;
         }
         if (d?.state) applyBackendState(d.state);
         if (flagType === 'xavf') {
           showToast(
             nextVal
-              ? `${target.name} «Xavf» guruhiga belgilandi va bazaga saqlandi`
+              ? `${target.name} «Xavf» guruhiga belgilandi`
               : `${target.name} «Xavf» ro'yxatidan chiqarildi`,
             'success'
           );
         } else {
           showToast(
             nextVal
-              ? `${target.name} «Nazorat» ostiga olindi va bazaga saqlandi`
+              ? `${target.name} «Nazorat» ostiga olindi`
               : `${target.name} nazoratdan chiqarildi`,
             'success'
           );
         }
       } catch {
         setStudents(prevStudents);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
       }
     },
     [students, showToast, applyBackendState, teacherFetch]
@@ -1466,14 +1693,14 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Support so'rovi saqlanmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "So'rov saqlanmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (d?.state) applyBackendState(d.state);
         showToast(d?.message || `${target.name} Support ustozga biriktirildi`, 'success');
         return d?.ticket || localTicket;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return null;
       }
     },
@@ -1495,15 +1722,15 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setSupportDispatchQueue(prevQueue);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Holat yangilanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Holat yangilanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast('Support holati bazaga saqlandi', 'success');
+        showToast('Support holati saqlandi', 'success');
         return true;
       } catch {
         setSupportDispatchQueue(prevQueue);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1530,7 +1757,7 @@ export function PlatformProvider({ children }) {
 
   // Teacher Profile, Language, Theme & Payout Cards
   const saveTeacherProfile = useCallback(
-    async (patch) => {
+    async (patch, opts = {}) => {
       const prevTeacher = teacher;
       setTeacher((prev) => ({ ...prev, ...patch }));
       try {
@@ -1547,7 +1774,10 @@ export function PlatformProvider({ children }) {
           const avData = await avRes.json().catch(() => ({}));
           if (!avRes.ok || avData?.ok === false) {
             setTeacher(prevTeacher);
-            showToast(`Rasm yuklanmadi: ${avData?.error || avData?.message || 'Xatolik'}`, 'error');
+            showToast(
+              humanizeApiError(avData?.error || avData?.message, "Rasm yuklanmadi, qayta urinib ko'ring"),
+              'error'
+            );
             return false;
           }
           if (avData?.avatarUrl) {
@@ -1564,13 +1794,17 @@ export function PlatformProvider({ children }) {
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setTeacher(prevTeacher);
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Profil saqlanmadi'}`, 'error');
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Ma'lumotlar saqlanmadi, qayta urinib ko'ring"),
+            'error'
+          );
           return false;
         }
         if (d?.state) applyBackendState(d.state);
         if (
           finalPatch.name !== undefined ||
           finalPatch.phone !== undefined ||
+          finalPatch.telegram !== undefined ||
           finalPatch.avatar !== undefined ||
           finalPatch.uiThemeMode !== undefined ||
           finalPatch.uiLanguage !== undefined
@@ -1578,16 +1812,19 @@ export function PlatformProvider({ children }) {
           updateProfile({
             ...(finalPatch.name !== undefined ? { name: finalPatch.name } : {}),
             ...(finalPatch.phone !== undefined ? { phone: finalPatch.phone } : {}),
+            ...(finalPatch.telegram !== undefined ? { telegram: finalPatch.telegram } : {}),
             ...(finalPatch.avatar !== undefined ? { avatar: finalPatch.avatar } : {}),
             ...(finalPatch.uiThemeMode !== undefined ? { uiThemeMode: finalPatch.uiThemeMode } : {}),
             ...(finalPatch.uiLanguage !== undefined ? { uiLanguage: finalPatch.uiLanguage } : {}),
           });
         }
-        showToast(d?.message || "Kabinet ma'lumotlari bazaga saqlandi", 'success');
+        if (!opts?.silent) {
+          showToast(d?.message || "Ma'lumotlar saqlandi", 'success');
+        }
         return true;
       } catch {
         setTeacher(prevTeacher);
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, internetni tekshirib qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1631,27 +1868,61 @@ export function PlatformProvider({ children }) {
   );
 
   const createExtraCard = useCallback(
-    async (cardNumber, cardLabel = "Qo'shimcha karta") => {
+    async (cardNumber, cardLabel = '', setAsPrimary = false) => {
       try {
         const res = await teacherFetch('/api/teacher/cards', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cardNumber, cardLabel }),
+          body: JSON.stringify({ cardNumber, cardLabel, setAsPrimary }),
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Karta qo'shilmadi"}`, 'error');
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Karta qo'shilmadi, qayta urinib ko'ring"),
+            'error'
+          );
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || 'Karta bazaga saqlandi', 'success');
+        showToast(d?.message || "Karta muvaffaqiyatli qo'shildi", 'success');
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Karta qo'shilmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
     [teacherFetch, applyBackendState, showToast]
+  );
+
+  const setPrimaryCard = useCallback(
+    async (cardId, fallbackCardNumber) => {
+      try {
+        if (!cardId || cardId === 'primary-user-card') {
+          if (fallbackCardNumber) {
+            return await saveTeacherProfile({ cardNumber: fallbackCardNumber });
+          }
+          return true;
+        }
+        const res = await teacherFetch(`/api/teacher/cards/${encodeURIComponent(cardId)}/primary`, {
+          method: 'POST',
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d?.ok === false) {
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Asosiy karta o'zgartirilmadi, qayta urinib ko'ring"),
+            'error'
+          );
+          return false;
+        }
+        if (d?.state) applyBackendState(d.state);
+        showToast(d?.message || 'Asosiy karta yangilandi', 'success');
+        return true;
+      } catch {
+        showToast("Asosiy karta o'zgartirilmadi, qayta urinib ko'ring", 'error');
+        return false;
+      }
+    },
+    [teacherFetch, applyBackendState, showToast, saveTeacherProfile]
   );
 
   const deleteExtraCard = useCallback(
@@ -1662,14 +1933,72 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Karta o'chirilmadi"}`, 'error');
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Karta o'chirilmadi, qayta urinib ko'ring"),
+            'error'
+          );
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || "Karta bazadan o'chirildi", 'success');
+        showToast(d?.message || "Karta o'chirildi", 'success');
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Karta o'chirilmadi, qayta urinib ko'ring", 'error');
+        return false;
+      }
+    },
+    [teacherFetch, applyBackendState, showToast]
+  );
+
+  const createGroupLessonPlan = useCallback(
+    async (groupId, planData) => {
+      if (!groupId) return { ok: false };
+      try {
+        const res = await teacherFetch(`/api/groups/${encodeURIComponent(groupId)}/lessons`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(planData || {}),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d?.ok === false) {
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Dars rejasi saqlanmadi, qayta urinib ko'ring"),
+            'error'
+          );
+          return { ok: false };
+        }
+        if (d?.state) applyBackendState(d.state);
+        showToast(d?.message || 'Dars rejasi saqlandi', 'success');
+        return { ok: true, lessonPlan: d?.lessonPlan };
+      } catch {
+        showToast("Dars rejasi saqlanmadi, qayta urinib ko'ring", 'error');
+        return { ok: false };
+      }
+    },
+    [teacherFetch, applyBackendState, showToast]
+  );
+
+  const deleteGroupLessonPlan = useCallback(
+    async (groupId, scheduleId) => {
+      if (!groupId || !scheduleId) return false;
+      try {
+        const res = await teacherFetch(
+          `/api/groups/${encodeURIComponent(groupId)}/lessons/${encodeURIComponent(scheduleId)}`,
+          { method: 'DELETE' }
+        );
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d?.ok === false) {
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Dars rejasi o'chirilmadi, qayta urinib ko'ring"),
+            'error'
+          );
+          return false;
+        }
+        if (d?.state) applyBackendState(d.state);
+        showToast("Dars rejasi o'chirildi", 'success');
+        return true;
+      } catch {
+        showToast("Dars rejasi o'chirilmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1679,12 +2008,24 @@ export function PlatformProvider({ children }) {
   const enableLessonNotifications = useCallback(
     async (leadMinutes = 10) => {
       const safeLead = Number(leadMinutes) > 0 ? Number(leadMinutes) : 10;
+      const wasEnabled = Boolean(teacher?.notificationsEnabled);
+      const prevLead = Number(teacher?.notifyBeforeMinutes || teacher?.notifyBeforeMin || 10);
+
+      // Optimistic 0ms UI update so switching 5 / 10 / 15 daq feels instant
+      setTeacher((prev) => ({
+        ...prev,
+        notificationsEnabled: true,
+        notifyBeforeMin: safeLead,
+        notifyBeforeMinutes: safeLead,
+      }));
+
+      // Request browser permission asynchronously without blocking UI or API save
       try {
         if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-          await Notification.requestPermission().catch(() => {});
+          Notification.requestPermission().catch(() => {});
         }
       } catch {
-        // ignore browser permission prompt error
+        // ignore
       }
 
       try {
@@ -1698,26 +2039,32 @@ export function PlatformProvider({ children }) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || data?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${data?.error || data?.message || 'Sozlama saqlanmadi'}`, 'error');
+          setTeacher((prev) => ({
+            ...prev,
+            notificationsEnabled: wasEnabled,
+            notifyBeforeMin: prevLead,
+            notifyBeforeMinutes: prevLead,
+          }));
+          showToast(humanizeApiError(data?.error || data?.message, "Sozlama saqlanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (data?.state) applyBackendState(data.state);
-        setTeacher((prev) => ({
-          ...prev,
-          notificationsEnabled: true,
-          notifyBeforeMinutes: safeLead,
-        }));
-        showToast(
-          `Dars ogohlantirishlari yoqildi va bazaga saqlandi (${safeLead} daqiqa oldin)`,
-          'success'
-        );
+        if (!wasEnabled) {
+          showToast(`Dars ogohlantirishlari yoqildi (${safeLead} daqiqa oldin)`, 'success');
+        }
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        setTeacher((prev) => ({
+          ...prev,
+          notificationsEnabled: wasEnabled,
+          notifyBeforeMin: prevLead,
+          notifyBeforeMinutes: prevLead,
+        }));
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
-    [teacherFetch, applyBackendState, showToast]
+    [teacher?.notificationsEnabled, teacher?.notifyBeforeMinutes, teacher?.notifyBeforeMin, teacherFetch, applyBackendState, showToast]
   );
 
   const changeTeacherPassword = useCallback(
@@ -1730,15 +2077,15 @@ export function PlatformProvider({ children }) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data?.ok) {
-          const msg = data?.error || data?.message || 'Parolni yangilashda xatolik yuz berdi.';
-          showToast(`Bazaga yozilmadi: ${msg}`, 'error');
+          const msg = humanizeApiError(data?.error || data?.message, "Parolni yangilab bo'lmadi, qayta urinib ko'ring");
+          showToast(msg, 'error');
           return { ok: false, message: msg };
         }
-        showToast(data.message || 'Parol muvaffaqiyatli yangilandi va bazaga saqlandi', 'success');
+        showToast(data.message || 'Parol muvaffaqiyatli yangilandi', 'success');
         return { ok: true, message: data.message || 'Parol muvaffaqiyatli yangilandi' };
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan bog'lanib bo'lmadi", 'error');
-        return { ok: false, message: "Server bilan bog'lanib bo'lmadi." };
+        showToast("Parolni yangilab bo'lmadi, qayta urinib ko'ring", 'error');
+        return { ok: false, message: "Parolni yangilab bo'lmadi, qayta urinib ko'ring." };
       }
     },
     [teacherFetch, showToast]
@@ -1755,15 +2102,40 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Material saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Material saqlanmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || 'Material kutubxonaga saqlandi', 'success');
         return d?.material || true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return null;
+      }
+    },
+    [teacherFetch, applyBackendState, showToast]
+  );
+
+  const setLibraryMaterialPrimary = useCallback(
+    async (materialId, isPrimary) => {
+      try {
+        const res = await teacherFetch(
+          `/api/library/materials/${encodeURIComponent(materialId)}/primary`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ isPrimary: Boolean(isPrimary) }),
+          }
+        );
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d?.ok === false) {
+          showToast(humanizeApiError(d?.error || d?.message, "Saqlanmadi, qayta urinib ko'ring"), 'error');
+          return false;
+        }
+        if (d?.state) applyBackendState(d.state);
+        return true;
+      } catch {
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
+        return false;
       }
     },
     [teacherFetch, applyBackendState, showToast]
@@ -1777,13 +2149,13 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Like saqlanmadi'}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Saqlanmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1798,14 +2170,13 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(`Bazaga yozilmadi: ${d?.error || d?.message || "Material o'chirilmadi"}`, 'error');
+          showToast(humanizeApiError(d?.error || d?.message, "Material o'chirilmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
         if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || "Material bazadan o'chirildi", 'success');
         return true;
       } catch {
-        showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("O'chirilmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
@@ -1818,11 +2189,15 @@ export function PlatformProvider({ children }) {
       const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const msg = {
         id: tempId,
+        clientMsgId: tempId,
         sender: teacher.name,
+        senderId: teacher.uuid || teacher.id,
         role: 'Ustoz',
         roleCls: 'rt-main',
         avatar: teacher.avatar,
         mine: true,
+        me: true,
+        status: 'sending',
         date: serverTimeMeta?.tashkentDateIso || 'Bugun',
         time: getNowTimeStr(),
         ...msgPartial,
@@ -1850,14 +2225,25 @@ export function PlatformProvider({ children }) {
         },
       }));
 
-      // AI Assistant thread goes directly to Go server-side Gemini endpoint
+      // AI Assistant thread goes directly to server-side Gemini endpoint
       if (chatId === 'STF-5' && msg.text) {
         const userQuestion = msg.text;
+        // Immediately confirm teacher message as delivered/read so clock icon never gets stuck
+        setChatHistory((prev) => ({
+          ...prev,
+          'STF-5': (prev['STF-5'] || []).map((m) =>
+            m.id === tempId ? { ...m, status: 'read' } : m
+          ),
+        }));
         try {
-          const aiReplyText = await askNvidiaAI({
+          const aiRes = await askNvidiaAI({
             prompt: userQuestion,
             messages: [{ role: 'user', content: userQuestion }],
           });
+          const aiReplyText =
+            typeof aiRes === 'string'
+              ? aiRes
+              : aiRes?.reply || "Savolingizni qabul qildim. Yana qanday yordam kerak?";
           const aiMsg = {
             id: `ai-${Date.now()}`,
             sender: 'BIS AI Yordamchi',
@@ -1888,42 +2274,72 @@ export function PlatformProvider({ children }) {
         return;
       }
 
-      // Persist all group & direct chat messages to Supabase via Go Backend!
+      // Persist all group & direct chat messages via server API
+      const resolvedMediaUrl =
+        msg.mediaUrl || msg.photoUrl || msg.videoUrl || msg.docUrl || msg.voiceSrc || msg.photoSrc || msg.videoSrc || '';
+      const resolvedType = msg.isVoice
+        ? 'voice'
+        : msg.isVideo
+        ? 'video'
+        : msg.isPhoto
+        ? 'photo'
+        : msg.isDoc || msg.docName
+        ? 'document'
+        : 'text';
+
       try {
         const res = await teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/messages`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: msg.text || '',
-            type: msg.isVoice
-              ? 'voice'
-              : msg.isVideo
-              ? 'video'
-              : msg.isPhoto
-              ? 'photo'
-              : msg.docName
-              ? 'document'
-              : 'text',
-            mediaUrl: msg.mediaUrl || msg.photoSrc || msg.videoSrc || '',
+            type: resolvedType,
+            mediaUrl: resolvedMediaUrl,
+            photoUrl: msg.photoUrl || '',
+            videoUrl: msg.videoUrl || '',
+            docUrl: msg.docUrl || '',
+            voiceSrc: msg.voiceSrc || '',
+            photoTitle: msg.photoTitle || '',
+            videoTitle: msg.videoTitle || '',
             docName: msg.docName || '',
-            replyTo: msg.replyTo || null,
+            docSize: msg.docSize || '',
+            voiceDur: msg.voiceDur || '',
+            voiceSeconds: Number(msg.voiceSeconds) || 0,
+            replyToId: msg.replyTo?.id || '',
+            clientMsgId: tempId,
           }),
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          // Roll back optimistic message and report error
           setChatHistory((prev) => ({
             ...prev,
             [chatId]: (prev[chatId] || []).filter((m) => m.id !== tempId),
           }));
-          showToast(`Xabar bazaga yozilmadi: ${d?.error || d?.message || 'Server xatosi'}`, 'error');
+          showToast(
+            humanizeApiError(d?.error || d?.message, "Xabar yuborilmadi, qayta urinib ko'ring"),
+            'error'
+          );
           return;
         }
-        if (d?.message?.id) {
+        const savedMsg = d?.sentMessage || (d?.message && typeof d.message === 'object' ? d.message : null);
+        if (savedMsg?.id) {
           setChatHistory((prev) => ({
             ...prev,
             [chatId]: (prev[chatId] || []).map((m) =>
-              m.id === tempId ? { ...m, ...d.message, mine: true } : m
+              m.id === tempId || m.clientMsgId === tempId
+                ? { ...m, ...savedMsg, mine: true, me: true, status: savedMsg.status || 'sent' }
+                : m
+            ),
+          }));
+        } else if (d?.state) {
+          applyBackendState(d.state);
+        } else {
+          setChatHistory((prev) => ({
+            ...prev,
+            [chatId]: (prev[chatId] || []).map((m) =>
+              m.id === tempId || m.clientMsgId === tempId
+                ? { ...m, status: 'sent' }
+                : m
             ),
           }));
         }
@@ -1932,10 +2348,10 @@ export function PlatformProvider({ children }) {
           ...prev,
           [chatId]: (prev[chatId] || []).filter((m) => m.id !== tempId),
         }));
-        showToast("Xabar bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+        showToast("Xabar yuborilmadi, internetni tekshirib qayta urinib ko'ring", 'error');
       }
     },
-    [teacher, serverTimeMeta?.tashkentDateIso, teacherFetch, showToast]
+    [teacher, serverTimeMeta?.tashkentDateIso, teacherFetch, applyBackendState, showToast]
   );
 
   const sendResourceToGroupChat = useCallback(
@@ -1950,20 +2366,23 @@ export function PlatformProvider({ children }) {
 
   const editMessageInChat = useCallback(
     async (chatId, idx, newText) => {
+      const cleanText = String(newText || '').trim();
+      if (!cleanText) return;
       const list = chatHistory[chatId] || [];
       const target = list[idx];
       if (!target) return;
       const prevText = target.text;
+      const prevEdited = Boolean(target.edited);
 
       setChatHistory((prev) => {
         const nextList = [...(prev[chatId] || [])];
         if (!nextList[idx]) return prev;
-        nextList[idx] = { ...nextList[idx], text: newText, edited: true };
+        nextList[idx] = { ...nextList[idx], text: cleanText, edited: true };
         return { ...prev, [chatId]: nextList };
       });
       setChatMeta((prev) => ({
         ...prev,
-        [chatId]: { ...(prev[chatId] || {}), lastText: newText },
+        [chatId]: { ...(prev[chatId] || {}), lastText: cleanText },
       }));
 
       if (target.id && !String(target.id).startsWith('tmp-')) {
@@ -1973,26 +2392,35 @@ export function PlatformProvider({ children }) {
             {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: newText }),
+              body: JSON.stringify({ text: cleanText }),
             }
           );
           const d = await res.json().catch(() => ({}));
           if (!res.ok || d?.ok === false) {
             setChatHistory((prev) => {
               const revert = [...(prev[chatId] || [])];
-              if (revert[idx]) revert[idx] = { ...revert[idx], text: prevText };
+              if (revert[idx]) revert[idx] = { ...revert[idx], text: prevText, edited: prevEdited };
               return { ...prev, [chatId]: revert };
             });
-            showToast(`Bazaga yozilmadi: ${d?.error || d?.message || 'Xabar tahrirlanmadi'}`, 'error');
+            showToast(
+              humanizeApiError(d?.error || d?.message, "Xabar tahrirlanmadi, qayta urinib ko'ring"),
+              'error'
+            );
             return;
           }
-          showToast('Xabar tahrirlandi va bazaga saqlandi', 'success');
+          if (d?.state) applyBackendState(d.state);
+          showToast('Xabar tahrirlandi va saqlandi', 'success');
         } catch {
-          showToast("Bazaga yozilmadi: Server bilan aloqa yo'q", 'error');
+          setChatHistory((prev) => {
+            const revert = [...(prev[chatId] || [])];
+            if (revert[idx]) revert[idx] = { ...revert[idx], text: prevText, edited: prevEdited };
+            return { ...prev, [chatId]: revert };
+          });
+          showToast("Xabar tahrirlanmadi, qayta urinib ko'ring", 'error');
         }
       }
     },
-    [chatHistory, teacherFetch, showToast]
+    [chatHistory, teacherFetch, applyBackendState, showToast]
   );
 
   const deleteMessagesInChat = useCallback(
@@ -2020,10 +2448,10 @@ export function PlatformProvider({ children }) {
       }
       if (failed) {
         setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
-        showToast("Xabar bazadan o'chirilmadi", 'error');
+        showToast("Xabar o'chirilmadi, qayta urinib ko'ring", 'error');
       } else {
         showToast(
-          indices.length > 1 ? "Tanlangan xabarlar bazadan o'chirildi" : "Xabar bazadan o'chirildi",
+          indices.length > 1 ? "Tanlangan xabarlar o'chirildi" : "Xabar o'chirildi",
           'success'
         );
       }
@@ -2032,85 +2460,84 @@ export function PlatformProvider({ children }) {
   );
 
   const toggleReactionInChat = useCallback(
-    (chatId, idx, emoji) => {
+    async (chatId, idx, emoji, kind = 'emoji') => {
+      const prevList = chatHistory[chatId] || [];
+      const targetMsg = prevList[idx];
+      if (!targetMsg) return;
+
+      const currentUser = {
+        id: teacher.uuid || 'me',
+        name: teacher.name || 'Ustoz',
+        avatar: teacher.avatar || '',
+      };
+
+      // Telegram single-reaction behavior: replaces previous reaction by this user or toggles off if same
       setChatHistory((prev) => {
         const list = [...(prev[chatId] || [])];
         const target = list[idx];
         if (!target) return prev;
-
-        let normalized = [];
-        if (Array.isArray(target.reactions)) {
-          normalized = target.reactions.map((r) => ({
-            emoji: r.emoji,
-            users: Array.isArray(r.users) ? [...r.users] : [],
-          }));
-        } else if (target.reaction?.emoji) {
-          normalized = [
-            {
-              emoji: target.reaction.emoji,
-              users: [
-                {
-                  id: target.reaction.isMine ? 'me' : 'peer',
-                  name: target.reaction.user || 'Foydalanuvchi',
-                  avatar: target.reaction.avatar || teacher.avatar,
-                  isMine: Boolean(target.reaction.isMine),
-                },
-              ],
-            },
-          ];
-        }
-
-        const existingEmojiIdx = normalized.findIndex((r) => r.emoji === emoji);
-        const alreadyMineOnTargetEmoji =
-          existingEmojiIdx !== -1 &&
-          normalized[existingEmojiIdx].users.some((u) => u.isMine || u.id === 'me');
-
-        if (alreadyMineOnTargetEmoji) {
-          const remainingUsers = normalized[existingEmojiIdx].users.filter(
-            (u) => !u.isMine && u.id !== 'me'
-          );
-          if (remainingUsers.length > 0) {
-            normalized[existingEmojiIdx] = {
-              ...normalized[existingEmojiIdx],
-              users: remainingUsers,
-            };
-          } else {
-            normalized.splice(existingEmojiIdx, 1);
-          }
-          showToast('Reaksiya olib tashlandi');
-        } else {
-          normalized = normalized
-            .map((r) => ({
-              ...r,
-              users: r.users.filter((u) => !u.isMine && u.id !== 'me'),
-            }))
-            .filter((r) => r.users.length > 0);
-
-          const myReactor = {
-            id: 'me',
-            name: teacher.name,
-            avatar: teacher.avatar,
-            isMine: true,
-          };
-
-          const targetIdxAfterClean = normalized.findIndex((r) => r.emoji === emoji);
-          if (targetIdxAfterClean !== -1) {
-            normalized[targetIdxAfterClean] = {
-              ...normalized[targetIdxAfterClean],
-              users: [...normalized[targetIdxAfterClean].users, myReactor],
-            };
-          } else {
-            normalized.push({ emoji, users: [myReactor] });
-          }
-          showToast(`${emoji} reaksiyasi qo'yildi`);
-        }
-
+        const nextReactions = applySingleUserReaction(target.reactions, emoji, currentUser).map((bucket) => ({
+          ...bucket,
+          users: bucket.users.map((u) => ({
+            ...u,
+            isMine: Boolean(
+              u.isMine || u.id === 'me' || (teacher.uuid && u.id === teacher.uuid)
+            ),
+          })),
+        }));
         const { reaction: _legacy, ...restTarget } = target;
-        list[idx] = { ...restTarget, reactions: normalized };
+        list[idx] = { ...restTarget, reactions: nextReactions };
         return { ...prev, [chatId]: list };
       });
+
+      if (targetMsg.id && !String(targetMsg.id).startsWith('tmp-') && !String(targetMsg.id).startsWith('ai-')) {
+        try {
+          const res = await teacherFetch(
+            `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(targetMsg.id)}/reactions`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ emoji, kind }),
+            }
+          );
+          const d = await res.json().catch(() => ({}));
+          if (!res.ok || d?.ok === false) {
+            setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
+            showToast(
+              humanizeApiError(d?.error || d?.message, "Reaksiya saqlanmadi, qayta urinib ko'ring"),
+              'error'
+            );
+            return;
+          }
+          if (d?.state) applyBackendState(d.state);
+        } catch {
+          setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
+          showToast("Reaksiya saqlanmadi, qayta urinib ko'ring", 'error');
+        }
+      }
     },
-    [teacher.name, teacher.avatar, showToast]
+    [chatHistory, teacher.uuid, teacher.name, teacher.avatar, teacherFetch, applyBackendState, showToast]
+  );
+
+  const markChatMessagesRead = useCallback(
+    async (chatId) => {
+      if (!chatId || chatId === 'saved' || chatId === 'STF-5') return;
+      const list = chatHistory[chatId] || [];
+      const unreadIncomingIds = list
+        .filter((m) => !(m.mine ?? m.me) && m.id && !String(m.id).startsWith('tmp-') && !String(m.id).startsWith('ai-'))
+        .map((m) => m.id);
+      if (unreadIncomingIds.length === 0) return;
+      try {
+        await teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/read`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageIds: unreadIncomingIds }),
+        });
+      } catch {
+        // non-blocking read receipt sync
+      }
+    },
+    [chatHistory, teacherFetch]
   );
 
   const clearChatHistory = useCallback(
@@ -2143,24 +2570,30 @@ export function PlatformProvider({ children }) {
 
   const toggleChatPin = useCallback(
     (chatId) => {
-      setChatPinnedMap((prev) => {
-        const next = !prev[chatId];
-        showToast(next ? "Chat yuqoriga qadab qo'yildi" : 'Qadash olib tashlandi');
-        return { ...prev, [chatId]: next };
-      });
+      const next = !chatPinnedMap[chatId];
+      setChatPinnedMap((prev) => ({ ...prev, [chatId]: next }));
+      showToast(next ? "Chat yuqoriga qadab qo'yildi" : 'Qadash olib tashlandi');
+      teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isPinned: next }),
+      }).catch(() => {});
     },
-    [showToast]
+    [chatPinnedMap, teacherFetch, showToast]
   );
 
   const toggleChatMute = useCallback(
     (chatId) => {
-      setChatMutedMap((prev) => {
-        const next = !prev[chatId];
-        showToast(next ? "Chat ovozi o'chirildi" : 'Chat ovozi yoqildi');
-        return { ...prev, [chatId]: next };
-      });
+      const next = !chatMutedMap[chatId];
+      setChatMutedMap((prev) => ({ ...prev, [chatId]: next }));
+      showToast(next ? "Chat ovozi o'chirildi" : 'Chat ovozi yoqildi');
+      teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ isMuted: next }),
+      }).catch(() => {});
     },
-    [showToast]
+    [chatMutedMap, teacherFetch, showToast]
   );
 
   const toggleChatUnread = useCallback(
@@ -2225,6 +2658,68 @@ export function PlatformProvider({ children }) {
       .catch(() => {});
     showToast("Barcha bildirishnomalar o'qildi", 'success');
   }, [teacherFetch, applyBackendState, showToast]);
+
+  const markNotificationRead = useCallback(
+    async (notifId) => {
+      if (!notifId) return;
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notifId ? { ...n, read: true, unread: false } : n))
+      );
+      try {
+        const res = await teacherFetch(`/api/notifications/${encodeURIComponent(notifId)}/read`, {
+          method: 'POST',
+        });
+        const d = await res.json().catch(() => ({}));
+        if (d?.state) applyBackendState(d.state);
+      } catch {
+        // non-blocking
+      }
+    },
+    [teacherFetch, applyBackendState]
+  );
+
+  const deleteNotification = useCallback(
+    async (notifId) => {
+      if (!notifId) return;
+      const prevList = notifications;
+      setNotifications((prev) => prev.filter((n) => n.id !== notifId));
+      try {
+        const res = await teacherFetch(`/api/notifications/${encodeURIComponent(notifId)}`, {
+          method: 'DELETE',
+        });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || d?.ok === false) {
+          setNotifications(prevList);
+          showToast("Bildirishnoma o'chirilmadi, qayta urinib ko'ring", 'error');
+          return;
+        }
+        if (d?.state) applyBackendState(d.state);
+      } catch {
+        setNotifications(prevList);
+        showToast("Bildirishnoma o'chirilmadi, qayta urinib ko'ring", 'error');
+      }
+    },
+    [notifications, teacherFetch, applyBackendState, showToast]
+  );
+
+  const clearReadNotifications = useCallback(async () => {
+    const prevList = notifications;
+    setNotifications((prev) => prev.filter((n) => !n.read));
+    try {
+      const res = await teacherFetch('/api/notifications/clear-read', { method: 'POST' });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d?.ok === false) {
+        setNotifications(prevList);
+        showToast("Tozalanmadi, qayta urinib ko'ring", 'error');
+        return;
+      }
+      if (d?.state) applyBackendState(d.state);
+      showToast("O'qilgan bildirishnomalar tozalandi", 'success');
+    } catch {
+      setNotifications(prevList);
+      showToast("Tozalanmadi, qayta urinib ko'ring", 'error');
+    }
+  }, [notifications, teacherFetch, applyBackendState, showToast]);
 
   // Overlay helpers
   const closeModal = useCallback(() => setModalState(null), []);
@@ -2359,13 +2854,18 @@ export function PlatformProvider({ children }) {
     updateUiThemeMode,
     extraCards,
     createExtraCard,
+    setPrimaryCard,
     deleteExtraCard,
     groups,
     students,
     staffUsers,
     curriculumUnits,
+    lessonPlans,
+    createGroupLessonPlan,
+    deleteGroupLessonPlan,
     libraryMaterials,
     createLibraryMaterial,
+    setLibraryMaterialPrimary,
     likeLibraryMaterial,
     deleteLibraryMaterial,
     rankingData,
@@ -2416,7 +2916,12 @@ export function PlatformProvider({ children }) {
     dispatchStudentToSupport,
     updateSupportTicketStatus,
     notifications,
+    liveNotifBanner,
+    dismissLiveNotifBanner,
     markAllNotificationsRead,
+    markNotificationRead,
+    deleteNotification,
+    clearReadNotifications,
     coinsLog,
     supportSlots,
     bookSupportSlot,
@@ -2456,6 +2961,7 @@ export function PlatformProvider({ children }) {
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,
+    markChatMessagesRead,
     clearChatHistory,
     deleteChat,
     toggleChatPin,
@@ -2486,6 +2992,10 @@ export function PlatformProvider({ children }) {
     openStudentProfileDrawer,
     openMiniChatDrawer,
     openNotificationsDrawer,
+    aiModalOpen,
+    setAiModalOpen,
+    openAiModal: () => setAiModalOpen(true),
+    closeAiModal: () => setAiModalOpen(false),
   };
 
   return <PlatformContext.Provider value={value}>{children}</PlatformContext.Provider>;

@@ -39,6 +39,12 @@ import {
   Plus,
   Users,
   Check,
+  BookOpen,
+  Calendar,
+  Bell,
+  BellRing,
+  Trash2,
+  CheckCheck,
 } from 'lucide-react';
 
 export default function PlatformOverlays() {
@@ -49,6 +55,8 @@ export default function PlatformOverlays() {
     groups,
     students,
     curriculumUnits,
+    lessonPlans,
+    libraryMaterials,
     rankingData,
     appLanguage,
     updateAppLanguage,
@@ -57,6 +65,8 @@ export default function PlatformOverlays() {
     activeGroupId,
     setMergedUnitsText,
     saveGroupCurriculum,
+    createGroupLessonPlan,
+    deleteGroupLessonPlan,
     setJournalOnlyNotDone,
     setStudentAttendance,
     giveCoinToStudent,
@@ -70,6 +80,10 @@ export default function PlatformOverlays() {
     bookSupportSlot,
     notifications,
     markAllNotificationsRead,
+    markNotificationRead,
+    deleteNotification,
+    clearReadNotifications,
+    enableLessonNotifications,
     coinsLog,
     formatMoney,
     showToast,
@@ -130,7 +144,8 @@ export default function PlatformOverlays() {
     const [xrayScore, setXrayScore] = useState(0);
     const [xrayHwDone, setXrayHwDone] = useState(true);
 
-    // Curriculum & Schedule Editor Modal state (synced to Supabase)
+    // Curriculum & Schedule Editor Modal state (2 tabs: current schedule + pre-planned/extra lessons)
+    const [currModalTab, setCurrModalTab] = useState('current'); // 'current' | 'plan'
     const [currEditLevel, setCurrEditLevel] = useState('Pre-Intermediate');
     const [currEditSched, setCurrEditSched] = useState('odd');
     const [currEditStartTime, setCurrEditStartTime] = useState('14:00');
@@ -141,6 +156,17 @@ export default function PlatformOverlays() {
     const [currEditUnitTopic, setCurrEditUnitTopic] = useState('');
     const [currEditMerged, setCurrEditMerged] = useState('');
     const [isSavingCurriculum, setIsSavingCurriculum] = useState(false);
+
+    // Pre-planned / Extra lesson state
+    const [planDate, setPlanDate] = useState(() => new Date().toISOString().slice(0, 10));
+    const [planIsExtra, setPlanIsExtra] = useState(false);
+    const [planUnitCode, setPlanUnitCode] = useState('');
+    const [planBookTitle, setPlanBookTitle] = useState('');
+    const [planPagesRange, setPlanPagesRange] = useState('');
+    const [planVocabCount, setPlanVocabCount] = useState(20);
+    const [planTopic, setPlanTopic] = useState('');
+    const [planHomework, setPlanHomework] = useState('');
+    const [isSavingPlan, setIsSavingPlan] = useState(false);
 
     // Contact Aloqa state inside modal
     const targetStudentForContact =
@@ -163,9 +189,11 @@ export default function PlatformOverlays() {
       setIsSavingDebtorPayment(false);
       setIsSavingModalContact(false);
       setIsSavingCurriculum(false);
+      setIsSavingPlan(false);
       if (type === 'curriculumEditor' || type === 'mergeUnits') {
         const targetGrpId = payload?.groupId || activeGroupId;
         const g = groups.find((x) => x.id === targetGrpId) || groups[0];
+        setCurrModalTab(payload?.initialTab === 'plan' ? 'plan' : 'current');
         if (g) {
           setCurrEditLevel(g.level || 'Pre-Intermediate');
           setCurrEditSched(g.sched || 'odd');
@@ -180,6 +208,15 @@ export default function PlatformOverlays() {
             ? g.mergedUnitCodes.filter((c) => c && c !== g.unitCode)
             : [];
           setCurrEditMerged(extraMerged.join(', '));
+          const syl = GROUP_SYLLABUS_MAP[g.id];
+          setPlanBookTitle(syl?.book || `English File ${g.level || 'Pre-Intermediate'}`);
+          setPlanUnitCode('');
+          setPlanPagesRange('');
+          setPlanVocabCount(20);
+          setPlanTopic('');
+          setPlanHomework('');
+          setPlanIsExtra(false);
+          setPlanDate(new Date().toISOString().slice(0, 10));
         }
       }
       if (type === 'attReason' && payload?.studentId) {
@@ -1576,7 +1613,7 @@ export default function PlatformOverlays() {
               Siz davomatni o&apos;zgartirmoqchimisiz?
             </div>
             <div className="page-subtitle" style={{ lineHeight: 1.5 }}>
-              Ushbu o&apos;quvchining bugungi davomati allaqachon 1 marta belgilangan ({currLabel}). Tasdiqlasangiz, yangi «{nextLabel}» holati asosiy ma&apos;lumotlar bazasiga (Supabase) yozib qo&apos;yiladi.
+              Ushbu o&apos;quvchining bugungi davomati allaqachon 1 marta belgilangan ({currLabel}). Tasdiqlasangiz, yangi «{nextLabel}» holati saqlanadi.
             </div>
           </div>
 
@@ -1813,7 +1850,7 @@ export default function PlatformOverlays() {
                           rating: xrayScore,
                         });
                         closeModal();
-                        showToast(`${s.name} natijasi bazaga saqlandi (${xrayScore}%)`);
+                        showToast(`${s.name} natijasi saqlandi (${xrayScore}%)`);
                       }}
                     >
                       Saqlash
@@ -1889,7 +1926,18 @@ export default function PlatformOverlays() {
     } else if (type === 'curriculumEditor') {
       const targetGrpId = payload?.groupId || activeGroupId;
       const g = groups.find((x) => x.id === targetGrpId) || groups[0];
-      title = g ? `${g.name} — Dars jadvali va mavzuni tahrirlash` : 'Dars jadvali va mavzuni tahrirlash';
+      title = g ? `${g.name} — Dars jadvali va dars rejasi` : 'Dars jadvali va dars rejasi';
+
+      const groupPlans = Array.isArray(lessonPlans) && g
+        ? lessonPlans.filter((lp) => lp.groupId === g.id)
+        : [];
+
+      const bookSuggestions = Array.from(
+        new Set([
+          ...(Array.isArray(libraryMaterials) ? libraryMaterials.map((m) => m.title).filter(Boolean) : []),
+          ...LIBRARY_BOOKS_CATALOG.map((b) => b.title),
+        ])
+      ).slice(0, 6);
 
       const handleCurriculumSubmit = async (e) => {
         e.preventDefault();
@@ -1928,160 +1976,561 @@ export default function PlatformOverlays() {
         }
       };
 
+      const handleAddLessonPlanSubmit = async (e) => {
+        e.preventDefault();
+        if (!g) return;
+        if (!planUnitCode.trim() && !planTopic.trim() && !planBookTitle.trim()) {
+          showToast("Mavzu, unit yoki kitob nomini kiriting", 'error');
+          return;
+        }
+        setIsSavingPlan(true);
+        try {
+          const res = await createGroupLessonPlan(g.id, {
+            lessonDate: planDate || new Date().toISOString().slice(0, 10),
+            unitCode: planUnitCode.trim() || (planIsExtra ? "Qo'shimcha dars" : 'Unit'),
+            topic: planTopic.trim(),
+            bookTitle: planBookTitle.trim(),
+            pagesRange: planPagesRange.trim(),
+            vocabCount: Number(planVocabCount) || 0,
+            homeworkNote: planHomework.trim(),
+            isExtra: planIsExtra,
+          });
+          if (res?.ok) {
+            setPlanUnitCode('');
+            setPlanPagesRange('');
+            setPlanTopic('');
+            setPlanHomework('');
+          }
+        } finally {
+          setIsSavingPlan(false);
+        }
+      };
+
       body = !g ? (
         <div className="page-subtitle">Guruh topilmadi</div>
       ) : (
-        <form onSubmit={handleCurriculumSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="page-subtitle">
-            Ushbu o&apos;zgarishlar to&apos;g&apos;ridan-to&apos;g&apos;ri Supabase bazasiga (<code>groups</code>,{' '}
-            <code>curriculum_units</code>, <code>group_lesson_schedule</code>) yoziladi.
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Clean 2-tab segmented switcher */}
+          <div
+            role="tablist"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+              padding: 5,
+              borderRadius: 11,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <button
+              type="button"
+              id="currTabCurrent"
+              role="tab"
+              aria-selected={currModalTab === 'current'}
+              onClick={() => setCurrModalTab('current')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+                padding: '9px 12px',
+                borderRadius: 8,
+                border: 'none',
+                background: currModalTab === 'current' ? '#4F46E5' : 'transparent',
+                color: currModalTab === 'current' ? '#FFFFFF' : 'var(--text-secondary)',
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: 'pointer',
+              }}
+            >
+              <Calendar size={14} />
+              <span>Hozirgi dars va jadval</span>
+            </button>
+            <button
+              type="button"
+              id="currTabPlan"
+              role="tab"
+              aria-selected={currModalTab === 'plan'}
+              onClick={() => setCurrModalTab('plan')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+                padding: '9px 12px',
+                borderRadius: 8,
+                border: 'none',
+                background: currModalTab === 'plan' ? '#4F46E5' : 'transparent',
+                color: currModalTab === 'plan' ? '#FFFFFF' : 'var(--text-secondary)',
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: 'pointer',
+              }}
+            >
+              <BookOpen size={14} />
+              <span>Dars rejasi / Qo&apos;shimcha ({groupPlans.length})</span>
+            </button>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="form-label" htmlFor="curr-level-select">Daraja (Level)</label>
-              <select
-                id="curr-level-select"
-                className="form-input"
-                value={currEditLevel}
-                onChange={(e) => setCurrEditLevel(e.target.value)}
+          {currModalTab === 'current' ? (
+            <form onSubmit={handleCurriculumSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* Step 1: Schedule */}
+              <div
+                style={{
+                  padding: '13px 14px',
+                  borderRadius: 12,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
               >
-                <option value="Beginner">Beginner (A1)</option>
-                <option value="Elementary">Elementary (A2)</option>
-                <option value="Pre-Intermediate">Pre-Intermediate (B1)</option>
-                <option value="Intermediate">Intermediate (B1+)</option>
-                <option value="Upper-Intermediate">Upper-Intermediate (B2)</option>
-                <option value="IELTS Foundation">IELTS Foundation</option>
-                <option value="IELTS 7+">IELTS Band 7+</option>
-              </select>
-            </div>
-            <div>
-              <label className="form-label" htmlFor="curr-sched-select">Dars kunlari</label>
-              <select
-                id="curr-sched-select"
-                className="form-input"
-                value={currEditSched}
-                onChange={(e) => setCurrEditSched(e.target.value)}
-              >
-                <option value="odd">Dushanba – Chorshanba – Juma</option>
-                <option value="even">Seshanba – Payshanba – Shanba</option>
-                <option value="daily">Har kuni (Dush–Juma)</option>
-              </select>
-            </div>
-          </div>
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)' }}>
+                  1. Dars jadvali va xona
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label" htmlFor="curr-level-select">Daraja (Level)</label>
+                    <select
+                      id="curr-level-select"
+                      className="form-input"
+                      value={currEditLevel}
+                      onChange={(e) => setCurrEditLevel(e.target.value)}
+                    >
+                      <option value="Beginner">Beginner (A1)</option>
+                      <option value="Elementary">Elementary (A2)</option>
+                      <option value="Pre-Intermediate">Pre-Intermediate (B1)</option>
+                      <option value="Intermediate">Intermediate (B1+)</option>
+                      <option value="Upper-Intermediate">Upper-Intermediate (B2)</option>
+                      <option value="IELTS Foundation">IELTS Foundation</option>
+                      <option value="IELTS 7+">IELTS Band 7+</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="curr-sched-select">Dars kunlari</label>
+                    <select
+                      id="curr-sched-select"
+                      className="form-input"
+                      value={currEditSched}
+                      onChange={(e) => setCurrEditSched(e.target.value)}
+                    >
+                      <option value="odd">Dushanba – Chorshanba – Juma</option>
+                      <option value="even">Seshanba – Payshanba – Shanba</option>
+                      <option value="daily">Har kuni (Dush–Juma)</option>
+                    </select>
+                  </div>
+                </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="form-label" htmlFor="curr-start-time">Boshlanish</label>
-              <input
-                id="curr-start-time"
-                type="time"
-                className="form-input"
-                value={currEditStartTime}
-                onChange={(e) => setCurrEditStartTime(e.target.value)}
-                required
-              />
-            </div>
-            <div>
-              <label className="form-label" htmlFor="curr-end-time">Tugash</label>
-              <input
-                id="curr-end-time"
-                type="time"
-                className="form-input"
-                value={currEditEndTime}
-                onChange={(e) => setCurrEditEndTime(e.target.value)}
-                required
-              />
-            </div>
-            <div>
-              <label className="form-label" htmlFor="curr-room-input">Xona</label>
-              <input
-                id="curr-room-input"
-                type="text"
-                className="form-input"
-                value={currEditRoom}
-                onChange={(e) => setCurrEditRoom(e.target.value)}
-                placeholder="1-xona"
-              />
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div>
-              <label className="form-label" htmlFor="curr-unit-code">Unit raqami</label>
-              <input
-                id="curr-unit-code"
-                type="text"
-                className="form-input"
-                value={currEditUnitCode}
-                onChange={(e) => setCurrEditUnitCode(e.target.value)}
-                placeholder="Unit 12.3"
-                required
-              />
-            </div>
-            <div>
-              <label className="form-label" htmlFor="curr-merged-units">Qo&apos;shilgan mavzular (ixtiyoriy)</label>
-              <input
-                id="curr-merged-units"
-                type="text"
-                className="form-input"
-                value={currEditMerged}
-                onChange={(e) => setCurrEditMerged(e.target.value)}
-                placeholder="Unit 12.4"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="form-label" htmlFor="curr-unit-topic">Dars mavzusi va tafsiloti</label>
-            <input
-              id="curr-unit-topic"
-              type="text"
-              className="form-input"
-              value={currEditUnitTopic}
-              onChange={(e) => setCurrEditUnitTopic(e.target.value)}
-              placeholder="Masalan: Past Continuous vs Past Simple"
-            />
-          </div>
-
-          {Array.isArray(curriculumUnits) && curriculumUnits.length > 0 && (
-            <div>
-              <div className="form-label" style={{ marginBottom: 6 }}>
-                Bazadagi mavzulardan tez tanlash:
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label" htmlFor="curr-start-time">Boshlanish</label>
+                    <input
+                      id="curr-start-time"
+                      type="time"
+                      className="form-input"
+                      value={currEditStartTime}
+                      onChange={(e) => setCurrEditStartTime(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="curr-end-time">Tugash</label>
+                    <input
+                      id="curr-end-time"
+                      type="time"
+                      className="form-input"
+                      value={currEditEndTime}
+                      onChange={(e) => setCurrEditEndTime(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="curr-room-input">Xona</label>
+                    <input
+                      id="curr-room-input"
+                      type="text"
+                      className="form-input"
+                      value={currEditRoom}
+                      onChange={(e) => setCurrEditRoom(e.target.value)}
+                      placeholder="1-xona"
+                    />
+                  </div>
+                </div>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {curriculumUnits.slice(0, 6).map((u) => (
+
+              {/* Step 2: Current Lesson Topic */}
+              <div
+                style={{
+                  padding: '13px 14px',
+                  borderRadius: 12,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)' }}>
+                  2. Hozirgi o&apos;tilayotgan mavzu
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label" htmlFor="curr-unit-code">Unit raqami</label>
+                    <input
+                      id="curr-unit-code"
+                      type="text"
+                      className="form-input"
+                      value={currEditUnitCode}
+                      onChange={(e) => setCurrEditUnitCode(e.target.value)}
+                      placeholder="Unit 12.3"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="curr-merged-units">Qo&apos;shilgan unit (ixtiyoriy)</label>
+                    <input
+                      id="curr-merged-units"
+                      type="text"
+                      className="form-input"
+                      value={currEditMerged}
+                      onChange={(e) => setCurrEditMerged(e.target.value)}
+                      placeholder="Masalan: Unit 12.4"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="curr-unit-topic">Mavzu nomi</label>
+                  <input
+                    id="curr-unit-topic"
+                    type="text"
+                    className="form-input"
+                    value={currEditUnitTopic}
+                    onChange={(e) => setCurrEditUnitTopic(e.target.value)}
+                    placeholder="Masalan: Past Continuous vs Past Simple"
+                  />
+                </div>
+
+                {Array.isArray(curriculumUnits) && curriculumUnits.length > 0 && (
+                  <div>
+                    <div className="page-subtitle" style={{ fontSize: 11.5, marginBottom: 6 }}>
+                      Tez tanlash:
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {curriculumUnits.slice(0, 6).map((u) => (
+                        <button
+                          key={u.id || u.unitCode}
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => {
+                            setCurrEditUnitCode(u.unitCode || u.unit || '');
+                            setCurrEditUnitTitle(u.rawTitle || u.title || '');
+                            setCurrEditUnitTopic(u.topic || '');
+                          }}
+                        >
+                          {u.unitCode || u.unit}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-outline" onClick={closeModal}>
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  id="btnSaveCurriculumModal"
+                  className="btn btn-indigo"
+                  disabled={isSavingCurriculum}
+                >
+                  {isSavingCurriculum ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <form
+                onSubmit={handleAddLessonPlanSubmit}
+                style={{
+                  padding: '14px',
+                  borderRadius: 12,
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 11,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-main)' }}>
+                    Oldindan dars kiritish yoki qo&apos;shimcha dars qo&apos;shish
+                  </div>
+                  <div style={{ display: 'inline-flex', gap: 4, padding: 3, borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                    <button
+                      type="button"
+                      onClick={() => setPlanIsExtra(false)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        border: 'none',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        background: !planIsExtra ? '#4F46E5' : 'transparent',
+                        color: !planIsExtra ? '#FFFFFF' : 'var(--text-secondary)',
+                      }}
+                    >
+                      Rejadagi dars
+                    </button>
+                    <button
+                      type="button"
+                      id="btnPlanTypeExtra"
+                      onClick={() => setPlanIsExtra(true)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: 6,
+                        border: 'none',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        background: planIsExtra ? '#059669' : 'transparent',
+                        color: planIsExtra ? '#FFFFFF' : 'var(--text-secondary)',
+                      }}
+                    >
+                      Qo&apos;shimcha dars
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label" htmlFor="plan-date-input">Dars sanasi</label>
+                    <input
+                      id="plan-date-input"
+                      type="date"
+                      className="form-input"
+                      value={planDate}
+                      onChange={(e) => setPlanDate(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="plan-unit-input">Unit / Dars raqami</label>
+                    <input
+                      id="plan-unit-input"
+                      type="text"
+                      className="form-input"
+                      value={planUnitCode}
+                      onChange={(e) => setPlanUnitCode(e.target.value)}
+                      placeholder="Masalan: Unit 12.4"
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: 10 }}>
+                  <div>
+                    <label className="form-label" htmlFor="plan-book-input">Qaysi kitobdan o&apos;tiladi?</label>
+                    <input
+                      id="plan-book-input"
+                      type="text"
+                      list="bis-book-suggestions"
+                      className="form-input"
+                      value={planBookTitle}
+                      onChange={(e) => setPlanBookTitle(e.target.value)}
+                      placeholder="Masalan: English File Pre-Intermediate"
+                    />
+                    <datalist id="bis-book-suggestions">
+                      {bookSuggestions.map((b) => (
+                        <option key={b} value={b} />
+                      ))}
+                    </datalist>
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="plan-pages-input">Qayerdan qayergacha (sahifa)</label>
+                    <input
+                      id="plan-pages-input"
+                      type="text"
+                      className="form-input"
+                      value={planPagesRange}
+                      onChange={(e) => setPlanPagesRange(e.target.value)}
+                      placeholder="Masalan: 94–96-betlar"
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.4fr', gap: 10, alignItems: 'end' }}>
+                  <div>
+                    <label className="form-label" htmlFor="plan-vocab-input">Yodlanadigan so&apos;zlar soni</label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        id="plan-vocab-input"
+                        type="number"
+                        min={0}
+                        max={500}
+                        className="form-input"
+                        value={planVocabCount}
+                        onChange={(e) => setPlanVocabCount(Number(e.target.value))}
+                        style={{ width: 78, fontVariantNumeric: 'tabular-nums' }}
+                      />
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {[15, 20, 25, 30].map((cnt) => (
+                          <button
+                            key={cnt}
+                            type="button"
+                            onClick={() => setPlanVocabCount(cnt)}
+                            style={{
+                              padding: '5px 7px',
+                              borderRadius: 7,
+                              border: planVocabCount === cnt ? '1px solid #4F46E5' : '1px solid var(--border)',
+                              background: planVocabCount === cnt ? 'rgba(79,70,229,0.12)' : 'var(--bg-card)',
+                              color: planVocabCount === cnt ? '#4F46E5' : 'var(--text-secondary)',
+                              fontSize: 11.5,
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {cnt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="form-label" htmlFor="plan-topic-input">Dars mavzusi</label>
+                    <input
+                      id="plan-topic-input"
+                      type="text"
+                      className="form-input"
+                      value={planTopic}
+                      onChange={(e) => setPlanTopic(e.target.value)}
+                      placeholder="Masalan: Modal verbs + Speaking amaliyot"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="plan-hw-input">Uyga vazifa / eslatma (ixtiyoriy)</label>
+                  <input
+                    id="plan-hw-input"
+                    type="text"
+                    className="form-input"
+                    value={planHomework}
+                    onChange={(e) => setPlanHomework(e.target.value)}
+                    placeholder="Masalan: Workbook 72-bet, 1-3 mashqlar va 20 ta yangi so'z"
+                  />
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button
-                    key={u.id || u.unitCode}
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={() => {
-                      setCurrEditUnitCode(u.unitCode || u.unit || '');
-                      setCurrEditUnitTitle(u.rawTitle || u.title || '');
-                      setCurrEditUnitTopic(u.topic || '');
+                    type="submit"
+                    id="btnAddLessonPlan"
+                    className="btn btn-indigo btn-sm"
+                    disabled={isSavingPlan}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <Plus size={14} />
+                    <span>{isSavingPlan ? 'Saqlanmoqda...' : planIsExtra ? "Qo'shimcha dars qo'shish" : "Rejaga qo'shish"}</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Saved Lesson Plans List */}
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)', marginBottom: 8 }}>
+                  Kiritilgan darslar ({groupPlans.length} ta)
+                </div>
+                {groupPlans.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '18px 14px',
+                      borderRadius: 10,
+                      border: '1px dashed var(--border)',
+                      textAlign: 'center',
+                      fontSize: 13,
+                      color: 'var(--text-muted)',
+                      fontWeight: 600,
                     }}
                   >
-                    {u.unitCode || u.unit}
-                  </button>
-                ))}
+                    Hozircha oldindan kiritilgan dars rejasi yo&apos;q. Yuqoridagi formadan qo&apos;shing.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 240, overflowY: 'auto', paddingRight: 2 }}>
+                    {groupPlans.map((lp) => (
+                      <div
+                        key={lp.id}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border)',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 13.5, color: 'var(--text-main)' }}>
+                              {lp.unitCode || 'Dars'}
+                            </strong>
+                            <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                              {lp.lessonDate}
+                            </span>
+                            {lp.isExtra && (
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 800,
+                                  padding: '1px 7px',
+                                  borderRadius: 5,
+                                  background: 'rgba(5, 150, 105, 0.12)',
+                                  color: '#059669',
+                                }}
+                              >
+                                Qo&apos;shimcha dars
+                              </span>
+                            )}
+                          </div>
+                          {lp.topic && (
+                            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-main)', marginTop: 3 }}>
+                              {lp.topic}
+                            </div>
+                          )}
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                            {lp.bookTitle && <span>Kitob: <strong>{lp.bookTitle}</strong></span>}
+                            {lp.pagesRange && <span>Sahifa: <strong>{lp.pagesRange}</strong></span>}
+                            {lp.vocabCount > 0 && <span>So&apos;zlar: <strong>{lp.vocabCount} ta</strong></span>}
+                          </div>
+                          {lp.homeworkNote && (
+                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                              Vazifa: {lp.homeworkNote}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="act-svg-btn"
+                          onClick={() => deleteGroupLessonPlan(g.id, lp.id)}
+                          title="Rejadan o'chirish"
+                          style={{ flexShrink: 0 }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
-            <button type="button" className="btn btn-outline" onClick={closeModal}>
-              Bekor qilish
-            </button>
-            <button
-              type="submit"
-              id="btnSaveCurriculumModal"
-              className="btn btn-indigo"
-              disabled={isSavingCurriculum}
-            >
-              {isSavingCurriculum ? 'Saqlanmoqda...' : 'Bazaga saqlash'}
-            </button>
-          </div>
-        </form>
+        </div>
       );
     } else if (type === 'mergeUnits') {
       const targetGrp = groups.find((x) => x.id === activeGroupId) || groups[0];
@@ -2089,7 +2538,7 @@ export default function PlatformOverlays() {
       body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p className="page-subtitle">
-            Bugungi darsda ikkita mavzuni birga o&apos;tish (Supabase bazasiga saqlanadi):
+            Bugungi darsda ikkita mavzuni birga o&apos;tish:
           </p>
           <div>
             <label className="form-label" htmlFor="merge-primary-unit">Asosiy Unit</label>
@@ -2432,6 +2881,7 @@ export default function PlatformOverlays() {
     const { type, payload } = drawerState;
     const [miniMessages, setMiniMessages] = useState([]);
     const [miniInput, setMiniInput] = useState('');
+    const [notifFilter, setNotifFilter] = useState('all'); // 'all' | 'unread' | 'lesson' | 'finance'
     const chatBoxRef = useRef(null);
 
     // Interactive Aloqa state inside studentProfile drawer
@@ -2449,6 +2899,7 @@ export default function PlatformOverlays() {
       setAloqaEditValue('');
       setAloqaConfirmOpen(false);
       setIsSavingAloqa(false);
+      setNotifFilter('all');
     }, [type, payload?.studentId]);
 
     useEffect(() => {
@@ -3191,67 +3642,352 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'notifications') {
-      title = 'Bildirishnomalar';
+      const allNotifs = Array.isArray(notifications) ? notifications : [];
+      const unreadCount = allNotifs.filter((n) => !n.read).length;
+      const readCount = allNotifs.length - unreadCount;
+      const lessonNotifsCount = allNotifs.filter((n) => n.category === 'lesson').length;
+      const financeNotifsCount = allNotifs.filter(
+        (n) => n.category === 'finance' || n.category === 'reception' || n.category === 'attendance'
+      ).length;
+
+      const filteredNotifs = allNotifs.filter((n) => {
+        if (notifFilter === 'unread') return !n.read;
+        if (notifFilter === 'lesson') return n.category === 'lesson';
+        if (notifFilter === 'finance') {
+          return n.category === 'finance' || n.category === 'reception' || n.category === 'attendance';
+        }
+        return true;
+      });
+
+      const renderNotifIcon = (n) => {
+        if (n.avatar && String(n.avatar).startsWith('http')) {
+          return (
+            <img
+              src={n.avatar}
+              alt={n.name || 'Bildirishnoma'}
+              style={{ width: 40, height: 40, borderRadius: 11, objectFit: 'cover', flexShrink: 0 }}
+            />
+          );
+        }
+        const cat = n.category || 'general';
+        let IconComp = Bell;
+        let bg = 'rgba(79, 70, 229, 0.12)';
+        let fg = '#4F46E5';
+        if (cat === 'lesson') {
+          IconComp = CalendarClock;
+          bg = 'rgba(79, 70, 229, 0.12)';
+          fg = '#4F46E5';
+        } else if (cat === 'finance') {
+          IconComp = Wallet;
+          bg = 'rgba(220, 38, 38, 0.12)';
+          fg = '#DC2626';
+        } else if (cat === 'reception') {
+          IconComp = ShieldAlert;
+          bg = 'rgba(217, 119, 6, 0.12)';
+          fg = '#D97706';
+        } else if (cat === 'attendance') {
+          IconComp = UserCheck;
+          bg = 'rgba(5, 150, 105, 0.12)';
+          fg = '#059669';
+        }
+        return (
+          <div
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 11,
+              background: bg,
+              color: fg,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <IconComp size={19} strokeWidth={2.2} />
+          </div>
+        );
+      };
+
+      title = unreadCount > 0 ? `Bildirishnomalar (${unreadCount})` : 'Bildirishnomalar';
       body = (
-        <div>
-          <div className="notif-drawer-top-summary">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* Top summary & bulk actions */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '12px 14px',
+              borderRadius: 12,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+            }}
+          >
             <div>
               <strong style={{ fontSize: 13.5, color: 'var(--text-main)' }}>
-                Jami {notifications.length} ta xabarnoma
+                {unreadCount > 0 ? `${unreadCount} ta o'qilmagan` : "Barcha xabarnomalar o'qilgan"}
               </strong>
-              <div className="page-subtitle">Qabulxona va o'quvchilar ma'lumotlari</div>
+              <div className="page-subtitle" style={{ fontSize: 12 }}>
+                Jami {allNotifs.length} ta xabarnoma
+              </div>
             </div>
-            <button type="button" className="notif-btn-mini primary" onClick={markAllNotificationsRead}>
-              ✓ O'qildi
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {unreadCount > 0 && (
+                <button
+                  type="button"
+                  id="btnMarkAllNotifsRead"
+                  className="btn btn-indigo btn-sm"
+                  onClick={markAllNotificationsRead}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <CheckCheck size={14} />
+                  <span>Barchasini o&apos;qildi</span>
+                </button>
+              )}
+              {readCount > 0 && (
+                <button
+                  type="button"
+                  id="btnClearReadNotifs"
+                  className="btn btn-outline btn-sm"
+                  onClick={clearReadNotifications}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <Trash2 size={13} />
+                  <span>Tozalash</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div>
-            {notifications.map((n) => (
-              <div key={n.id} className={`notif-modern-card ${n.read ? '' : 'unread'}`}>
-                <div className="notif-avatar-box">
-                  <img src={n.avatar} alt={n.name} />
-                  <span className="notif-type-mini-icon" style={{ background: n.tagColor }}>
-                    {n.icon}
-                  </span>
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <strong style={{ fontSize: 13.5 }}>{n.name}</strong>
-                    <span className="notif-time-pill">🕒 {n.time}</span>
-                  </div>
-                  <div style={{ margin: '3px 0 5px' }}>
-                    <span style={{ fontSize: 10.5, fontWeight: 800, padding: '2px 8px', borderRadius: 6, background: 'rgba(99,102,241,0.12)', color: n.tagColor }}>
-                      {n.tag}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12.5, lineHeight: 1.45, color: 'var(--text-secondary)' }}>{n.text}</div>
-                  <div className="notif-actions-row">
-                    <button
-                      type="button"
-                      className="notif-btn-mini primary"
-                      onClick={() => {
-                        closeDrawer();
-                        jumpToJournalGroup('ENG-512');
-                      }}
-                    >
-                      Jurnalda ko'rish
-                    </button>
-                    <button
-                      type="button"
-                      className="notif-btn-mini ghost"
-                      onClick={() => {
-                        closeDrawer();
-                        openChatInMessenger(n.studentId, 'direct');
-                      }}
-                    >
-                      Chatda yozish
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
+          {/* Inline Notification Lead-Time & Alert Settings */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexWrap: 'wrap',
+              padding: '9px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12.5, fontWeight: 700, color: 'var(--text-main)' }}>
+              <BellRing size={14} style={{ color: teacher.notificationsEnabled ? '#16A34A' : 'var(--text-muted)' }} />
+              <span>Darsdan oldin ogohlantirish:</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              {[5, 10, 15].map((mins) => {
+                const isSelected = Boolean(teacher.notificationsEnabled) && Number(teacher.notifyBeforeMinutes || teacher.notifyBeforeMin || 10) === mins;
+                return (
+                  <button
+                    key={mins}
+                    type="button"
+                    onClick={() => enableLessonNotifications(mins)}
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: 7,
+                      border: isSelected ? '1px solid #4F46E5' : '1px solid var(--border)',
+                      background: isSelected ? '#4F46E5' : 'var(--bg-subtle)',
+                      color: isSelected ? '#FFFFFF' : 'var(--text-secondary)',
+                      fontSize: 11.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {mins} daq
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Segmented filter tabs */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {[
+              { id: 'all', label: 'Barchasi', cnt: allNotifs.length },
+              { id: 'unread', label: "O'qilmagan", cnt: unreadCount },
+              { id: 'lesson', label: 'Darslar', cnt: lessonNotifsCount },
+              { id: 'finance', label: "Qabulxona / To'lov", cnt: financeNotifsCount },
+            ].map((tab) => {
+              const active = notifFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  id={`notif-filter-${tab.id}`}
+                  onClick={() => setNotifFilter(tab.id)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    padding: '6px 11px',
+                    borderRadius: 8,
+                    border: active ? '1px solid #4F46E5' : '1px solid var(--border)',
+                    background: active ? '#4F46E5' : 'var(--bg-card)',
+                    color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>{tab.label}</span>
+                  <span style={{ opacity: 0.85, fontVariantNumeric: 'tabular-nums' }}>({tab.cnt})</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Notifications list */}
+          {filteredNotifs.length === 0 ? (
+            <div
+              style={{
+                padding: '32px 16px',
+                borderRadius: 12,
+                border: '1px dashed var(--border)',
+                textAlign: 'center',
+                color: 'var(--text-muted)',
+                fontSize: 13.5,
+                fontWeight: 600,
+              }}
+            >
+              Ushbu bo&apos;limda bildirishnomalar yo&apos;q.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {filteredNotifs.map((n) => {
+                const resolvedGroupCode = n.groupCode || (groups[0]?.id || '');
+                const hasStudent = Boolean(n.studentId && students.some((s) => s.id === n.studentId));
+                return (
+                  <div
+                    key={n.id}
+                    className={`notif-modern-card ${n.read ? '' : 'unread'}`}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 12,
+                      padding: '12px 13px',
+                      borderRadius: 12,
+                      border: n.read ? '1px solid var(--border)' : `1px solid ${n.tagColor || '#4F46E5'}44`,
+                      borderLeft: n.read ? '1px solid var(--border)' : `3.5px solid ${n.tagColor || '#4F46E5'}`,
+                      background: n.read ? 'var(--bg-card)' : 'var(--bg-subtle)',
+                    }}
+                  >
+                    {renderNotifIcon(n)}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          {!n.read && (
+                            <span
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: 99,
+                                background: n.tagColor || '#DC2626',
+                                flexShrink: 0,
+                              }}
+                            />
+                          )}
+                          <strong style={{ fontSize: 13.5, color: 'var(--text-main)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {n.name || 'Bildirishnoma'}
+                          </strong>
+                        </div>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 600, flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                          {n.time}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '4px 0 6px', flexWrap: 'wrap' }}>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: 5,
+                            background: 'var(--bg-card)',
+                            border: '1px solid var(--border)',
+                            color: n.tagColor || '#4F46E5',
+                          }}
+                        >
+                          {n.tag || 'Xabarnoma'}
+                        </span>
+                        {n.groupCode && (
+                          <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                            {n.groupCode}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ fontSize: 12.5, lineHeight: 1.48, color: 'var(--text-secondary)' }}>
+                        {n.text}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 9, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          {resolvedGroupCode && (
+                            <button
+                              type="button"
+                              className="notif-btn-mini primary"
+                              onClick={() => {
+                                if (!n.read) markNotificationRead(n.id);
+                                closeDrawer();
+                                jumpToJournalGroup(resolvedGroupCode);
+                              }}
+                            >
+                              Jurnalga o&apos;tish
+                            </button>
+                          )}
+                          {(hasStudent || n.groupCode) && (
+                            <button
+                              type="button"
+                              className="notif-btn-mini ghost"
+                              onClick={() => {
+                                if (!n.read) markNotificationRead(n.id);
+                                closeDrawer();
+                                if (hasStudent) {
+                                  openChatInMessenger(n.studentId, 'direct');
+                                } else {
+                                  openChatInMessenger(n.groupCode, 'channels');
+                                }
+                              }}
+                            >
+                              {hasStudent ? 'Chatda yozish' : 'Guruh chati'}
+                            </button>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          {!n.read && (
+                            <button
+                              type="button"
+                              className="act-svg-btn"
+                              onClick={() => markNotificationRead(n.id)}
+                              title="O'qildi deb belgilash"
+                            >
+                              <Check size={14} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="act-svg-btn"
+                            onClick={() => deleteNotification(n.id)}
+                            title="Bildirishnomani o'chirish"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       );
     }

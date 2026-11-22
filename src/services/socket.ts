@@ -6,12 +6,16 @@ export interface RealtimePlatformEvent {
     | 'chat:message'
     | 'chat:edited'
     | 'chat:deleted'
+    | 'chat:reaction'
+    | 'chat:read'
     | 'chat:typing'
+    | 'presence:update'
     | 'lesson:auto_started'
     | 'lesson:auto_ended'
     | 'lesson:live_changed'
     | 'platform:sync'
     | 'connected'
+    | 'ws:connected'
     | 'pong'
     | string;
   payload?: any;
@@ -33,6 +37,9 @@ type ConnectionStatusHandler = (status: RealtimeConnectionStatus) => void;
 const SUPABASE_WATCHED_TABLES = [
   'group_contextual_messages',
   'direct_messages',
+  'message_reactions',
+  'message_read_receipts',
+  'user_online_status',
   'group_enrollments',
   'users',
   'groups',
@@ -41,6 +48,7 @@ const SUPABASE_WATCHED_TABLES = [
   'lesson_student_records',
   'curriculum_units',
   'library_materials',
+  'student_tuition_payments',
 ] as const;
 
 class RealtimeService {
@@ -211,6 +219,38 @@ class RealtimeService {
                 table: tableName,
                 eventType,
                 payload: { newRow, oldRow, table: tableName },
+                source: 'supabase_realtime',
+                timestamp: Date.now(),
+              });
+            } else if (tableName === 'message_reactions') {
+              this.emitEvent({
+                type: 'chat:reaction',
+                table: tableName,
+                eventType,
+                payload: { newRow, oldRow, table: tableName },
+                source: 'supabase_realtime',
+                timestamp: Date.now(),
+              });
+            } else if (tableName === 'message_read_receipts') {
+              this.emitEvent({
+                type: 'chat:read',
+                table: tableName,
+                eventType,
+                payload: { newRow, oldRow, table: tableName },
+                source: 'supabase_realtime',
+                timestamp: Date.now(),
+              });
+            } else if (tableName === 'user_online_status') {
+              this.emitEvent({
+                type: 'presence:update',
+                table: tableName,
+                eventType,
+                payload: {
+                  userId: newRow.user_id || oldRow.user_id,
+                  isOnline: Boolean(newRow.is_online),
+                  online: Boolean(newRow.is_online),
+                  lastSeenAt: newRow.last_seen_at,
+                },
                 source: 'supabase_realtime',
                 timestamp: Date.now(),
               });
