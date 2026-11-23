@@ -1,0 +1,22 @@
+[package]
+name = "bis-ai-router"
+version = "1.0.0"
+edition = "2021"
+description = "BIS English School High-Performance Rust Smart AI Router (NVIDIA NIM + Supabase Role Context)"
+
+[dependencies]
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+urlencoding = "2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

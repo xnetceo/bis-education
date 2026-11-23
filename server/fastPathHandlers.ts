@@ -1,0 +1,926 @@
+import type { Express, Request, Response } from 'express';
+import express from 'express';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface FastPathDeps {
+  resolveSupabaseConfig: () => { url: string; serviceKey: string };
+  verifyBearerWithGo: (authHeader: string) => Promise<any | null>;
+}
+
+function isUUID(v: string): boolean {
+  return UUID_RE.test(String(v || '').trim());
+}
+
+async function sbRest(
+  cfg: { url: string; serviceKey: string },
+  method: string,
+  pathAndQuery: string,
+  body?: any,
+  prefer?: string
+): Promise<{ ok: boolean; status: number; data: any; errText: string }> {
+  const headers: Record<string, string> = {
+    apikey: cfg.serviceKey,
+    Authorization: `Bearer ${cfg.serviceKey}`,
+    Accept: 'application/json',
+  };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (prefer) {
+    headers['Prefer'] = prefer;
+  }
+  const resp = await fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await resp.text().catch(() => '');
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { ok: resp.ok, status: resp.status, data, errText: resp.ok ? '' : text };
+}
+
+function parseTimeRange(rawTime: string, fallbackDur = 90) {
+  const matches = [...String(rawTime || '').matchAll(/(\d{1,2}):(\d{2})/g)];
+  let startMin = 9 * 60;
+  let endMin = startMin + fallbackDur;
+  if (matches.length >= 1) {
+    startMin = Number(matches[0][1]) * 60 + Number(matches[0][2]);
+    endMin = startMin + fallbackDur;
+  }
+  if (matches.length >= 2) {
+    const parsedEnd = Number(matches[1][1]) * 60 + Number(matches[1][2]);
+    if (parsedEnd > startMin) {
+      endMin = parsedEnd;
+    }
+  }
+  const durMin = Math.max(30, endMin - startMin);
+  const fmt = (m: number) =>
+    `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  const startLabel = fmt(startMin);
+  const endLabel = fmt(endMin);
+  return {
+    startMin,
+    endMin,
+    durMin,
+    startDB: `${startLabel}:00`,
+    endDB: `${endLabel}:00`,
+    displayTime: `${startLabel} – ${endLabel}`,
+  };
+}
+
+function parseHHMM(raw: string): number {
+  const m = String(raw || '').match(/(\d{1,2}):(\d{2})/);
+  if (!m) return 9 * 60;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function resolveScheduleInfo(rawSched: string, customDays: string[]) {
+  const days = Array.isArray(customDays)
+    ? customDays.map((d) => String(d || '').trim()).filter(Boolean)
+    : [];
+  const low = String(rawSched || '').trim().toLowerCase();
+
+  if (days.length > 0) {
+    if (days.length >= 5) {
+      return { dbEnum: 'daily_1h', daysList: days, daysUz: 'Har kuni', sched: 'daily' };
+    }
+    const evenSet = new Set(['seshanba', 'sesh', 'payshanba', 'pay', 'shanba', 'shan']);
+    const evenHits = days.filter((d) => evenSet.has(d.toLowerCase())).length;
+    if (evenHits > days.length / 2) {
+      return {
+        dbEnum: 'even_days_1_5h',
+        daysList: days,
+        daysUz: days.join(' • '),
+        sched: 'even',
+      };
+    }
+    return {
+      dbEnum: 'odd_days_1_5h',
+      daysList: days,
+      daysUz: days.join(' • '),
+      sched: 'odd',
+    };
+  }
+
+  if (low.includes('even') || low.includes('juft') || low.includes('sesh')) {
+    return {
+      dbEnum: 'even_days_1_5h',
+      daysList: ['Seshanba', 'Payshanba', 'Shanba'],
+      daysUz: 'Seshanba – Payshanba – Shanba',
+      sched: 'even',
+    };
+  }
+  if (low.includes('daily') || low.includes('every') || low.includes('har')) {
+    return {
+      dbEnum: 'daily_1h',
+      daysList: ['Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba'],
+      daysUz: 'Har kuni (Dush–Shan)',
+      sched: 'daily',
+    };
+  }
+  return {
+    dbEnum: 'odd_days_1_5h',
+    daysList: ['Dushanba', 'Chorshanba', 'Juma'],
+    daysUz: 'Dushanba – Chorshanba – Juma',
+    sched: 'odd',
+  };
+}
+
+function resolveDaysFromRow(row: any): string[] {
+  if (Array.isArray(row?.custom_days_list) && row.custom_days_list.length > 0) {
+    return row.custom_days_list.map((d: any) => String(d || '').trim()).filter(Boolean);
+  }
+  const st = String(row?.schedule_type || '').toLowerCase();
+  if (st.includes('even')) return ['Seshanba', 'Payshanba', 'Shanba'];
+  if (st.includes('daily')) {
+    return ['Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba'];
+  }
+  return ['Dushanba', 'Chorshanba', 'Juma'];
+}
+
+function mapLevelToDB(raw: string): { dbEnum: string; label: string } {
+  const low = String(raw || '').trim().toLowerCase();
+  if (low.includes('a1') || low.includes('beginner') || low.includes('kids')) {
+    return { dbEnum: 'A1_beginner', label: 'Beginner' };
+  }
+  if (low.includes('a2') || low.includes('elementary')) {
+    return { dbEnum: 'A2_elementary', label: 'Elementary' };
+  }
+  if (low.includes('pre') || low === 'b1' || low === 'b1_pre_intermediate') {
+    return { dbEnum: 'B1_pre_intermediate', label: 'Pre-Intermediate' };
+  }
+  if (low.includes('upper') || low.includes('b2') || low.includes('c1')) {
+    return { dbEnum: 'B2_upper_intermediate', label: 'Upper-Intermediate' };
+  }
+  if (low.includes('b1_plus') || low.includes('intermediate')) {
+    return { dbEnum: 'B1_plus_intermediate', label: 'Intermediate' };
+  }
+  if (low.includes('ielts')) {
+    return { dbEnum: 'IELTS_band_7_plus', label: raw.trim() || 'IELTS' };
+  }
+  return { dbEnum: 'B1_pre_intermediate', label: 'Pre-Intermediate' };
+}
+
+function getTashkentTimeParts() {
+  const now = new Date();
+  const tashkent = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+  const yyyy = tashkent.getUTCFullYear();
+  const mm = String(tashkent.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(tashkent.getUTCDate()).padStart(2, '0');
+  const hh = String(tashkent.getUTCHours()).padStart(2, '0');
+  const min = String(tashkent.getUTCMinutes()).padStart(2, '0');
+  return { dateIso: `${yyyy}-${mm}-${dd}`, timeStr: `${hh}:${min}` };
+}
+
+function encodeLibraryDescriptionWithMeta(desc: string, meta: Record<string, any>): string {
+  const cleanDesc = String(desc || '').trim();
+  const keys = Object.keys(meta).filter((k) => meta[k] !== undefined && meta[k] !== null && meta[k] !== '');
+  if (keys.length === 0) return cleanDesc;
+  const filtered: Record<string, any> = {};
+  for (const k of keys) filtered[k] = meta[k];
+  return `${cleanDesc}\n<!--BIS_META:${JSON.stringify(filtered)}-->`.trim();
+}
+
+function extractMissingColumn(errText: string): string | null {
+  const m1 = errText.match(/Could not find the '([^']+)' column/i);
+  if (m1) return m1[1];
+  const m2 = errText.match(/column "([^"]+)" of relation/i);
+  if (m2) return m2[1];
+  return null;
+}
+
+function isPrivilegedAdmin(user: any): boolean {
+  const role = String(user?.dbRole || user?.role || '').trim().toLowerCase();
+  return ['admin', 'director', 'super_admin', 'owner'].includes(role);
+}
+
+/**
+ * Registers ultra-fast, schema-resilient Supabase REST endpoints directly in Express
+ * for the hot paths (Timetable group creation, Messenger send, Library CRUD & Signed URLs).
+ * Eliminates the 18-table sequential reload bottleneck on every mutation.
+ */
+export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
+  // =========================================================================
+  // 1. FAST TIMETABLE GROUP CREATION (Strict non-overlap + schema auto-adapt)
+  // =========================================================================
+  app.post('/api/groups', express.json({ limit: '1mb' }), async (req: Request, res: Response, next) => {
+    const cfg = deps.resolveSupabaseConfig();
+    if (!cfg.url || !cfg.serviceKey) return next();
+
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) return next();
+
+    try {
+      const payload = req.body || {};
+      const code = String(payload.name || payload.groupCode || payload.id || '')
+        .trim()
+        .toUpperCase();
+      if (!code) {
+        res.status(400).json({ ok: false, error: 'Guruh kodi yoki nomini kiriting' });
+        return;
+      }
+
+      const customDays = Array.isArray(payload.daysList) ? payload.daysList : [];
+      const schedInfo = resolveScheduleInfo(
+        String(payload.sched || payload.cat || payload.scheduleType || payload.days || 'odd'),
+        customDays
+      );
+      const levelInfo = mapLevelToDB(String(payload.level || 'Pre-Intermediate'));
+      const timeInfo = parseTimeRange(
+        String(payload.time || '09:00 – 10:30'),
+        Number(payload.durationMin) || 90
+      );
+      const price = Math.max(0, Number(payload.monthlyPrice || payload.price) || 500000);
+
+      // Fetch this teacher's active groups + one sample group row to learn exact live DB schema/enums
+      const [teacherGroupsRes, sampleGroupRes] = await Promise.all([
+        sbRest(
+          cfg,
+          'GET',
+          `groups?main_teacher_id=eq.${encodeURIComponent(teacherUUID)}&is_active=eq.true&select=*`
+        ),
+        sbRest(cfg, 'GET', 'groups?select=*&limit=5'),
+      ]);
+
+      const existingGroups: any[] = Array.isArray(teacherGroupsRes.data) ? teacherGroupsRes.data : [];
+      const sampleGroups: any[] = Array.isArray(sampleGroupRes.data) ? sampleGroupRes.data : existingGroups;
+
+      // Strict time-overlap validation (adjacent back-to-back lessons with 0-min gap ARE allowed!)
+      const newDaysSet = new Set(schedInfo.daysList.map((d) => d.toLowerCase()));
+      for (const eg of existingGroups) {
+        const egDays = resolveDaysFromRow(eg);
+        const sharedDay = egDays.find((d) => newDaysSet.has(d.toLowerCase()));
+        if (!sharedDay) continue;
+
+        const egStart = parseHHMM(String(eg.lesson_start_time || '09:00'));
+        const egDur = Math.max(30, Number(eg.lesson_duration_min) || 90);
+        let egEnd = egStart + egDur;
+        if (eg.lesson_end_time) {
+          const pe = parseHHMM(String(eg.lesson_end_time));
+          if (pe > egStart) egEnd = pe;
+        }
+        // Overlap check: strict `<` means 10:30 end and 10:30 start do NOT conflict
+        if (timeInfo.startMin < egEnd && egStart < timeInfo.endMin) {
+          res.status(400).json({
+            ok: false,
+            error: `${sharedDay} kuni ${timeInfo.displayTime} vaqtda sizning ${eg.group_code || 'mavjud'} guruhingiz darsi bor. Bo'sh vaqtni tanlang.`,
+          });
+          return;
+        }
+      }
+
+      // Discover exact live column names and valid enum values from existing rows
+      const knownCols = new Set<string>();
+      let fixedRoom = '';
+      let branchId = '';
+      let sampleGenDir = '';
+      let sampleIeltsDir = '';
+      let sampleUnitId = '';
+      let sampleSupportId = '';
+      let sampleMaxCap = 15;
+
+      for (const row of [...existingGroups, ...sampleGroups]) {
+        if (!row || typeof row !== 'object') continue;
+        Object.keys(row).forEach((k) => knownCols.add(k));
+        if (!fixedRoom && row.main_teacher_id === teacherUUID && row.room_number) {
+          fixedRoom = String(row.room_number).trim();
+        }
+        if (!branchId && row.branch_id) branchId = String(row.branch_id).trim();
+        if (row.direction) {
+          const d = String(row.direction).trim();
+          if (d.toLowerCase().includes('ielts')) {
+            if (!sampleIeltsDir) sampleIeltsDir = d;
+          } else if (!sampleGenDir) {
+            sampleGenDir = d;
+          }
+        }
+        if (!sampleUnitId && isUUID(String(row.current_unit_id || ''))) {
+          sampleUnitId = String(row.current_unit_id);
+        }
+        if (!sampleSupportId && isUUID(String(row.support_teacher_id || ''))) {
+          sampleSupportId = String(row.support_teacher_id);
+        }
+        if (Number(row.max_capacity) > 0) {
+          sampleMaxCap = Number(row.max_capacity);
+        }
+      }
+
+      const wantIelts =
+        String(payload.direction || '').toLowerCase().includes('ielts') ||
+        String(payload.level || '').toLowerCase().includes('ielts');
+      const directionEnum = wantIelts
+        ? sampleIeltsDir || sampleGenDir || 'IELTS'
+        : sampleGenDir || sampleIeltsDir || 'General English';
+      const assignedRoom = fixedRoom || String(payload.room || '').trim() || '1-xona';
+
+      const insertBody: Record<string, any> = {
+        group_code: code,
+        direction: directionEnum,
+        level: levelInfo.dbEnum,
+        schedule_type: schedInfo.dbEnum,
+        lesson_start_time: timeInfo.startDB,
+        lesson_duration_min: timeInfo.durMin,
+        room_number: assignedRoom,
+        main_teacher_id: teacherUUID,
+        monthly_price_som: price,
+        is_pinned: Boolean(payload.pinned || payload.isPinned),
+        is_live_now: Boolean(payload.live || payload.isLive),
+        group_rating_pct: 0,
+        is_active: true,
+      };
+
+      if (branchId && (knownCols.size === 0 || knownCols.has('branch_id'))) {
+        insertBody.branch_id = branchId;
+      }
+      if (knownCols.has('max_capacity')) insertBody.max_capacity = sampleMaxCap;
+      if (knownCols.has('lesson_end_time')) insertBody.lesson_end_time = timeInfo.endDB;
+      if (knownCols.has('custom_days_list') && customDays.length > 0) {
+        insertBody.custom_days_list = schedInfo.daysList;
+      }
+      if (knownCols.has('current_unit_id') && sampleUnitId) {
+        insertBody.current_unit_id = sampleUnitId;
+      }
+
+      // Adaptive insert: strip any unknown column or supply missing NOT NULL FK automatically
+      let createdRes = await sbRest(cfg, 'POST', 'groups', insertBody, 'return=representation');
+      for (let retry = 0; retry < 4 && !createdRes.ok; retry++) {
+        const errTxt = createdRes.errText || '';
+        if (errTxt.includes('23505')) {
+          res.status(400).json({
+            ok: false,
+            error: `«${code}» nomli guruh allaqachon mavjud. Boshqa nom kiriting.`,
+          });
+          return;
+        }
+        const missingCol = extractMissingColumn(errTxt);
+        if (missingCol && missingCol in insertBody) {
+          delete insertBody[missingCol];
+          createdRes = await sbRest(cfg, 'POST', 'groups', insertBody, 'return=representation');
+          continue;
+        }
+        if (errTxt.includes('23502')) {
+          if (errTxt.includes('current_unit_id') && sampleUnitId) {
+            insertBody.current_unit_id = sampleUnitId;
+          } else if (errTxt.includes('support_teacher_id') && sampleSupportId) {
+            insertBody.support_teacher_id = sampleSupportId;
+          } else if (errTxt.includes('branch_id') && branchId) {
+            insertBody.branch_id = branchId;
+          } else {
+            break;
+          }
+          createdRes = await sbRest(cfg, 'POST', 'groups', insertBody, 'return=representation');
+          continue;
+        }
+        if (errTxt.includes('22P02') && errTxt.toLowerCase().includes('direction')) {
+          // Fallback to existing group's exact direction value
+          if (sampleGenDir && insertBody.direction !== sampleGenDir) {
+            insertBody.direction = sampleGenDir;
+            createdRes = await sbRest(cfg, 'POST', 'groups', insertBody, 'return=representation');
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (!createdRes.ok || !Array.isArray(createdRes.data) || createdRes.data.length === 0) {
+        console.error('[FastPath CreateGroup Error]:', createdRes.status, createdRes.errText.slice(0, 300));
+        res.status(400).json({
+          ok: false,
+          error: "Yangi darsni saqlab bo'lmadi. Ma'lumotlarni tekshirib qayta urinib ko'ring.",
+        });
+        return;
+      }
+
+      const row = createdRes.data[0];
+      const formattedGroup = {
+        id: row.group_code || code,
+        uuid: row.group_id,
+        teacherId: user.id || '202601',
+        name: row.group_code || code,
+        level: levelInfo.label,
+        room: row.room_number || assignedRoom,
+        sched: schedInfo.sched,
+        daysList: schedInfo.daysList,
+        daysUz: schedInfo.daysUz,
+        time: timeInfo.displayTime,
+        sortMin: timeInfo.startMin,
+        price,
+        paidCount: 0,
+        unpaidCount: 0,
+        students: 0,
+        rating: 0,
+        attPct: 0,
+        hwPct: 0,
+        isLive: Boolean(row.is_live_now),
+        isPinned: Boolean(row.is_pinned),
+        unit: row.current_unit_title || row.current_unit_code || 'Unit 1.1',
+        unitCode: row.current_unit_code || 'Unit 1.1',
+        unitTitle: row.current_unit_title || '',
+        unitTopic: row.current_unit_topic || '',
+      };
+
+      res.json({
+        ok: true,
+        group: formattedGroup,
+        groupUuid: row.group_id,
+        message: `${formattedGroup.name} guruhi jadvalga qo'shildi`,
+      });
+    } catch (err: any) {
+      console.error('[FastPath CreateGroup Exception]:', err?.message || err);
+      res.status(500).json({ ok: false, error: "Guruhni saqlab bo'lmadi, qayta urinib ko'ring" });
+    }
+  });
+
+  // =========================================================================
+  // 2. FAST CHAT MESSAGE SEND (~100ms single INSERT, no 18-table state reload)
+  // =========================================================================
+  app.post('/api/chat/:chatKey/messages', express.json({ limit: '2mb' }), async (req: Request, res: Response, next) => {
+    const cfg = deps.resolveSupabaseConfig();
+    if (!cfg.url || !cfg.serviceKey) return next();
+
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) return next();
+
+    try {
+      const chatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
+      const body = req.body || {};
+      const text = String(body.text || '').trim();
+      const msgType = String(body.type || 'text').trim() || 'text';
+      const mediaUrl = String(
+        body.mediaUrl || body.photoUrl || body.videoUrl || body.docUrl || body.voiceSrc || ''
+      ).trim();
+
+      if (!text && !mediaUrl) {
+        res.status(400).json({ ok: false, error: 'Xabar matnini kiriting' });
+        return;
+      }
+
+      const mediaMeta: Record<string, any> = {};
+      if (body.docName) mediaMeta.docName = String(body.docName).trim();
+      if (body.docSize) mediaMeta.docSize = String(body.docSize).trim();
+      if (body.photoTitle) mediaMeta.photoTitle = String(body.photoTitle).trim();
+      if (body.videoTitle) mediaMeta.videoTitle = String(body.videoTitle).trim();
+      if (body.voiceDur) mediaMeta.voiceDur = String(body.voiceDur).trim();
+      if (Number(body.voiceSeconds) > 0) mediaMeta.voiceSeconds = Number(body.voiceSeconds);
+
+      const { dateIso, timeStr } = getTashkentTimeParts();
+
+      // Check if chatKey is a group code or group UUID
+      const groupFilter = isUUID(chatKey)
+        ? `group_id=eq.${encodeURIComponent(chatKey)}`
+        : `group_code=eq.${encodeURIComponent(chatKey)}`;
+      const grpLookup = await sbRest(cfg, 'GET', `groups?${groupFilter}&select=group_id,group_code&limit=1`);
+      const matchedGroup = Array.isArray(grpLookup.data) && grpLookup.data[0] ? grpLookup.data[0] : null;
+
+      if (matchedGroup?.group_id) {
+        const insertPayload: Record<string, any> = {
+          group_id: matchedGroup.group_id,
+          sender_user_id: teacherUUID,
+          message_text: text,
+          message_type: msgType,
+        };
+        if (mediaUrl) insertPayload.media_url = mediaUrl;
+        if (isUUID(String(body.replyToId || ''))) insertPayload.reply_to_message_id = body.replyToId;
+        if (isUUID(String(body.clientMsgId || ''))) insertPayload.client_msg_id = body.clientMsgId;
+        if (Object.keys(mediaMeta).length > 0) insertPayload.media_meta = mediaMeta;
+
+        let ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+        if (!ins.ok && extractMissingColumn(ins.errText)) {
+          const badCol = extractMissingColumn(ins.errText)!;
+          delete insertPayload[badCol];
+          ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+        }
+        if (!ins.ok || !Array.isArray(ins.data) || !ins.data[0]) {
+          // Fall back to Go backend if unexpected schema
+          return next();
+        }
+        const row = ins.data[0];
+        const sentMessage: Record<string, any> = {
+          id: row.message_id || row.id,
+          chatId: matchedGroup.group_code || chatKey,
+          sender: user.name || 'Ustoz',
+          senderId: teacherUUID,
+          role: 'Ustoz',
+          roleCls: 'rt-main',
+          avatar: user.avatar || '',
+          mine: true,
+          me: true,
+          status: 'sent',
+          text: row.message_text ?? text,
+          type: msgType,
+          mediaUrl,
+          date: dateIso,
+          time: timeStr,
+          createdAt: row.created_at || new Date().toISOString(),
+          ...(msgType === 'photo' ? { isPhoto: true, photoUrl: mediaUrl, photoRevealed: true } : {}),
+          ...(msgType === 'video' ? { isVideo: true, videoUrl: mediaUrl } : {}),
+          ...(msgType === 'document'
+            ? { isDoc: true, docUrl: mediaUrl, docName: mediaMeta.docName || 'Hujjat', docSize: mediaMeta.docSize || '' }
+            : {}),
+          ...(msgType === 'voice'
+            ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
+            : {}),
+        };
+        res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
+        return;
+      }
+
+      // Otherwise handle direct / saved messages fast via direct_conversations + direct_messages
+      let peerUUID = teacherUUID;
+      if (chatKey && chatKey.toLowerCase() !== 'saved') {
+        if (isUUID(chatKey)) {
+          peerUUID = chatKey;
+        } else {
+          const peerLookup = await sbRest(
+            cfg,
+            'GET',
+            `users?display_code=eq.${encodeURIComponent(chatKey)}&select=user_id&limit=1`
+          );
+          if (Array.isArray(peerLookup.data) && peerLookup.data[0]?.user_id) {
+            peerUUID = peerLookup.data[0].user_id;
+          } else {
+            return next();
+          }
+        }
+      }
+
+      const [lowId, highId] = teacherUUID <= peerUUID ? [teacherUUID, peerUUID] : [peerUUID, teacherUUID];
+      const nowIso = new Date().toISOString();
+      const convLookup = await sbRest(
+        cfg,
+        'GET',
+        `direct_conversations?user_low_id=eq.${encodeURIComponent(lowId)}&user_high_id=eq.${encodeURIComponent(highId)}&select=conversation_id&limit=1`
+      );
+
+      let conversationId = Array.isArray(convLookup.data) && convLookup.data[0]?.conversation_id;
+      if (!conversationId) {
+        const createdConv = await sbRest(
+          cfg,
+          'POST',
+          'direct_conversations',
+          { user_low_id: lowId, user_high_id: highId, last_message_at: nowIso },
+          'return=representation'
+        );
+        if (createdConv.ok && Array.isArray(createdConv.data) && createdConv.data[0]?.conversation_id) {
+          conversationId = createdConv.data[0].conversation_id;
+        } else {
+          return next();
+        }
+      } else {
+        // Non-blocking timestamp update
+        sbRest(
+          cfg,
+          'PATCH',
+          `direct_conversations?conversation_id=eq.${encodeURIComponent(conversationId)}`,
+          { last_message_at: nowIso },
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      const dmPayload: Record<string, any> = {
+        conversation_id: conversationId,
+        sender_user_id: teacherUUID,
+        recipient_user_id: peerUUID,
+        message_text: text,
+        message_type: msgType,
+      };
+      if (mediaUrl) dmPayload.media_url = mediaUrl;
+      if (Object.keys(mediaMeta).length > 0) dmPayload.media_meta = mediaMeta;
+
+      let dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
+      if (!dmIns.ok && extractMissingColumn(dmIns.errText)) {
+        const badCol = extractMissingColumn(dmIns.errText)!;
+        delete dmPayload[badCol];
+        dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
+      }
+      if (!dmIns.ok || !Array.isArray(dmIns.data) || !dmIns.data[0]) {
+        return next();
+      }
+      const dmRow = dmIns.data[0];
+      const sentMessage: Record<string, any> = {
+        id: dmRow.message_id || dmRow.id,
+        chatId: chatKey,
+        sender: user.name || 'Ustoz',
+        senderId: teacherUUID,
+        role: 'Ustoz',
+        roleCls: 'rt-main',
+        avatar: user.avatar || '',
+        mine: true,
+        me: true,
+        status: 'sent',
+        text: dmRow.message_text ?? text,
+        type: msgType,
+        mediaUrl,
+        date: dateIso,
+        time: timeStr,
+        createdAt: dmRow.created_at || nowIso,
+        ...(msgType === 'photo' ? { isPhoto: true, photoUrl: mediaUrl, photoRevealed: true } : {}),
+        ...(msgType === 'video' ? { isVideo: true, videoUrl: mediaUrl } : {}),
+        ...(msgType === 'document'
+          ? { isDoc: true, docUrl: mediaUrl, docName: mediaMeta.docName || 'Hujjat', docSize: mediaMeta.docSize || '' }
+          : {}),
+        ...(msgType === 'voice'
+          ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
+          : {}),
+      };
+      res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
+    } catch {
+      return next();
+    }
+  });
+
+  // =========================================================================
+  // 3. FAST LIBRARY MATERIAL CREATE (~100ms single INSERT, no 18-table reload)
+  // =========================================================================
+  app.post('/api/library/materials', express.json({ limit: '5mb' }), async (req: Request, res: Response, next) => {
+    const cfg = deps.resolveSupabaseConfig();
+    if (!cfg.url || !cfg.serviceKey) return next();
+
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) return next();
+
+    try {
+      const payload = req.body || {};
+      const title = String(payload.title || '').trim();
+      if (!title) {
+        res.status(400).json({ ok: false, error: 'Material nomini kiriting' });
+        return;
+      }
+
+      const kind = String(payload.kind || 'book').trim();
+      const level = String(payload.level || 'Pre-Intermediate').trim();
+      const isPrimary = Boolean(payload.isPrimary || payload.isRecommended);
+
+      const metaObj: Record<string, any> = {};
+      if (payload.fileName) metaObj.fileName = String(payload.fileName).trim();
+      if (payload.fileSize) metaObj.fileSize = String(payload.fileSize).trim();
+      if (payload.videoUrl) metaObj.videoUrl = String(payload.videoUrl).trim();
+      if (payload.quizQuestions) metaObj.quizQuestions = payload.quizQuestions;
+      if (payload.subject) metaObj.subject = String(payload.subject).trim();
+      if (Number(payload.timeLimitMin) > 0) metaObj.timeLimitMin = Number(payload.timeLimitMin);
+      if (Number(payload.passScorePct) > 0) metaObj.passScorePct = Number(payload.passScorePct);
+      if (payload.testMode) metaObj.testMode = String(payload.testMode).trim();
+      if (payload.answerKey) metaObj.answerKey = payload.answerKey;
+      if (Number(payload.totalQuestions) > 0) metaObj.totalQuestions = Number(payload.totalQuestions);
+
+      const fullDesc = encodeLibraryDescriptionWithMeta(String(payload.desc || ''), metaObj);
+
+      const ins = await sbRest(
+        cfg,
+        'POST',
+        'library_materials',
+        {
+          kind,
+          source_type: 'teacher',
+          title,
+          level_label: level,
+          author_user_id: teacherUUID,
+          author_name: user.name || 'Ustoz',
+          author_role: 'Ustoz tavsiyasi',
+          duration_label: String(payload.duration || payload.pagesOrDuration || (kind === 'book' ? 'PDF' : '')).trim() || 'PDF',
+          pages_count: Math.max(1, Number(payload.pagesCount) || 1),
+          description_text: fullDesc,
+          cover_url: String(payload.cover || '').trim() || null,
+          file_url: String(payload.fileUrl || payload.videoUrl || '').trim() || null,
+          is_recommended: isPrimary,
+        },
+        'return=representation'
+      );
+
+      if (!ins.ok || !Array.isArray(ins.data) || !ins.data[0]) {
+        return next();
+      }
+      const row = ins.data[0];
+      const formattedMaterial = {
+        id: row.material_id,
+        kind: row.kind || kind,
+        title: row.title || title,
+        level: row.level_label || level,
+        subject: metaObj.subject || 'Ingliz tili',
+        author: row.author_name || user.name || 'Ustoz',
+        authorUserId: row.author_user_id || teacherUUID,
+        isOwner: true,
+        canDelete: true,
+        duration: row.duration_label || 'PDF',
+        desc: String(payload.desc || '').trim(),
+        cover: row.cover_url || '',
+        fileUrl: row.file_url || '',
+        videoUrl: metaObj.videoUrl || '',
+        fileName: metaObj.fileName || '',
+        fileSize: metaObj.fileSize || '',
+        isPrimary: Boolean(row.is_recommended),
+        likes: Number(row.likes_count) || 0,
+        likedByMe: false,
+        quizQuestions: metaObj.quizQuestions || [],
+        timeLimitMin: metaObj.timeLimitMin || 45,
+        passScorePct: metaObj.passScorePct || 70,
+        testMode: metaObj.testMode || 'manual',
+        answerKey: metaObj.answerKey || {},
+        totalQuestions: metaObj.totalQuestions || 0,
+        createdAt: row.created_at || new Date().toISOString(),
+      };
+
+      res.json({
+        ok: true,
+        material: formattedMaterial,
+        message: "Material kutubxonaga qo'shildi",
+      });
+    } catch {
+      return next();
+    }
+  });
+
+  // =========================================================================
+  // 4. OWNERSHIP-ENFORCED LIBRARY DELETE ("Hamma o'qiydi, egasi o'chiradi")
+  // =========================================================================
+  app.delete('/api/library/materials/:id', async (req: Request, res: Response, next) => {
+    const cfg = deps.resolveSupabaseConfig();
+    if (!cfg.url || !cfg.serviceKey) return next();
+
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const materialId = String(req.params.id || '').trim();
+    if (!materialId) {
+      res.status(400).json({ ok: false, error: 'Material ID kiritilmagan' });
+      return;
+    }
+
+    try {
+      const lookup = await sbRest(
+        cfg,
+        'GET',
+        `library_materials?material_id=eq.${encodeURIComponent(materialId)}&select=material_id,author_user_id,file_url,cover_url&limit=1`
+      );
+      if (!lookup.ok) return next();
+      const row = Array.isArray(lookup.data) ? lookup.data[0] : null;
+      if (!row) {
+        res.status(404).json({ ok: false, error: 'Material topilmadi' });
+        return;
+      }
+
+      const ownerUuid = String(row.author_user_id || '').trim();
+      const callerUuid = String(user.uuid || user.user_id || '').trim();
+      const canDelete = !ownerUuid || ownerUuid === callerUuid || isPrivilegedAdmin(user);
+
+      if (!canDelete) {
+        res.status(403).json({
+          ok: false,
+          error: "Faqat ushbu materialni yuklagan o'qituvchi uni o'chira oladi",
+        });
+        return;
+      }
+
+      // Best-effort cleanup of Supabase Storage files if stored in our buckets
+      for (const fileRef of [row.file_url, row.cover_url]) {
+        const refStr = String(fileRef || '');
+        const marker = '/storage/v1/object/public/';
+        const idx = refStr.indexOf(marker);
+        if (idx !== -1) {
+          const rest = refStr.slice(idx + marker.length);
+          const slashIdx = rest.indexOf('/');
+          if (slashIdx > 0) {
+            const bucket = rest.slice(0, slashIdx);
+            const objPath = rest.slice(slashIdx + 1);
+            fetch(`${cfg.url}/storage/v1/object/${encodeURIComponent(bucket)}`, {
+              method: 'DELETE',
+              headers: {
+                apikey: cfg.serviceKey,
+                Authorization: `Bearer ${cfg.serviceKey}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ prefixes: [objPath] }),
+            }).catch(() => {});
+          }
+        }
+      }
+
+      const del = await sbRest(
+        cfg,
+        'DELETE',
+        `library_materials?material_id=eq.${encodeURIComponent(materialId)}`,
+        undefined,
+        'return=minimal'
+      );
+      if (!del.ok) return next();
+
+      res.json({ ok: true, deletedId: materialId, message: "Material o'chirildi" });
+    } catch {
+      return next();
+    }
+  });
+
+  // =========================================================================
+  // 5. PRE-SIGNED ACCESS URL (4-hour TTL, inline read vs attachment download)
+  // =========================================================================
+  app.get('/api/materials/:id/access', async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const materialId = String(req.params.id || '').trim();
+    const mode = String(req.query.mode || req.query.action || 'read').toLowerCase() === 'download'
+      ? 'download'
+      : 'read';
+    const cfg = deps.resolveSupabaseConfig();
+
+    if (!cfg.url || !cfg.serviceKey || !materialId) {
+      res.status(404).json({ ok: false, error: 'Material topilmadi' });
+      return;
+    }
+
+    try {
+      const lookup = await sbRest(
+        cfg,
+        'GET',
+        `library_materials?material_id=eq.${encodeURIComponent(materialId)}&select=material_id,title,file_url&limit=1`
+      );
+      const row = Array.isArray(lookup.data) ? lookup.data[0] : null;
+      if (!row || !row.file_url) {
+        res.status(404).json({ ok: false, error: 'Material fayli topilmadi' });
+        return;
+      }
+
+      const rawUrl = String(row.file_url);
+      const marker = '/storage/v1/object/public/';
+      const idx = rawUrl.indexOf(marker);
+
+      if (idx !== -1) {
+        const rest = rawUrl.slice(idx + marker.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx > 0) {
+          const bucket = rest.slice(0, slashIdx);
+          const objPath = rest.slice(slashIdx + 1);
+          const signEndpoint = `${cfg.url}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${objPath
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`;
+          const signResp = await fetch(signEndpoint, {
+            method: 'POST',
+            headers: {
+              apikey: cfg.serviceKey,
+              Authorization: `Bearer ${cfg.serviceKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({ expiresIn: 14400 }), // 4 hours TTL
+          });
+          if (signResp.ok) {
+            const signData: any = await signResp.json().catch(() => ({}));
+            if (signData?.signedURL) {
+              const signedBase = `${cfg.url}/storage/v1${signData.signedURL}`;
+              const safeDownloadName = String(row.title || 'material').replace(/[^a-zA-Z0-9._ -]/g, '_');
+              const finalUrl =
+                mode === 'download'
+                  ? `${signedBase}${signedBase.includes('?') ? '&' : '?'}download=${encodeURIComponent(safeDownloadName)}`
+                  : signedBase;
+              res.json({ ok: true, url: finalUrl, mode, expiresInSeconds: 14400 });
+              return;
+            }
+          }
+        }
+      }
+
+      // Direct URL fallback (for local /uploads/ or external links)
+      const finalUrl =
+        mode === 'download' && rawUrl.includes('.supabase.co/storage/v1/object/public/')
+          ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}download=${encodeURIComponent(String(row.title || 'material'))}`
+          : rawUrl;
+      res.json({ ok: true, url: finalUrl, mode, expiresInSeconds: 14400 });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Havola yaratib bo‘lmadi' });
+    }
+  });
+}

@@ -607,22 +607,24 @@ func (s *Store) CreateGroup(ctx context.Context, teacherUUID string, payload map
 		extBody["current_unit_topic"] = utp
 	}
 
+	activeBody := extBody
 	var created []map[string]any
-	err := s.DoREST(ctx, http.MethodPost, "groups", extBody, "return=representation", &created)
+	err := s.DoREST(ctx, http.MethodPost, "groups", activeBody, "return=representation", &created)
 	if err != nil && isMissingColumnErr(err) {
 		// Fallback to core columns if migration 002 hasn't been applied yet
 		delete(body, "max_capacity")
-		err = s.DoREST(ctx, http.MethodPost, "groups", body, "return=representation", &created)
+		activeBody = body
+		err = s.DoREST(ctx, http.MethodPost, "groups", activeBody, "return=representation", &created)
 	}
 	if err != nil && strings.Contains(err.Error(), "23502") {
 		// Retry with optional NOT NULL foreign keys resolved from existing teacher groups
 		if strings.Contains(err.Error(), "current_unit_id") && sampleCurrentUnitID != "" {
-			extBody["current_unit_id"] = sampleCurrentUnitID
+			activeBody["current_unit_id"] = sampleCurrentUnitID
 		}
 		if strings.Contains(err.Error(), "support_teacher_id") && sampleSupportTeacherID != "" {
-			extBody["support_teacher_id"] = sampleSupportTeacherID
+			activeBody["support_teacher_id"] = sampleSupportTeacherID
 		}
-		err = s.DoREST(ctx, http.MethodPost, "groups", extBody, "return=representation", &created)
+		err = s.DoREST(ctx, http.MethodPost, "groups", activeBody, "return=representation", &created)
 	}
 	if err != nil && strings.Contains(err.Error(), "23505") {
 		return "", fmt.Errorf("%w: '%s' nomli guruh allaqachon mavjud. Boshqa nom kiriting.", ErrInvalidInput, code)

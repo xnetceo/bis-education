@@ -168,11 +168,27 @@ func MapScheduleInputToDB(raw string, customDays []string) ScheduleInfo {
 	low := strings.ToLower(strings.TrimSpace(raw))
 	if len(customDays) > 0 {
 		joined := strings.Join(customDays, " – ")
-		joinedLow := strings.ToLower(joined)
 		if len(customDays) >= 5 {
 			return ScheduleInfo{DBEnum: "daily_1h", DaysUz: joined, DaysList: customDays, Sched: "Har kuni", Cat: "every"}
 		}
-		if strings.Contains(joinedLow, "sesh") || strings.Contains(joinedLow, "paysh") || strings.Contains(joinedLow, "shanb") {
+		evenHits := 0
+		oddHits := 0
+		for _, d := range customDays {
+			dl := strings.ToLower(strings.TrimSpace(d))
+			switch {
+			case dl == "seshanba" || dl == "sesh" || dl == "payshanba" || dl == "pay" || dl == "shanba" || dl == "shan":
+				evenHits++
+			case dl == "dushanba" || dl == "dush" || dl == "chorshanba" || dl == "chor" || dl == "juma" || dl == "jum":
+				oddHits++
+			}
+		}
+		if evenHits > 0 && oddHits == 0 {
+			return ScheduleInfo{DBEnum: "even_days_1_5h", DaysUz: joined, DaysList: customDays, Sched: "Juft", Cat: "even"}
+		}
+		if oddHits > 0 && evenHits == 0 {
+			return ScheduleInfo{DBEnum: "odd_days_1_5h", DaysUz: joined, DaysList: customDays, Sched: "Toq", Cat: "odd"}
+		}
+		if evenHits > oddHits {
 			return ScheduleInfo{DBEnum: "even_days_1_5h", DaysUz: joined, DaysList: customDays, Sched: "Juft", Cat: "even"}
 		}
 		return ScheduleInfo{DBEnum: "odd_days_1_5h", DaysUz: joined, DaysList: customDays, Sched: "Toq", Cat: "odd"}
@@ -247,12 +263,12 @@ func MapLevelInputToDB(raw string) (dbEnum string, displayLabel string) {
 		return "A2_elementary", "Elementary"
 	case strings.Contains(low, "pre") || low == "b1" || low == "b1_pre_intermediate":
 		return "B1_pre_intermediate", "Pre-Intermediate"
-	case strings.Contains(low, "upper") || strings.Contains(low, "b2"):
+	case strings.Contains(low, "upper") || strings.Contains(low, "b2") || strings.Contains(low, "c1"):
 		return "B2_upper_intermediate", "Upper-Intermediate"
 	case strings.Contains(low, "b1_plus") || strings.Contains(low, "intermediate"):
 		return "B1_plus_intermediate", "Intermediate"
 	case strings.Contains(low, "ielts_foundation") || strings.Contains(low, "foundation"):
-		return "IELTS_foundation", "IELTS Foundation"
+		return "IELTS_band_7_plus", "IELTS Foundation"
 	case strings.Contains(low, "ielts"):
 		return "IELTS_band_7_plus", "IELTS"
 	default:

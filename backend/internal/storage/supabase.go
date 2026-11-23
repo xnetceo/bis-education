@@ -176,3 +176,171 @@ func (s *SupabaseStorage) UploadObject(ctx context.Context, bucket, objectPath, 
 	return fmt.Sprintf("%s/storage/v1/object/public/%s/%s", s.supabaseURL, bucket, strings.TrimLeft(objectPath, "/")), nil
 }
 
+// SignedUploadInfo holds a direct browser-to-Supabase Storage signed upload target.
+type SignedUploadInfo struct {
+	UploadURL  string `json:"uploadUrl"`
+	Token      string `json:"token"`
+	Bucket     string `json:"bucket"`
+	ObjectPath string `json:"objectPath"`
+	PublicURL  string `json:"publicUrl"`
+}
+
+// CreateSignedUploadURL asks Supabase Storage for a direct pre-signed upload URL so 25MB+ files
+// never pass through Go server RAM.
+func (s *SupabaseStorage) CreateSignedUploadURL(ctx context.Context, bucket, objectPath string) (*SignedUploadInfo, error) {
+	if s.supabaseURL == "" || s.serviceRoleKey == "" {
+		return nil, errors.New("supabase storage credentials not configured")
+	}
+	if err := s.EnsureBucket(ctx, bucket); err != nil {
+		return nil, err
+	}
+	cleanPath := strings.TrimLeft(objectPath, "/")
+	endpoint := fmt.Sprintf("%s/storage/v1/object/upload/sign/%s/%s", s.supabaseURL, bucket, cleanPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+	req.Header.Set("apikey", s.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-upsert", "true")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("create signed upload url failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("create signed upload url status %d: %s", resp.StatusCode, string(body))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	relURL, _ := parsed["url"].(string)
+	token, _ := parsed["token"].(string)
+	fullUploadURL := relURL
+	if strings.HasPrefix(relURL, "/") {
+		if strings.HasPrefix(relURL, "/storage/v1/") {
+			fullUploadURL = s.supabaseURL + relURL
+		} else {
+			fullUploadURL = s.supabaseURL + "/storage/v1" + relURL
+		}
+	}
+	return &SignedUploadInfo{
+		UploadURL:  fullUploadURL,
+		Token:      token,
+		Bucket:     bucket,
+		ObjectPath: cleanPath,
+		PublicURL:  fmt.Sprintf("%s/storage/v1/object/public/%s/%s", s.supabaseURL, bucket, cleanPath),
+	}, nil
+}
+
+// CreateSignedAccessURL generates a time-limited Signed URL for reading (inline, 4h TTL) or
+// downloading (attachment with filename via Supabase ?download= query).
+func (s *SupabaseStorage) CreateSignedAccessURL(ctx context.Context, bucket, objectPath string, expiresInSec int, downloadFilename string) (string, error) {
+	if s.supabaseURL == "" || s.serviceRoleKey == "" {
+		return "", errors.New("supabase storage credentials not configured")
+	}
+	if expiresInSec <= 0 {
+		expiresInSec = 14400 // 4 hours default so reader never expires mid-book
+	}
+	cleanPath := strings.TrimLeft(objectPath, "/")
+	payload, _ := json.Marshal(map[string]any{"expiresIn": expiresInSec})
+	endpoint := fmt.Sprintf("%s/storage/v1/object/sign/%s/%s", s.supabaseURL, bucket, cleanPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+	req.Header.Set("apikey", s.serviceRoleKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("create signed access url failed: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("create signed access url status %d: %s", resp.StatusCode, string(body))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", err
+	}
+	signedRel, _ := parsed["signedURL"].(string)
+	if signedRel == "" {
+		signedRel, _ = parsed["signedUrl"].(string)
+	}
+	if signedRel == "" {
+		return fmt.Sprintf("%s/storage/v1/object/public/%s/%s", s.supabaseURL, bucket, cleanPath), nil
+	}
+	fullURL := signedRel
+	if strings.HasPrefix(signedRel, "/") {
+		if strings.HasPrefix(signedRel, "/storage/v1/") {
+			fullURL = s.supabaseURL + signedRel
+		} else {
+			fullURL = s.supabaseURL + "/storage/v1" + signedRel
+		}
+	}
+	if strings.TrimSpace(downloadFilename) != "" {
+		sep := "?"
+		if strings.Contains(fullURL, "?") {
+			sep = "&"
+		}
+		safeName := strings.NewReplacer("\"", "", "\n", "", "\r", "", "/", "_", "\\", "_").Replace(strings.TrimSpace(downloadFilename))
+		fullURL += sep + "download=" + strings.ReplaceAll(safeName, " ", "_")
+	}
+	return fullURL, nil
+}
+
+// DeleteObject removes a stored file from a Supabase Storage bucket.
+func (s *SupabaseStorage) DeleteObject(ctx context.Context, bucket, objectPath string) error {
+	if s.supabaseURL == "" || s.serviceRoleKey == "" || bucket == "" || objectPath == "" {
+		return nil
+	}
+	cleanPath := strings.TrimLeft(objectPath, "/")
+	endpoint := fmt.Sprintf("%s/storage/v1/object/%s/%s", s.supabaseURL, bucket, cleanPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+	req.Header.Set("apikey", s.serviceRoleKey)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 || resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	body, _ := io.ReadAll(resp.Body)
+	return fmt.Errorf("storage delete status %d: %s", resp.StatusCode, string(body))
+}
+
+// ExtractBucketAndPathFromURL parses a Supabase Storage public or signed URL into (bucket, objectPath).
+func ExtractBucketAndPathFromURL(rawURL string) (bucket string, objectPath string, ok bool) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return "", "", false
+	}
+	if qIdx := strings.Index(u, "?"); qIdx >= 0 {
+		u = u[:qIdx]
+	}
+	for _, marker := range []string{"/storage/v1/object/public/", "/storage/v1/object/sign/", "/storage/v1/object/"} {
+		if idx := strings.Index(u, marker); idx >= 0 {
+			rest := strings.TrimLeft(u[idx+len(marker):], "/")
+			slash := strings.Index(rest, "/")
+			if slash > 0 && slash+1 < len(rest) {
+				return rest[:slash], rest[slash+1:], true
+			}
+		}
+	}
+	return "", "", false
+}
+
+
