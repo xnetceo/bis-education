@@ -651,6 +651,7 @@ export default function LessonsScreen() {
       {/* In-App Book Reader / Video Player / Interactive Electronic Test Viewer */}
       <LibraryMaterialViewer
         item={viewerItem}
+        currentTeacher={teacher}
         onClose={() => setViewerMaterialId(null)}
         onLike={likeLibraryMaterial}
         onDelete={handleDelete}

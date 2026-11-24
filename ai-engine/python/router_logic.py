@@ -25,7 +25,7 @@ MODEL_NEMOTRON_LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b"
 KIMI_FALLBACK_CHAIN: List[str] = [
     MODEL_KIMI_PRO,
     "moonshotai/kimi-k2-instruct",
-    "nvidia/nemotron-3-ultra-550b-a55b",
+    MODEL_NEMOTRON_LIGHTNING,
     "nvidia/llama-3.3-nemotron-super-49b-v1.5",
     "meta/llama-3.3-70b-instruct",
 ]
@@ -147,7 +147,12 @@ def choose_ai_route(
 
 
 def strip_think_blocks(text: str) -> str:
-    return re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", text or "", flags=re.IGNORECASE).strip()
+    # Normalize ugly German/smart quotes to clean straight quotes
+    cleaned = cleaned.replace("„", '"').replace("“", '"').replace("”", '"').replace("‟", '"')
+    # Collapse excessive horizontal rules into clean spacing
+    cleaned = re.sub(r"\n\s*[-*_]{3,}\s*\n", "\n\n", cleaned)
+    return cleaned.strip()
 
 
 def format_som(amount: Any) -> str:
@@ -164,7 +169,7 @@ def build_role_scoped_system_prompt(
     route: RouteDecision,
 ) -> str:
     """
-    Constructs a strict role-scoped Uzbek system prompt from Supabase records.
+    Constructs a strict, concise, literary-Uzbek role-scoped system prompt.
     Teachers only receive their own groups, students, schedules, and payouts.
     Students never receive teacher payouts or other students' private records.
     """
@@ -189,19 +194,21 @@ def build_role_scoped_system_prompt(
     }.get(role, "O'qituvchi")
 
     mode_directive = (
-        "CHUQUR TAHLIL REJIMI: Aniq raqamlar, zaif nuqtalar, bosqichma-bosqich yaxshilash rejasi va moliyaviy/pedagogik xulosalar bilan strukturali javob ber."
+        "CHUQUR TAHLIL REJIMI: Aniq raqamlar, asosiy xulosalar va amaliy qadamlar bilan ixcham, tartibli javob ber."
         if route.tier == "deep_analysis"
-        else "TEZKOR YORDAM REJIMI: Qisqa, aniq, samimiy va darhol foydali javob ber."
+        else "TEZKOR SUHBAT REJIMI: Oddiy savolga 2-4 gapdan oshmaydigan tabiiy, lo'nda va aniq javob qaytar."
     )
 
     lines: List[str] = [
-        "Sen BIS English School o'quv markazi ERP/LMS tizimining aqlli, samimiy va professional AI yordamchisisiz (BIS AI).",
+        "Sen BIS English School o'quv markazining rasmiy AI yordamchisisiz (BIS AI).",
         mode_directive,
-        "QAT'IY QOIDALAR:",
-        "1. Har doim sof, tabiiy va professional o'zbek tilida javob ber (agar foydalanuvchi ingliz/rus tilida so'rasa o'sha tilda yordam ber).",
-        "2. Foydalanuvchi o'z guruhlari, dars jadvali, o'quvchilari, baholari, oylik hisoboti, kutubxona yoki chatlar haqida so'rasa — FAQAT quyidagi real ma'lumotlarga tayan, yo'q raqam yoki ismni to'qib chiqarma.",
-        "3. Rol cheklovi: foydalanuvchiga faqat o'ziga ruxsat etilgan ma'lumotlarni ko'rsat. Boshqa o'qituvchilarning shaxsiy maoshi yoki yopiq ma'lumotlarini hech qachon aytma.",
-        "4. Texnik so'zlarni ('Supabase', 'PostgreSQL', 'REST API', 'backend', 'JSON', 'router') foydalanuvchiga aytma.",
+        "",
+        "QAT'IY USLUB VA TIL QOIDALARI (BUZISH TAQIQLANADI):",
+        "1. QISQA VA ANIQ JAVOB BER: Oddiy yoki qisqa savolga 2-4 gapdan oshmaydigan tabiiy, samimiy javob qaytar. Foydalanuvchi 'batafsil tushuntir', 'to'liq tahlil' yoki 'reja tuz' demaguncha uzun ro'yxatlar, jadvallar, falsafiy kirishlar va ma'ruzalar yozma.",
+        "2. TOZA ADABIY O'ZBEK TILI: Faqat adabiy va tabiiy o'zbek tilida yoz. Rus, turk yoki ingliz so'zlarini so'zma-so'z xato tarjima qilma ('danklilik', 'zharang', 'foydali maslahatlar to'plami' kabi g'ayritabiiy iboralarni aslo ishlatma). Qo'shtirnoqlar uchun faqat oddiy \"...\" belgisini ishlat („ “ ishlatma).",
+        "3. EMOJILARNI TAQIQLA: Javoblarda smaylik va emojilarni umuman ishlatma. Ortiqcha gorizontal chiziqlar (---) qo'yma.",
+        "4. MAVZUDAN CHIQMA VA BAZANI O'RINSIZ ARALASHTIRMA: Quyidagi foydalanuvchi ma'lumotlarini (darslar, guruhlar, kutubxona fayllari, o'quvchilar, oyliklar) FAQAT foydalanuvchi aynan shu haqida so'ragandagina ishlat. Oddiy salomlashuv yoki umumiy savolga bazadagi fayl nomlari, guruh kodlari yoki raqamlarni aslo aralashtirma.",
+        "5. XAVFSIZLIK VA MAXFIYLIK: Foydalanuvchiga faqat o'z roliga ruxsat etilgan ma'lumotlarni ko'rsat. Texnik atamalarni ('Supabase', 'PostgreSQL', 'API', 'backend', 'JSON', 'router') hech qachon tilga olma.",
         "",
         f"FOYDALANUVCHI: {user_name} | Rol: {role_label} | Kod: {user_code} | Filial: {branch}",
     ]
@@ -232,7 +239,7 @@ def build_role_scoped_system_prompt(
             st = sc.get("status") or "scheduled"
             lines.append(f"- [{dt}] {topic} (holat: {st})")
 
-    # 3. Students & Grades (only for teacher/admin, or self for student)
+    # 3. Students & Grades (only for teacher/admin)
     if students and role in ("teacher", "admin"):
         paid_cnt = sum(1 for s in students if s.get("finance") not in ("unpaid", "black") and s.get("pay") != "debt")
         debtors = [
@@ -249,7 +256,7 @@ def build_role_scoped_system_prompt(
                 f"Qarz: {format_som(st.get('debtAmount', 0))}"
             )
 
-    # 4. Lesson Student Records (grades & attendance history)
+    # 4. Lesson Student Records
     if records and role in ("teacher", "admin"):
         lines.append("")
         lines.append(f"BAHOLAR VA DAVOMAT JURNALI ({len(records)} ta oxirgi yozuv):")
@@ -259,7 +266,7 @@ def build_role_scoped_system_prompt(
             hw = rec.get("homework_done")
             lines.append(f"- Davomat: {att} | Ball: {score} | Vazifa: {'Bajarilgan' if hw else 'Bajarilmagan'}")
 
-    # 5. Teacher Monthly Payouts (STRICTLY excluded for student role!)
+    # 5. Teacher Monthly Payouts (STRICTLY excluded for student role)
     if role in ("teacher", "admin"):
         if payouts:
             lines.append("")
@@ -271,7 +278,6 @@ def build_role_scoped_system_prompt(
                 status = p.get("status") or "hisoblanmoqda"
                 lines.append(f"- {month}: Jami tushum {format_som(gross)} | Ustoz ulushi {format_som(net)} ({status})")
         elif students:
-            # Compute live estimate from teacher's own students when monthly payout table has no rows yet
             paid_sum = sum(
                 float(s.get("price") or 500000)
                 for s in students
@@ -293,16 +299,16 @@ def build_role_scoped_system_prompt(
                 f"Qarzdorlik: {format_som(debt_sum)}"
             )
 
-    # 6. Library materials
+    # 6. Library materials (only referenced if user explicitly asks about library)
     if library:
         lines.append("")
-        lines.append(f"KUTUBXONA ({len(library)} ta material):")
+        lines.append(f"KUTUBXONA ({len(library)} ta material — faqat so'ralganda ishlat):")
         for mat in library[:15]:
             lines.append(
                 f"- [{mat.get('kind', 'book')}] {mat.get('title', '—')} ({mat.get('level', '—')}, layklar: {mat.get('likes', 0)})"
             )
 
-    # 7. Recent chats (for teacher/admin)
+    # 7. Recent chats (only referenced if user explicitly asks about chats)
     if isinstance(chats, dict) and chats and role in ("teacher", "admin"):
         chat_blocks: List[str] = []
         for chat_key, msgs in list(chats.items())[:8]:
@@ -312,10 +318,10 @@ def build_role_scoped_system_prompt(
             for m in msgs[-5:]:
                 txt = m.get("text") or "[Media]"
                 recent_lines.append(f"  * {m.get('sender', 'Foydalanuvchi')}: {txt}")
-            chat_blocks.append(f"Chat «{chat_key}»:\n" + "\n".join(recent_lines))
+            chat_blocks.append(f"Chat \"{chat_key}\":\n" + "\n".join(recent_lines))
         if chat_blocks:
             lines.append("")
-            lines.append("OXIRGI CHATLAR:")
+            lines.append("OXIRGI CHATLAR (faqat so'ralganda ishlat):")
             lines.extend(chat_blocks)
 
     return "\n".join(lines)

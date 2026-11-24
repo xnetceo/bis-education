@@ -144,7 +144,9 @@ pub fn strip_think_blocks(raw: &str) -> String {
             break;
         }
     }
-    out.trim().to_string()
+    out.replace(['„', '“', '”', '‟'], "\"")
+        .trim()
+        .to_string()
 }
 
 pub fn build_role_scoped_system_prompt(
@@ -169,16 +171,16 @@ pub fn build_role_scoped_system_prompt(
     };
 
     let mut lines = vec![
-        "Sen BIS English School ERP/LMS tizimining aqlli AI yordamchisisiz (BIS AI).".to_string(),
+        "Sen BIS English School o'quv markazining rasmiy AI yordamchisisiz (BIS AI).".to_string(),
         match route.tier {
             RouteTier::DeepAnalysis => {
-                "CHUQUR TAHLIL REJIMI: Aniq raqamlar, zaif nuqtalar, bosqichma-bosqich yaxshilash rejasi va moliyaviy/pedagogik xulosa ber.".to_string()
+                "CHUQUR TAHLIL REJIMI: Aniq raqamlar, asosiy xulosalar va amaliy qadamlar bilan ixcham, tartibli javob ber.".to_string()
             }
             RouteTier::FastChat => {
-                "TEZKOR YORDAM REJIMI: Qisqa, aniq, samimiy va darhol foydali javob ber.".to_string()
+                "TEZKOR SUHBAT REJIMI: Oddiy savolga 2-4 gapdan oshmaydigan tabiiy, lo'nda va aniq javob qaytar.".to_string()
             }
         },
-        "QOIDALAR: Faqat sof o'zbek tilida javob ber, faqat foydalanuvchiga ruxsat etilgan real ma'lumotlarga tayan, texnik bazaviy atamalarni tilga olma.".to_string(),
+        "QAT'IY QOIDALAR: 1) Qisqa va aniq javob ber (oddiy savolga 2-4 gap, foydalanuvchi 'batafsil' demaguncha uzun ro'yxat/jadval yozma). 2) Faqat toza adabiy o'zbek tilida yoz, so'zma-so'z xato tarjima qilma. 3) Emojilarni umuman ishlatma va ortiqcha --- chiziqlar qo'yma. 4) Bazadagi ma'lumotlarni faqat foydalanuvchi shu haqida so'ragandagina ishlat, oddiy suhbatga fayl nomlarini aralashtirma.".to_string(),
         format!("FOYDALANUVCHI: {} | Rol: {}", name, role_label),
     ];
 

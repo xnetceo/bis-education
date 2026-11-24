@@ -859,15 +859,29 @@ export function PlatformProvider({ children }) {
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
-          showToast(humanizeApiError(d?.error || d?.message, "Guruh yaratib bo'lmadi, qayta urinib ko'ring"), 'error');
-          return null;
+          const errMsg = humanizeApiError(
+            d?.error || d?.message,
+            "Guruh yaratib bo'lmadi, qayta urinib ko'ring"
+          );
+          showToast(errMsg, 'error');
+          return { ok: false, error: errMsg, group: null };
         }
-        if (d?.state) applyBackendState(d.state);
-        showToast(d?.message || `${d?.group?.name || 'Yangi guruh'} saqlandi`, 'success');
-        return d?.group || null;
+        if (d?.state) {
+          applyBackendState(d.state);
+        } else if (d?.group) {
+          setRawGroups((prev) => {
+            const list = Array.isArray(prev) ? prev : [];
+            const exists = list.some((g) => g.id === d.group.id || (d.group.uuid && g.uuid === d.group.uuid));
+            return exists
+              ? list.map((g) => (g.id === d.group.id ? { ...g, ...d.group } : g))
+              : [...list, d.group];
+          });
+        }
+        return { ok: true, group: d?.group || null };
       } catch {
-        showToast("Saqlanmadi, internetni tekshirib qayta urinib ko'ring", 'error');
-        return null;
+        const errMsg = "Saqlanmadi, internetni tekshirib qayta urinib ko'ring";
+        showToast(errMsg, 'error');
+        return { ok: false, error: errMsg, group: null };
       }
     },
     [teacherFetch, applyBackendState, showToast]
@@ -2104,7 +2118,14 @@ export function PlatformProvider({ children }) {
           showToast(humanizeApiError(d?.error || d?.message, "Material saqlanmadi, qayta urinib ko'ring"), 'error');
           return null;
         }
-        if (d?.state) applyBackendState(d.state);
+        if (d?.state) {
+          applyBackendState(d.state);
+        } else if (d?.material) {
+          setLibraryMaterials((prev) => {
+            const list = Array.isArray(prev) ? prev : [];
+            return [d.material, ...list.filter((m) => m.id !== d.material.id)];
+          });
+        }
         return d?.material || true;
       } catch {
         showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
@@ -2213,7 +2234,14 @@ export function PlatformProvider({ children }) {
           showToast(humanizeApiError(d?.error || d?.message, "Material o'chirilmadi, qayta urinib ko'ring"), 'error');
           return false;
         }
-        if (d?.state) applyBackendState(d.state);
+        if (d?.state) {
+          applyBackendState(d.state);
+        } else {
+          const targetId = d?.deletedId || materialId;
+          setLibraryMaterials((prev) =>
+            (Array.isArray(prev) ? prev : []).filter((m) => m.id !== targetId)
+          );
+        }
         return true;
       } catch {
         showToast("O'chirilmadi, qayta urinib ko'ring", 'error');

@@ -77,61 +77,69 @@ def supabase_get(table_query: str, timeout: float = 5.0) -> List[Dict[str, Any]]
         return []
 
 
+from concurrent.futures import ThreadPoolExecutor
+
 def enrich_supabase_role_context(
     user: Dict[str, Any],
     platform_state: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Loads verified user role from Supabase `users` table + strictly role-scoped rows from
-    `teacher_monthly_payouts`, `group_lesson_schedule`, and `lesson_student_records`.
+    `teacher_monthly_payouts`, `group_lesson_schedule`, and `lesson_student_records` in parallel.
     Merges cleanly with live platform state if supplied by the gateway.
     """
     state = platform_state if isinstance(platform_state, dict) else {}
     user_uuid = str(user.get("uuid") or user.get("user_id") or "").strip()
 
-    # 1. Verify canonical role directly from Supabase `users` table when UUID is known
     verified_user = dict(user)
-    if user_uuid:
-        rows = supabase_get(
-            f"users?user_id=eq.{urllib.parse.quote(user_uuid)}&select=user_id,display_code,role,full_name,branch_name,base_salary_share_pct&limit=1"
-        )
-        if rows:
-            db_u = rows[0]
-            verified_user["dbRole"] = db_u.get("role") or verified_user.get("dbRole")
-            verified_user["name"] = db_u.get("full_name") or verified_user.get("name")
-            verified_user["branch"] = db_u.get("branch_name") or verified_user.get("branch")
-            if db_u.get("base_salary_share_pct") is not None:
-                verified_user["sharePct"] = db_u.get("base_salary_share_pct")
-
-    role = normalize_role(verified_user.get("dbRole") or verified_user.get("role"))
-
-    # 2. Fetch role-scoped supplementary tables directly from Supabase
     payouts: List[Dict[str, Any]] = []
     schedules: List[Dict[str, Any]] = []
     lesson_records: List[Dict[str, Any]] = []
 
-    if role in ("teacher", "admin") and user_uuid:
-        if role == "admin":
-            payouts = supabase_get("teacher_monthly_payouts?select=*&order=created_at.desc&limit=12")
-            schedules = supabase_get("group_lesson_schedule?select=*&order=lesson_date.desc&limit=20")
-            lesson_records = supabase_get("lesson_student_records?select=*&order=created_at.desc&limit=25")
-        else:
-            payouts = supabase_get(
-                f"teacher_monthly_payouts?teacher_id=eq.{urllib.parse.quote(user_uuid)}&select=*&order=created_at.desc&limit=12"
+    if user_uuid:
+        prelim_role = normalize_role(verified_user.get("dbRole") or verified_user.get("role"))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            f_user = pool.submit(
+                supabase_get,
+                f"users?user_id=eq.{urllib.parse.quote(user_uuid)}&select=user_id,display_code,role,full_name,branch_name,base_salary_share_pct&limit=1",
+                3.0,
             )
-            schedules = supabase_get(
-                f"group_lesson_schedule?select=*&order=lesson_date.desc&limit=20"
-            )
-            lesson_records = supabase_get(
-                f"lesson_student_records?select=*&order=created_at.desc&limit=20"
-            )
+            f_payouts = None
+            f_schedules = None
+            f_records = None
+            if prelim_role in ("teacher", "admin"):
+                p_query = (
+                    "teacher_monthly_payouts?select=*&order=created_at.desc&limit=12"
+                    if prelim_role == "admin"
+                    else f"teacher_monthly_payouts?teacher_id=eq.{urllib.parse.quote(user_uuid)}&select=*&order=created_at.desc&limit=12"
+                )
+                f_payouts = pool.submit(supabase_get, p_query, 3.0)
+                f_schedules = pool.submit(supabase_get, "group_lesson_schedule?select=*&order=lesson_date.desc&limit=20", 3.0)
+                f_records = pool.submit(supabase_get, "lesson_student_records?select=*&order=created_at.desc&limit=20", 3.0)
+
+            rows = f_user.result()
+            if rows:
+                db_u = rows[0]
+                verified_user["dbRole"] = db_u.get("role") or verified_user.get("dbRole")
+                verified_user["name"] = db_u.get("full_name") or verified_user.get("name")
+                verified_user["branch"] = db_u.get("branch_name") or verified_user.get("branch")
+                if db_u.get("base_salary_share_pct") is not None:
+                    verified_user["sharePct"] = db_u.get("base_salary_share_pct")
+
+            final_role = normalize_role(verified_user.get("dbRole") or verified_user.get("role"))
+            if final_role in ("teacher", "admin"):
+                payouts = f_payouts.result() if f_payouts else []
+                schedules = f_schedules.result() if f_schedules else []
+                lesson_records = f_records.result() if f_records else []
+    else:
+        final_role = normalize_role(verified_user.get("dbRole") or verified_user.get("role"))
 
     groups = state.get("groups") or []
     students = state.get("students") or []
     library = state.get("libraryMaterials") or state.get("library") or []
     chats = state.get("chats") or state.get("chatMessages") or {}
 
-    if role == "student":
+    if final_role == "student":
         # Strict student isolation: strip teacher payouts, staff chats, and other students
         payouts = []
         students = []
@@ -154,11 +162,11 @@ def call_nvidia_nim(
     route: RouteDecision,
     messages: List[Dict[str, Any]],
 ) -> Tuple[str, str]:
-    """Calls NVIDIA NIM OpenAI-compatible chat/completions with automatic model fallback."""
+    """Calls NVIDIA NIM OpenAI-compatible chat/completions with fast automatic model fallback."""
     last_status = 502
     last_error = "NVIDIA NIM javob bermadi"
 
-    for model_name in route.model_chain:
+    for idx, model_name in enumerate(route.model_chain):
         payload_messages = messages
         # Only multimodal models accept list content with image_url; strip image parts on text-only fallback
         if route.has_image and model_name != MODEL_KIMI_PRO:
@@ -173,17 +181,25 @@ def call_nvidia_nim(
                 else:
                     payload_messages.append(m)
 
-        req_body = json.dumps(
-            {
+        def build_req_body(use_no_think: bool) -> bytes:
+            payload: Dict[str, Any] = {
                 "model": model_name,
                 "messages": payload_messages,
-                "max_tokens": route.max_tokens,
+                "max_tokens": route.max_tokens if use_no_think else max(route.max_tokens, 1800),
                 "temperature": route.temperature,
                 "stream": False,
             }
-        ).encode("utf-8")
+            if use_no_think:
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
+            return json.dumps(payload).encode("utf-8")
 
-        for attempt in range(2):
+        prefer_no_think = "nemotron" in model_name.lower()
+        no_think_modes = [True, False] if prefer_no_think else [False]
+        model_timeout = 14 if idx == 0 else 18
+
+        for use_no_think in no_think_modes:
+            req_body = build_req_body(use_no_think)
+            should_try_next_mode = False
             req = urllib.request.Request(
                 NVIDIA_NIM_ENDPOINT,
                 data=req_body,
@@ -195,18 +211,23 @@ def call_nvidia_nim(
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
+                with urllib.request.urlopen(req, timeout=model_timeout) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                     parsed = json.loads(raw)
                     choice_msg = (parsed.get("choices") or [{}])[0].get("message") or {}
-                    content = choice_msg.get("content", "")
-                    if isinstance(content, list):
-                        content = "".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+                    content = choice_msg.get("content")
+                    if content is None:
+                        content = ""
+                    elif isinstance(content, list):
+                        content = "".join(
+                            str(p.get("text") or "")
+                            for p in content
+                            if isinstance(p, dict)
+                        )
                     clean = strip_think_blocks(str(content))
                     if clean:
                         return clean, model_name
                     last_error = "Bo'sh javob qaytdi"
-                    break
             except urllib.error.HTTPError as e:
                 last_status = e.code
                 try:
@@ -215,18 +236,11 @@ def call_nvidia_nim(
                     last_error = str(e)
                 if e.code in (401, 403):
                     raise RuntimeError(f"AUTH:{e.code}:{last_error}")
-                if e.code in (400, 404, 422):
-                    # Try next model in fallback chain immediately
-                    break
-                if attempt == 0 and (e.code == 429 or e.code >= 500):
-                    time.sleep(0.5)
-                    continue
-                break
+                if e.code in (400, 422) and use_no_think:
+                    should_try_next_mode = True
             except Exception as e:
                 last_error = str(e)[:250]
-                if attempt == 0:
-                    time.sleep(0.4)
-                    continue
+            if not should_try_next_mode:
                 break
 
     raise RuntimeError(f"NIM:{last_status}:{last_error}")
@@ -334,7 +348,11 @@ class AIRouterHandler(BaseHTTPRequestHandler):
             image_data_url=image_data_url,
             has_images=bool(image_data_url),
         )
-        enriched = enrich_supabase_role_context(user, platform_state)
+        include_db = body.get("includeDbContext")
+        if include_db is False:
+            enriched = {"user": user}
+        else:
+            enriched = enrich_supabase_role_context(user, platform_state)
         system_prompt = build_role_scoped_system_prompt(enriched["user"], enriched, route)
 
         nim_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -402,28 +420,32 @@ class AIRouterHandler(BaseHTTPRequestHandler):
         wrongs = body.get("wrongQuestions") if isinstance(body.get("wrongQuestions"), list) else []
 
         if wrongs:
-            wrong_lines = "\n".join(
-                f"{i + 1}. {w.get('question') or f'Savol #{int(w.get(\"index\", i)) + 1}'} — "
-                f"Tanlangan: {w.get('chosen', '—')}, To'g'ri: {w.get('correct', '—')}"
-                for i, w in enumerate(wrongs[:15])
-                if isinstance(w, dict)
-            )
+            formatted_wrongs = []
+            for i, w in enumerate(wrongs[:15]):
+                if not isinstance(w, dict):
+                    continue
+                q_num = int(w.get("index", i)) + 1
+                q_text = w.get("question") or f"Savol #{q_num}"
+                chosen = w.get("chosen", "-")
+                correct = w.get("correct", "-")
+                formatted_wrongs.append(f"{i + 1}. {q_text} - Tanlangan: {chosen}, To'g'ri: {correct}")
+            wrong_lines = "\n".join(formatted_wrongs)
         else:
-            wrong_lines = "Barcha savollarga to'g'ri javob berilgan!"
+            wrong_lines = "Barcha savollarga to'g'ri javob berilgan."
 
         analysis_prompt = (
             f"Test: {test_title} ({subject}, {level})\n"
             f"Natija: {score_pct}% (O'tish balli: {pass_pct}%)\n"
             f"{wrong_lines}\n\n"
-            "O'zbek tilida qisqa, aniq pedagogik tahlil ber: "
-            "1) Zaif mavzular; 2) Har bir xatoning qisqa tushuntirishi; 3) Keyingi mashq tavsiyasi."
+            "Toza adabiy o'zbek tilida, emojilarsiz, qisqa va aniq pedagogik tahlil bering: "
+            "1) Zaif mavzular; 2) Xatolar sababi; 3) Keyingi mashq tavsiyasi."
         )
 
         route = choose_ai_route(prompt=analysis_prompt, mode="grade_test")
         messages = [
             {
                 "role": "system",
-                "content": "Sen BIS English School professional test tahlilchisi va metodistsan. Faqat aniq va foydali o'zbek tilida tahlil yoz.",
+                "content": "Siz BIS o'quv markazining metodist AI yordamchisisiz. Faqat toza adabiy o'zbek tilida, emojilarsiz, qisqa va foydali tahlil yozing.",
             },
             {"role": "user", "content": analysis_prompt},
         ]

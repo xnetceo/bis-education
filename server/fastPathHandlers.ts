@@ -1,7 +1,49 @@
 import type { Express, Request, Response } from 'express';
 import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LOCAL_FEEDBACK_FILE = path.resolve(process.cwd(), 'uploads', '.ai-feedback-store.json');
+const VALID_RATINGS = new Set(['like', 'dislike', 'report']);
+
+interface StoredFeedbackRow {
+  feedback_id: string;
+  user_id: string;
+  user_name?: string;
+  user_role: string;
+  model_used: string;
+  user_prompt: string;
+  ai_response: string;
+  rating: 'like' | 'dislike' | 'report';
+  issue_category: string | null;
+  comment: string | null;
+  message_key: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function readLocalFeedbackStore(): StoredFeedbackRow[] {
+  try {
+    if (!fs.existsSync(LOCAL_FEEDBACK_FILE)) return [];
+    const raw = fs.readFileSync(LOCAL_FEEDBACK_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalFeedbackStore(rows: StoredFeedbackRow[]) {
+  try {
+    const dir = path.dirname(LOCAL_FEEDBACK_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(LOCAL_FEEDBACK_FILE, JSON.stringify(rows.slice(0, 500), null, 2), 'utf8');
+  } catch {
+    // ignore disk write issues
+  }
+}
 
 export interface FastPathDeps {
   resolveSupabaseConfig: () => { url: string; serviceKey: string };
@@ -233,14 +275,29 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         return;
       }
 
-      const customDays = Array.isArray(payload.daysList) ? payload.daysList : [];
+      const customDays = Array.isArray(payload.daysList)
+        ? payload.daysList
+        : Array.isArray(payload.days)
+        ? payload.days
+        : [];
       const schedInfo = resolveScheduleInfo(
-        String(payload.sched || payload.cat || payload.scheduleType || payload.days || 'odd'),
+        String(
+          payload.sched ||
+            payload.cat ||
+            payload.scheduleType ||
+            (!Array.isArray(payload.days) ? payload.days : '') ||
+            'odd'
+        ),
         customDays
       );
       const levelInfo = mapLevelToDB(String(payload.level || 'Pre-Intermediate'));
+      const rawTimeStr =
+        payload.time ||
+        (payload.startTime && payload.endTime
+          ? `${payload.startTime} – ${payload.endTime}`
+          : payload.startTime || '09:00 – 10:30');
       const timeInfo = parseTimeRange(
-        String(payload.time || '09:00 – 10:30'),
+        String(rawTimeStr),
         Number(payload.durationMin) || 90
       );
       const price = Math.max(0, Number(payload.monthlyPrice || payload.price) || 500000);
@@ -922,5 +979,202 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     } catch {
       res.status(502).json({ ok: false, error: 'Havola yaratib bo‘lmadi' });
     }
+  });
+
+  // =========================================================================
+  // 6. AI MESSAGE FEEDBACK (Like / Dislike / Report -> Supabase ai_message_feedback)
+  // =========================================================================
+  app.post('/api/ai/feedback', express.json({ limit: '1mb' }), async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const body = req.body || {};
+    const rating = String(body.rating || '').trim().toLowerCase() as 'like' | 'dislike' | 'report';
+    if (!VALID_RATINGS.has(rating)) {
+      res.status(400).json({ ok: false, error: "Noto'g'ri baholash turi" });
+      return;
+    }
+
+    const userId = String(user.uuid || user.user_id || user.id || '').trim() || 'anonymous';
+    const userRole = String(user.dbRole || user.role || 'teacher').trim().slice(0, 64);
+    const modelUsed = String(body.modelUsed || body.model_used || 'unknown').trim().slice(0, 160);
+    const userPrompt = String(body.userPrompt || body.user_prompt || '').trim().slice(0, 6000);
+    const aiResponse = String(body.aiResponse || body.ai_response || '').trim().slice(0, 12000);
+    const issueCategory = String(body.issueCategory || body.issue_category || '').trim().slice(0, 120) || null;
+    const comment = String(body.comment || '').trim().slice(0, 2000) || null;
+    const messageKey =
+      String(body.messageKey || body.message_key || body.messageId || body.message_id || '')
+        .trim()
+        .slice(0, 160) || null;
+    const nowIso = new Date().toISOString();
+
+    const cfg = deps.resolveSupabaseConfig();
+    let savedRow: StoredFeedbackRow | null = null;
+    let storage: 'supabase' | 'local' = 'local';
+
+    if (cfg.url && cfg.serviceKey && isUUID(userId)) {
+      try {
+        // Check existing feedback for same user + message_key (for like/dislike toggles & inline comment updates)
+        let existingId = '';
+        if (messageKey && rating !== 'report') {
+          const check = await sbRest(
+            cfg,
+            'GET',
+            `ai_message_feedback?user_id=eq.${encodeURIComponent(userId)}&message_key=eq.${encodeURIComponent(messageKey)}&rating=in.(like,dislike)&select=feedback_id&limit=1`
+          );
+          if (check.ok && Array.isArray(check.data) && check.data[0]?.feedback_id) {
+            existingId = String(check.data[0].feedback_id);
+          }
+        }
+
+        const sbPayload: Record<string, any> = {
+          user_id: userId,
+          user_role: userRole,
+          model_used: modelUsed,
+          user_prompt: userPrompt,
+          ai_response: aiResponse,
+          rating,
+          issue_category: issueCategory,
+          comment,
+          message_key: messageKey,
+          updated_at: nowIso,
+        };
+
+        const sbResult = existingId
+          ? await sbRest(
+              cfg,
+              'PATCH',
+              `ai_message_feedback?feedback_id=eq.${encodeURIComponent(existingId)}`,
+              sbPayload,
+              'return=representation'
+            )
+          : await sbRest(cfg, 'POST', 'ai_message_feedback', sbPayload, 'return=representation');
+
+        if (sbResult.ok && Array.isArray(sbResult.data) && sbResult.data[0]) {
+          savedRow = sbResult.data[0];
+          storage = 'supabase';
+        }
+      } catch {
+        // Fall through to resilient local fallback store if table migration not yet applied
+      }
+    }
+
+    if (!savedRow) {
+      const store = readLocalFeedbackStore();
+      const matchIdx =
+        messageKey && rating !== 'report'
+          ? store.findIndex(
+              (r) => r.user_id === userId && r.message_key === messageKey && r.rating !== 'report'
+            )
+          : -1;
+
+      const row: StoredFeedbackRow = {
+        feedback_id: matchIdx >= 0 ? store[matchIdx].feedback_id : crypto.randomUUID(),
+        user_id: userId,
+        user_name: String(user.name || ''),
+        user_role: userRole,
+        model_used: modelUsed,
+        user_prompt: userPrompt,
+        ai_response: aiResponse,
+        rating,
+        issue_category: issueCategory,
+        comment,
+        message_key: messageKey,
+        created_at: matchIdx >= 0 ? store[matchIdx].created_at : nowIso,
+        updated_at: nowIso,
+      };
+      if (matchIdx >= 0) {
+        store[matchIdx] = row;
+      } else {
+        store.unshift(row);
+      }
+      writeLocalFeedbackStore(store);
+      savedRow = row;
+      storage = 'local';
+    }
+
+    res.json({
+      ok: true,
+      storage,
+      feedback: savedRow,
+    });
+  });
+
+  app.get('/api/ai/feedback', async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const userId = String(user.uuid || user.user_id || user.id || '').trim();
+    const isAdmin = isPrivilegedAdmin(user);
+    const ratingFilter = String(req.query.rating || '').trim().toLowerCase();
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 80));
+
+    const cfg = deps.resolveSupabaseConfig();
+    let rows: any[] = [];
+    let storage: 'supabase' | 'local' = 'local';
+
+    if (cfg.url && cfg.serviceKey) {
+      try {
+        const filters: string[] = ['select=*', 'order=created_at.desc', `limit=${limit}`];
+        if (!isAdmin && isUUID(userId)) {
+          filters.push(`user_id=eq.${encodeURIComponent(userId)}`);
+        }
+        if (VALID_RATINGS.has(ratingFilter)) {
+          filters.push(`rating=eq.${encodeURIComponent(ratingFilter)}`);
+        } else if (ratingFilter === 'issues') {
+          filters.push('rating=in.(dislike,report)');
+        }
+        const queryResp = await sbRest(cfg, 'GET', `ai_message_feedback?${filters.join('&')}`);
+        if (queryResp.ok && Array.isArray(queryResp.data)) {
+          rows = queryResp.data;
+          storage = 'supabase';
+        }
+      } catch {
+        // fall through to local store
+      }
+    }
+
+    if (storage !== 'supabase') {
+      const localRows = readLocalFeedbackStore();
+      rows = localRows
+        .filter((r) => (isAdmin ? true : r.user_id === userId))
+        .filter((r) => {
+          if (VALID_RATINGS.has(ratingFilter)) return r.rating === ratingFilter;
+          if (ratingFilter === 'issues') return r.rating === 'dislike' || r.rating === 'report';
+          return true;
+        })
+        .slice(0, limit);
+    }
+
+    const summary = {
+      total: rows.length,
+      likes: rows.filter((r) => r.rating === 'like').length,
+      dislikes: rows.filter((r) => r.rating === 'dislike').length,
+      reports: rows.filter((r) => r.rating === 'report').length,
+      byModel: {} as Record<string, { like: number; dislike: number; report: number }>,
+    };
+    for (const r of rows) {
+      const m = String(r.model_used || 'unknown');
+      if (!summary.byModel[m]) summary.byModel[m] = { like: 0, dislike: 0, report: 0 };
+      if (r.rating === 'like' || r.rating === 'dislike' || r.rating === 'report') {
+        summary.byModel[m][r.rating as 'like' | 'dislike' | 'report'] += 1;
+      }
+    }
+
+    res.json({
+      ok: true,
+      storage,
+      isAdmin,
+      summary,
+      items: rows,
+    });
   });
 }

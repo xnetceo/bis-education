@@ -16,7 +16,7 @@ import {
   PlayCircle,
 } from 'lucide-react';
 import { getYouTubeEmbedUrl } from './libraryUtils';
-import { gradeTestWithNemotron } from '../../services/nvidiaAiService';
+import { gradeTestWithNemotron, getMaterialAccessUrl } from '../../services/nvidiaAiService';
 
 const PAIRED_TV_KEY = 'bis_paired_tv';
 
@@ -187,6 +187,7 @@ export function TvPairingModal({ open, defaultRoom = '1-xona', onClose, onPaired
 
 export default function LibraryMaterialViewer({
   item,
+  currentTeacher,
   onClose,
   onLike,
   onDelete,
@@ -197,6 +198,8 @@ export default function LibraryMaterialViewer({
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [aiFeedback, setAiFeedback] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
+  const [signedReadUrl, setSignedReadUrl] = useState('');
+  const [downloading, setDownloading] = useState(false);
 
   const isTest = item?.kind === 'test';
   const isPdfMock = isTest && item?.testMode === 'pdf_mock';
@@ -210,12 +213,22 @@ export default function LibraryMaterialViewer({
     setChecked(false);
     setAiFeedback('');
     setAiLoading(false);
+    setSignedReadUrl('');
     if (item?.kind === 'test') {
       setSecondsLeft(Math.max(60, (Number(item?.timeLimitMin) || 45) * 60));
     } else {
       setSecondsLeft(0);
     }
-  }, [item?.id, item?.kind, item?.timeLimitMin]);
+    let cancelled = false;
+    if (item?.id && item?.fileUrl && String(item.fileUrl).includes('/storage/v1/object/')) {
+      getMaterialAccessUrl(item.id, 'read').then((url) => {
+        if (!cancelled && url) setSignedReadUrl(url);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [item?.id, item?.kind, item?.timeLimitMin, item?.fileUrl]);
 
   useEffect(() => {
     if (!item || item.kind !== 'test' || checked || secondsLeft <= 0) return;
@@ -227,7 +240,35 @@ export default function LibraryMaterialViewer({
 
   if (!item) return null;
 
-  const ytEmbed = getYouTubeEmbedUrl(item.videoUrl || item.fileUrl);
+  const effectiveFileUrl = signedReadUrl || item.fileUrl || '';
+  const callerRole = String(currentTeacher?.dbRole || currentTeacher?.role || '').toLowerCase();
+  const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(callerRole);
+  const canDeleteMaterial =
+    typeof item.canDelete === 'boolean'
+      ? item.canDelete
+      : isAdmin ||
+        Boolean(item.isOwner) ||
+        (Boolean(item.authorUserId) && Boolean(currentTeacher?.uuid) && item.authorUserId === currentTeacher.uuid) ||
+        (!item.authorUserId && Boolean(currentTeacher?.name) && item.author === currentTeacher.name);
+
+  const handleSignedDownload = async () => {
+    if (!item?.fileUrl || downloading) return;
+    setDownloading(true);
+    try {
+      const url = (await getMaterialAccessUrl(item.id, 'download')) || effectiveFileUrl;
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = item.fileName || item.title || 'material';
+      a.rel = 'noreferrer';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const ytEmbed = getYouTubeEmbedUrl(item.videoUrl || effectiveFileUrl);
   const isPdfFile = /\.pdf($|\?)/i.test(String(item.fileUrl || item.fileName || ''));
   const isImageFile = /\.(png|jpe?g|webp|gif)($|\?)/i.test(String(item.fileUrl || item.fileName || ''));
 
@@ -367,27 +408,29 @@ export default function LibraryMaterialViewer({
             </button>
 
             {item.fileUrl && (
-              <a
-                href={item.fileUrl}
-                download={item.fileName || item.title}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={handleSignedDownload}
+                disabled={downloading}
                 className="btn btn-outline btn-sm"
-                style={{ textDecoration: 'none' }}
+                title="Yuklab olish"
+                aria-label="Yuklab olish"
               >
-                <Download size={14} />
-              </a>
+                {downloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              </button>
             )}
 
-            <button
-              type="button"
-              className="icon-action-btn"
-              onClick={() => onDelete(item.id)}
-              title="O'chirish"
-              aria-label="Materialni o'chirish"
-            >
-              <Trash2 size={16} />
-            </button>
+            {canDeleteMaterial && (
+              <button
+                type="button"
+                className="icon-action-btn"
+                onClick={() => onDelete(item.id)}
+                title="O'chirish"
+                aria-label="Materialni o'chirish"
+              >
+                <Trash2 size={16} />
+              </button>
+            )}
 
             <button type="button" className="icon-action-btn" onClick={onClose} aria-label="Yopish">
               <X size={18} />
@@ -426,9 +469,9 @@ export default function LibraryMaterialViewer({
           {/* BOOK IN-APP READER */}
           {item.kind === 'book' && (
             <>
-              {isPdfFile && item.fileUrl ? (
+              {isPdfFile && effectiveFileUrl ? (
                 <iframe
-                  src={item.fileUrl}
+                  src={effectiveFileUrl}
                   title={item.title}
                   style={{
                     width: '100%',
@@ -438,9 +481,9 @@ export default function LibraryMaterialViewer({
                     background: '#FFFFFF',
                   }}
                 />
-              ) : isImageFile && item.fileUrl ? (
+              ) : isImageFile && effectiveFileUrl ? (
                 <img
-                  src={item.fileUrl}
+                  src={effectiveFileUrl}
                   alt={item.title}
                   style={{ maxHeight: 520, width: '100%', objectFit: 'contain', borderRadius: 14 }}
                 />

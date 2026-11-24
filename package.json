@@ -8,8 +8,15 @@
     "start": "node server.ts",
     "build": "vite build",
     "lint": "vite build",
-    "test": "tsx --test src/features/finance/financeUtils.test.ts",
-    "preview": "vite preview"
+    "test": "tsx --test src/features/finance/financeUtils.test.ts src/features/ai/aiRouterUtils.test.ts src/services/chatMediaCache.test.ts src/features/lessons/libraryUtils.test.ts",
+    "preview": "vite preview",
+    "mobile:sync": "vite build && npx cap sync",
+    "mobile:android": "vite build && npx cap sync android && npx cap open android",
+    "tauri": "tauri",
+    "desktop:dev": "tauri dev",
+    "desktop:build": "tauri build",
+    "ai:python": "python3 ai-engine/python/server.py",
+    "ai:rust": "cargo run --release --manifest-path ai-engine/rust/Cargo.toml"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",
@@ -24,7 +31,9 @@
     "lucide-react": "^0.454.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
     "react-router-dom": "^6.28.0",
+    "remark-gfm": "^4.0.1",
     "socket.io-client": "^4.8.1"
   },
   "devDependencies": {

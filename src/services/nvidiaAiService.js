@@ -1,3 +1,5 @@
+import { resolveApiUrl } from '../shared/utils/apiBase';
+
 function getAuthHeaders(extra = {}) {
   const token =
     typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null;
@@ -8,8 +10,14 @@ function getAuthHeaders(extra = {}) {
   };
 }
 
-export async function askNvidiaAI({ prompt, messages, conversationId, mode = 'chat' }) {
-  const response = await fetch('/api/ai/chat', {
+export async function askNvidiaAI({
+  prompt,
+  messages,
+  conversationId,
+  mode = 'chat',
+  imageDataUrl = '',
+}) {
+  const response = await fetch(resolveApiUrl('/api/ai/chat'), {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
@@ -17,6 +25,7 @@ export async function askNvidiaAI({ prompt, messages, conversationId, mode = 'ch
       messages,
       conversationId: conversationId || '',
       mode,
+      imageDataUrl: imageDataUrl || '',
     }),
   });
 
@@ -28,12 +37,79 @@ export async function askNvidiaAI({ prompt, messages, conversationId, mode = 'ch
   return {
     reply: (data?.reply || data?.content || '').trim(),
     conversationId: data?.conversationId || conversationId || '',
-    model: data?.model || '',
+    model: data?.model || data?.routedModel || '',
+    routedModel: data?.routedModel || data?.model || '',
+    routeTier: data?.routeTier || 'fast_lightning',
+    engine: data?.engine || '',
   };
 }
 
+export async function submitAiFeedback({
+  messageKey,
+  modelUsed,
+  userPrompt,
+  aiResponse,
+  rating,
+  issueCategory = '',
+  comment = '',
+}) {
+  const response = await fetch(resolveApiUrl('/api/ai/feedback'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      messageKey: messageKey || '',
+      modelUsed: modelUsed || 'unknown',
+      userPrompt: userPrompt || '',
+      aiResponse: aiResponse || '',
+      rating,
+      issueCategory: issueCategory || '',
+      comment: comment || '',
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Fikrni saqlab bo'lmadi");
+  }
+  return data;
+}
+
+export async function fetchAiFeedbackList({ rating = 'issues', limit = 80 } = {}) {
+  const qs = new URLSearchParams();
+  if (rating) qs.set('rating', rating);
+  if (limit) qs.set('limit', String(limit));
+  const response = await fetch(resolveApiUrl(`/api/ai/feedback?${qs.toString()}`), {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    return { items: [], summary: { total: 0, likes: 0, dislikes: 0, reports: 0, byModel: {} }, isAdmin: false };
+  }
+  return data;
+}
+
+export async function getMaterialAccessUrl(materialId, mode = 'read') {
+  if (!materialId) return '';
+  try {
+    const response = await fetch(
+      resolveApiUrl(`/api/materials/${encodeURIComponent(materialId)}/access?mode=${encodeURIComponent(mode)}`),
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data?.ok && data?.url) {
+      return data.url;
+    }
+  } catch {
+    // fallback handled by caller
+  }
+  return '';
+}
+
 export async function gradeTestWithNemotron(payload) {
-  const response = await fetch('/api/ai/grade-test', {
+  const response = await fetch(resolveApiUrl('/api/ai/grade-test'), {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload || {}),
@@ -49,7 +125,7 @@ export async function gradeTestWithNemotron(payload) {
 }
 
 export async function fetchAIConversations() {
-  const response = await fetch('/api/ai/conversations', {
+  const response = await fetch(resolveApiUrl('/api/ai/conversations'), {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -59,7 +135,7 @@ export async function fetchAIConversations() {
 }
 
 export async function renameAIConversation(id, title) {
-  const response = await fetch(`/api/ai/conversations/${encodeURIComponent(id)}`, {
+  const response = await fetch(resolveApiUrl(`/api/ai/conversations/${encodeURIComponent(id)}`), {
     method: 'PATCH',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ title }),
@@ -68,7 +144,7 @@ export async function renameAIConversation(id, title) {
 }
 
 export async function deleteAIConversation(id) {
-  const response = await fetch(`/api/ai/conversations/${encodeURIComponent(id)}`, {
+  const response = await fetch(resolveApiUrl(`/api/ai/conversations/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: getAuthHeaders(),
   });
@@ -84,6 +160,67 @@ export function readFileAsDataUrl(file) {
     };
     reader.onerror = () => reject(new Error('Faylni o‘qishda xatolik'));
     reader.readAsDataURL(file);
+  });
+}
+
+function sendXhrUpload({ url, headers, body, totalBytes, onProgress, signal }) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+
+    const handleAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // ignore
+      }
+      reject(new DOMException('Yuklash bekor qilindi', 'AbortError'));
+    };
+
+    if (signal) {
+      if (signal.aborted) {
+        handleAbort();
+        return;
+      }
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    xhr.open('POST', url, true);
+    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+
+    xhr.upload.onprogress = (ev) => {
+      if (typeof onProgress !== 'function') return;
+      const ratio = ev.lengthComputable && ev.total > 0 ? Math.min(0.98, ev.loaded / ev.total) : 0.35;
+      onProgress({
+        loaded: Math.round(totalBytes * ratio),
+        total: totalBytes,
+        percent: Math.round(ratio * 100),
+      });
+    };
+
+    xhr.onload = () => {
+      if (signal) signal.removeEventListener('abort', handleAbort);
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.ok !== false && data?.url) {
+        if (typeof onProgress === 'function') {
+          onProgress({ loaded: totalBytes, total: totalBytes, percent: 100 });
+        }
+        resolve(data);
+      } else {
+        reject(new Error(data?.error || data?.message || 'Yuklab bo‘lmadi'));
+      }
+    };
+
+    xhr.onerror = () => {
+      if (signal) signal.removeEventListener('abort', handleAbort);
+      reject(new Error('Tarmoq xatoligi'));
+    };
+
+    xhr.send(body);
   });
 }
 
@@ -107,84 +244,74 @@ export async function uploadPlatformFile(fileOrOptions, extraOptions = {}) {
     throw new DOMException('Yuklash bekor qilindi', 'AbortError');
   }
 
-  const resolvedDataUrl = dataUrl || (file ? await readFileAsDataUrl(file) : '');
+  const targetBucket = bucket || 'bis-chat-media';
+
+  // Fast Path: Stream raw File/Blob directly via /api/uploads/binary (zero Base64 bloat)
+  if (file && !dataUrl) {
+    const resolvedName = fileName || file.name || 'file';
+    const resolvedMime = mimeType || file.type || 'application/octet-stream';
+    const binaryUrl = resolveApiUrl('/api/uploads/binary');
+    const binaryHeaders = getAuthHeaders({
+      'Content-Type': resolvedMime,
+      'X-File-Name': encodeURIComponent(resolvedName),
+      'X-File-Mime': resolvedMime,
+      'X-Storage-Bucket': targetBucket,
+    });
+
+    if (typeof XMLHttpRequest !== 'undefined' && (typeof onProgress === 'function' || signal)) {
+      return await sendXhrUpload({
+        url: binaryUrl,
+        headers: binaryHeaders,
+        body: file,
+        totalBytes: file.size || 1,
+        onProgress,
+        signal,
+      });
+    }
+
+    const response = await fetch(binaryUrl, {
+      method: 'POST',
+      headers: binaryHeaders,
+      body: file,
+      signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false || !data?.url) {
+      throw new Error(data?.error || data?.message || 'Yuklab bo‘lmadi');
+    }
+    return data;
+  }
+
+  // Fallback for raw dataUrl strings
+  const resolvedDataUrl = dataUrl || '';
   if (!resolvedDataUrl) {
     throw new Error('Yuklanadigan fayl topilmadi');
   }
 
   const payload = JSON.stringify({
     dataUrl: resolvedDataUrl,
-    fileName: fileName || file?.name || 'file',
-    mimeType: mimeType || file?.type || '',
-    bucket: bucket || 'bis-chat-media',
+    fileName: fileName || 'file',
+    mimeType: mimeType || '',
+    bucket: targetBucket,
   });
 
+  const jsonUrl = resolveApiUrl('/api/uploads');
+  const jsonHeaders = getAuthHeaders({ 'Content-Type': 'application/json' });
+
   if (typeof XMLHttpRequest !== 'undefined' && (typeof onProgress === 'function' || signal)) {
-    return await new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      const totalOriginalBytes = file?.size || Math.round((resolvedDataUrl.length * 3) / 4);
-
-      const handleAbort = () => {
-        try {
-          xhr.abort();
-        } catch {
-          // ignore
-        }
-        reject(new DOMException('Yuklash bekor qilindi', 'AbortError'));
-      };
-
-      if (signal) {
-        if (signal.aborted) {
-          handleAbort();
-          return;
-        }
-        signal.addEventListener('abort', handleAbort, { once: true });
-      }
-
-      xhr.open('POST', '/api/uploads', true);
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
-
-      xhr.upload.onprogress = (ev) => {
-        if (typeof onProgress !== 'function') return;
-        const ratio = ev.lengthComputable && ev.total > 0 ? Math.min(0.98, ev.loaded / ev.total) : 0.35;
-        onProgress({
-          loaded: Math.round(totalOriginalBytes * ratio),
-          total: totalOriginalBytes,
-          percent: Math.round(ratio * 100),
-        });
-      };
-
-      xhr.onload = () => {
-        if (signal) signal.removeEventListener('abort', handleAbort);
-        let data = {};
-        try {
-          data = JSON.parse(xhr.responseText || '{}');
-        } catch {
-          data = {};
-        }
-        if (xhr.status >= 200 && xhr.status < 300 && data?.ok !== false && data?.url) {
-          if (typeof onProgress === 'function') {
-            onProgress({ loaded: totalOriginalBytes, total: totalOriginalBytes, percent: 100 });
-          }
-          resolve(data);
-        } else {
-          reject(new Error(data?.error || data?.message || 'Yuklab bo‘lmadi'));
-        }
-      };
-
-      xhr.onerror = () => {
-        if (signal) signal.removeEventListener('abort', handleAbort);
-        reject(new Error('Tarmoq xatoligi'));
-      };
-
-      xhr.send(payload);
+    return await sendXhrUpload({
+      url: jsonUrl,
+      headers: jsonHeaders,
+      body: payload,
+      totalBytes: Math.round((resolvedDataUrl.length * 3) / 4),
+      onProgress,
+      signal,
     });
   }
 
-  const response = await fetch('/api/uploads', {
+  const response = await fetch(jsonUrl, {
     method: 'POST',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    headers: jsonHeaders,
     body: payload,
     signal,
   });

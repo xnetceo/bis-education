@@ -14,18 +14,46 @@ import {
   MailOpen,
   Filter,
   Check,
+  ImagePlus,
+  Flag,
+  ThumbsDown,
+  ThumbsUp,
 } from 'lucide-react';
 import {
   askNvidiaAI,
   fetchAIConversations,
   renameAIConversation,
   deleteAIConversation,
+  submitAiFeedback,
+  fetchAiFeedbackList,
+  readFileAsDataUrl,
 } from '../../services/nvidiaAiService';
+import {
+  FourPointSparkle,
+  AiThinkingIndicator,
+  AiMessageBlock,
+  AiReportIssueModal,
+} from './AiMessageBlock';
 
 const QUICK_SUGGESTIONS = [
-  "Oxirgi chat xabarlarida muhim nima yozildi?",
-  "O'quvchilarning test natijalari va xatolarini tahlil qil",
-  "Pre-Intermediate darsi uchun reja va mashqlar tuz",
+  {
+    label: "Bugungi dars jadvalimni ko'rsat",
+    mode: 'chat',
+  },
+  {
+    label: "O'quvchilarning natijalarini tahlil qil",
+    mode: 'analysis',
+  },
+  {
+    label: 'Oylik hisobotimni tushuntirib ber',
+    mode: 'payout',
+  },
+];
+
+const SMART_MODE_ACTIONS = [
+  { id: 'analysis', label: 'Tahlil', prompt: "Guruhlarim va o'quvchilar natijalarini qisqa tahlil qilib ber." },
+  { id: 'improve', label: 'Yaxshilash', prompt: "Dars samaradorligini oshirish bo'yicha 3 ta aniq tavsiya ber." },
+  { id: 'payout', label: 'Oylik hisoboti', prompt: "Oylik hisobotim va to'lovlar holatini qisqa tushuntirib ber." },
 ];
 
 const PINNED_STORAGE_KEY = 'bis_ai_pinned_convs_v1';
@@ -49,34 +77,13 @@ function saveIdSet(key, list) {
   }
 }
 
-function FourPointSparkle({ className = 'w-6 h-6', stroke = false }) {
-  return (
-    <svg viewBox="0 0 36 36" fill="none" className={className} aria-hidden="true">
-      <path
-        d="M15 4C15.7 10.7 18.8 13.8 25.5 14.5C18.8 15.2 15.7 18.3 15 25C14.3 18.3 11.2 15.2 4.5 14.5C11.2 13.8 14.3 10.7 15 4Z"
-        fill={stroke ? 'none' : 'currentColor'}
-        stroke={stroke ? 'currentColor' : 'none'}
-        strokeWidth={stroke ? '1.8' : undefined}
-        strokeLinejoin="round"
-      />
-      <path
-        d="M26.5 19.5C26.9 22.7 28.4 24.2 31.6 24.6C28.4 25 26.9 26.5 26.5 29.7C26.1 26.5 24.6 25 21.4 24.6C24.6 24.2 26.1 22.7 26.5 19.5Z"
-        fill={stroke ? 'none' : 'currentColor'}
-        stroke={stroke ? 'currentColor' : 'none'}
-        strokeWidth={stroke ? '1.6' : undefined}
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
   const { aiModalOpen, setAiModalOpen } = usePlatform();
 
   const [messages, setMessages] = useState([]);
   const [conversationId, setConversationId] = useState('');
   const [conversations, setConversations] = useState([]);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [activeView, setActiveView] = useState('chat'); // 'chat' | 'history' | 'feedback'
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyFilter, setHistoryFilter] = useState('all'); // 'all' | 'pinned' | 'unread'
   const [pinnedIds, setPinnedIds] = useState(() => loadIdSet(PINNED_STORAGE_KEY));
@@ -86,11 +93,24 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
   const [renameDraft, setRenameDraft] = useState('');
 
   const [input, setInput] = useState('');
+  const [attachedImage, setAttachedImage] = useState(null); // { dataUrl, name }
+  const [sendingHasImage, setSendingHasImage] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState('');
 
+  // Report modal & feedback analytics state
+  const [reportTargetMsg, setReportTargetMsg] = useState(null);
+  const [feedbackData, setFeedbackData] = useState({
+    loading: false,
+    items: [],
+    summary: { total: 0, likes: 0, dislikes: 0, reports: 0, byModel: {} },
+    isAdmin: false,
+    filter: 'issues',
+  });
+
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const imageInputRef = useRef(null);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -102,6 +122,22 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     }
   }, []);
 
+  const loadFeedback = useCallback(async (ratingFilter = 'issues') => {
+    setFeedbackData((prev) => ({ ...prev, loading: true, filter: ratingFilter }));
+    try {
+      const res = await fetchAiFeedbackList({ rating: ratingFilter, limit: 80 });
+      setFeedbackData({
+        loading: false,
+        items: Array.isArray(res?.items) ? res.items : [],
+        summary: res?.summary || { total: 0, likes: 0, dislikes: 0, reports: 0, byModel: {} },
+        isAdmin: Boolean(res?.isAdmin),
+        filter: ratingFilter,
+      });
+    } catch {
+      setFeedbackData((prev) => ({ ...prev, loading: false }));
+    }
+  }, []);
+
   useEffect(() => {
     if (aiModalOpen) {
       loadHistory();
@@ -109,8 +145,15 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     } else {
       setMenuConvId(null);
       setRenamingId(null);
+      setReportTargetMsg(null);
     }
   }, [aiModalOpen, loadHistory]);
+
+  useEffect(() => {
+    if (activeView === 'feedback' && aiModalOpen) {
+      loadFeedback(feedbackData.filter);
+    }
+  }, [activeView, aiModalOpen, loadFeedback, feedbackData.filter]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -120,12 +163,14 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     if (!aiModalOpen) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
-        if (menuConvId) {
+        if (reportTargetMsg) {
+          setReportTargetMsg(null);
+        } else if (menuConvId) {
           setMenuConvId(null);
         } else if (renamingId) {
           setRenamingId(null);
-        } else if (historyOpen) {
-          setHistoryOpen(false);
+        } else if (activeView !== 'chat') {
+          setActiveView('chat');
         } else {
           setAiModalOpen(false);
         }
@@ -138,7 +183,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('click', onDocClick);
     };
-  }, [aiModalOpen, setAiModalOpen, menuConvId, renamingId, historyOpen]);
+  }, [aiModalOpen, setAiModalOpen, menuConvId, renamingId, activeView, reportTargetMsg]);
 
   const sortedFilteredConversations = useMemo(() => {
     const list = Array.isArray(conversations) ? [...conversations] : [];
@@ -159,8 +204,9 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     setConversationId('');
     setMessages([]);
     setInput('');
+    setAttachedImage(null);
     setErrorBanner('');
-    setHistoryOpen(false);
+    setActiveView('chat');
     setMenuConvId(null);
     setTimeout(() => inputRef.current?.focus(), 60);
   };
@@ -169,14 +215,18 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     if (!conv) return;
     setConversationId(conv.id || '');
     const loadedMsgs = Array.isArray(conv.messages)
-      ? conv.messages.map((m) => ({
+      ? conv.messages.map((m, idx) => ({
+          id: m.id || `${conv.id || 'conv'}-${idx}`,
           role: m.role === 'user' ? 'user' : 'assistant',
           content: m.content || '',
+          modelUsed: m.model || '',
+          userPrompt: idx > 0 && conv.messages[idx - 1]?.role === 'user' ? conv.messages[idx - 1].content : '',
+          isFresh: false,
         }))
       : [];
     setMessages(loadedMsgs);
     setErrorBanner('');
-    setHistoryOpen(false);
+    setActiveView('chat');
     setMenuConvId(null);
     if (unreadIds.includes(conv.id)) {
       const next = unreadIds.filter((id) => id !== conv.id);
@@ -236,34 +286,83 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     }
   };
 
-  const handleSend = async (customText) => {
+  const handlePickImage = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setErrorBanner('Faqat rasm faylini tanlang');
+      return;
+    }
+    if (file.size > 6 * 1024 * 1024) {
+      setErrorBanner("Rasm hajmi 6 MB dan oshmasligi kerak");
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setAttachedImage({ dataUrl, name: file.name });
+      setErrorBanner('');
+    } catch {
+      setErrorBanner("Rasmni o'qib bo'lmadi");
+    }
+  };
+
+  const handleSend = async (customText, customMode = 'chat') => {
     const messageText = (typeof customText === 'string' ? customText : input).trim();
-    if (!messageText || isLoading) return;
+    const currentImage = typeof customText === 'string' ? null : attachedImage;
+    if ((!messageText && !currentImage) || isLoading) return;
+
+    const finalPrompt = messageText || "Ushbu rasmni ko'rib chiqib qisqa izoh bering.";
+    const userMsgId = `u-${Date.now()}`;
 
     setInput('');
+    setAttachedImage(null);
     setErrorBanner('');
-    setHistoryOpen(false);
-    const nextHistory = [...messages, { role: 'user', content: messageText }];
+    setActiveView('chat');
+    setSendingHasImage(Boolean(currentImage));
+
+    const userMsg = {
+      id: userMsgId,
+      role: 'user',
+      content: finalPrompt,
+      imageDataUrl: currentImage?.dataUrl || '',
+    };
+
+    const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
     setIsLoading(true);
 
     try {
       const result = await askNvidiaAI({
-        prompt: messageText,
-        messages: nextHistory,
+        prompt: finalPrompt,
+        messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         conversationId,
+        mode: customMode,
+        imageDataUrl: currentImage?.dataUrl || '',
       });
 
       const replyText =
         typeof result === 'string'
           ? result
-          : result?.reply || "Savolingiz qabul qilindi. Yana qanday yordam bera olaman?";
+          : result?.reply || "Savolingiz qabul qilindi. Yana qanday yordam kerak?";
 
       if (result && typeof result === 'object' && result.conversationId) {
         setConversationId(result.conversationId);
       }
 
-      setMessages((prev) => [...prev, { role: 'assistant', content: replyText }]);
+      const aiMsg = {
+        id: `a-${Date.now()}`,
+        role: 'assistant',
+        content: replyText,
+        userPrompt: finalPrompt,
+        modelUsed: result?.model || result?.routedModel || 'unknown',
+        routeTier: result?.routeTier || 'fast_lightning',
+        isFresh: true,
+        rating: '',
+        reported: false,
+      };
+
+      setMessages((prev) => [...prev, aiMsg]);
 
       fetchAIConversations()
         .then((list) => {
@@ -274,7 +373,39 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       setErrorBanner(err?.message || 'Qaytadan urining');
     } finally {
       setIsLoading(false);
+      setSendingHasImage(false);
     }
+  };
+
+  const handleMessageFeedback = async (msg, rating, issueCategory = '', comment = '') => {
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === msg.id
+          ? {
+              ...m,
+              rating: rating === 'report' ? m.rating : rating,
+              reported: rating === 'report' ? true : m.reported,
+            }
+          : m
+      )
+    );
+    try {
+      await submitAiFeedback({
+        messageKey: msg.id,
+        modelUsed: msg.modelUsed || 'unknown',
+        userPrompt: msg.userPrompt || '',
+        aiResponse: msg.content || '',
+        rating,
+        issueCategory,
+        comment,
+      });
+    } catch {
+      // Keep UI responsive; silent fallback
+    }
+  };
+
+  const handleReportSubmit = async (msg, category, comment) => {
+    await handleMessageFeedback(msg, 'report', category, comment);
   };
 
   const hasConversation = messages.length > 0;
@@ -286,7 +417,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
   return (
     <>
-      {/* Sleek Minimal Floating Corner AI Orb (Zero external logos) */}
+      {/* Sleek Minimal Floating Corner AI Orb */}
       {!hideFloatingTrigger && (
         <button
           type="button"
@@ -299,11 +430,11 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           title="BIS AI Yordamchi"
         >
           <FourPointSparkle className="w-5 h-5 text-indigo-300 dark:text-white" />
-          <span className="text-[13px] font-bold tracking-tight hidden sm:inline">BIS AI</span>
+          <span className="text-[13px] font-bold tracking-tight max-sm:hidden">BIS AI</span>
         </button>
       )}
 
-      {/* Right-Side Full-Height Drawer on Desktop; Fullscreen with Back Button on Mobile */}
+      {/* Right-Side Drawer on Desktop (wide reading canvas); Fullscreen on Mobile */}
       {aiModalOpen && (
         <div
           id="aiAssistantBackdrop"
@@ -313,30 +444,19 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           onClick={(e) => {
             if (e.target === e.currentTarget) setAiModalOpen(false);
           }}
-          className="fixed inset-0 z-[1550] flex justify-end bg-slate-950/35 md:bg-slate-950/25 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[1550] flex justify-end bg-slate-950/35 md:bg-slate-950/25"
         >
           <div
             id="aiAssistantWindow"
-            className="relative w-full h-full md:w-[440px] md:max-w-[92vw] border-l border-slate-200/85 dark:border-slate-800 bg-white dark:bg-[#0D111C] shadow-[-16px_0_50px_rgba(15,23,42,0.22)] flex flex-col overflow-hidden"
+            className="relative w-full h-full md:w-[560px] lg:w-[620px] md:max-w-[94vw] border-l border-slate-200/85 dark:border-slate-800 bg-white dark:bg-[#0D111C] shadow-[-16px_0_50px_rgba(15,23,42,0.22)] flex flex-col overflow-hidden"
           >
-            {/* Subtle ambient bottom glow */}
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-[42%] transition-opacity duration-500"
-              style={{
-                opacity: hasConversation ? 0.5 : 0.35,
-                background:
-                  'radial-gradient(70% 85% at 30% 100%, rgba(167, 139, 250, 0.25) 0%, rgba(167, 139, 250, 0) 70%), radial-gradient(65% 85% at 75% 100%, rgba(99, 102, 241, 0.22) 0%, rgba(99, 102, 241, 0) 72%)',
-              }}
-            />
-
-            {/* Top Header Bar (Mobile Back Button + Sparkle + Compose + History + Close) */}
-            <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/90 bg-white/90 dark:bg-[#0D111C]/95 backdrop-blur-md">
+            {/* Top Header Bar */}
+            <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#0D111C]">
               <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
                   id="btnAiMobileBack"
-                  onClick={() => (historyOpen ? setHistoryOpen(false) : setAiModalOpen(false))}
+                  onClick={() => (activeView !== 'chat' ? setActiveView('chat') : setAiModalOpen(false))}
                   className="md:hidden inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[13px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                   aria-label="Orqaga"
                 >
@@ -345,16 +465,16 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                 </button>
 
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                     <FourPointSparkle className="w-5 h-5" />
                   </span>
-                  <span className="text-[14.5px] font-extrabold tracking-tight text-slate-900 dark:text-white">
+                  <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
                     BIS AI
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
                   id="btnAiNewChat"
@@ -368,12 +488,27 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
                 <button
                   type="button"
+                  id="btnAiFeedbackView"
+                  onClick={() => setActiveView((v) => (v === 'feedback' ? 'chat' : 'feedback'))}
+                  title="Fikr-mulohazalar"
+                  aria-label="Fikr-mulohazalar"
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                    activeView === 'feedback'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Flag size={16} />
+                </button>
+
+                <button
+                  type="button"
                   id="btnAiHistoryToggle"
-                  onClick={() => setHistoryOpen((prev) => !prev)}
+                  onClick={() => setActiveView((v) => (v === 'history' ? 'chat' : 'history'))}
                   title="Oldingi chatlar"
                   aria-label="Oldingi chatlar"
                   className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-bold transition ${
-                    historyOpen
+                    activeView === 'history'
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
@@ -388,7 +523,8 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   type="button"
                   id="btnAiCloseModal"
                   onClick={() => setAiModalOpen(false)}
-                  className="hidden md:inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  title="Yopish"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                   aria-label="Yopish"
                 >
                   <X size={18} />
@@ -396,11 +532,10 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
               </div>
             </div>
 
-            {/* Body: Either History List (Images 2-4) OR Active Chat Canvas */}
+            {/* Body: History | Feedback Review | Active Chat Canvas */}
             <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
-              {historyOpen ? (
+              {activeView === 'history' ? (
                 <div id="aiHistoryDrawer" className="flex-1 flex flex-col min-h-0 bg-slate-50/60 dark:bg-[#111521]">
-                  {/* Filter bar matching Image 2 ("Hammasi" + filter toggle) */}
                   <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/70 dark:border-slate-800">
                     <div className="flex items-center gap-1.5">
                       {(['all', 'pinned', 'unread']).map((fkey) => (
@@ -427,7 +562,6 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                     </span>
                   </div>
 
-                  {/* Conversation rows with hover 3-dot menu (Image 3) */}
                   <div className="flex-1 overflow-y-auto p-2 space-y-1">
                     {sortedFilteredConversations.length === 0 ? (
                       <div className="px-4 py-12 text-center text-[13px] text-slate-400">
@@ -508,7 +642,6 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                               </button>
                             )}
 
-                            {/* 4-action popup menu matching Image 3 */}
                             {isMenuOpen && (
                               <div
                                 onClick={(e) => e.stopPropagation()}
@@ -558,118 +691,298 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                     )}
                   </div>
                 </div>
+              ) : activeView === 'feedback' ? (
+                <div id="aiFeedbackPanel" className="flex-1 flex flex-col min-h-0 bg-slate-50/50 dark:bg-[#111521]">
+                  <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <h3 className="text-[14px] font-bold text-slate-900 dark:text-white">
+                        AI sifat nazorati va fikrlar
+                      </h3>
+                      <p className="text-[12px] text-slate-500 dark:text-slate-400">
+                        {feedbackData.isAdmin
+                          ? "Barcha foydalanuvchilarning baholari va shikoyatlari"
+                          : "Siz yuborgan baho va shikoyatlar ro'yxati"}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { id: 'issues', label: 'Muammolar' },
+                        { id: 'all', label: 'Barchasi' },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => loadFeedback(tab.id)}
+                          className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
+                            feedbackData.filter === tab.id
+                              ? 'bg-slate-900 text-white dark:bg-white/15 dark:text-white'
+                              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-white/5'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Summary metrics */}
+                  <div className="grid grid-cols-3 gap-2 px-4 py-3 border-b border-slate-200/70 dark:border-slate-800">
+                    <div className="rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200/80 dark:border-slate-800 px-3 py-2">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Yoqdi</div>
+                      <div className="mt-0.5 text-[17px] font-bold text-slate-900 dark:text-white tabular-nums">
+                        {feedbackData.summary.likes}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200/80 dark:border-slate-800 px-3 py-2">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Yoqmadi</div>
+                      <div className="mt-0.5 text-[17px] font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                        {feedbackData.summary.dislikes}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-white dark:bg-[#161C2C] border border-slate-200/80 dark:border-slate-800 px-3 py-2">
+                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Shikoyat</div>
+                      <div className="mt-0.5 text-[17px] font-bold text-amber-600 dark:text-amber-400 tabular-nums">
+                        {feedbackData.summary.reports}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                    {feedbackData.loading ? (
+                      <div className="py-10 flex items-center justify-center text-slate-400 gap-2 text-[13px]">
+                        <Loader2 size={16} className="animate-spin" />
+                        <span>Yuklanmoqda...</span>
+                      </div>
+                    ) : feedbackData.items.length === 0 ? (
+                      <div className="py-12 text-center text-[13px] text-slate-400">
+                        Hozircha fikr-mulohazalar qayd etilmagan
+                      </div>
+                    ) : (
+                      feedbackData.items.map((item) => (
+                        <div
+                          key={item.feedback_id}
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#161C2C] p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <span className="inline-flex items-center gap-1.5 text-[12px] font-bold text-slate-800 dark:text-slate-100">
+                              {item.rating === 'like' ? (
+                                <ThumbsUp size={13} className="text-indigo-500" />
+                              ) : item.rating === 'dislike' ? (
+                                <ThumbsDown size={13} className="text-rose-500" />
+                              ) : (
+                                <Flag size={13} className="text-amber-500" />
+                              )}
+                              <span>
+                                {item.rating === 'like'
+                                  ? 'Yoqdi'
+                                  : item.rating === 'dislike'
+                                  ? 'Yoqmadi'
+                                  : item.issue_category || 'Muammo xabari'}
+                              </span>
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {item.model_used || 'unknown'}
+                            </span>
+                          </div>
+                          {item.user_prompt && (
+                            <div className="text-[12.5px] text-slate-600 dark:text-slate-300">
+                              <span className="font-semibold">Savol: </span>
+                              {item.user_prompt}
+                            </div>
+                          )}
+                          {item.comment && (
+                            <div className="text-[12.5px] text-rose-600 dark:text-rose-300 font-medium">
+                              Izoh: {item.comment}
+                            </div>
+                          )}
+                          {item.ai_response && (
+                            <div className="text-[12px] text-slate-500 dark:text-slate-400 line-clamp-3">
+                              {item.ai_response}
+                            </div>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               ) : (
-                <div className="flex-1 flex flex-col min-h-0 px-4 pb-4">
+                <div className="flex-1 flex flex-col min-h-0">
                   {!hasConversation ? (
-                    <div className="flex-1 flex flex-col justify-between py-6 overflow-y-auto">
-                      <div className="flex flex-col items-center text-center pt-6">
-                        <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400">
+                    <div className="flex-1 flex flex-col justify-between px-5 py-6 overflow-y-auto">
+                      <div className="flex flex-col items-center text-center pt-8">
+                        <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                           <FourPointSparkle className="w-7 h-7" />
                         </div>
-                        <h2 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white">
+                        <h2 className="text-[21px] font-bold tracking-tight text-slate-900 dark:text-white">
                           Qanday yordam bera olaman?
                         </h2>
-                        <p className="mt-1.5 text-[12.5px] text-slate-500 dark:text-slate-400 max-w-[300px]">
-                          Guruhlar, test natijalari, chat xabarlari yoki dars rejasi bo&apos;yicha savol bering
+                        <p className="mt-1.5 text-[13.5px] text-slate-500 dark:text-slate-400 max-w-[340px] leading-relaxed">
+                          Darslar, o&apos;quvchilar, oylik hisoboti yoki rasm tahlili bo&apos;yicha qisqa va aniq javob oling
                         </p>
                       </div>
 
-                      <div className="space-y-2 pt-6">
-                        {QUICK_SUGGESTIONS.map((topic, idx) => (
+                      <div className="space-y-2 pt-8 max-w-xl w-full mx-auto">
+                        {QUICK_SUGGESTIONS.map((item, idx) => (
                           <button
                             key={idx}
                             type="button"
-                            onClick={() => handleSend(topic)}
-                            className="w-full text-left rounded-xl bg-slate-50/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-800 px-3.5 py-3 text-[13px] leading-snug font-medium text-slate-800 dark:text-slate-100 hover:border-indigo-400 dark:hover:border-indigo-500/60 transition"
+                            onClick={() => handleSend(item.label, item.mode)}
+                            className="w-full text-left rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-4 py-3 text-[13.5px] leading-snug font-medium text-slate-800 dark:text-slate-100 hover:border-indigo-400 dark:hover:border-indigo-500/60 transition"
                           >
-                            {topic}
+                            {item.label}
                           </button>
                         ))}
                       </div>
                     </div>
                   ) : (
-                    <div className="flex-1 overflow-y-auto py-4 space-y-4">
-                      {messages.map((msg, idx) =>
+                    <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+                      {messages.map((msg) =>
                         msg.role === 'user' ? (
-                          <div key={idx} className="flex justify-end">
-                            <div className="max-w-[85%] rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2.5 text-[13.5px] leading-relaxed text-white shadow-sm whitespace-pre-line">
-                              {msg.content}
+                          <div key={msg.id} className="flex justify-end" data-testid="user-message-bubble">
+                            <div className="max-w-[75%] rounded-2xl rounded-tr-sm bg-indigo-600 dark:bg-indigo-600 px-4 py-2.5 text-[15px] leading-[1.55] text-white whitespace-pre-line">
+                              {msg.imageDataUrl && (
+                                <img
+                                  src={msg.imageDataUrl}
+                                  alt="Yuklangan rasm"
+                                  className="mb-2 max-h-48 rounded-xl object-cover"
+                                />
+                              )}
+                              <div>{msg.content}</div>
                             </div>
                           </div>
                         ) : (
-                          <div key={idx} className="flex justify-start">
-                            <div className="max-w-[90%] rounded-2xl rounded-bl-md bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 px-4 py-3 text-[13.5px] leading-relaxed text-slate-800 dark:text-slate-100 whitespace-pre-line">
-                              {msg.content}
-                            </div>
-                          </div>
+                          <AiMessageBlock
+                            key={msg.id}
+                            msg={msg}
+                            isFresh={Boolean(msg.isFresh)}
+                            onFeedback={handleMessageFeedback}
+                            onOpenReport={(target) => setReportTargetMsg(target)}
+                          />
                         )
                       )}
 
-                      {isLoading && (
-                        <div className="flex justify-start">
-                          <div className="rounded-2xl bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200/70 dark:border-slate-800 px-4 py-3 flex items-center gap-2.5 text-slate-500 dark:text-slate-300">
-                            <Loader2 size={15} className="animate-spin text-indigo-500" />
-                            <span className="text-[13px] font-medium">Javob yozmoqda...</span>
-                          </div>
-                        </div>
-                      )}
+                      {isLoading && <AiThinkingIndicator hasImage={sendingHasImage} />}
 
                       <div ref={messagesEndRef} />
                     </div>
                   )}
 
-                  {errorBanner && (
-                    <div className="mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12px] font-semibold text-rose-600 dark:text-rose-400">
-                      {errorBanner}
+                  {/* Bottom Composer Area */}
+                  <div className="px-4 pb-4 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-[#0D111C]">
+                    {/* Smart Router Quick Action Strip */}
+                    <div className="mb-2 flex items-center gap-1.5 overflow-x-auto">
+                      {SMART_MODE_ACTIONS.map((act) => (
+                        <button
+                          key={act.id}
+                          type="button"
+                          disabled={isLoading}
+                          onClick={() => handleSend(act.prompt, act.id)}
+                          className="shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-white/[0.03] px-2.5 py-1 text-[12px] font-semibold text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 disabled:opacity-40 transition"
+                        >
+                          {act.label}
+                        </button>
+                      ))}
                     </div>
-                  )}
 
-                  {/* Clean Text Chat Input */}
-                  <form
-                    autoComplete="off"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      handleSend();
-                    }}
-                    className="mt-2 flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 shadow-sm focus-within:border-indigo-500 transition"
-                  >
-                    <input
-                      ref={inputRef}
-                      type="text"
-                      id="aiAssistantInput"
-                      name="bis_ai_prompt_field"
+                    {errorBanner && (
+                      <div className="mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12.5px] font-semibold text-rose-600 dark:text-rose-400">
+                        {errorBanner}
+                      </div>
+                    )}
+
+                    {attachedImage && (
+                      <div className="mb-2 inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-1.5 pr-2.5">
+                        <img
+                          src={attachedImage.dataUrl}
+                          alt={attachedImage.name}
+                          className="h-10 w-10 rounded-lg object-cover"
+                        />
+                        <span className="max-w-[180px] truncate text-[12px] font-medium text-slate-700 dark:text-slate-200">
+                          {attachedImage.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAttachedImage(null)}
+                          aria-label="Rasmni olib tashlash"
+                          className="text-slate-400 hover:text-rose-500"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    )}
+
+                    <form
                       autoComplete="off"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      data-lpignore="true"
-                      data-transparent-input="true"
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                      placeholder="Savolingizni yozing..."
-                      className="flex-1 bg-transparent text-[13.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 !border-0 !outline-none !ring-0"
-                      style={{ outline: 'none', boxShadow: 'none', border: 'none' }}
-                      disabled={isLoading}
-                    />
-                    <button
-                      type="submit"
-                      id="aiAssistantSendBtn"
-                      disabled={!input.trim() || isLoading}
-                      className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0"
-                      aria-label="Yuborish"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSend();
+                      }}
+                      className="flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#131A2A] px-2.5 py-2 focus-within:border-indigo-500 transition"
                     >
-                      {isLoading ? (
-                        <Loader2 size={16} className="animate-spin" />
-                      ) : (
-                        <Send size={16} strokeWidth={2.2} />
-                      )}
-                    </button>
-                  </form>
+                      <input
+                        ref={imageInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={handlePickImage}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => imageInputRef.current?.click()}
+                        disabled={isLoading}
+                        aria-label="Rasm yuklash"
+                        title="Rasm tahlili uchun yuklash"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-40 transition"
+                      >
+                        <ImagePlus size={18} />
+                      </button>
+
+                      <input
+                        ref={inputRef}
+                        type="text"
+                        id="aiAssistantInput"
+                        name="bis_ai_prompt_field"
+                        autoComplete="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        data-lpignore="true"
+                        data-transparent-input="true"
+                        value={input}
+                        onChange={(e) => setInput(e.target.value)}
+                        placeholder="Savolingizni yozing..."
+                        className="flex-1 bg-transparent text-[14.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 !border-0 !outline-none !ring-0"
+                        style={{ outline: 'none', boxShadow: 'none', border: 'none' }}
+                        disabled={isLoading}
+                      />
+
+                      <button
+                        type="submit"
+                        id="aiAssistantSendBtn"
+                        disabled={(!input.trim() && !attachedImage) || isLoading}
+                        className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0"
+                        aria-label="Yuborish"
+                      >
+                        {isLoading ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : (
+                          <Send size={16} strokeWidth={2.2} />
+                        )}
+                      </button>
+                    </form>
+                  </div>
                 </div>
               )}
             </div>
           </div>
         </div>
       )}
+
+      {/* Report Issue Modal */}
+      <AiReportIssueModal
+        msg={reportTargetMsg}
+        onClose={() => setReportTargetMsg(null)}
+        onSubmit={handleReportSubmit}
+      />
     </>
   );
 }

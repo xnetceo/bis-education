@@ -6117,3 +6117,214 @@ body.theme-dark .tt-sched-pill.active {
   padding-top: 12px;
   border-top: 1px solid var(--border-primary);
 }
+
+/* ==================== BIS AI: THINKING SHIMMER & CLEAN MARKDOWN PROSE ==================== */
+@keyframes bisAiShimmerText {
+  0% {
+    background-position: 200% 50%;
+  }
+  100% {
+    background-position: -200% 50%;
+  }
+}
+
+@keyframes bisAiSparkleFloat {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.12) rotate(16deg);
+    opacity: 1;
+  }
+}
+
+.bis-ai-shimmer {
+  background: linear-gradient(
+    90deg,
+    #64748B 0%,
+    #64748B 30%,
+    #0F172A 50%,
+    #64748B 70%,
+    #64748B 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: bisAiShimmerText 2.2s linear infinite;
+}
+
+.dark .bis-ai-shimmer,
+body.theme-dark .bis-ai-shimmer {
+  background: linear-gradient(
+    90deg,
+    #94A3B8 0%,
+    #94A3B8 30%,
+    #F8FAFC 50%,
+    #94A3B8 70%,
+    #94A3B8 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.bis-ai-sparkle-think {
+  animation: bisAiSparkleFloat 1.8s ease-in-out infinite;
+}
+
+.bis-ai-markdown {
+  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  color: #1E293B;
+  word-break: break-word;
+}
+
+.dark .bis-ai-markdown,
+body.theme-dark .bis-ai-markdown {
+  color: #E2E8F0;
+}
+
+.bis-ai-markdown p {
+  margin: 0 0 0.85em 0;
+}
+
+.bis-ai-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.bis-ai-markdown h1,
+.bis-ai-markdown h2,
+.bis-ai-markdown h3,
+.bis-ai-markdown h4 {
+  font-weight: 700;
+  color: #0F172A;
+  margin: 1.1em 0 0.45em;
+  line-height: 1.35;
+}
+
+.dark .bis-ai-markdown h1,
+.dark .bis-ai-markdown h2,
+.dark .bis-ai-markdown h3,
+.dark .bis-ai-markdown h4,
+body.theme-dark .bis-ai-markdown h1,
+body.theme-dark .bis-ai-markdown h2,
+body.theme-dark .bis-ai-markdown h3,
+body.theme-dark .bis-ai-markdown h4 {
+  color: #F8FAFC;
+}
+
+.bis-ai-markdown h1 { font-size: 17px; }
+.bis-ai-markdown h2 { font-size: 16px; }
+.bis-ai-markdown h3 { font-size: 15px; }
+
+.bis-ai-markdown strong {
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.dark .bis-ai-markdown strong,
+body.theme-dark .bis-ai-markdown strong {
+  color: #FFFFFF;
+}
+
+.bis-ai-markdown ul,
+.bis-ai-markdown ol {
+  margin: 0.45em 0 0.85em 0;
+  padding-left: 1.35em;
+}
+
+.bis-ai-markdown ul {
+  list-style-type: disc;
+}
+
+.bis-ai-markdown ol {
+  list-style-type: decimal;
+}
+
+.bis-ai-markdown li {
+  margin-bottom: 0.35em;
+}
+
+.bis-ai-markdown li:last-child {
+  margin-bottom: 0;
+}
+
+.bis-ai-markdown hr {
+  border: 0;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.22);
+  margin: 1em 0;
+}
+
+.bis-ai-markdown blockquote {
+  margin: 0.7em 0;
+  padding: 0.15em 0 0.15em 0.9em;
+  border-left: 2px solid rgba(99, 102, 241, 0.45);
+  color: #475569;
+}
+
+.dark .bis-ai-markdown blockquote,
+body.theme-dark .bis-ai-markdown blockquote {
+  color: #94A3B8;
+}
+
+.bis-ai-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  padding: 0.12em 0.38em;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.06);
+  color: #1E293B;
+}
+
+.dark .bis-ai-markdown code,
+body.theme-dark .bis-ai-markdown code {
+  background: rgba(255, 255, 255, 0.08);
+  color: #E2E8F0;
+}
+
+.bis-ai-markdown pre {
+  margin: 0.75em 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #0F172A;
+  color: #E2E8F0;
+  overflow-x: auto;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.bis-ai-markdown pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+.bis-ai-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75em 0;
+  font-size: 13.5px;
+}
+
+.bis-ai-markdown th,
+.bis-ai-markdown td {
+  padding: 7px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  text-align: left;
+}
+
+.bis-ai-markdown th {
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.dark .bis-ai-markdown th,
+body.theme-dark .bis-ai-markdown th {
+  color: #F8FAFC;
+}
+

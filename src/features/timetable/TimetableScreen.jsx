@@ -229,7 +229,7 @@ export default function TimetableScreen() {
     setIsSubmitting(true);
     setSubmitError('');
     try {
-      const ok = await createGroup({
+      const result = await createGroup({
         id: cleanCode,
         name: cleanCode,
         level: newLevel,
@@ -241,10 +241,10 @@ export default function TimetableScreen() {
         room: assignedTeacherRoom,
         price: 500000,
       });
-      if (ok !== false) {
+      if (result && result.ok === true) {
         setCreateModal(null);
       } else {
-        setSubmitError('Qaytadan urining');
+        setSubmitError(result?.error || 'Qaytadan urining');
       }
     } catch {
       setSubmitError('Qaytadan urining');
