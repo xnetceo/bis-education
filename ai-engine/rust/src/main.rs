@@ -16,7 +16,8 @@ use tower_http::cors::CorsLayer;
 
 use crate::nvidia::call_nvidia_nim;
 use crate::router::{
-    build_role_scoped_system_prompt, choose_ai_route, MODEL_KIMI_PRO, MODEL_NEMOTRON_LIGHTNING,
+    build_role_scoped_system_prompt, choose_ai_route, MODEL_MISTRAL_LARGE, MODEL_PRIMARY_TEXT,
+    MODEL_PRIMARY_VISION,
 };
 use crate::supabase::load_role_scoped_context;
 
@@ -54,8 +55,9 @@ async fn handle_health() -> Json<Value> {
         "ok": true,
         "engine": "rust-ai-router",
         "models": {
-            "deepAnalysis": MODEL_KIMI_PRO,
-            "fastChat": MODEL_NEMOTRON_LIGHTNING
+            "primaryText": MODEL_PRIMARY_TEXT,
+            "primaryVision": MODEL_PRIMARY_VISION,
+            "fallbackLarge": [MODEL_MISTRAL_LARGE]
         },
         "nvidiaKeyConfigured": key_present
     }))
@@ -96,6 +98,8 @@ async fn handle_chat(
 
     let route = choose_ai_route(&prompt, &payload.mode, image);
     let ctx = load_role_scoped_context(&state.http, &payload.user, payload.platform_state.as_ref()).await;
+    let students_count = ctx.students.len();
+    let groups_count = ctx.groups.len();
     let system_prompt = build_role_scoped_system_prompt(
         &ctx.user,
         &ctx.role,
@@ -148,7 +152,12 @@ async fn handle_chat(
                 "routedModel": route.primary_model,
                 "routeTier": route.tier,
                 "routeReason": route.reason,
-                "engine": "rust-ai-router"
+                "engine": "rust-ai-router",
+                "dbStats": {
+                    "studentsCount": students_count,
+                    "groupsCount": groups_count,
+                    "dbConnected": true
+                }
             })),
         ),
         Err((status, _)) => {
@@ -182,8 +191,8 @@ async fn main() {
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     println!(
-        "[BIS Rust AI Router] Listening on http://{} (deep={}, fast={})",
-        addr, MODEL_KIMI_PRO, MODEL_NEMOTRON_LIGHTNING
+        "[BIS Rust AI Router] Listening on http://{} (text={}, vision={})",
+        addr, MODEL_PRIMARY_TEXT, MODEL_PRIMARY_VISION
     );
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
     axum::serve(listener, app).await.expect("serve");

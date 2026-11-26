@@ -1,7 +1,9 @@
 use reqwest::Client;
 use serde_json::{json, Value};
 
-use crate::router::{strip_think_blocks, RouteDecision, MODEL_KIMI_PRO, NVIDIA_NIM_ENDPOINT};
+use crate::router::{
+    strip_think_blocks, RouteDecision, MODEL_KIMI_PRO, MODEL_PRIMARY_VISION, NVIDIA_NIM_ENDPOINT,
+};
 
 pub async fn call_nvidia_nim(
     client: &Client,
@@ -13,7 +15,8 @@ pub async fn call_nvidia_nim(
     let mut last_err = "NVIDIA NIM javob bermadi".to_string();
 
     for &model in &route.model_chain {
-        let model_messages: Vec<Value> = if route.has_image && model != MODEL_KIMI_PRO {
+        let is_vision = model == MODEL_PRIMARY_VISION || model == MODEL_KIMI_PRO;
+        let model_messages: Vec<Value> = if route.has_image && !is_vision {
             messages
                 .iter()
                 .map(|m| {
@@ -33,13 +36,21 @@ pub async fn call_nvidia_nim(
             messages.to_vec()
         };
 
-        let body = json!({
+        let mut body = json!({
             "model": model,
             "messages": model_messages,
             "max_tokens": route.max_tokens,
             "temperature": route.temperature,
             "stream": false
         });
+        if model.to_lowercase().contains("nemotron") {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "chat_template_kwargs".to_string(),
+                    json!({ "enable_thinking": false }),
+                );
+            }
+        }
 
         match client
             .post(NVIDIA_NIM_ENDPOINT)

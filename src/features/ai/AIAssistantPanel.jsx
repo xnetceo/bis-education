@@ -356,7 +356,8 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         content: replyText,
         userPrompt: finalPrompt,
         modelUsed: result?.model || result?.routedModel || 'unknown',
-        routeTier: result?.routeTier || 'fast_lightning',
+        routeTier: result?.routeTier || 'chat',
+        dbStats: result?.dbStats || null,
         isFresh: true,
         rating: '',
         reported: false,
@@ -814,10 +815,10 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                           <FourPointSparkle className="w-7 h-7" />
                         </div>
                         <h2 className="text-[21px] font-bold tracking-tight text-slate-900 dark:text-white">
-                          Qanday yordam bera olaman?
+                          Salom! Men BIS AI yordamchisiman.
                         </h2>
                         <p className="mt-1.5 text-[13.5px] text-slate-500 dark:text-slate-400 max-w-[340px] leading-relaxed">
-                          Darslar, o&apos;quvchilar, oylik hisoboti yoki rasm tahlili bo&apos;yicha qisqa va aniq javob oling
+                          Sizga qanday yordam bera olaman?
                         </p>
                       </div>
 

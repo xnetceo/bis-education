@@ -39,8 +39,9 @@ export async function askNvidiaAI({
     conversationId: data?.conversationId || conversationId || '',
     model: data?.model || data?.routedModel || '',
     routedModel: data?.routedModel || data?.model || '',
-    routeTier: data?.routeTier || 'fast_lightning',
+    routeTier: data?.routeTier || 'chat',
     engine: data?.engine || '',
+    dbStats: data?.dbStats || null,
   };
 }
 

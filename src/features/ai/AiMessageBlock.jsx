@@ -344,6 +344,18 @@ export function AiMessageBlock({
             </div>
           )}
 
+          {!isRevealing && (msg.modelUsed || msg.dbStats) && (
+            <div
+              data-testid="ai-debug-meta"
+              className="mt-1.5 text-[11px] font-mono text-slate-400 dark:text-slate-500 select-text"
+            >
+              Model: {msg.modelUsed || 'unknown'}
+              {typeof msg.dbStats?.studentsCount === 'number'
+                ? ` | DB talabalari: ${msg.dbStats.studentsCount}`
+                : ''}
+            </div>
+          )}
+
           {/* Compact inline optional note after clicking ThumbsDown */}
           {dislikeBoxOpen && (
             <form

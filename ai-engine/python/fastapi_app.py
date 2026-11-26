@@ -13,13 +13,15 @@ from pydantic import BaseModel
 
 from router_logic import (
     MODEL_KIMI_PRO,
-    MODEL_NEMOTRON_LIGHTNING,
+    MODEL_MISTRAL_LARGE,
+    MODEL_PRIMARY_TEXT,
+    MODEL_PRIMARY_VISION,
     build_role_scoped_system_prompt,
     choose_ai_route,
 )
 from server import call_nvidia_nim, enrich_supabase_role_context
 
-app = FastAPI(title="BIS Smart AI Router (Python)", version="2.0.0")
+app = FastAPI(title="BIS Smart AI Router (Python)", version="3.0.0")
 
 
 class ChatRequest(BaseModel):
@@ -37,8 +39,9 @@ def health() -> Dict[str, Any]:
         "ok": True,
         "engine": "python-fastapi-ai-router",
         "models": {
-            "deepAnalysis": MODEL_KIMI_PRO,
-            "fastChat": MODEL_NEMOTRON_LIGHTNING,
+            "primaryText": MODEL_PRIMARY_TEXT,
+            "primaryVision": MODEL_PRIMARY_VISION,
+            "fallbackLarge": [MODEL_MISTRAL_LARGE, MODEL_KIMI_PRO],
         },
     }
 
@@ -79,6 +82,7 @@ def ai_chat(req: ChatRequest) -> Dict[str, Any]:
         nim_messages.append({"role": "user", "content": req.prompt})
 
     reply_text, model_used = call_nvidia_nim(api_key, route, nim_messages)
+    db_counts = enriched.get("db_counts") or {}
     return {
         "ok": True,
         "reply": reply_text,
@@ -87,4 +91,10 @@ def ai_chat(req: ChatRequest) -> Dict[str, Any]:
         "routeTier": route.tier,
         "routeReason": route.reason,
         "engine": "python-fastapi-ai-router",
+        "dbStats": {
+            "studentsCount": int(db_counts.get("students_count", 0)),
+            "teachersCount": int(db_counts.get("teachers_count", 0)),
+            "groupsCount": int(db_counts.get("active_groups_count", 0)),
+            "dbConnected": bool(enriched.get("db_connected")),
+        },
     }
