@@ -48,6 +48,10 @@ function normalizeDisplayText(raw) {
   return String(raw || '')
     .replace(/[„“”«»]/g, '"')
     .replace(/[‘’]/g, "'")
+    .replace(
+      /\b(?:nvidia|mistralai|deepseek-ai|google|moonshotai|z-ai)\/[a-z0-9._-]+\b/gi,
+      'BIS AI'
+    )
     .replace(/^\s*[-*_]{3,}\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
@@ -291,12 +295,20 @@ export function AiMessageBlock({
           )}
 
           {/* Compact NotebookLM-style RAG Source Citations */}
-          {!isRevealing && Array.isArray(msg.sources) && msg.sources.length > 0 && (
+          {!isRevealing && (() => {
+            const sourceList =
+              Array.isArray(msg.sources) && msg.sources.length > 0
+                ? msg.sources
+                : Array.isArray(msg.citations)
+                  ? msg.citations
+                  : [];
+            if (sourceList.length === 0) return null;
+            return (
             <div
               className="mt-2.5 flex flex-wrap items-center gap-1.5"
               data-testid="ai-rag-sources"
             >
-              {msg.sources.map((src, idx) => {
+              {sourceList.map((src, idx) => {
                 const isObj = src && typeof src === 'object';
                 const bookTitle = isObj ? src.bookTitle || src.title || src.book || '' : '';
                 const unitText = isObj
@@ -325,7 +337,8 @@ export function AiMessageBlock({
                 );
               })}
             </div>
-          )}
+            );
+          })()}
 
           {/* Minimalist Flush Action Bar (No border box, quiet icons directly under text) */}
           {!isRevealing && (

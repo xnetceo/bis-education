@@ -16,19 +16,23 @@ export async function askNvidiaAI({
   conversationId,
   mode = 'chat',
   imageDataUrl = '',
+  imageUrl = '',
   groupId = '',
   bookId = '',
   unit = '',
+  signal,
 }) {
   const response = await fetch(resolveApiUrl('/api/ai/chat'), {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    signal,
     body: JSON.stringify({
       prompt,
       messages,
       conversationId: conversationId || '',
       mode,
       imageDataUrl: imageDataUrl || '',
+      ...(imageUrl ? { imageUrl } : {}),
       ...(groupId ? { groupId } : {}),
       ...(bookId ? { bookId } : {}),
       ...(unit ? { unit } : {}),
@@ -59,10 +63,8 @@ export async function askNvidiaAI({
     conversationId: data?.conversationId || conversationId || '',
     actionsExecuted: rawActions,
     sources: rawSources,
-    model: data?.model || data?.routedModel || '',
-    routedModel: data?.routedModel || data?.model || '',
+    citations: rawSources,
     routeTier: data?.routeTier || 'chat',
-    engine: data?.engine || '',
   };
 }
 
@@ -578,4 +580,22 @@ export async function requestHomeworkSubmissionAiReview(submissionId, payload = 
   }
   return data;
 }
+
+export async function submitHomeworkEntry(payload) {
+  const response = await fetch(resolveApiUrl('/api/homework/submissions'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Uyga vazifani topshirib bo‘lmadi');
+  }
+  return data;
+}
+
+export async function fetchHomeworkHub(groupId = '') {
+  return fetchHomeworkAssignments(groupId);
+}
+
 

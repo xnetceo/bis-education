@@ -28,6 +28,13 @@ import {
   parseMultipartBuffer,
   sanitizeUzbekAiReply,
 } from './nvidiaClient.ts';
+import {
+  uploadBufferToR2,
+  getR2PresignedUrl,
+  isR2Configured,
+  normalizeR2Prefix,
+} from './r2Storage.ts';
+import { formatSupabaseError } from './supabaseFallbackHelpers.ts';
 
 export interface RagRouteDeps {
   uploadsDir: string;
@@ -160,8 +167,10 @@ async function sbRest(
   pathQuery: string,
   payload?: any,
   prefer = ''
-): Promise<{ ok: boolean; status: number; data: any }> {
-  if (!cfg.url || !cfg.serviceKey) return { ok: false, status: 0, data: null };
+): Promise<{ ok: boolean; status: number; data: any; errText: string }> {
+  if (!cfg.url || !cfg.serviceKey) {
+    return { ok: false, status: 0, data: null, errText: 'Supabase sozlanmagan' };
+  }
   const headers: Record<string, string> = {
     apikey: cfg.serviceKey,
     Authorization: `Bearer ${cfg.serviceKey}`,
@@ -183,10 +192,22 @@ async function sbRest(
     } catch {
       data = text;
     }
-    return { ok: resp.ok, status: resp.status, data };
-  } catch {
-    return { ok: false, status: 0, data: null };
+    return { ok: resp.ok, status: resp.status, data, errText: resp.ok ? '' : text };
+  } catch (err: any) {
+    return { ok: false, status: 0, data: null, errText: err?.message || 'Supabase aloqa xatosi' };
   }
+}
+
+function isMissingTableError(res: { status: number; data: any; errText?: string }): boolean {
+  const code = String(res.data?.code || '').trim();
+  const txt = `${res.errText || ''} ${res.data?.message || ''}`.toLowerCase();
+  return (
+    res.status === 404 ||
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    txt.includes('could not find the table') ||
+    txt.includes('does not exist')
+  );
 }
 
 async function uploadToSupabaseStorage(
@@ -226,6 +247,54 @@ async function uploadToSupabaseStorage(
   } catch {
     return null;
   }
+}
+
+async function uploadMediaR2First(
+  deps: RagRouteDeps,
+  bucketOrPrefix: string,
+  ownerFolder: string,
+  fileName: string,
+  buffer: Buffer,
+  contentType: string,
+  expiresIn = 3600
+): Promise<{ storage: 'r2' | 'supabase'; bucket: string; storagePath: string; signedUrl: string; expiresIn: number } | null> {
+  const normalizedPrefix = normalizeR2Prefix(bucketOrPrefix);
+  const r2Result = await uploadBufferToR2({
+    prefix: normalizedPrefix,
+    ownerFolder,
+    fileName,
+    buffer,
+    contentType,
+    expiresInSeconds: expiresIn,
+  });
+  if (r2Result) {
+    return {
+      storage: 'r2',
+      bucket: normalizedPrefix,
+      storagePath: r2Result.storagePath,
+      signedUrl: r2Result.signedUrl,
+      expiresIn: r2Result.expiresIn,
+    };
+  }
+
+  const ext = resolveSafeExt(fileName, contentType) || '.bin';
+  const storedFileName = `${Date.now()}-${crypto.randomUUID()}${ext}`;
+  const sbBucket = PRIVATE_MEDIA_BUCKETS.has(bucketOrPrefix) ? bucketOrPrefix : normalizedPrefix;
+  const sbUploaded = await uploadToSupabaseStorage(
+    deps,
+    sbBucket,
+    `${ownerFolder}/${storedFileName}`,
+    buffer,
+    contentType
+  );
+  if (!sbUploaded) return null;
+  return {
+    storage: 'supabase',
+    bucket: sbBucket,
+    storagePath: sbUploaded.storagePath,
+    signedUrl: sbUploaded.signedUrl,
+    expiresIn: sbUploaded.expiresIn,
+  };
 }
 
 async function createSupabaseSignedUrl(
@@ -413,25 +482,28 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
 
     const bucket = PRIVATE_MEDIA_BUCKETS.has(requestedBucket) ? requestedBucket : 'chat-media';
-    const storedFileName = `${Date.now()}-${crypto.randomUUID()}${ext}`;
-    const objectPath = `${ownerFolder}/${storedFileName}`;
+    const safeOrigName = sanitizeFileName(fileName);
+    const finalName = safeOrigName.includes('.') ? safeOrigName : `${safeOrigName}${ext}`;
 
-    const uploaded = await uploadToSupabaseStorage(deps, bucket, objectPath, buffer, mimeType);
+    const uploaded = await uploadMediaR2First(deps, bucket, ownerFolder, finalName, buffer, mimeType, 3600);
     if (!uploaded) {
       res.status(503).json({
         ok: false,
-        error: 'Bulutli xotira ulanmagan. Iltimos, Supabase Storage sozlamalarini tekshiring.',
+        error: 'Bulutli xotira ulanmagan. Iltimos, R2 yoki Supabase Storage sozlamalarini tekshiring.',
       });
       return;
     }
 
     res.json({
       ok: true,
-      bucket,
+      storage: uploaded.storage,
+      bucket: uploaded.bucket,
       storage_path: uploaded.storagePath,
+      storagePath: uploaded.storagePath,
       signedUrl: uploaded.signedUrl,
+      url: uploaded.signedUrl,
       expiresIn: uploaded.expiresIn,
-      fileName: sanitizeFileName(fileName),
+      fileName: safeOrigName,
       mimeType,
       sizeBytes: buffer.length,
     });
@@ -462,8 +534,28 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       return;
     }
 
-    const cfg = deps.resolveSupabaseConfig();
     const expiresIn = Math.min(86400, Math.max(300, Number(req.query.expiresIn) || 3600));
+    const canonicalPath = `${check.bucket}/${check.objectPath}`;
+
+    // Primary: Cloudflare R2 presigned URL when configured
+    if (isR2Configured()) {
+      const r2Url = await getR2PresignedUrl(canonicalPath, expiresIn);
+      if (r2Url) {
+        res.json({
+          ok: true,
+          storage: 'r2',
+          storage_path: canonicalPath,
+          storagePath: canonicalPath,
+          signedUrl: r2Url,
+          url: r2Url,
+          expiresIn,
+        });
+        return;
+      }
+    }
+
+    // Fallback: Supabase Storage signed URL
+    const cfg = deps.resolveSupabaseConfig();
     const signedUrl = await createSupabaseSignedUrl(cfg, check.bucket, check.objectPath, expiresIn);
     if (!signedUrl) {
       res.status(404).json({ ok: false, error: 'Fayl uchun imzolangan havola yaratib bolmadi' });
@@ -472,8 +564,11 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     res.json({
       ok: true,
-      storage_path: `${check.bucket}/${check.objectPath}`,
+      storage: 'supabase',
+      storage_path: canonicalPath,
+      storagePath: canonicalPath,
       signedUrl,
+      url: signedUrl,
       expiresIn,
     });
   });
@@ -556,8 +651,16 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         return;
       }
       const ext = resolveSafeExt(fileName, mimeType) || '.pdf';
-      const objPath = `${ownerFolder}/${bookId}-${sanitizeFileName(fileName).replace(/\.[^.]+$/, '')}${ext}`;
-      const uploaded = await uploadToSupabaseStorage(deps, 'library-books', objPath, fileBuffer, mimeType);
+      const bookFileName = `${bookId}-${sanitizeFileName(fileName).replace(/\.[^.]+$/, '')}${ext}`;
+      const uploaded = await uploadMediaR2First(
+        deps,
+        'library-books',
+        ownerFolder,
+        bookFileName,
+        fileBuffer,
+        mimeType,
+        3600
+      );
       if (uploaded) {
         storagePath = uploaded.storagePath;
         signedUrl = uploaded.signedUrl;
@@ -647,11 +750,24 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       if (bIns.ok) {
         persistedToSupabase = true;
         for (let i = 0; i < chunkRows.length; i += 25) {
-          await sbRest(cfg, 'POST', 'library_chunks', chunkRows.slice(i, i + 25), 'return=minimal');
+          const cIns = await sbRest(cfg, 'POST', 'library_chunks', chunkRows.slice(i, i + 25), 'return=minimal');
+          if (!cIns.ok) {
+            console.error('[ragRoutes] library_chunks insert error:', cIns.status, cIns.errText);
+          }
         }
         if (scheduleRows.length > 0) {
-          await sbRest(cfg, 'POST', 'lesson_unit_schedule', scheduleRows, 'return=minimal');
+          const sIns = await sbRest(cfg, 'POST', 'lesson_unit_schedule', scheduleRows, 'return=minimal');
+          if (!sIns.ok) {
+            console.error('[ragRoutes] lesson_unit_schedule insert error:', sIns.status, sIns.errText);
+          }
         }
+      } else if (!isMissingTableError(bIns)) {
+        console.error('[ragRoutes] library_books insert failed:', bIns.status, bIns.errText);
+        const mapped = formatSupabaseError(bIns, "Kitob bazaga saqlanmadi. Qayta urinib ko'ring.");
+        res.status(mapped.httpStatus).json({ ok: false, error: mapped.message });
+        return;
+      } else {
+        console.warn('[ragRoutes] library_books table missing in Supabase; falling back to local store');
       }
     }
 
@@ -775,7 +891,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       if (groupId) delFilter.push(`group_id=eq.${encodeURIComponent(String(groupId))}`);
       await sbRest(cfg, 'DELETE', `lesson_unit_schedule?${delFilter.join('&')}`);
       const ins = await sbRest(cfg, 'POST', 'lesson_unit_schedule', scheduleRows, 'return=representation');
-      if (ins.ok) savedToSupabase = true;
+      if (ins.ok) {
+        savedToSupabase = true;
+      } else if (!isMissingTableError(ins)) {
+        console.error('[ragRoutes] lesson_unit_schedule save failed:', ins.status, ins.errText);
+        const mapped = formatSupabaseError(ins, "Dars rejasi bazaga saqlanmadi. Qayta urinib ko'ring.");
+        res.status(mapped.httpStatus).json({ ok: false, error: mapped.message });
+        return;
+      }
     }
 
     if (!savedToSupabase) {
@@ -871,7 +994,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       const localChunks = store.chunks.filter(
         (c) =>
           c.book_id === String(bookId) &&
-          (c.teacher_id === teacherId || true) &&
+          (c.teacher_id === teacherId || c.is_center_book === true) &&
           (unitNum === null || c.unit_number === unitNum)
       );
       if (localChunks.length > 0) {
@@ -934,11 +1057,15 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       temperature: 0.25,
     });
 
-    const generatedContent =
-      llmRes?.text ||
-      sanitizeUzbekAiReply(
-        `Unit ${unitNum ?? 1} uchun ${genType} tayyorlandi.\n\nManbalar asosida asosiy mashqlar va tekshiruv savollari jamlandi.`
-      );
+    if (!llmRes?.text || !String(llmRes.text).trim()) {
+      console.error('[ragRoutes] /api/library/generate AI call failed for bookId=', bookId, 'type=', genType);
+      res.status(502).json({
+        ok: false,
+        error: "AI xizmati material yaratib bera olmadi. Bir ozdan so'ng qayta urinib ko'ring.",
+      });
+      return;
+    }
+    const generatedContent = sanitizeUzbekAiReply(llmRes.text);
 
     // Optional Magpie TTS audio clip for voice_test
     let audioAttachment: { storage_path: string; signedUrl: string } | undefined;
@@ -948,13 +1075,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       const ttsAudio = await callNvidiaTts(ttsText);
       if (ttsAudio) {
         const ownerFolder = teacherId.replace(/[^a-zA-Z0-9_-]/g, '');
-        const audioObjPath = `${ownerFolder}/tts-${bookId}-${Date.now()}.mp3`;
-        const uploadedAudio = await uploadToSupabaseStorage(
+        const uploadedAudio = await uploadMediaR2First(
           deps,
           'library-books',
-          audioObjPath,
+          ownerFolder,
+          `tts-${bookId}.mp3`,
           ttsAudio.buffer,
-          ttsAudio.mimeType
+          ttsAudio.mimeType,
+          3600
         );
         if (uploadedAudio) {
           audioAttachment = {
@@ -1033,7 +1161,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let saved = false;
     if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
       const ins = await sbRest(cfg, 'POST', 'homework_assignments', record, 'return=representation');
-      if (ins.ok) saved = true;
+      if (ins.ok) {
+        saved = true;
+      } else if (!isMissingTableError(ins)) {
+        console.error('[ragRoutes] homework_assignments insert failed:', ins.status, ins.errText);
+        const mapped = formatSupabaseError(ins, "Uyga vazifa bazaga saqlanmadi. Qayta urinib ko'ring.");
+        res.status(mapped.httpStatus).json({ ok: false, error: mapped.message });
+        return;
+      }
     }
 
     if (!saved) {
@@ -1079,12 +1214,65 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const { assignmentId, assignment_id, studentId, student_id, answerJson, answer_json, audioPath, audio_path, filePath, file_path } =
-      req.body || {};
+    const {
+      assignmentId,
+      assignment_id,
+      studentId,
+      student_id,
+      answerJson,
+      answer_json,
+      audioPath,
+      audio_path,
+      audioDataUrl,
+      filePath,
+      file_path,
+      fileDataUrl,
+      fileName,
+    } = req.body || {};
     const targetAssignmentId = String(assignmentId || assignment_id || '').trim();
     if (!targetAssignmentId) {
       res.status(400).json({ ok: false, error: 'Vazifa identifikatori talab qilinadi' });
       return;
+    }
+
+    const ownerFolder = resolveTeacherUuid(user).replace(/[^a-zA-Z0-9_-]/g, '') || 'homework';
+    let resolvedAudioPath = String(audio_path || audioPath || '').trim();
+    let resolvedFilePath = String(file_path || filePath || '').trim();
+
+    if (!resolvedAudioPath && typeof audioDataUrl === 'string' && audioDataUrl.startsWith('data:')) {
+      const comma = audioDataUrl.indexOf(',');
+      if (comma > 0) {
+        const mime = audioDataUrl.slice(5, comma).split(';')[0] || 'audio/webm';
+        const buf = Buffer.from(audioDataUrl.slice(comma + 1), 'base64');
+        if (buf.length > 0 && buf.length <= MAX_FILE_BYTES) {
+          const ext = resolveSafeExt('voice.webm', mime) || '.webm';
+          const up = await uploadMediaR2First(deps, 'homework-files', ownerFolder, `hw-audio${ext}`, buf, mime, 3600);
+          if (up) resolvedAudioPath = up.storagePath;
+        }
+      }
+    }
+
+    if (!resolvedFilePath && typeof fileDataUrl === 'string' && fileDataUrl.startsWith('data:')) {
+      const comma = fileDataUrl.indexOf(',');
+      if (comma > 0) {
+        const mime = fileDataUrl.slice(5, comma).split(';')[0] || 'application/octet-stream';
+        const buf = Buffer.from(fileDataUrl.slice(comma + 1), 'base64');
+        if (buf.length > 0 && buf.length <= MAX_FILE_BYTES) {
+          const ext = resolveSafeExt(String(fileName || 'homework.bin'), mime);
+          if (ext) {
+            const up = await uploadMediaR2First(
+              deps,
+              'homework-files',
+              ownerFolder,
+              sanitizeFileName(String(fileName || `hw-file${ext}`)),
+              buf,
+              mime,
+              3600
+            );
+            if (up) resolvedFilePath = up.storagePath;
+          }
+        }
+      }
     }
 
     const record = {
@@ -1093,8 +1281,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       student_id: String(studentId || student_id || resolveTeacherUuid(user)),
       submitted_at: getTashkentNow().iso,
       answer_json: answer_json || answerJson || {},
-      audio_path: String(audio_path || audioPath || '').trim(),
-      file_path: String(file_path || filePath || '').trim(),
+      audio_path: resolvedAudioPath,
+      file_path: resolvedFilePath,
       status: 'submitted',
     };
 
@@ -1102,7 +1290,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let saved = false;
     if (cfg.url && cfg.serviceKey && isUuid(targetAssignmentId)) {
       const ins = await sbRest(cfg, 'POST', 'homework_submissions', record, 'return=representation');
-      if (ins.ok) saved = true;
+      if (ins.ok) {
+        saved = true;
+      } else if (!isMissingTableError(ins)) {
+        console.error('[ragRoutes] homework_submissions insert failed:', ins.status, ins.errText);
+        const mapped = formatSupabaseError(ins, "Topshiriq bazaga saqlanmadi. Qayta urinib ko'ring.");
+        res.status(mapped.httpStatus).json({ ok: false, error: mapped.message });
+        return;
+      }
     }
     if (!saved) {
       const store = readLocalStore();
@@ -1284,13 +1479,21 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       const ins = await sbRest(cfg, 'POST', 'homework_ai_reviews', reviewRecord, 'return=representation');
       if (ins.ok) {
         persisted = true;
-        await sbRest(
+        const patchRes = await sbRest(
           cfg,
           'PATCH',
           `homework_submissions?id=eq.${encodeURIComponent(submission.id)}`,
           { status: 'reviewed' },
           'return=minimal'
         );
+        if (!patchRes.ok && !isMissingTableError(patchRes)) {
+          console.error('[ragRoutes] homework_submissions status patch failed:', patchRes.status, patchRes.errText);
+        }
+      } else if (!isMissingTableError(ins)) {
+        console.error('[ragRoutes] homework_ai_reviews insert failed:', ins.status, ins.errText);
+        const mapped = formatSupabaseError(ins, "Tekshiruv natijasi bazaga saqlanmadi. Qayta urinib ko'ring.");
+        res.status(mapped.httpStatus).json({ ok: false, error: mapped.message });
+        return;
       }
     }
 
@@ -1304,6 +1507,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     res.json({
       ok: true,
+      aiOffline: !parsedAi,
       review: reviewRecord,
     });
   });

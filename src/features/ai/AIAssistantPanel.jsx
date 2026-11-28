@@ -94,6 +94,12 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
   const imageInputRef = useRef(null);
+  const sessionTokenRef = useRef(0);
+  const activeConvIdRef = useRef('');
+
+  useEffect(() => {
+    activeConvIdRef.current = conversationId;
+  }, [conversationId]);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -184,11 +190,15 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
   }, [conversations, historyFilter, pinnedIds, unreadIds]);
 
   const handleStartNewChat = () => {
+    sessionTokenRef.current += 1;
+    activeConvIdRef.current = '';
     setConversationId('');
     setMessages([]);
     setInput('');
     setAttachedImage(null);
     setErrorBanner('');
+    setIsLoading(false);
+    setSendingHasImage(false);
     setActiveView('chat');
     setMenuConvId(null);
     setTimeout(() => inputRef.current?.focus(), 60);
@@ -196,14 +206,26 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
   const handleSelectConversation = (conv) => {
     if (!conv) return;
+    const isSameActiveConv = Boolean(conv.id && conv.id === activeConvIdRef.current);
+    if (isSameActiveConv && (isLoading || messages.length > 0)) {
+      setErrorBanner('');
+      setActiveView('chat');
+      setMenuConvId(null);
+      return;
+    }
+    sessionTokenRef.current += 1;
+    activeConvIdRef.current = conv.id || '';
     setConversationId(conv.id || '');
+    setIsLoading(false);
+    setSendingHasImage(false);
     const loadedMsgs = Array.isArray(conv.messages)
       ? conv.messages.map((m, idx) => ({
           id: m.id || `${conv.id || 'conv'}-${idx}`,
           role: m.role === 'user' ? 'user' : 'assistant',
           content: m.content || '',
-          modelUsed: m.model || '',
           userPrompt: idx > 0 && conv.messages[idx - 1]?.role === 'user' ? conv.messages[idx - 1].content : '',
+          sources: Array.isArray(m.sources) ? m.sources : Array.isArray(m.citations) ? m.citations : [],
+          actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
           isFresh: false,
         }))
       : [];
@@ -311,6 +333,8 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       imageDataUrl: currentImage?.dataUrl || '',
     };
 
+    const requestToken = sessionTokenRef.current;
+    const requestConvId = activeConvIdRef.current || conversationId;
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
     setIsLoading(true);
@@ -319,7 +343,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       const result = await askNvidiaAI({
         prompt: finalPrompt,
         messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-        conversationId,
+        conversationId: requestConvId,
         mode: customMode,
         imageDataUrl: currentImage?.dataUrl || '',
         groupId: activeGroupId || '',
@@ -327,34 +351,45 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
       const replyText =
         typeof result === 'string'
-          ? result
-          : result?.reply || "Savolingiz qabul qilindi. Yana qanday yordam kerak?";
+          ? result.trim()
+          : String(result?.reply || '').trim();
 
-      if (result && typeof result === 'object' && result.conversationId) {
-        setConversationId(result.conversationId);
+      if (!replyText) {
+        throw new Error("AI javobi bo'sh qaytdi. Iltimos, qaytadan urinib ko'ring.");
       }
 
       const actionsExecuted = Array.isArray(result?.actionsExecuted)
         ? result.actionsExecuted
         : [];
-      const sources = Array.isArray(result?.sources) ? result.sources : [];
-
-      const aiMsg = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        content: replyText,
-        userPrompt: finalPrompt,
-        actionsExecuted,
-        sources,
-        isFresh: true,
-        rating: '',
-        reported: false,
-      };
-
-      setMessages((prev) => [...prev, aiMsg]);
+      const sources = Array.isArray(result?.sources)
+        ? result.sources
+        : Array.isArray(result?.citations)
+          ? result.citations
+          : [];
 
       if (actionsExecuted.length > 0 && typeof refreshPlatformState === 'function') {
         refreshPlatformState().catch(() => {});
+      }
+
+      if (sessionTokenRef.current === requestToken) {
+        if (result && typeof result === 'object' && result.conversationId) {
+          activeConvIdRef.current = result.conversationId;
+          setConversationId(result.conversationId);
+        }
+
+        const aiMsg = {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content: replyText,
+          userPrompt: finalPrompt,
+          actionsExecuted,
+          sources,
+          isFresh: true,
+          rating: '',
+          reported: false,
+        };
+
+        setMessages((prev) => [...prev, aiMsg]);
       }
 
       fetchAIConversations()
@@ -363,10 +398,14 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         })
         .catch(() => {});
     } catch (err) {
-      setErrorBanner(err?.message || 'Qaytadan urining');
+      if (sessionTokenRef.current === requestToken) {
+        setErrorBanner(err?.message || "Javob olishda xatolik yuz berdi. Qaytadan urinib ko'ring.");
+      }
     } finally {
-      setIsLoading(false);
-      setSendingHasImage(false);
+      if (sessionTokenRef.current === requestToken) {
+        setIsLoading(false);
+        setSendingHasImage(false);
+      }
     }
   };
 
@@ -385,7 +424,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     try {
       await submitAiFeedback({
         messageKey: msg.id,
-        modelUsed: msg.modelUsed || 'unknown',
+        modelUsed: 'bis-ai',
         userPrompt: msg.userPrompt || '',
         aiResponse: msg.content || '',
         rating,

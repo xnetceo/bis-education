@@ -76,6 +76,8 @@ export default function HomeScreen() {
     curriculumUnits,
     calendarColsByMonth,
     isPlatformLoading,
+    platformLoadError,
+    refreshPlatformState,
     activeGroupId,
     setActiveGroupId,
     unitIndex,
@@ -219,14 +221,57 @@ export default function HomeScreen() {
         })}
       </div>
 
+      {platformLoadError && (
+        <div
+          role="alert"
+          className="card-box"
+          style={{
+            padding: '16px 20px',
+            marginTop: 14,
+            border: '1px solid rgba(225, 29, 72, 0.35)',
+            background: 'rgba(225, 29, 72, 0.06)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <AlertCircle size={18} style={{ color: '#E11D48', flexShrink: 0 }} />
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-main)' }}>
+                Ma&apos;lumotlarni yuklashda xatolik
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 2 }}>
+                {platformLoadError}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshPlatformState()}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-rose-600 text-white text-[13px] font-semibold hover:bg-rose-700 transition cursor-pointer"
+          >
+            Qayta yuklash
+          </button>
+        </div>
+      )}
+
       {!currGroup ? (
         <div className="card-box" style={{ padding: '32px 24px', textAlign: 'center', marginTop: 16 }}>
           <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--text-main)' }}>
-            {isPlatformLoading ? "Guruhlar yuklanmoqda..." : "Hozircha biriktirilgan guruhlar yo'q"}
+            {isPlatformLoading
+              ? "Guruhlar yuklanmoqda..."
+              : platformLoadError
+              ? "Guruhlar yuklanmadi"
+              : "Hozircha biriktirilgan guruhlar yo'q"}
           </div>
           <div className="page-subtitle" style={{ marginTop: 6 }}>
             {isPlatformLoading
               ? "Ma'lumotlar tayyorlanmoqda, biroz kuting."
+              : platformLoadError
+              ? platformLoadError
               : "Qabulxona yoki Admin sizga guruh biriktirishi bilan bu yerda paydo bo'ladi."}
           </div>
         </div>
@@ -570,10 +615,14 @@ export default function HomeScreen() {
 
             <div className="matrix-toolbar-right">
               <span
-                className={`matrix-sched-badge ${isLessonLive ? 'is-live' : 'is-ready'}`}
+                className={`matrix-sched-badge ${
+                  isLessonLive ? 'is-live' : lessonEligibility.allowed ? 'is-ready' : 'is-locked'
+                }`}
                 title={lessonEligibility.message}
               >
-                {isLessonLive ? 'Jonli dars faol' : lessonEligibility.autoStartLabel || lessonEligibility.shortHint}
+                {isLessonLive
+                  ? 'Jonli dars faol'
+                  : lessonEligibility.shortHint || lessonEligibility.message}
               </span>
               <button
                 type="button"

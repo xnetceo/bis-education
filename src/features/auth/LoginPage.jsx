@@ -57,11 +57,11 @@ export default function LoginPage() {
       <header className="v3-top-bar">
         <div className="v3-brand-lockup">
           <img
-            src="/bis-owl-navy.png"
+            src="/bis-owl-white.png"
             alt="BIS Ustoz"
             className="v3-brand-mark"
-            width="32"
-            height="32"
+            width="36"
+            height="36"
           />
           <span className="v3-brand-wordmark">BIS Ustoz</span>
         </div>

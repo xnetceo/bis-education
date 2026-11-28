@@ -852,6 +852,127 @@ export function evaluateLessonStartEligibility(
   };
 }
 
+export interface TashkentClockInfo {
+  dateIso: string;
+  weekdayNum: number;
+  weekdayUz: string;
+  hours: number;
+  minutes: number;
+  totalMinutes: number;
+  timeStr: string;
+}
+
+const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+
+/**
+ * Returns deterministic Asia/Tashkent (UTC+5, no DST) calendar and clock components
+ * regardless of the host machine or browser timezone.
+ */
+export function getTashkentClockInfo(now: Date = new Date()): TashkentClockInfo {
+  const shifted = new Date(now.getTime() + TASHKENT_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  const weekdayNum = shifted.getUTCDay();
+  const hours = shifted.getUTCHours();
+  const minutes = shifted.getUTCMinutes();
+  return {
+    dateIso: `${year}-${month}-${day}`,
+    weekdayNum,
+    weekdayUz: WEEKDAYS_UZ_ORDERED[weekdayNum] || 'Dushanba',
+    hours,
+    minutes,
+    totalMinutes: hours * 60 + minutes,
+    timeStr: `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+  };
+}
+
+function matchesScheduledWeekday(daysList: string[], todayUz: string): boolean {
+  const target = String(todayUz || '').trim().toLowerCase();
+  if (!target) return false;
+  const targetPrefix = target.slice(0, 3);
+  return daysList.some((raw) => {
+    const val = String(raw || '').trim().toLowerCase();
+    if (!val) return false;
+    return val === target || val.startsWith(targetPrefix) || target.startsWith(val);
+  });
+}
+
+export function getLessonAutoStartSlotKey(
+  groupId: string,
+  dateIso: string,
+  startLabel: string
+): string {
+  return `${String(groupId || '').trim()}::${dateIso}::${startLabel}`;
+}
+
+export function getCurrentGroupSlotKey(
+  group?: Partial<GroupRecord> | null,
+  now: Date = new Date()
+): string | null {
+  if (!group?.id) return null;
+  const range = parseGroupTimeRangeMinutes(group.time);
+  if (!range) return null;
+  const clock = getTashkentClockInfo(now);
+  return getLessonAutoStartSlotKey(group.id, clock.dateIso, range.startLabel);
+}
+
+export interface AutoStartDueGroup {
+  group: Partial<GroupRecord>;
+  slotKey: string;
+  dateIso: string;
+  startLabel: string;
+  endMin: number;
+}
+
+/**
+ * Finds non-live groups whose scheduled Asia/Tashkent class window [startMin, endMin)
+ * is currently active, excluding slots that were already auto-started or manually ended today.
+ */
+export function findGroupsDueForAutoStart(
+  groups: Partial<GroupRecord>[],
+  now: Date = new Date(),
+  alreadyAutoStartedKeys: ReadonlySet<string> = new Set(),
+  manuallyEndedKeys: ReadonlySet<string> = new Set()
+): AutoStartDueGroup[] {
+  if (!Array.isArray(groups) || groups.length === 0) return [];
+  const clock = getTashkentClockInfo(now);
+  const due: AutoStartDueGroup[] = [];
+
+  for (const group of groups) {
+    if (!group || !group.id || group.isLive) continue;
+    const range = parseGroupTimeRangeMinutes(group.time);
+    if (!range) continue;
+
+    const daysList =
+      Array.isArray(group.daysList) && group.daysList.length > 0
+        ? group.daysList
+        : SCHED_FALLBACK_DAYS[group.sched || ''] || [];
+    if (daysList.length > 0 && !matchesScheduledWeekday(daysList, clock.weekdayUz)) {
+      continue;
+    }
+
+    if (clock.totalMinutes < range.startMin || clock.totalMinutes >= range.endMin) {
+      continue;
+    }
+
+    const slotKey = getLessonAutoStartSlotKey(group.id, clock.dateIso, range.startLabel);
+    if (alreadyAutoStartedKeys.has(slotKey) || manuallyEndedKeys.has(slotKey)) {
+      continue;
+    }
+
+    due.push({
+      group,
+      slotKey,
+      dateIso: clock.dateIso,
+      startLabel: range.startLabel,
+      endMin: range.endMin,
+    });
+  }
+
+  return due;
+}
+
 export interface UnmarkedAttendanceReminder {
   totalStudents: number;
   markedCount: number;

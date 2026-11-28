@@ -109,9 +109,9 @@
 .bis-emblem-box {
   width: 40px;
   height: 40px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #2E1065 0%, #4338CA 100%);
-  border: 1px solid rgba(165, 180, 252, 0.35);
+  border-radius: 0;
+  background: transparent;
+  border: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -120,7 +120,7 @@
   font-size: 13.5px;
   color: #FFFFFF;
   letter-spacing: 0.04em;
-  box-shadow: 0 4px 14px rgba(67, 56, 202, 0.45);
+  box-shadow: none;
 }
 .bis-brand-text {
   display: none !important;
@@ -2518,7 +2518,7 @@ body.theme-dark .notif-drawer-top-summary {
 }
 
 /* ==========================================================================
-   4-BO'LIM: RAQAMLI DARSLIKLAR, KUTUBXONA VA TV DOSKA (FIGMA UI KIT + 4-RASM)
+   4-BO'LIM: RAQAMLI DARSLIKLAR, KUTUBXONA VA O'QISH REJIMI (FIGMA UI KIT + 4-RASM)
    ========================================================================== */
 .lib-top-group-strip {
   display: flex;
@@ -2858,7 +2858,7 @@ body.theme-dark .lib-tab-btn.active {
   margin-top: 18px;
 }
 
-/* TO'LIQ EKRANLI ICHKI PDF READER VA INTERAKTIV TV DOSKA */
+/* TO'LIQ EKRANLI ICHKI PDF READER VA O'QISH REJIMI */
 .fullscreen-reader-shell {
   width: 100vw;
   height: 100vh;

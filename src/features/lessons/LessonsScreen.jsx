@@ -216,6 +216,7 @@ export default function LessonsScreen() {
   const [viewerMaterialId, setViewerMaterialId] = useState(null);
   const [primaryTogglingId, setPrimaryTogglingId] = useState('');
   const [groupBooksApi, setGroupBooksApi] = useState([]);
+  const [booksLoadError, setBooksLoadError] = useState('');
   const [aiStudioBook, setAiStudioBook] = useState(null);
 
   const activeGroup = useMemo(
@@ -225,14 +226,17 @@ export default function LessonsScreen() {
 
   const loadGroupBooks = useCallback(async () => {
     try {
+      setBooksLoadError('');
       const rows = await fetchGroupLibraryBooks(activeGroup?.id || '');
       if (Array.isArray(rows)) {
         setGroupBooksApi(rows.map(normalizeGroupBook));
       }
-    } catch {
-      // keep existing materials gracefully
+    } catch (err) {
+      const msg = err?.message || "Kutubxona kitoblarini yuklab bo'lmadi";
+      setBooksLoadError(msg);
+      showToast(msg, 'error');
     }
-  }, [activeGroup?.id]);
+  }, [activeGroup?.id, showToast]);
 
   useEffect(() => {
     loadGroupBooks();
@@ -523,6 +527,35 @@ export default function LessonsScreen() {
           ))}
         </div>
       </div>
+
+      {booksLoadError && (
+        <div
+          role="alert"
+          className="card-box"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 14,
+            border: '1px solid rgba(225, 29, 72, 0.35)',
+            background: 'rgba(225, 29, 72, 0.06)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontSize: 13, fontWeight: 600, color: '#BE123C' }}>
+            {booksLoadError}
+          </span>
+          <button
+            type="button"
+            onClick={loadGroupBooks}
+            className="h-8 px-3 rounded-lg bg-rose-600 text-white text-[12px] font-semibold hover:bg-rose-700 transition cursor-pointer"
+          >
+            Qayta yuklash
+          </button>
+        </div>
+      )}
 
       {/* Bookshelf / Media Grid */}
       {filteredItems.length === 0 ? (

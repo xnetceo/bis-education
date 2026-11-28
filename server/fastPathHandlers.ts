@@ -1,5 +1,7 @@
 import type { Express, Request, Response } from 'express';
 import express from 'express';
+import { getR2PresignedUrl, isR2Configured, validateR2StoragePath } from './r2Storage.ts';
+import { broadcastWsEvent } from './wsHub.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -604,6 +606,14 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
             ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
             : {}),
         };
+        broadcastWsEvent({
+          type: 'chat:message',
+          room: matchedGroup.group_code || chatKey,
+          payload: {
+            chatKey: matchedGroup.group_code || chatKey,
+            message: sentMessage,
+          },
+        });
         res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
         return;
       }
@@ -712,6 +722,14 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
           : {}),
       };
+      broadcastWsEvent({
+        type: 'chat:message',
+        room: chatKey,
+        payload: {
+          chatKey,
+          message: sentMessage,
+        },
+      });
       res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
     } catch {
       return next();
@@ -944,6 +962,17 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       }
 
       const rawUrl = String(row.file_url);
+      if (isR2Configured()) {
+        const r2Check = validateR2StoragePath(rawUrl);
+        if (r2Check.valid && r2Check.normalizedPath) {
+          const r2Signed = await getR2PresignedUrl(r2Check.normalizedPath, 14400);
+          if (r2Signed) {
+            res.json({ ok: true, url: r2Signed, mode, expiresInSeconds: 14400 });
+            return;
+          }
+        }
+      }
+
       const marker = '/storage/v1/object/public/';
       const idx = rawUrl.indexOf(marker);
 

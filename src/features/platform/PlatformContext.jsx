@@ -21,6 +21,9 @@ import {
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
   getUnmarkedAttendanceReminder,
+  findGroupsDueForAutoStart,
+  getCurrentGroupSlotKey,
+  getTashkentClockInfo,
 } from '../finance/financeUtils';
 import {
   humanizeApiError,
@@ -183,6 +186,7 @@ export function PlatformProvider({ children }) {
   const [supportSlots, setSupportSlots] = useState([]);
   const [extraCards, setExtraCards] = useState([]);
   const [isPlatformLoading, setIsPlatformLoading] = useState(true);
+  const [platformLoadError, setPlatformLoadError] = useState('');
 
   const groups = recomputeGroupsFromStudents(rawGroups, students);
 
@@ -251,6 +255,41 @@ export function PlatformProvider({ children }) {
   const seenNotifIdsRef = useRef(new Set());
   const notifsInitializedRef = useRef(false);
   const bannerTimerRef = useRef(null);
+  const serverTimeOffsetMsRef = useRef(0);
+  const autoStartInFlightRef = useRef(new Set());
+  const autoStartFailedNotifiedRef = useRef(new Set());
+
+  const readTodaySlotSet = (storageKey) => {
+    const todayIso = getTashkentClockInfo(new Date()).dateIso;
+    try {
+      const raw = typeof window !== 'undefined' ? localStorage.getItem(storageKey) : null;
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      if (parsed?.dateIso === todayIso && Array.isArray(parsed.keys)) {
+        return new Set(parsed.keys.filter((k) => typeof k === 'string'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return new Set();
+  };
+
+  const persistTodaySlotSet = (storageKey, setRef) => {
+    const todayIso = getTashkentClockInfo(new Date(Date.now() + serverTimeOffsetMsRef.current)).dateIso;
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(
+          storageKey,
+          JSON.stringify({ dateIso: todayIso, keys: Array.from(setRef.current) })
+        );
+      }
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const autoStartedSlotsRef = useRef(readTodaySlotSet('bis_auto_started_slots_v1'));
+  const manuallyEndedSlotsRef = useRef(readTodaySlotSet('bis_manually_ended_slots_v1'));
 
   const dismissLiveNotifBanner = useCallback(() => {
     setLiveNotifBanner(null);
@@ -348,6 +387,10 @@ export function PlatformProvider({ children }) {
         setCalendarColsByMonth(stateObj.calendarColsByMonth);
       }
       if (stateObj.serverTimeMs) {
+        const parsedMs = Number(stateObj.serverTimeMs);
+        if (Number.isFinite(parsedMs) && parsedMs > 0) {
+          serverTimeOffsetMsRef.current = parsedMs - Date.now();
+        }
         setServerTimeMeta({
           serverTimeMs: stateObj.serverTimeMs,
           tashkentDateIso: stateObj.tashkentDateIso,
@@ -523,10 +566,24 @@ export function PlatformProvider({ children }) {
       const res = await teacherFetch('/api/platform/state');
       if (res.ok) {
         const data = await res.json();
-        if (data) applyBackendState(data);
+        if (data) {
+          setPlatformLoadError('');
+          applyBackendState(data);
+        }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        const msg = humanizeApiError(
+          errBody?.error || errBody?.message,
+          `Ma'lumotlarni yuklab bo'lmadi (HTTP ${res.status}). Qayta urinib ko'ring.`
+        );
+        setPlatformLoadError(msg);
       }
-    } catch {
-      // silent refresh retry on next event
+    } catch (err) {
+      const msg = humanizeApiError(
+        err?.message,
+        "Server bilan aloqa uzildi. Ma'lumotlarni qayta yuklab ko'ring."
+      );
+      setPlatformLoadError(msg);
     }
   }, [isAuthenticated, accessToken, teacherFetch, applyBackendState]);
 
@@ -554,6 +611,7 @@ export function PlatformProvider({ children }) {
       setCoinsLog([]);
       setChatHistory({});
       setChatMeta({});
+      setPlatformLoadError('');
       setIsPlatformLoading(false);
       socketService.disconnect();
       return;
@@ -561,18 +619,35 @@ export function PlatformProvider({ children }) {
 
     let mounted = true;
     setIsPlatformLoading(true);
+    setPlatformLoadError('');
     (async () => {
       try {
         const res = await teacherFetch('/api/platform/state');
         if (res.ok) {
           const data = await res.json();
           if (mounted && data) {
+            setPlatformLoadError('');
             applyBackendState(data);
           }
+        } else {
+          const errBody = await res.json().catch(() => ({}));
+          const msg = humanizeApiError(
+            errBody?.error || errBody?.message,
+            `Platforma ma'lumotlarini yuklab bo'lmadi (HTTP ${res.status}).`
+          );
+          if (mounted) {
+            setPlatformLoadError(msg);
+            showToast(msg, 'error');
+          }
         }
-      } catch {
+      } catch (err) {
         if (mounted) {
-          showToast("Aloqa uzildi, iltimos qayta urinib ko'ring", 'error');
+          const msg = humanizeApiError(
+            err?.message,
+            "Aloqa uzildi, iltimos qayta urinib ko'ring"
+          );
+          setPlatformLoadError(msg);
+          showToast(msg, 'error');
         }
       } finally {
         if (mounted) {
@@ -606,9 +681,11 @@ export function PlatformProvider({ children }) {
         const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
         triggerLiveNotifBanner({
           id: `auto-start-${Date.now()}`,
+          name: `${gName} darsi boshlandi`,
           title: `${gName} darsi boshlandi`,
           text: `${gName} guruhining darsi jadval bo'yicha avtomatik boshlandi.`,
           tag: 'Avto-dars',
+          tagColor: '#16A34A',
           category: 'lesson',
           groupCode: gName,
           time: getNowTimeStr(),
@@ -1035,6 +1112,18 @@ export function PlatformProvider({ children }) {
         }
         if (d?.state) applyBackendState(d.state);
 
+        const syncedNow = new Date(Date.now() + serverTimeOffsetMsRef.current);
+        const slotKey = getCurrentGroupSlotKey(targetGroup, syncedNow);
+        if (slotKey) {
+          if (nextLive) {
+            autoStartedSlotsRef.current.add(slotKey);
+            persistTodaySlotSet('bis_auto_started_slots_v1', autoStartedSlotsRef);
+          } else {
+            manuallyEndedSlotsRef.current.add(slotKey);
+            persistTodaySlotSet('bis_manually_ended_slots_v1', manuallyEndedSlotsRef);
+          }
+        }
+
         if (nextLive) {
           showToast(
             d?.message || `${targetGroup.name}: Dars boshlandi — o'quvchilarga bildirishnoma yuborildi`,
@@ -1075,6 +1164,12 @@ export function PlatformProvider({ children }) {
           return false;
         }
         if (d?.state) applyBackendState(d.state);
+        const syncedNow = new Date(Date.now() + serverTimeOffsetMsRef.current);
+        const slotKey = getCurrentGroupSlotKey(targetGroup, syncedNow);
+        if (slotKey) {
+          manuallyEndedSlotsRef.current.add(slotKey);
+          persistTodaySlotSet('bis_manually_ended_slots_v1', manuallyEndedSlotsRef);
+        }
         if (d?.unmarkedSummary?.unmarkedCount > 0) {
           showToast(
             `${targetGroup.name} darsi yakunlandi. ${d.unmarkedSummary.reminderText}`,
@@ -1091,6 +1186,113 @@ export function PlatformProvider({ children }) {
     },
     [rawGroups, teacherFetch, applyBackendState, showToast]
   );
+
+  // Automatic scheduled lesson starter: if the teacher doesn't manually press Start,
+  // start the class automatically when Asia/Tashkent scheduled time arrives and notify the teacher.
+  useEffect(() => {
+    if (!isAuthenticated || !accessToken || isPlatformLoading || rawGroups.length === 0) return;
+    let cancelled = false;
+
+    const checkAndAutoStartDueLessons = async () => {
+      const syncedNow = new Date(Date.now() + serverTimeOffsetMsRef.current);
+      const dueEntries = findGroupsDueForAutoStart(
+        rawGroups,
+        syncedNow,
+        autoStartedSlotsRef.current,
+        manuallyEndedSlotsRef.current
+      );
+      if (dueEntries.length === 0) return;
+
+      for (const entry of dueEntries) {
+        if (cancelled) return;
+        const gid = entry.group.id;
+        if (!gid || autoStartInFlightRef.current.has(gid)) continue;
+
+        autoStartInFlightRef.current.add(gid);
+        autoStartedSlotsRef.current.add(entry.slotKey);
+        persistTodaySlotSet('bis_auto_started_slots_v1', autoStartedSlotsRef);
+
+        try {
+          const res = await teacherFetch(`/api/groups/${encodeURIComponent(gid)}/toggle-live`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ live: true, autoStarted: true, trigger: 'auto' }),
+          });
+          const d = await res.json().catch(() => ({}));
+          if (cancelled) return;
+
+          if (!res.ok || d?.ok === false) {
+            autoStartedSlotsRef.current.delete(entry.slotKey);
+            persistTodaySlotSet('bis_auto_started_slots_v1', autoStartedSlotsRef);
+            if (!autoStartFailedNotifiedRef.current.has(entry.slotKey)) {
+              autoStartFailedNotifiedRef.current.add(entry.slotKey);
+              const gName = entry.group.name || gid;
+              showToast(
+                `${gName}: ${humanizeApiError(d?.error || d?.message, "Darsni avtomatik boshlab bo'lmadi")}`,
+                'error'
+              );
+            }
+            continue;
+          }
+
+          autoStartFailedNotifiedRef.current.delete(entry.slotKey);
+          const gName = entry.group.name || gid;
+          const room = entry.group.room || '1-xona';
+          if (d?.state) {
+            applyBackendState(d.state);
+          } else {
+            setRawGroups((prev) =>
+              prev.map((g) => (g.id === gid ? { ...g, isLive: true } : g))
+            );
+          }
+
+          if (!d?.alreadyLive) {
+            triggerLiveNotifBanner({
+              id: `auto-start-${gid}-${Date.now()}`,
+              name: `${gName} darsi boshlandi`,
+              title: `${gName} darsi boshlandi`,
+              text: `${gName} guruhining darsi jadval bo'yicha avtomatik boshlandi (${room}). Davomatni belgilashingiz mumkin.`,
+              tag: 'Avto-dars',
+              tagColor: '#16A34A',
+              category: 'lesson',
+              groupCode: gid,
+              time: getNowTimeStr(),
+            });
+            showToast(`${gName}: Dars jadval bo'yicha avtomatik boshlandi`, 'success');
+          }
+        } catch (err) {
+          autoStartedSlotsRef.current.delete(entry.slotKey);
+          persistTodaySlotSet('bis_auto_started_slots_v1', autoStartedSlotsRef);
+          if (!autoStartFailedNotifiedRef.current.has(entry.slotKey)) {
+            autoStartFailedNotifiedRef.current.add(entry.slotKey);
+            const gName = entry.group.name || gid;
+            showToast(
+              `${gName}: ${humanizeApiError(err?.message, "Darsni avtomatik boshlab bo'lmadi")}`,
+              'error'
+            );
+          }
+        } finally {
+          autoStartInFlightRef.current.delete(gid);
+        }
+      }
+    };
+
+    checkAndAutoStartDueLessons();
+    const intervalId = setInterval(checkAndAutoStartDueLessons, 15000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [
+    isAuthenticated,
+    accessToken,
+    isPlatformLoading,
+    rawGroups,
+    teacherFetch,
+    applyBackendState,
+    triggerLiveNotifBanner,
+    showToast,
+  ]);
 
   // Student CRUD, Attendance, Grades, Scores, Coins & Payments persisted strictly to Supabase via Go
   const createStudent = useCallback(
@@ -3011,6 +3213,7 @@ export function PlatformProvider({ children }) {
     setSelectedFinanceGroupId,
     jumpToFinanceTab,
     supabaseConnected,
+    platformLoadError,
     realtimeStatus,
     removeStudentWithUndo,
     toggleStudentRiskFlag,

@@ -740,7 +740,7 @@ export default function AppLayout() {
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <strong style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--text-main)' }}>
-                {liveNotifBanner.name || 'Yangi bildirishnoma'}
+                {liveNotifBanner.name || liveNotifBanner.title || 'Yangi bildirishnoma'}
               </strong>
               <button
                 type="button"

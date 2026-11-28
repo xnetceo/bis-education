@@ -1,9 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Request, Response } from 'express';
+import { handleDirectSupabaseFallback } from './supabaseFallback.ts';
 
 const GO_PORT = Number(process.env.GO_BACKEND_PORT || '4080');
 const GO_HOST = '127.0.0.1';
@@ -12,12 +13,43 @@ const GO_BASE_URL = `http://${GO_HOST}:${GO_PORT}`;
 let goProcess: ChildProcess | null = null;
 let goReady = false;
 let isStartingGo = false;
+let goRuntimeMissing = false;
+
+export function isGoBackendHealthy(): boolean {
+  return goReady;
+}
+
+function resolveGoBinaryCommand(): { kind: 'binary' | 'go' | 'none'; cmd: string } {
+  const backendDir = path.join(process.cwd(), 'backend');
+  const goBinaryPath = path.join(backendDir, 'bin', 'bis-api');
+  if (fs.existsSync(goBinaryPath)) {
+    return { kind: 'binary', cmd: goBinaryPath };
+  }
+  if (fs.existsSync('/tmp/go/bin/go')) {
+    return { kind: 'go', cmd: '/tmp/go/bin/go' };
+  }
+  if (fs.existsSync('/usr/local/go/bin/go')) {
+    return { kind: 'go', cmd: '/usr/local/go/bin/go' };
+  }
+  try {
+    const resolved = execFileSync('which', ['go'], { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim();
+    if (resolved) return { kind: 'go', cmd: resolved };
+  } catch {
+    // Go toolchain not installed in this environment
+  }
+  return { kind: 'none', cmd: '' };
+}
 
 async function waitForGoReady(timeoutMs = 8000): Promise<boolean> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
+    if (!goProcess && goRuntimeMissing) return false;
     try {
-      const resp = await fetch(`${GO_BASE_URL}/api/health`);
+      const resp = await fetch(`${GO_BASE_URL}/api/health`, {
+        signal: AbortSignal.timeout(1000),
+      });
       if (resp.ok) {
         goReady = true;
         return true;
@@ -32,24 +64,39 @@ async function waitForGoReady(timeoutMs = 8000): Promise<boolean> {
 
 export async function spawnGoServerIfNeeded(): Promise<boolean> {
   try {
-    const check = await fetch(`${GO_BASE_URL}/api/health`);
+    const check = await fetch(`${GO_BASE_URL}/api/health`, {
+      signal: AbortSignal.timeout(800),
+    });
     if (check.ok) {
       goReady = true;
+      goRuntimeMissing = false;
       return true;
     }
   } catch {
     goReady = false;
   }
 
+  if (goRuntimeMissing) {
+    return false;
+  }
+
   if (isStartingGo) {
     return waitForGoReady(6000);
+  }
+
+  const resolved = resolveGoBinaryCommand();
+  if (resolved.kind === 'none') {
+    goRuntimeMissing = true;
+    goReady = false;
+    console.log(
+      '[Go Backend Gateway] Go kompilyatori/binary topilmadi — barcha /api/* so‘rovlari to‘g‘ridan-to‘g‘ri Node -> Supabase rejimida ishlaydi.'
+    );
+    return false;
   }
 
   isStartingGo = true;
   try {
     const backendDir = path.join(process.cwd(), 'backend');
-    const goBinaryPath = path.join(backendDir, 'bin', 'bis-api');
-
     const childEnv = {
       ...process.env,
       PORT: String(GO_PORT),
@@ -57,24 +104,19 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
       GO_BACKEND_PORT: String(GO_PORT),
     };
 
-    if (fs.existsSync(goBinaryPath)) {
+    if (resolved.kind === 'binary') {
       try {
-        fs.chmodSync(goBinaryPath, 0o755);
+        fs.chmodSync(resolved.cmd, 0o755);
       } catch {
         // ignore chmod errors
       }
-      goProcess = spawn(goBinaryPath, [], {
+      goProcess = spawn(resolved.cmd, [], {
         cwd: backendDir,
         env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } else {
-      const goBin = fs.existsSync('/tmp/go/bin/go')
-        ? '/tmp/go/bin/go'
-        : fs.existsSync('/usr/local/go/bin/go')
-          ? '/usr/local/go/bin/go'
-          : 'go';
-      goProcess = spawn(goBin, ['run', './cmd/api'], {
+      goProcess = spawn(resolved.cmd, ['run', './cmd/api'], {
         cwd: backendDir,
         env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -87,7 +129,6 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
         .filter((line) => {
           const trimmed = line.trim();
           if (!trimmed) return false;
-          // Precompiled Go binary logs one warning per optional table when a browser/caller cancels a request mid-flight.
           if (trimmed.includes('optional_table_read_warning') && trimmed.includes('context canceled')) {
             return false;
           }
@@ -105,19 +146,23 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
       if (text) console.error(`[Go API err] ${text}`);
     });
     goProcess.on('error', (err) => {
-      console.error('[Go API spawn error]:', err.message);
+      console.warn('[Go API unavailable, using direct Supabase mode]:', err.message);
       goReady = false;
+      goRuntimeMissing = true;
       goProcess = null;
     });
     goProcess.on('exit', (code) => {
-      console.warn(`[Go API exited with code ${code}]`);
+      if (code !== 0) {
+        console.warn(`[Go API exited with code ${code}; falling back to direct Supabase mode]`);
+      }
       goReady = false;
       goProcess = null;
     });
 
     return await waitForGoReady(8000);
   } catch (err) {
-    console.error('[Go Bridge] Failed to start Go backend:', err);
+    console.warn('[Go Bridge] Falling back to direct Supabase mode:', err);
+    goRuntimeMissing = true;
     return false;
   } finally {
     isStartingGo = false;
@@ -141,9 +186,16 @@ const inFlightPlatformState = new Map<string, Promise<CoalescedResponse>>();
 
 export async function proxyToGoBackend(req: Request, res: Response) {
   try {
-    if (!goReady) {
+    if (!goReady && !goRuntimeMissing) {
       await spawnGoServerIfNeeded();
     }
+
+    // Direct Node -> Supabase fallback when Go sidecar is unavailable (ZERO 502 Bad Gateway)
+    if (!goReady) {
+      await handleDirectSupabaseFallback(req, res);
+      return;
+    }
+
     const targetUrl = `${GO_BASE_URL}${req.originalUrl}`;
     const headers: Record<string, string> = {};
 
@@ -168,6 +220,7 @@ export async function proxyToGoBackend(req: Request, res: Response) {
     const fetchOptions: RequestInit = {
       method: req.method,
       headers,
+      signal: AbortSignal.timeout(12000),
     };
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -181,20 +234,12 @@ export async function proxyToGoBackend(req: Request, res: Response) {
     }
 
     const executeUpstream = async (): Promise<CoalescedResponse> => {
-      let upstream: globalThis.Response;
-      try {
-        upstream = await fetch(targetUrl, fetchOptions);
-      } catch {
-        goReady = false;
-        await spawnGoServerIfNeeded();
-        upstream = await fetch(targetUrl, fetchOptions);
-      }
+      const upstream = await fetch(targetUrl, fetchOptions);
       const contentType = upstream.headers.get('content-type') || 'application/json';
       const buf = Buffer.from(await upstream.arrayBuffer());
       return { status: upstream.status, contentType, buf };
     };
 
-    // Coalesce concurrent GET /api/platform/state calls for the same user so Go doesn't run duplicate 27-table loads
     const isStateGet = req.method === 'GET' && req.originalUrl.split('?')[0] === '/api/platform/state';
     let result: CoalescedResponse;
     if (isStateGet && headers['Authorization']) {
@@ -215,10 +260,20 @@ export async function proxyToGoBackend(req: Request, res: Response) {
     res.setHeader('Content-Type', result.contentType);
     return res.send(result.buf);
   } catch (err: any) {
-    return res.status(502).json({
-      ok: false,
-      error: `Go backend javob bermadi: ${err?.message || String(err)}`,
-    });
+    // Go sidecar crashed or refused connection mid-request -> seamlessly serve via direct Supabase fallback
+    goReady = false;
+    try {
+      await handleDirectSupabaseFallback(req, res);
+      return;
+    } catch (fallbackErr: any) {
+      console.error('[Direct Supabase Fallback Error]:', fallbackErr?.message || err?.message);
+      if (!res.headersSent) {
+        return res.status(503).json({
+          ok: false,
+          error: "Xizmat vaqtincha band. Birozdan so'ng qayta urinib ko'ring.",
+        });
+      }
+    }
   }
 }
 

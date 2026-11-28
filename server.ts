@@ -8,10 +8,22 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI } from '@google/genai';
 import {
   initGoBackendBridge,
+  isGoBackendHealthy,
   proxyToGoBackend,
   proxyWebSocketUpgrade,
   stopGoServer,
 } from './server/supabaseBridge.ts';
+import {
+  persistAIMessagePairDirect,
+  verifyBearerDirectSupabase,
+} from './server/supabaseFallback.ts';
+import { closeNodeWsHub, handleNodeWsUpgrade } from './server/wsHub.ts';
+import {
+  getR2PresignedUrl,
+  isR2Configured,
+  normalizeR2Prefix,
+  uploadBufferToR2,
+} from './server/r2Storage.ts';
 import {
   initAiEngineBridge,
   stopAiEngineServer,
@@ -197,17 +209,24 @@ function sanitizeExt(fileName: string, mimeType: string): string {
 
 async function verifyBearerWithGo(authHeader: string): Promise<any | null> {
   if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) return null;
-  try {
-    const resp = await fetch(`${GO_API_BASE}/api/auth/me`, {
-      method: 'GET',
-      headers: { Authorization: authHeader, Accept: 'application/json' },
-    });
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    return data?.user || null;
-  } catch {
-    return null;
+  if (isGoBackendHealthy()) {
+    try {
+      const resp = await fetch(`${GO_API_BASE}/api/auth/me`, {
+        method: 'GET',
+        headers: { Authorization: authHeader, Accept: 'application/json' },
+        signal: AbortSignal.timeout(1800),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.user) return data.user;
+      } else if (resp.status === 401) {
+        return null;
+      }
+    } catch {
+      // Go backend unavailable — seamlessly verify directly against Supabase below
+    }
   }
+  return verifyBearerDirectSupabase(authHeader);
 }
 
 
@@ -612,7 +631,39 @@ async function startServer() {
             ? `${(buf.length / (1024 * 1024)).toFixed(1)} MB`
             : `${Math.max(1, Math.round(buf.length / 1024))} KB`;
 
-        // Primary: Upload to Supabase Storage Bucket
+        // Primary: Cloudflare R2 Object Storage (zero bandwidth fees, permanent storage_path)
+        if (isR2Configured()) {
+          const r2Prefix = normalizeR2Prefix(targetBucket);
+          const r2Uploaded = await uploadBufferToR2({
+            prefix: r2Prefix,
+            ownerId: ownerFolder,
+            fileName: String(fileName || storedName),
+            mimeType: detectedMime || 'application/octet-stream',
+            buffer: buf,
+          });
+          if (r2Uploaded?.storagePath) {
+            const signed = await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600);
+            if (signed?.signedUrl) {
+              res.json({
+                ok: true,
+                url: signed.signedUrl,
+                signedUrl: signed.signedUrl,
+                storage: 'r2',
+                storage_path: r2Uploaded.storagePath,
+                storagePath: r2Uploaded.storagePath,
+                bucket: r2Prefix,
+                objectPath: r2Uploaded.storagePath,
+                fileName: String(fileName || storedName),
+                mimeType: detectedMime,
+                sizeBytes: buf.length,
+                sizeLabel,
+              });
+              return;
+            }
+          }
+        }
+
+        // Secondary Fallback: Supabase Storage Bucket
         const supaUploaded = await uploadBufferToSupabaseStorage({
           bucket: targetBucket,
           objectPath,
@@ -621,10 +672,14 @@ async function startServer() {
         });
 
         if (supaUploaded?.publicUrl) {
+          const fullStoragePath = `${supaUploaded.bucket}/${supaUploaded.objectPath}`;
           res.json({
             ok: true,
             url: supaUploaded.publicUrl,
+            signedUrl: supaUploaded.publicUrl,
             storage: 'supabase',
+            storage_path: fullStoragePath,
+            storagePath: fullStoragePath,
             bucket: supaUploaded.bucket,
             objectPath: supaUploaded.objectPath,
             fileName: String(fileName || storedName),
@@ -635,7 +690,7 @@ async function startServer() {
           return;
         }
 
-        // Fallback: Local uploads directory when Supabase Storage is unavailable
+        // Tertiary Fallback: Local uploads directory when cloud storage is unavailable
         const destPath = path.join(UPLOADS_DIR, storedName);
         await fs.promises.writeFile(destPath, buf);
 
@@ -710,6 +765,39 @@ async function startServer() {
             ? `${(buf.length / (1024 * 1024)).toFixed(1)} MB`
             : `${Math.max(1, Math.round(buf.length / 1024))} KB`;
 
+        // Primary: Cloudflare R2 Object Storage
+        if (isR2Configured()) {
+          const r2Prefix = normalizeR2Prefix(targetBucket);
+          const r2Uploaded = await uploadBufferToR2({
+            prefix: r2Prefix,
+            ownerId: ownerFolder,
+            fileName: decodedName || storedName,
+            mimeType: detectedMime || 'application/octet-stream',
+            buffer: buf,
+          });
+          if (r2Uploaded?.storagePath) {
+            const signed = await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600);
+            if (signed?.signedUrl) {
+              res.json({
+                ok: true,
+                url: signed.signedUrl,
+                signedUrl: signed.signedUrl,
+                storage: 'r2',
+                storage_path: r2Uploaded.storagePath,
+                storagePath: r2Uploaded.storagePath,
+                bucket: r2Prefix,
+                objectPath: r2Uploaded.storagePath,
+                fileName: decodedName || storedName,
+                mimeType: detectedMime,
+                sizeBytes: buf.length,
+                sizeLabel,
+              });
+              return;
+            }
+          }
+        }
+
+        // Secondary Fallback: Supabase Storage
         const supaUploaded = await uploadBufferToSupabaseStorage({
           bucket: targetBucket,
           objectPath,
@@ -718,10 +806,14 @@ async function startServer() {
         });
 
         if (supaUploaded?.publicUrl) {
+          const fullStoragePath = `${supaUploaded.bucket}/${supaUploaded.objectPath}`;
           res.json({
             ok: true,
             url: supaUploaded.publicUrl,
+            signedUrl: supaUploaded.publicUrl,
             storage: 'supabase',
+            storage_path: fullStoragePath,
+            storagePath: fullStoragePath,
             bucket: supaUploaded.bucket,
             objectPath: supaUploaded.objectPath,
             fileName: decodedName || storedName,
@@ -800,22 +892,36 @@ async function startServer() {
       const canonicalRole = normalizeCanonicalRole(user.dbRole || user.role);
 
       const persistPairFast = async (userMsgText: string, assistantMsgText: string): Promise<string> => {
-        try {
-          const persistResp = await fetch(`${GO_API_BASE}/api/ai/conversations/persist`, {
-            method: 'POST',
-            headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conversationId,
-              title: effectivePrompt.slice(0, 64),
-              userText: userMsgText,
-              assistantText: assistantMsgText,
-            }),
-            signal: AbortSignal.timeout(2500),
-          });
-          if (persistResp.ok) {
-            const pData = await persistResp.json().catch(() => ({}));
-            if (pData?.conversationId) return String(pData.conversationId);
+        if (isGoBackendHealthy()) {
+          try {
+            const persistResp = await fetch(`${GO_API_BASE}/api/ai/conversations/persist`, {
+              method: 'POST',
+              headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                conversationId,
+                title: effectivePrompt.slice(0, 64),
+                userText: userMsgText,
+                assistantText: assistantMsgText,
+              }),
+              signal: AbortSignal.timeout(2500),
+            });
+            if (persistResp.ok) {
+              const pData = await persistResp.json().catch(() => ({}));
+              if (pData?.conversationId) return String(pData.conversationId);
+            }
+          } catch {
+            // Fall through to direct Supabase persistence
           }
+        }
+        try {
+          const directId = await persistAIMessagePairDirect({
+            teacherUUID: String(user.uuid || user.user_id || ''),
+            conversationId,
+            title: effectivePrompt.slice(0, 64),
+            userText: userMsgText,
+            assistantText: assistantMsgText,
+          });
+          if (directId) return directId;
         } catch {
           // Non-blocking persistence
         }
@@ -963,25 +1069,7 @@ async function startServer() {
           ? `[[BIS_IMG:${imageUrl}]]\n${effectivePrompt}`
           : effectivePrompt;
 
-        let savedConvId = conversationId;
-        try {
-          const persistResp = await fetch(`${GO_API_BASE}/api/ai/conversations/persist`, {
-            method: 'POST',
-            headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              conversationId,
-              title: effectivePrompt.slice(0, 64),
-              userText: persistedUserText,
-              assistantText: replyText,
-            }),
-          });
-          if (persistResp.ok) {
-            const pData = await persistResp.json().catch(() => ({}));
-            if (pData?.conversationId) savedConvId = pData.conversationId;
-          }
-        } catch {
-          // Non-blocking persistence
-        }
+        const savedConvId = await persistPairFast(persistedUserText, replyText);
 
         // Strict public contract: ZERO model names, ZERO internal engine/debug fields
         res.json({
@@ -1124,7 +1212,7 @@ async function startServer() {
   // Frontend serving (Vite dev middleware in dev, dist/ static bundle in prod)
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1138,26 +1226,39 @@ async function startServer() {
 
   const server = http.createServer(app);
 
-  // Forward /api/ws WebSocket connections directly to Go WebSocket Hub (port 4080)
+  // Route /api/ws WebSocket connections to Go Hub when running, else to real in-process Node WS Hub
   server.on('upgrade', (req, socket, head) => {
     if (req.url && req.url.startsWith('/api/ws')) {
-      proxyWebSocketUpgrade(req, socket as net.Socket, head);
+      if (isGoBackendHealthy()) {
+        proxyWebSocketUpgrade(req, socket as net.Socket, head);
+      } else {
+        handleNodeWsUpgrade(req, socket as net.Socket, head, verifyBearerDirectSupabase).catch((err) => {
+          console.error('[Node WS Upgrade Error]:', err);
+          try {
+            socket.destroy();
+          } catch {
+            // ignore
+          }
+        });
+      }
     }
   });
 
   process.on('SIGTERM', () => {
+    closeNodeWsHub();
     stopGoServer();
     stopAiEngineServer();
     process.exit(0);
   });
   process.on('SIGINT', () => {
+    closeNodeWsHub();
     stopGoServer();
     stopAiEngineServer();
     process.exit(0);
   });
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`BIS Platform Gateway running on http://localhost:${PORT} (API & WS -> Go :4080, AI -> :4090)`);
+    console.log(`BIS Platform Gateway running on http://localhost:${PORT} (API & WS -> Go :4080 / Node Direct, AI -> :4090)`);
   });
 }
 

@@ -52,21 +52,29 @@ export function humanizeApiError(
 
   const lower = cleaned.toLowerCase();
 
-  // Hide raw database/technical failures behind a clear retry prompt
   if (
-    lower.includes('supabase xatosi') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('econnrefused') ||
+    lower.includes('err_connection') ||
+    lower.includes('load failed')
+  ) {
+    return "Server bilan aloqa uzildi. Internetni tekshirib qayta urinib ko'ring.";
+  }
+
+  if (
     lower.includes('pgrst') ||
     lower.includes('sqlstate') ||
     lower.includes('violates check constraint') ||
     lower.includes('invalid input syntax') ||
     lower.includes('relation "') ||
-    lower.includes('column "') ||
-    lower.includes('failed to fetch') ||
-    lower.includes('networkerror') ||
-    lower.includes('econnrefused') ||
-    lower.includes('internal server error')
+    lower.includes('column "')
   ) {
     return fallback;
+  }
+
+  if (lower === 'internal server error' || lower === 'bad gateway') {
+    return "Serverda ichki xatolik yuz berdi. Birozdan so'ng qayta urinib ko'ring.";
   }
 
   return cleaned || fallback;

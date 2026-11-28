@@ -231,13 +231,14 @@ textarea,
 }
 
 .v3-brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 0;
   object-fit: contain;
-  background: #FFFFFF;
-  padding: 4px;
-  border: 1px solid rgba(12, 19, 34, 0.08);
+  background: transparent;
+  padding: 0;
+  border: none;
+  filter: drop-shadow(0 2px 6px rgba(2, 6, 23, 0.35));
 }
 
 .v3-brand-wordmark {
@@ -424,9 +425,14 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .bis-emblem-box {
-  background: #16233E !important;
-  border: 1px solid rgba(148, 163, 184, 0.24) !important;
+  width: 40px !important;
+  height: 40px !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
   box-shadow: none !important;
+  overflow: visible !important;
 }
 
 .sidebar-hamburger-btn:hover {

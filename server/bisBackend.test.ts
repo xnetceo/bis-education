@@ -18,6 +18,19 @@ import {
   detectUnitsAndChunkText,
 } from './ragEngine.ts';
 import { validateStoragePath } from './ragRoutes.ts';
+import {
+  getR2Config,
+  isR2Configured,
+  normalizeR2Prefix,
+  validateR2StoragePath,
+} from './r2Storage.ts';
+import {
+  hashPasswordBcrypt,
+  isStudentDisplayCode,
+  mapUserRowToProfile,
+  nextRoleDisplayCode,
+  verifyPasswordHash,
+} from './supabaseFallback.ts';
 
 test('NVIDIA NIM model config uses exact hardcoded defaults without needing env Secrets', () => {
   const emptyEnv = {} as NodeJS.ProcessEnv;
@@ -131,6 +144,56 @@ test('Storage path validator enforces private bucket allowlist and blocks traver
   assert.equal(validateStoragePath('library-books/').valid, false);
 });
 
+test('Cloudflare R2 storage helper resolves defaults, prefixes, path safety, and empty-env fallback', () => {
+  const emptyEnv = {} as NodeJS.ProcessEnv;
+  assert.equal(isR2Configured(emptyEnv), false);
+
+  const partialEnv = {
+    R2_ACCOUNT_ID: 'acct123',
+    R2_ACCESS_KEY_ID: 'key123',
+    R2_SECRET_ACCESS_KEY: 'sec123',
+    R2_BUCKET_NAME: 'bis-media',
+  } as NodeJS.ProcessEnv;
+  const cfg = getR2Config(partialEnv);
+  assert.equal(cfg.configured, true);
+  assert.equal(cfg.endpoint, 'https://acct123.r2.cloudflarestorage.com');
+  assert.equal(cfg.bucketName, 'bis-media');
+
+  assert.equal(normalizeR2Prefix('bis-chat-media'), 'chat-media');
+  assert.equal(normalizeR2Prefix('bis-library'), 'library-books');
+  assert.equal(normalizeR2Prefix('homework'), 'homework-files');
+
+  assert.equal(validateR2StoragePath('chat-media/u1/img.webp').valid, true);
+  assert.equal(validateR2StoragePath('library-books/u1/book.pdf').valid, true);
+  assert.equal(validateR2StoragePath('homework-files/u1/audio.webm').valid, true);
+  assert.equal(validateR2StoragePath('chat-media/../secret.txt').valid, false);
+  assert.equal(validateR2StoragePath('random-prefix/u1/a.png').valid, false);
+});
+
+test('Direct Supabase fallback auth verifies bcrypt passwords and maps teacher profiles cleanly', async () => {
+  const hash = await hashPasswordBcrypt('SecretBis2026!');
+  assert.ok(hash.startsWith('$2'));
+  assert.equal(await verifyPasswordHash(hash, 'SecretBis2026!'), true);
+  assert.equal(await verifyPasswordHash(hash, 'WrongPass'), false);
+
+  const profile = mapUserRowToProfile({
+    user_id: '11111111-1111-1111-1111-111111111111',
+    display_code: '202601',
+    full_name: 'Dilnoza Karimova',
+    role: 'main_teacher',
+    phone: '+998901234567',
+    branch_name: 'Chilonzor',
+    base_salary_share_pct: 55,
+  });
+  assert.equal(profile.id, '202601');
+  assert.equal(profile.name, 'Dilnoza Karimova');
+  assert.equal(profile.sharePct, 55);
+
+  const nextCode = nextRoleDisplayCode('main_teacher', ['202601', '202602'], 2);
+  assert.equal(isStudentDisplayCode(nextCode), false);
+  assert.equal(isStudentDisplayCode('S-1001'), true);
+});
+
 test('RAG unit chunker, pacing scheduler, and deterministic homework metrics work without hallucination', () => {
   const bookText = [
     'Unit 1: Daily Routines\nPresent Simple is used for habits and daily schedules. Vocabulary: commute, schedule, punctual.',
@@ -169,3 +232,121 @@ test('Fast local replies answer Uzbek greetings and capability questions instant
   assert.ok(cap && cap.includes('Davomat'));
   assert.equal(getFastLocalReply('Present Perfect qoidasini tushuntir'), null);
 });
+
+test('Direct Supabase fallback helpers match live PostgreSQL ENUMs, unmarked summaries, and meta decoding', async () => {
+  const {
+    buildUnmarkedSummary,
+    computeTeacherPayoutAmount,
+    decodeLibraryMeta,
+    mapLevelInputToDB,
+    mapScheduleInputToDB,
+    normalizeAttendanceForDB,
+    normalizeAttendanceForUI,
+    parseLessonTimeRange,
+  } = await import('./supabaseFallbackHelpers.ts');
+
+  assert.equal(normalizeAttendanceForDB('kelmadi'), 'absent');
+  assert.equal(normalizeAttendanceForDB('sababli'), 'excused_support');
+  assert.equal(normalizeAttendanceForDB('kechikdi'), 'late');
+  assert.equal(normalizeAttendanceForUI('excused_support'), 'excused');
+  assert.equal(normalizeAttendanceForUI(''), 'unmarked');
+
+  assert.equal(mapLevelInputToDB('Pre-Intermediate').dbEnum, 'B1_pre_intermediate');
+  assert.equal(mapLevelInputToDB('IELTS').dbEnum, 'IELTS_band_7_plus');
+  assert.equal(mapScheduleInputToDB('Juft').dbEnum, 'even_days_1_5h');
+  assert.equal(mapScheduleInputToDB('Har kuni').dbEnum, 'daily_1h');
+  assert.equal(mapScheduleInputToDB('Toq').dbEnum, 'odd_days_1_5h');
+
+  const tr = parseLessonTimeRange('15:30 – 17:00', 90);
+  assert.equal(tr.startDB, '15:30:00');
+  assert.equal(tr.endDB, '17:00:00');
+  assert.equal(tr.durationMin, 90);
+
+  const summary = buildUnmarkedSummary(5, ['Ali', 'Vali', 'Guli', 'Sardor']);
+  assert.equal(summary.unmarkedCount, 4);
+  assert.equal(summary.markedCount, 1);
+  assert.ok(summary.reminderText.includes('va yana 1 nafar'));
+
+  const decoded = decodeLibraryMeta('Tavsif\n<!--BIS_LIB_META:{"fileName":"unit1.pdf","pages":12}-->');
+  assert.equal(decoded.desc, 'Tavsif');
+  assert.equal(decoded.meta.fileName, 'unit1.pdf');
+
+  assert.equal(computeTeacherPayoutAmount(2000000, 200000, 50), 900000);
+});
+
+test('Supabase error formatter maps PG/PostgREST errors to honest HTTP statuses and sbWriteOrFail never fakes ok', async () => {
+  const { formatSupabaseError, sbWriteOrFail } = await import('./supabaseFallbackHelpers.ts');
+
+  const dup = formatSupabaseError(
+    { ok: false, status: 409, data: { code: '23505', message: 'duplicate key value' }, errText: '' },
+    'Saqlanmadi'
+  );
+  assert.equal(dup.httpStatus, 409);
+  assert.ok(dup.message.length > 0);
+
+  const perm = formatSupabaseError(
+    { ok: false, status: 403, data: { code: '42501', message: 'permission denied' }, errText: '' },
+    'Saqlanmadi'
+  );
+  assert.equal(perm.httpStatus, 403);
+
+  const notNull = formatSupabaseError(
+    { ok: false, status: 400, data: { code: '23502', message: 'null value in column' }, errText: '' },
+    'Saqlanmadi'
+  );
+  assert.equal(notNull.httpStatus, 400);
+
+  const down = formatSupabaseError(
+    { ok: false, status: 0, data: null, errText: 'fetch failed' },
+    'Saqlanmadi'
+  );
+  assert.equal(down.httpStatus, 503);
+
+  // Verify sbWriteOrFail returns false and writes exact HTTP error JSON
+  let capturedStatus = 200;
+  let capturedBody: any = null;
+  const mockRes: any = {
+    status(code: number) {
+      capturedStatus = code;
+      return this;
+    },
+    json(body: any) {
+      capturedBody = body;
+      return this;
+    },
+  };
+  const ok = sbWriteOrFail(
+    mockRes,
+    { ok: false, status: 409, data: { code: '23505' }, errText: 'duplicate key' },
+    'test.duplicate',
+    'Yozilmadi'
+  );
+  assert.equal(ok, false);
+  assert.equal(capturedStatus, 409);
+  assert.equal(capturedBody?.ok, false);
+  assert.ok(typeof capturedBody?.error === 'string' && capturedBody.error.length > 0);
+});
+
+test('Node WebSocket Hub rejects unauthorized upgrade attempts with HTTP 401', async () => {
+  const { getWsClientCount, handleNodeWsUpgrade } = await import('./wsHub.ts');
+  assert.equal(typeof getWsClientCount(), 'number');
+
+  let written = '';
+  let destroyed = false;
+  const fakeSocket: any = {
+    write(chunk: string) {
+      written += chunk;
+    },
+    destroy() {
+      destroyed = true;
+    },
+  };
+  const fakeReq: any = {
+    url: '/api/ws',
+    headers: { host: 'localhost:3000' },
+  };
+  await handleNodeWsUpgrade(fakeReq, fakeSocket, Buffer.alloc(0), async () => null);
+  assert.ok(written.includes('HTTP/1.1 401 Unauthorized'));
+  assert.equal(destroyed, true);
+});
+

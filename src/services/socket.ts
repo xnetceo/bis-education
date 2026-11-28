@@ -172,7 +172,7 @@ class RealtimeService {
         this.notifyStatus();
 
         if (this.shouldReconnect && this.activeToken) {
-          const delay = Math.min(1500 * Math.pow(1.6, this.reconnectAttempts), 20000);
+          const delay = Math.min(2000 * Math.pow(1.6, this.reconnectAttempts), 20000);
           this.reconnectAttempts += 1;
           if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
           this.reconnectTimer = setTimeout(() => {

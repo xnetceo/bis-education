@@ -430,6 +430,79 @@ test('findGroupTimeConflict blocks overlapping time slots on shared weekdays and
   assert.equal(findGroupTimeConflict(existing, ['Dushanba', 'Chorshanba', 'Juma'], '15:30 – 17:00'), null);
 });
 
+test('findGroupsDueForAutoStart triggers exactly inside scheduled Asia/Tashkent window and respects manual-end & dedup guards', async () => {
+  const {
+    getTashkentClockInfo,
+    getLessonAutoStartSlotKey,
+    getCurrentGroupSlotKey,
+    findGroupsDueForAutoStart,
+  } = await import('./financeUtils');
+
+  // Monday 2026-11-16 15:30 Tashkent === 10:30 UTC
+  const mon1530Uz = new Date('2026-11-16T10:30:00Z');
+  const clock = getTashkentClockInfo(mon1530Uz);
+  assert.equal(clock.dateIso, '2026-11-16');
+  assert.equal(clock.weekdayUz, 'Dushanba');
+  assert.equal(clock.timeStr, '15:30');
+  assert.equal(clock.totalMinutes, 15 * 60 + 30);
+
+  const sampleGroups = [
+    {
+      id: 'BIS 3:30 5:00',
+      name: 'BIS 3:30 5:00',
+      daysList: ['Dushanba', 'Chorshanba', 'Juma'],
+      time: '15:30 – 17:00',
+      isLive: false,
+    },
+    {
+      id: 'ENG-EVEN',
+      name: 'ENG-EVEN',
+      daysList: ['Seshanba', 'Payshanba', 'Shanba'],
+      time: '15:30 – 17:00',
+      isLive: false,
+    },
+    {
+      id: 'ENG-LIVE',
+      name: 'ENG-LIVE',
+      daysList: ['Dushanba', 'Chorshanba', 'Juma'],
+      time: '15:30 – 17:00',
+      isLive: true,
+    },
+  ];
+
+  // 1. Exact start time on Monday -> BIS 3:30 5:00 is due; ENG-EVEN (wrong day) & ENG-LIVE (already live) skipped
+  const dueAtStart = findGroupsDueForAutoStart(sampleGroups, mon1530Uz);
+  assert.equal(dueAtStart.length, 1);
+  assert.equal(dueAtStart[0].group.id, 'BIS 3:30 5:00');
+  assert.equal(dueAtStart[0].slotKey, 'BIS 3:30 5:00::2026-11-16::15:30');
+
+  // 2. Inside window (16:15 Tashkent = 11:15 UTC) -> still due if not yet started
+  const mon1615Uz = new Date('2026-11-16T11:15:00Z');
+  assert.equal(findGroupsDueForAutoStart(sampleGroups, mon1615Uz).length, 1);
+
+  // 3. Before start (15:29 Tashkent = 10:29 UTC) -> not due
+  const mon1529Uz = new Date('2026-11-16T10:29:00Z');
+  assert.equal(findGroupsDueForAutoStart(sampleGroups, mon1529Uz).length, 0);
+
+  // 4. At or after end (17:00 Tashkent = 12:00 UTC) -> not due
+  const mon1700Uz = new Date('2026-11-16T12:00:00Z');
+  assert.equal(findGroupsDueForAutoStart(sampleGroups, mon1700Uz).length, 0);
+
+  // 5. Already auto-started today -> skipped (prevents loops)
+  const expectedKey = getLessonAutoStartSlotKey('BIS 3:30 5:00', '2026-11-16', '15:30');
+  assert.equal(getCurrentGroupSlotKey(sampleGroups[0], mon1530Uz), expectedKey);
+  assert.equal(
+    findGroupsDueForAutoStart(sampleGroups, mon1615Uz, new Set([expectedKey]), new Set()).length,
+    0
+  );
+
+  // 6. Teacher manually ended the lesson early during the slot -> never re-started
+  assert.equal(
+    findGroupsDueForAutoStart(sampleGroups, mon1615Uz, new Set(), new Set([expectedKey])).length,
+    0
+  );
+});
+
 
 
 
