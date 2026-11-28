@@ -1,41 +1,12 @@
-# ==============================================================================
-# CLINE & AI MODEL MASTER RULES - BIS TEACHER PLATFORM
-# ==============================================================================
-
-# 1. CORE AI AGENTS & SKILLS SYSTEM
-Quyidagi 13 ta maxsus Agent Skill va Dasturlash qoidalariga qat'iy amal qilinsin:
-1. Tailwind Mastery: Tailwind CSS v3 & v4, klasslar tartibi, tokenlar, dark mode, mikromutatsiyalar.
-2. Clean Code Architecture: SOLID prinsiplari, Container/Presenter pattern, Custom Hooklar, Defensive programming.
-3. UI/UX Design System: 8px spatial grid, tipografiya ierarxiyasi, 6 ta komponent holati, taktil interfeys.
-4. UZ-Prompt Intent Bridge: O'zbekcha buyruqlarni professional Senior arxitekturaga aylantirish ko'prigi.
-5. Onyx: Obsidian fonlar (#0A0E1A, #111722), frosted glassmorphism (backdrop-blur-xl), ambient glow va nozik hoshiyalar.
-6. Ponytail: 8px grid tizimi, tipografiya ierarxiyasi (display, headings, body, captions) va optik balans.
-7. Hallmark: Zero-ugly siyosati, WCAG AA kontrasti, nozik 1px hoshiyalar va qatlamli soyalar.
-8. Humanizer: Samimiy, robotona bo'lmagan o'zbek tilidagi UX matnlar, aniq tugma nomlari va jonli bildirishnomalar.
-9. Impeccable: Null/undefined xavfsizligi (optional chaining ?., ??), strict prop validation, error boundaries.
-10. UI/UX Pro Max: To'liq dizayn tizimi, taktil bosilish effektlari (active:scale-95), hover nurlari, mobile-first moslashuvchanlik.
-11. REA: Tizim oqimi va modullarni tahlil qilish, arxitektura bo'shliqlarini aniqlash va refaktoring.
-12. Diagram Design: Tizim arxitekturasi, ERD, ma'lumotlar oqimi va Mermaid/SVG diagrammalari.
-13. Supabase & Database: Supabase integratsiyasi, xavfsiz so'rovlar, RLS qoidalari.
-
-# 2. SOFTWARE ENGINEERING & CLEAN CODE STANDARTLARI
-- Clean Code & Refactoring: Meaningful Names, kichik va sof funksiyalar (maks. 20-30 qator), DRY.
-- SOLID Prinsiplari: Single Responsibility, Open/Closed, Liskov Substitution, Interface Segregation, Dependency Inversion.
-- Defensive Programming: Har doim ?. va ?? bilan xavfsizlikni ta'minlash, (arr || []).map(...) ishlatish.
-
-# 3. TAILWIND CSS & DIZAYN TIZIMI
-- Tasodifiy ranglar taqiqlanadi. Faqat rasmiy dizayn tokenlari (--bg-primary, --bg-card, --accent-primary, --text-primary) ishlatilsin.
-- Har qanday bosiluvchi elementda active:scale-95 va hover:border-accent-primary/50 bo'lishi shart.
-- Dinamik klass to'qnashuvlarida twMerge va clsx dan foydalaning.
-
-# 4. O'ZBEKCHA BUYRUQLARNI TALQIN QILISH (INTENT RESOLUTION)
-- Foydalanuvchi oddiy so'zlashuv tilida buyruq bersa ham, uni darhol Senior darajadagi zamonaviy, xavfsiz va chiroyli kodga aylantirib bajaring.
-- Kodlarni mayda txt bo'laklarga BO'LMA! O'zgarishlar loyihadagi tegishli haqiqiy fayllarga yaxlit va to'liq yozilsin.
-- Mavjud kommentlar va muhim kod bloklarini yo'qotib yuborma.
-
-## Active Project Skills (Mandatory)
-Before modifying any code, read and follow the relevant skill files:
-- UI / Design / Uzbek copy: `SKILL.md` and `.agents/skills/apple-hig-design/SKILL.md`
-- Go & API backend: `.agents/skills/go-backend-pro/SKILL.md`
-- Supabase / PostgreSQL / RAG: `.agents/skills/postgres-supabase-rag/SKILL.md`
-- Build / Vite 6+ / Cloudflare: `.agents/skills/cloudflare-vite6/SKILL.md`
+﻿# BIS Education — Master Engineering, Pedagogy & AI Skills Contract
+Before editing ANY file, read `SKILL.md` and ALL modular skills inside `.agents/skills/`:
+1. AI Tool Calling, Zero-Stubs & Clean Output: `.agents/skills/ai-agent-tool-protocol/SKILL.md`
+2. Human-Like Adaptive Colleague / Professor Persona: `.agents/skills/human-adaptive-persona/SKILL.md`
+3. Teacher Long-Term Memory (Mem0 Pattern): `.agents/skills/teacher-memory-mem0/SKILL.md`
+4. NVIDIA Multi-Model Router & Failover: `.agents/skills/nvidia-multi-model-router/SKILL.md`
+5. Pedagogy, 3-Tier IELTS/Exam & Individual Homework: `.agents/skills/pedagogy-ielts-exam-engine/SKILL.md`
+6. Speaking, Dictation & Audio Grading: `.agents/skills/speaking-vocab-audio-coach/SKILL.md`
+7. Book & Page-Range NotebookLM RAG: `.agents/skills/rag-book-page-reader/SKILL.md`
+8. Apple HIG Vibrant EdTech UI & Clean IA: `.agents/skills/apple-hig-edtech-ui/SKILL.md`
+9. Fullscreen Classroom PDF.js Reader & Annotations: `.agents/skills/classroom-reader-pro/SKILL.md`
+10. Go / PostgreSQL RLS / Cloudflare R2 & Vite 6+: `.agents/skills/go-postgres-cloudflare/SKILL.md`
