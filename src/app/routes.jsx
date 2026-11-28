@@ -13,6 +13,7 @@ import HomeScreen from '../features/home/HomeScreen';
 import JournalScreen from '../features/journal/JournalScreen';
 import FinanceScreen from '../features/finance/FinanceScreen';
 import LessonsScreen from '../features/lessons/LessonsScreen';
+import HomeworkScreen from '../features/homework/HomeworkScreen';
 import TimetableScreen from '../features/timetable/TimetableScreen';
 import MessengerScreen from '../features/messenger/MessengerScreen';
 import RankingScreen from '../features/ranking/RankingScreen';
@@ -81,6 +82,7 @@ function AppRoutes() {
         <Route path="students" element={<Navigate to="/app/students/list" replace />} />
         <Route path="students/:sectionKey" element={<FinanceScreen />} />
         <Route path="lessons" element={<LessonsScreen />} />
+        <Route path="homework" element={<HomeworkScreen />} />
         <Route path="timetable" element={<TimetableScreen />} />
         <Route path="messages" element={<MessengerScreen />} />
         <Route path="ranking" element={<RankingScreen />} />

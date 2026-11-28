@@ -273,3 +273,141 @@ export function triggerDeviceFileDownload(blobOrUrl: Blob | string, fileName: st
     setTimeout(() => URL.revokeObjectURL(href), 3000);
   }
 }
+
+const SIGNED_URL_TTL_MS = 10 * 60 * 1000;
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const pendingSignedUrlRequests = new Map<string, Promise<string>>();
+
+/**
+ * Returns true if the URL is a temporary browser-local URL (`blob:` or `data:`)
+ * that must NEVER be persisted as a permanent message image/media URL.
+ */
+export function isTemporaryLocalUrl(url?: string | null): boolean {
+  const s = String(url || '').trim().toLowerCase();
+  return s.startsWith('blob:') || s.startsWith('data:');
+}
+
+/**
+ * Extracts a canonical Supabase Storage object path from a message object, metadata,
+ * or a signed/public Supabase Storage URL.
+ */
+export function extractStoragePath(
+  source:
+    | string
+    | {
+        storagePath?: string;
+        storage_path?: string;
+        mediaMeta?: { storagePath?: string; storage_path?: string };
+        photoUrl?: string;
+        mediaUrl?: string;
+        fileUrl?: string;
+        url?: string;
+      }
+    | null
+    | undefined
+): string {
+  if (!source) return '';
+
+  if (typeof source === 'object') {
+    const direct =
+      source.storagePath ||
+      source.storage_path ||
+      source.mediaMeta?.storagePath ||
+      source.mediaMeta?.storage_path ||
+      '';
+    if (String(direct).trim()) return String(direct).trim();
+
+    const candidateUrl =
+      source.photoUrl || source.mediaUrl || source.fileUrl || source.url || '';
+    return extractStoragePath(candidateUrl);
+  }
+
+  const raw = String(source).trim();
+  if (!raw || isTemporaryLocalUrl(raw)) return '';
+
+  // Already a relative storage path (not http/https and not /api/...)
+  if (!/^https?:\/\//i.test(raw) && !raw.startsWith('/api/') && !raw.startsWith('/assets/')) {
+    return raw.replace(/^\/+/, '');
+  }
+
+  // Extract path from Supabase Storage URLs:
+  // /storage/v1/object/sign/<bucket>/<path>?token=...
+  // /storage/v1/object/public/<bucket>/<path>
+  // /storage/v1/object/authenticated/<bucket>/<path>
+  try {
+    const parsed = new URL(raw, typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
+    const pathQuery = parsed.searchParams.get('path');
+    if (parsed.pathname.includes('/api/media/url') && pathQuery) {
+      return decodeURIComponent(pathQuery).replace(/^\/+/, '');
+    }
+    const match = parsed.pathname.match(
+      /\/storage\/v1\/object\/(?:sign|public|authenticated)\/([^/]+)\/(.+)$/i
+    );
+    if (match && match[2]) {
+      return `${decodeURIComponent(match[1])}/${decodeURIComponent(match[2])}`;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+
+  return '';
+}
+
+export function clearSignedUrlCache(): void {
+  signedUrlCache.clear();
+  pendingSignedUrlRequests.clear();
+}
+
+/**
+ * Fetches a fresh signed URL from `GET /api/media/url?path=...` with in-flight deduplication
+ * and short-term cache so expired chat/homework images recover automatically.
+ */
+export async function refreshSignedMediaUrl(
+  storagePath: string,
+  options: { force?: boolean; apiBase?: string } = {}
+): Promise<string> {
+  const cleanPath = String(storagePath || '').trim().replace(/^\/+/, '');
+  if (!cleanPath) return '';
+
+  const now = Date.now();
+  if (!options.force) {
+    const cached = signedUrlCache.get(cleanPath);
+    if (cached && cached.expiresAt > now && cached.url) {
+      return cached.url;
+    }
+  }
+
+  const inflight = pendingSignedUrlRequests.get(cleanPath);
+  if (inflight) return inflight;
+
+  const promise = (async () => {
+    try {
+      const token =
+        typeof window !== 'undefined' ? window.localStorage.getItem('bis_access_token') : null;
+      const base = (options.apiBase || '').replace(/\/$/, '');
+      const endpoint = `${base}/api/media/url?path=${encodeURIComponent(cleanPath)}`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      const freshUrl = String(data?.url || data?.signedUrl || data?.signed_url || '').trim();
+      if (res.ok && freshUrl && !isTemporaryLocalUrl(freshUrl)) {
+        signedUrlCache.set(cleanPath, { url: freshUrl, expiresAt: Date.now() + SIGNED_URL_TTL_MS });
+        return freshUrl;
+      }
+      return '';
+    } catch {
+      return '';
+    } finally {
+      pendingSignedUrlRequests.delete(cleanPath);
+    }
+  })();
+
+  pendingSignedUrlRequests.set(cleanPath, promise);
+  return promise;
+}
+

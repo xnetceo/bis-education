@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeProgressRingMetrics,
+  extractStoragePath,
   formatMediaBytes,
+  isTemporaryLocalUrl,
   normalizeCacheKey,
-} from './chatMediaCache';
+} from './chatMediaCache.ts';
 
 test('computeProgressRingMetrics fills arc smoothly from 0% to 100% monotonically', () => {
   const r = 20;
@@ -42,3 +44,30 @@ test('normalizeCacheKey preserves valid absolute URLs and handles empty input', 
     'https://example.com/storage/doc.pdf'
   );
 });
+
+test('isTemporaryLocalUrl flags blob: and data: URLs while allowing https URLs', () => {
+  assert.equal(isTemporaryLocalUrl('blob:http://localhost:3000/abc'), true);
+  assert.equal(isTemporaryLocalUrl('data:image/png;base64,iVBOR'), true);
+  assert.equal(isTemporaryLocalUrl('https://cdn.example.com/pic.jpg'), false);
+  assert.equal(isTemporaryLocalUrl(''), false);
+});
+
+test('extractStoragePath extracts path from message metadata and Supabase signed URLs', () => {
+  assert.equal(
+    extractStoragePath({
+      storagePath: 'bis-chat-media/2026/photo.jpg',
+      photoUrl: 'https://proj.supabase.co/storage/v1/object/sign/bis-chat-media/old.jpg?token=123',
+    }),
+    'bis-chat-media/2026/photo.jpg'
+  );
+
+  assert.equal(
+    extractStoragePath(
+      'https://proj.supabase.co/storage/v1/object/sign/bis-chat-media/u1/img_01.png?token=expired'
+    ),
+    'bis-chat-media/u1/img_01.png'
+  );
+
+  assert.equal(extractStoragePath('blob:http://localhost:3000/temp'), '');
+});
+

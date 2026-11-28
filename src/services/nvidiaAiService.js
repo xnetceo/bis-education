@@ -16,6 +16,9 @@ export async function askNvidiaAI({
   conversationId,
   mode = 'chat',
   imageDataUrl = '',
+  groupId = '',
+  bookId = '',
+  unit = '',
 }) {
   const response = await fetch(resolveApiUrl('/api/ai/chat'), {
     method: 'POST',
@@ -26,6 +29,9 @@ export async function askNvidiaAI({
       conversationId: conversationId || '',
       mode,
       imageDataUrl: imageDataUrl || '',
+      ...(groupId ? { groupId } : {}),
+      ...(bookId ? { bookId } : {}),
+      ...(unit ? { unit } : {}),
     }),
   });
 
@@ -34,14 +40,29 @@ export async function askNvidiaAI({
     throw new Error(data?.error || data?.message || `AI javob bermadi (${response.status})`);
   }
 
+  const rawActions = Array.isArray(data?.actionsExecuted)
+    ? data.actionsExecuted
+    : Array.isArray(data?.actions)
+      ? data.actions
+      : [];
+
+  const rawSources = Array.isArray(data?.sources)
+    ? data.sources
+    : Array.isArray(data?.ragSources)
+      ? data.ragSources
+      : Array.isArray(data?.citations)
+        ? data.citations
+        : [];
+
   return {
     reply: (data?.reply || data?.content || '').trim(),
     conversationId: data?.conversationId || conversationId || '',
+    actionsExecuted: rawActions,
+    sources: rawSources,
     model: data?.model || data?.routedModel || '',
     routedModel: data?.routedModel || data?.model || '',
     routeTier: data?.routeTier || 'chat',
     engine: data?.engine || '',
-    dbStats: data?.dbStats || null,
   };
 }
 
@@ -322,3 +343,239 @@ export async function uploadPlatformFile(fileOrOptions, extraOptions = {}) {
   }
   return data;
 }
+
+/**
+ * Uploads chat or homework media via POST /api/media/upload (returns storagePath + signedUrl),
+ * falling back cleanly to uploadPlatformFile (/api/uploads/binary) if the endpoint is unavailable.
+ */
+export async function uploadMediaToStorage(file, extraOptions = {}) {
+  if (!file) throw new Error('Yuklanadigan fayl topilmadi');
+  const { bucket = 'bis-chat-media', fileName, mimeType, onProgress, signal } = extraOptions || {};
+  const resolvedName = fileName || file.name || 'media';
+  const resolvedMime = mimeType || file.type || 'application/octet-stream';
+
+  try {
+    const formData = new FormData();
+    formData.append('file', file, resolvedName);
+    formData.append('bucket', bucket);
+    formData.append('fileName', resolvedName);
+    formData.append('mimeType', resolvedMime);
+
+    const mediaUploadUrl = resolveApiUrl('/api/media/upload');
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null;
+
+    const result = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const onAbort = () => {
+        try {
+          xhr.abort();
+        } catch {
+          // ignore
+        }
+        reject(new DOMException('Yuklash bekor qilindi', 'AbortError'));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      xhr.open('POST', mediaUploadUrl, true);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.setRequestHeader('Accept', 'application/json');
+
+      xhr.upload.onprogress = (ev) => {
+        if (typeof onProgress !== 'function') return;
+        const total = file.size || ev.total || 1;
+        const ratio = ev.lengthComputable && ev.total > 0 ? Math.min(0.96, ev.loaded / ev.total) : 0.4;
+        onProgress({
+          loaded: Math.round(total * ratio),
+          total,
+          percent: Math.round(ratio * 100),
+        });
+      };
+
+      xhr.onload = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        let parsed = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          parsed = {};
+        }
+        const resolvedUrl = parsed?.signedUrl || parsed?.signed_url || parsed?.url || '';
+        const storagePath = parsed?.storagePath || parsed?.storage_path || parsed?.path || '';
+        if (xhr.status >= 200 && xhr.status < 300 && parsed?.ok !== false && (resolvedUrl || storagePath)) {
+          if (typeof onProgress === 'function') {
+            onProgress({ loaded: file.size || 1, total: file.size || 1, percent: 100 });
+          }
+          resolve({
+            ...parsed,
+            url: resolvedUrl,
+            signedUrl: resolvedUrl,
+            storagePath,
+            storage_path: storagePath,
+            fileName: parsed?.fileName || resolvedName,
+            mimeType: parsed?.mimeType || resolvedMime,
+          });
+        } else {
+          const err = new Error(parsed?.error || parsed?.message || `HTTP ${xhr.status}`);
+          err.status = xhr.status;
+          reject(err);
+        }
+      };
+      xhr.onerror = () => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        reject(new Error('Tarmoq xatoligi'));
+      };
+      xhr.send(formData);
+    });
+
+    return result;
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    // Graceful fallback to /api/uploads/binary if /api/media/upload is not yet active
+    const fallback = await uploadPlatformFile(file, {
+      bucket,
+      fileName: resolvedName,
+      mimeType: resolvedMime,
+      onProgress,
+      signal,
+    });
+    const storagePath = fallback?.storagePath || fallback?.storage_path || fallback?.path || '';
+    const resolvedUrl = fallback?.signedUrl || fallback?.url || '';
+    return {
+      ...fallback,
+      url: resolvedUrl,
+      signedUrl: resolvedUrl,
+      storagePath,
+      storage_path: storagePath,
+      fileName: fallback?.fileName || resolvedName,
+      mimeType: fallback?.mimeType || resolvedMime,
+    };
+  }
+}
+
+export async function fetchFreshMediaUrl(storagePath) {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return '';
+  const response = await fetch(
+    resolveApiUrl(`/api/media/url?path=${encodeURIComponent(clean)}`),
+    {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) return '';
+  return String(data?.url || data?.signedUrl || data?.signed_url || '').trim();
+}
+
+export async function fetchGroupLibraryBooks(groupId = '') {
+  const qs = groupId ? `?groupId=${encodeURIComponent(groupId)}` : '';
+  const response = await fetch(resolveApiUrl(`/api/library/books${qs}`), {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    return [];
+  }
+  return Array.isArray(data?.books)
+    ? data.books
+    : Array.isArray(data?.items)
+      ? data.items
+      : Array.isArray(data?.data)
+        ? data.data
+        : [];
+}
+
+export async function uploadLibraryBook(payload) {
+  const response = await fetch(resolveApiUrl('/api/library/books'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Kitobni saqlab bo‘lmadi');
+  }
+  return data;
+}
+
+export async function saveLibraryBookPlan(payload) {
+  const response = await fetch(resolveApiUrl('/api/library/plan'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Unit rejasini saqlab bo‘lmadi');
+  }
+  return data;
+}
+
+export async function generateLibraryContent(payload) {
+  const response = await fetch(resolveApiUrl('/api/library/generate'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'AI material yaratib bo‘lmadi');
+  }
+  return data;
+}
+
+export async function fetchHomeworkAssignments(groupId = '') {
+  const qs = groupId ? `?groupId=${encodeURIComponent(groupId)}` : '';
+  const response = await fetch(resolveApiUrl(`/api/homework/assignments${qs}`), {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Vazifalarni yuklab bo‘lmadi');
+  }
+  return Array.isArray(data?.assignments)
+    ? data.assignments
+    : Array.isArray(data?.items)
+      ? data.items
+      : Array.isArray(data?.data)
+        ? data.data
+        : [];
+}
+
+export async function createHomeworkAssignment(payload) {
+  const response = await fetch(resolveApiUrl('/api/homework/assignments'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Vazifa yaratib bo‘lmadi');
+  }
+  return data;
+}
+
+export async function requestHomeworkSubmissionAiReview(submissionId, payload = {}) {
+  const response = await fetch(
+    resolveApiUrl(`/api/homework/submissions/${encodeURIComponent(submissionId)}/ai-review`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload || {}),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'AI tahlilini olib bo‘lmadi');
+  }
+  return data;
+}
+

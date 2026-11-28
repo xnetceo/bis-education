@@ -9,7 +9,8 @@ import { usePrivacy } from '../../shared/hooks/usePrivacy';
 import { useToast } from '../../shared/hooks/useToast';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { formatMoney as baseFormatMoney, getNowTimeStr } from '../../shared/utils/format';
-import { checkSupabaseConnection } from '../../services/supabaseClient';
+import { checkSupabaseConnection, supabase } from '../../services/supabaseClient';
+import { isTemporaryLocalUrl } from '../../services/chatMediaCache';
 import { socketService } from '../../services/socket';
 import { askNvidiaAI } from '../../services/nvidiaAiService';
 import {
@@ -214,9 +215,13 @@ export function PlatformProvider({ children }) {
   const [calendarColsByMonth, setCalendarColsByMonth] = useState(null);
   const [serverTimeMeta, setServerTimeMeta] = useState(null);
 
-  // Library UI state
+  // Library & Classroom Reader state
   const [selectedBookId, setSelectedBookId] = useState(null);
-  const [tvReaderModal, setTvReaderModal] = useState({ open: false, bookIdOrIdx: null });
+  const [classroomReader, setClassroomReader] = useState({
+    open: false,
+    bookIdOrIdx: null,
+    material: null,
+  });
 
   // Messenger state (100% live from DB + WS + Supabase Realtime)
   const [msgTabType, setMsgTabType] = useState('channels');
@@ -1814,6 +1819,11 @@ export function PlatformProvider({ children }) {
           return false;
         }
         if (d?.state) applyBackendState(d.state);
+        if (finalPatch.name && supabase?.auth?.updateUser) {
+          supabase.auth
+            .updateUser({ data: { full_name: String(finalPatch.name).trim() } })
+            .catch(() => {});
+        }
         if (
           finalPatch.name !== undefined ||
           finalPatch.phone !== undefined ||
@@ -2307,6 +2317,7 @@ export function PlatformProvider({ children }) {
           const aiRes = await askNvidiaAI({
             prompt: userQuestion,
             messages: [{ role: 'user', content: userQuestion }],
+            groupId: activeGroupId || '',
           });
           const aiReplyText =
             typeof aiRes === 'string'
@@ -2342,9 +2353,19 @@ export function PlatformProvider({ children }) {
         return;
       }
 
-      // Persist all group & direct chat messages via server API
+      // Persist all group & direct chat messages via server API (never persist temporary blob:/data: URLs)
+      const safeUrl = (u) => (u && !isTemporaryLocalUrl(u) ? u : '');
       const resolvedMediaUrl =
-        msg.mediaUrl || msg.photoUrl || msg.videoUrl || msg.docUrl || msg.voiceSrc || msg.photoSrc || msg.videoSrc || '';
+        safeUrl(msg.mediaUrl) ||
+        safeUrl(msg.photoUrl) ||
+        safeUrl(msg.videoUrl) ||
+        safeUrl(msg.docUrl) ||
+        safeUrl(msg.voiceSrc) ||
+        safeUrl(msg.photoSrc) ||
+        safeUrl(msg.videoSrc) ||
+        '';
+      const resolvedStoragePath =
+        msg.storagePath || msg.storage_path || msg.mediaMeta?.storagePath || '';
       const resolvedType = msg.isVoice
         ? 'voice'
         : msg.isVideo
@@ -2363,10 +2384,12 @@ export function PlatformProvider({ children }) {
             text: msg.text || '',
             type: resolvedType,
             mediaUrl: resolvedMediaUrl,
-            photoUrl: msg.photoUrl || '',
-            videoUrl: msg.videoUrl || '',
-            docUrl: msg.docUrl || '',
-            voiceSrc: msg.voiceSrc || '',
+            storagePath: resolvedStoragePath,
+            storage_path: resolvedStoragePath,
+            photoUrl: safeUrl(msg.photoUrl),
+            videoUrl: safeUrl(msg.videoUrl),
+            docUrl: safeUrl(msg.docUrl),
+            voiceSrc: safeUrl(msg.voiceSrc),
             photoTitle: msg.photoTitle || '',
             videoTitle: msg.videoTitle || '',
             docName: msg.docName || '',
@@ -2903,12 +2926,23 @@ export function PlatformProvider({ children }) {
     []
   );
 
-  const openPresentationMode = useCallback(
-    (bookIdOrIdx) => setTvReaderModal({ open: true, bookIdOrIdx }),
-    []
-  );
-  const closePresentationMode = useCallback(
-    () => setTvReaderModal({ open: false, bookIdOrIdx: null }),
+  const openClassroomReader = useCallback((materialOrId) => {
+    if (materialOrId && typeof materialOrId === 'object') {
+      setClassroomReader({
+        open: true,
+        bookIdOrIdx: materialOrId.id || null,
+        material: materialOrId,
+      });
+    } else {
+      setClassroomReader({
+        open: true,
+        bookIdOrIdx: materialOrId ?? null,
+        material: null,
+      });
+    }
+  }, []);
+  const closeClassroomReader = useCallback(
+    () => setClassroomReader({ open: false, bookIdOrIdx: null, material: null }),
     []
   );
 
@@ -2995,9 +3029,11 @@ export function PlatformProvider({ children }) {
     bookSupportSlot,
     selectedBookId,
     setSelectedBookId,
-    tvReaderModal,
-    openPresentationMode,
-    closePresentationMode,
+    classroomReader,
+    openClassroomReader,
+    closeClassroomReader,
+    openPresentationMode: openClassroomReader,
+    closePresentationMode: closeClassroomReader,
     sendResourceToGroupChat,
     privacyMode,
     togglePrivacy,

@@ -360,7 +360,7 @@ export default function RankingScreen() {
                 <th>Daraja va Yo'nalish</th>
                 <th>Dars xonasi</th>
                 <th>Faol o'quvchilar</th>
-                <th>Umumiy Natija (%)</th>
+                <th>Umumiy natija</th>
               </tr>
             </thead>
             <tbody>

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   X,
   Download,
-  MonitorPlay,
+  Maximize2,
   Heart,
   Trash2,
   Clock,
@@ -10,180 +10,11 @@ import {
   XCircle,
   Sparkles,
   Loader2,
-  Tv,
-  Wifi,
   BookOpen,
   PlayCircle,
 } from 'lucide-react';
 import { getYouTubeEmbedUrl } from './libraryUtils';
 import { gradeTestWithNemotron, getMaterialAccessUrl } from '../../services/nvidiaAiService';
-
-const PAIRED_TV_KEY = 'bis_paired_tv';
-
-export function getPairedTv() {
-  try {
-    const raw = localStorage.getItem(PAIRED_TV_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function TvPairingModal({ open, defaultRoom = '1-xona', onClose, onPaired }) {
-  const [tvCode, setTvCode] = useState('');
-  const [selectedRoomTv, setSelectedRoomTv] = useState(`${defaultRoom} Smart TV`);
-  const [error, setError] = useState('');
-
-  if (!open) return null;
-
-  const handleConnect = (e) => {
-    e.preventDefault();
-    const cleanCode = tvCode.trim();
-    if (cleanCode && cleanCode.length < 4) {
-      setError("TV ekranidagi kamida 4 xonali ulanish kodini kiriting");
-      return;
-    }
-    const payload = {
-      name: selectedRoomTv,
-      code: cleanCode || 'ROOM-TV',
-      connectedAt: new Date().toISOString(),
-    };
-    try {
-      localStorage.setItem(PAIRED_TV_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore
-    }
-    setError('');
-    onPaired(payload);
-  };
-
-  return (
-    <div
-      className="overlay-backdrop open"
-      style={{ zIndex: 1480 }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className="modal-card"
-        style={{ maxWidth: 440, width: '94%', padding: 22 }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 12,
-                background: 'rgba(79,70,229,0.14)',
-                color: '#4F46E5',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <Tv size={20} />
-            </span>
-            <div>
-              <h3 style={{ fontSize: 16.5, fontWeight: 800, color: 'var(--text-main)' }}>
-                TV ekranga ulash
-              </h3>
-              <div className="page-subtitle">Sinf xonasidagi Smart TV ni tanlang</div>
-            </div>
-          </div>
-          <button type="button" className="icon-action-btn" onClick={onClose} aria-label="Yopish">
-            <X size={18} />
-          </button>
-        </div>
-
-        <form onSubmit={handleConnect} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              Mavjud xona televizorlari
-            </label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {[
-                `${defaultRoom} Smart TV`,
-                '2-xona Smart TV',
-                '3-xona Interaktiv Doska TV',
-              ].map((tvName) => {
-                const active = selectedRoomTv === tvName;
-                return (
-                  <button
-                    key={tvName}
-                    type="button"
-                    onClick={() => setSelectedRoomTv(tvName)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '10px 12px',
-                      borderRadius: 12,
-                      border: active ? '1.5px solid #4F46E5' : '1px solid var(--border)',
-                      background: active ? 'rgba(79,70,229,0.1)' : 'var(--bg-subtle)',
-                      color: 'var(--text-main)',
-                      fontWeight: 700,
-                      fontSize: 13.5,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                      <Wifi size={15} style={{ color: active ? '#4F46E5' : '#10B981' }} />
-                      {tvName}
-                    </span>
-                    <span style={{ fontSize: 11.5, color: active ? '#4F46E5' : 'var(--text-muted)' }}>
-                      {active ? 'Tanlandi' : 'Tayyor'}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              TV ekran kodi (ixtiyoriy, masalan: 482910)
-            </label>
-            <input
-              type="text"
-              value={tvCode}
-              onChange={(e) => {
-                setError('');
-                setTvCode(e.target.value);
-              }}
-              placeholder="6 xonali kod..."
-              style={{
-                width: '100%',
-                padding: '9px 12px',
-                borderRadius: 10,
-                border: '1px solid var(--border)',
-                fontSize: 14,
-                letterSpacing: '0.12em',
-                fontWeight: 700,
-              }}
-            />
-          </div>
-
-          {error && (
-            <div style={{ color: '#DC2626', fontSize: 12.5, fontWeight: 700 }}>{error}</div>
-          )}
-
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-            <button type="button" className="btn btn-outline" onClick={onClose}>
-              Bekor qilish
-            </button>
-            <button type="submit" id="btnConfirmPairTv" className="btn btn-indigo">
-              <MonitorPlay size={15} />
-              <span>Ulash va TV ga chiqarish</span>
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
 
 export default function LibraryMaterialViewer({
   item,
@@ -191,7 +22,8 @@ export default function LibraryMaterialViewer({
   onClose,
   onLike,
   onDelete,
-  onCastToTv,
+  onOpenClassroomReader,
+  onOpenAiStudio,
 }) {
   const [answers, setAnswers] = useState({});
   const [checked, setChecked] = useState(false);
@@ -398,14 +230,27 @@ export default function LibraryMaterialViewer({
               <span style={{ fontVariantNumeric: 'tabular-nums' }}>{item.likes || 0}</span>
             </button>
 
-            <button
-              type="button"
-              className="btn btn-indigo btn-sm"
-              onClick={() => onCastToTv(item)}
-            >
-              <MonitorPlay size={15} />
-              <span>TV ga chiqarish</span>
-            </button>
+            {onOpenClassroomReader && (
+              <button
+                type="button"
+                className="btn btn-indigo btn-sm"
+                onClick={() => onOpenClassroomReader(item)}
+              >
+                <Maximize2 size={14} />
+                <span>To&apos;liq ekranda o&apos;qish</span>
+              </button>
+            )}
+
+            {item.kind === 'book' && onOpenAiStudio && (
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => onOpenAiStudio(item)}
+              >
+                <Sparkles size={14} />
+                <span>AI Studiya</span>
+              </button>
+            )}
 
             {item.fileUrl && (
               <button
@@ -571,7 +416,7 @@ export default function LibraryMaterialViewer({
                       overflowY: 'auto',
                     }}
                   >
-                    <strong style={{ fontSize: 13.5 }}>Javoblar varaqasi (Bubble Sheet)</strong>
+                    <strong style={{ fontSize: 13.5 }}>Javoblar varaqasi</strong>
                     {Array.from({ length: totalQ }).map((_, idx) => {
                       const expected = String(item.answerKey?.[idx] || 'A').toUpperCase();
                       return (
@@ -728,7 +573,7 @@ export default function LibraryMaterialViewer({
                             className={`fin-capsule ${scoreInfo.pct >= passScore ? 'fin-paid' : 'fin-unpaid'}`}
                             style={{ fontSize: 13.5 }}
                           >
-                            Natija: {scoreInfo.correct} / {totalQ} ({scoreInfo.pct}%)
+                            Natija: {scoreInfo.correct} / {totalQ} · {scoreInfo.pct}%
                           </span>
                           <button
                             type="button"
@@ -748,7 +593,7 @@ export default function LibraryMaterialViewer({
                             onClick={handleRequestAiAnalysis}
                           >
                             {aiLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                            <span>AI tahlil (Xatolarni ko&apos;rish)</span>
+                            <span>AI tahlil</span>
                           </button>
                         </div>
                       </>

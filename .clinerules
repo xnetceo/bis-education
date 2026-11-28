@@ -32,3 +32,10 @@ Quyidagi 13 ta maxsus Agent Skill va Dasturlash qoidalariga qat'iy amal qilinsin
 - Foydalanuvchi oddiy so'zlashuv tilida buyruq bersa ham, uni darhol Senior darajadagi zamonaviy, xavfsiz va chiroyli kodga aylantirib bajaring.
 - Kodlarni mayda txt bo'laklarga BO'LMA! O'zgarishlar loyihadagi tegishli haqiqiy fayllarga yaxlit va to'liq yozilsin.
 - Mavjud kommentlar va muhim kod bloklarini yo'qotib yuborma.
+
+## Active Project Skills (Mandatory)
+Before modifying any code, read and follow the relevant skill files:
+- UI / Design / Uzbek copy: `SKILL.md` and `.agents/skills/apple-hig-design/SKILL.md`
+- Go & API backend: `.agents/skills/go-backend-pro/SKILL.md`
+- Supabase / PostgreSQL / RAG: `.agents/skills/postgres-supabase-rag/SKILL.md`
+- Build / Vite 6+ / Cloudflare: `.agents/skills/cloudflare-vite6/SKILL.md`

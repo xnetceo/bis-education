@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const AI_ENGINE_PORT = Number(process.env.AI_ENGINE_PORT || '4090');
+const AI_ENGINE_PORT = Number(process.env.AI_ENGINE_PORT || '8001');
 const AI_ENGINE_HOST = '127.0.0.1';
 const AI_ENGINE_BASE_URL = `http://${AI_ENGINE_HOST}:${AI_ENGINE_PORT}`;
 
@@ -72,7 +72,13 @@ export async function initAiEngineBridge(): Promise<{
     };
 
     try {
-      if (fs.existsSync(rustBinary)) {
+      if (fs.existsSync(pythonEntry)) {
+        aiProcess = spawn('python3', [pythonEntry], {
+          cwd: path.dirname(pythonEntry),
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else if (fs.existsSync(rustBinary)) {
         try {
           fs.chmodSync(rustBinary, 0o755);
         } catch {
@@ -80,12 +86,6 @@ export async function initAiEngineBridge(): Promise<{
         }
         aiProcess = spawn(rustBinary, [], {
           cwd: path.dirname(rustBinary),
-          env: childEnv,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-      } else if (fs.existsSync(pythonEntry)) {
-        aiProcess = spawn('python3', [pythonEntry], {
-          cwd: path.dirname(pythonEntry),
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -163,7 +163,7 @@ export async function forwardToAiEngine(
         Accept: 'application/json',
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(50000),
+      signal: AbortSignal.timeout(26000),
     });
     const data = await resp.json().catch(() => ({}));
     return { status: resp.status, data };

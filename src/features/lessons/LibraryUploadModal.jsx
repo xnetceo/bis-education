@@ -16,12 +16,17 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react';
-import { uploadPlatformFile } from '../../services/nvidiaAiService';
+import {
+  uploadPlatformFile,
+  uploadLibraryBook,
+  saveLibraryBookPlan,
+} from '../../services/nvidiaAiService';
 import {
   buildTestTemplateCsv,
   parseTestTemplateCsv,
   buildDefaultAnswerKey,
 } from './libraryUtils';
+import { buildUnitPlan } from './curriculumPlanner';
 
 const LEVELS_ORDER = [
   'Beginner',
@@ -33,11 +38,11 @@ const LEVELS_ORDER = [
 ];
 
 const LEVEL_TITLES = {
-  Beginner: 'Beginner (A1)',
-  Elementary: 'Elementary (A2)',
-  'Pre-Intermediate': 'Pre-Intermediate (B1)',
-  Intermediate: 'Intermediate (B2)',
-  'Upper-Intermediate': 'Upper-Intermediate (C1)',
+  Beginner: 'Beginner',
+  Elementary: 'Elementary',
+  'Pre-Intermediate': 'Pre-Intermediate',
+  Intermediate: 'Intermediate',
+  'Upper-Intermediate': 'Upper-Intermediate',
   IELTS: 'IELTS Academic',
 };
 
@@ -62,14 +67,21 @@ function createEmptyQuestion() {
   };
 }
 
-function createInitialDrafts(defaultLevel = 'Pre-Intermediate') {
+function createInitialDrafts(defaultLevel = 'Pre-Intermediate', defaultGroupId = '') {
+  const todayIso = new Date().toISOString().slice(0, 10);
   return {
     book: {
       title: '',
       level: defaultLevel,
       subject: 'Ingliz tili',
+      groupId: defaultGroupId || '',
+      sourceType: 'personal',
+      totalUnits: 12,
+      lessonsPerMonth: 12,
+      startDateIso: todayIso,
       desc: '',
       fileUrl: '',
+      storagePath: '',
       fileName: '',
       fileSize: '',
       cover: '',
@@ -125,11 +137,14 @@ export default function LibraryUploadModal({
   open,
   defaultLevel = 'Pre-Intermediate',
   teacherName = "O'qituvchi",
+  groups = [],
+  activeGroupId = '',
   onClose,
   onCreateMaterial,
+  onBookSaved,
 }) {
   const [activeKind, setActiveKind] = useState('book'); // 'book' | 'video' | 'test'
-  const [drafts, setDrafts] = useState(() => createInitialDrafts(defaultLevel));
+  const [drafts, setDrafts] = useState(() => createInitialDrafts(defaultLevel, activeGroupId));
   const [uploadingState, setUploadingState] = useState({
     book: false,
     video: false,
@@ -418,12 +433,18 @@ export default function LibraryUploadModal({
         level: d.level,
         levelBadge: LEVEL_TITLES[d.level] || d.level,
         subject: d.subject,
+        groupId: d.groupId || activeGroupId || '',
+        sourceType: d.sourceType || 'personal',
+        totalUnits: Math.max(1, Number(d.totalUnits) || 12),
+        lessonsPerMonth: Math.max(1, Number(d.lessonsPerMonth) || 12),
+        startDateIso: d.startDateIso || new Date().toISOString().slice(0, 10),
         author: teacherName,
-        authorRole: 'Ustoz tavsiyasi',
-        duration: d.fileSize || 'PDF',
-        pagesCount: 24,
+        authorRole: d.sourceType === 'personal' ? 'Shaxsiy kitob' : 'Markaz kitobi',
+        duration: `${Math.max(1, Number(d.totalUnits) || 12)} unit`,
+        pagesCount: Math.max(1, Number(d.totalUnits) || 12),
         cover: d.cover || '',
         fileUrl: d.fileUrl,
+        storagePath: d.storagePath || '',
         fileName: d.fileName,
         fileSize: d.fileSize,
         isPrimary: Boolean(d.isPrimary),
@@ -509,7 +530,54 @@ export default function LibraryUploadModal({
 
     setIsSubmitting(true);
     try {
-      const created = await onCreateMaterial(payload);
+      let created = null;
+      if (activeKind === 'book') {
+        let savedBook = null;
+        try {
+          const bookRes = await uploadLibraryBook({
+            title: payload.title,
+            level: payload.level,
+            subject: payload.subject,
+            groupId: payload.groupId,
+            sourceType: payload.sourceType,
+            fileUrl: payload.fileUrl,
+            storagePath: payload.storagePath,
+            fileName: payload.fileName,
+            fileSize: payload.fileSize,
+            cover: payload.cover,
+            desc: payload.desc,
+            isPrimary: payload.isPrimary,
+            totalUnits: payload.totalUnits,
+            lessonsPerMonth: payload.lessonsPerMonth,
+          });
+          savedBook = bookRes?.book || bookRes?.data || bookRes;
+          const bookId = savedBook?.id || savedBook?.book_id || '';
+          const planPreview = buildUnitPlan({
+            totalUnits: payload.totalUnits,
+            lessonsPerMonth: payload.lessonsPerMonth,
+            startDateIso: payload.startDateIso,
+          });
+          await saveLibraryBookPlan({
+            bookId,
+            groupId: payload.groupId,
+            totalUnits: payload.totalUnits,
+            lessonsPerMonth: payload.lessonsPerMonth,
+            startDateIso: payload.startDateIso,
+            slots: planPreview.slots,
+          }).catch(() => {});
+          created = savedBook || payload;
+          onBookSaved?.(created);
+        } catch {
+          // Graceful fallback to existing createLibraryMaterial route
+        }
+      }
+
+      if (!created) {
+        created = await onCreateMaterial(payload);
+      } else {
+        onCreateMaterial(payload).catch(() => {});
+      }
+
       if (created) {
         resetAndClose();
       } else {
@@ -712,59 +780,161 @@ export default function LibraryUploadModal({
 
           {/* BOOK PANEL */}
           {activeKind === 'book' && (
-            <div className="rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.02] p-4">
-              <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300">
-                    {uploadingState.book ? (
-                      <Loader2 size={17} className="animate-spin" />
-                    ) : (
-                      <FileText size={17} />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-[13.5px] font-semibold text-slate-900 dark:text-slate-100">
-                      {uploadingState.book
-                        ? `Yuklanmoqda (${uploadProgressMap.book}%)`
-                        : currentDraft.fileName || 'PDF, DOCX yoki EPUB fayl'}
-                    </div>
-                    <div className="text-[12px] text-slate-500 dark:text-slate-400">
-                      {currentDraft.fileUrl
-                        ? `Yuklandi · ${currentDraft.fileSize}`
-                        : 'Maksimal hajm 25 MB'}
-                    </div>
+            <div className="space-y-4">
+              {/* Book Scope + Target Group */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={LABEL_CLS}>Kitob turi</label>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-100/70 dark:bg-white/[0.03] p-1">
+                    {[
+                      { id: 'personal', label: 'Shaxsiy kitobim' },
+                      { id: 'center', label: 'Markaz kitobi' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateDraft('book', { sourceType: opt.id })}
+                        className={`h-8 rounded-md text-[12.5px] font-semibold transition cursor-pointer ${
+                          (currentDraft.sourceType || 'personal') === opt.id
+                            ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {uploadingState.book ? (
-                  <button
-                    type="button"
-                    onClick={() => cancelUploadKey('book')}
-                    className={SECONDARY_BTN_CLS}
+                <div>
+                  <label className={LABEL_CLS}>Qaysi guruh uchun</label>
+                  <select
+                    value={currentDraft.groupId || activeGroupId || ''}
+                    onChange={(e) => updateDraft('book', { groupId: e.target.value })}
+                    className={INPUT_CLS}
                   >
-                    <X size={14} />
-                    <span>Bekor qilish</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => bookFileRef.current?.click()}
-                    className={SECONDARY_BTN_CLS}
-                  >
-                    <Upload size={14} />
-                    <span>{currentDraft.fileUrl ? 'Almashtirish' : 'Fayl tanlash'}</span>
-                  </button>
-                )}
+                    <option value="">Barcha guruhlarim</option>
+                    {(Array.isArray(groups) ? groups : []).map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {uploadingState.book && (
-                <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/[0.08]">
-                  <div
-                    className="h-full rounded-full bg-slate-900 dark:bg-white transition-all duration-150"
-                    style={{ width: `${uploadProgressMap.book}%` }}
-                  />
+              {/* Monthly Lesson & Unit Allocation Planner */}
+              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[13px] font-bold text-slate-900 dark:text-white">
+                    Dars va Unit taqsimoti
+                  </span>
+                  <span className="text-[12px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    Har darsda ≈{' '}
+                    {Math.max(
+                      0.5,
+                      Number(
+                        (
+                          (Number(currentDraft.totalUnits) || 12) /
+                          Math.max(1, Number(currentDraft.lessonsPerMonth) || 12)
+                        ).toFixed(1)
+                      )
+                    )}{' '}
+                    unit
+                  </span>
                 </div>
-              )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className={LABEL_CLS}>1 oyda nechta dars</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={31}
+                      value={currentDraft.lessonsPerMonth ?? 12}
+                      onChange={(e) =>
+                        updateDraft('book', {
+                          lessonsPerMonth: Math.max(1, Math.min(31, Number(e.target.value) || 12)),
+                        })
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                  <div>
+                    <label className={LABEL_CLS}>Kitobda nechta unit bor</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={120}
+                      value={currentDraft.totalUnits ?? 12}
+                      onChange={(e) =>
+                        updateDraft('book', {
+                          totalUnits: Math.max(1, Math.min(120, Number(e.target.value) || 12)),
+                        })
+                      }
+                      className={INPUT_CLS}
+                    />
+                  </div>
+                </div>
+                <p className="text-[12px] text-slate-500 dark:text-slate-400">
+                  Har dars kuni ochilganda tanlangan guruh uchun bugungi Unit avtomatik birinchi bo&apos;lib ko&apos;rsatiladi.
+                </p>
+              </div>
+
+              {/* File Picker */}
+              <div className="rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.02] p-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.04] text-slate-600 dark:text-slate-300">
+                      {uploadingState.book ? (
+                        <Loader2 size={17} className="animate-spin" />
+                      ) : (
+                        <FileText size={17} />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-[13.5px] font-semibold text-slate-900 dark:text-slate-100">
+                        {uploadingState.book
+                          ? `Yuklanmoqda · ${uploadProgressMap.book}%`
+                          : currentDraft.fileName || 'PDF, DOCX yoki rasm fayl'}
+                      </div>
+                      <div className="text-[12px] text-slate-500 dark:text-slate-400">
+                        {currentDraft.fileUrl
+                          ? `Yuklandi · ${currentDraft.fileSize}`
+                          : 'Maksimal hajm 25 MB'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {uploadingState.book ? (
+                    <button
+                      type="button"
+                      onClick={() => cancelUploadKey('book')}
+                      className={SECONDARY_BTN_CLS}
+                    >
+                      <X size={14} />
+                      <span>Bekor qilish</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => bookFileRef.current?.click()}
+                      className={SECONDARY_BTN_CLS}
+                    >
+                      <Upload size={14} />
+                      <span>{currentDraft.fileUrl ? 'Almashtirish' : 'Fayl tanlash'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {uploadingState.book && (
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-white/[0.08]">
+                    <div
+                      className="h-full rounded-full bg-slate-900 dark:bg-white transition-all duration-150"
+                      style={{ width: `${uploadProgressMap.book}%` }}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -887,7 +1057,7 @@ export default function LibraryUploadModal({
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className={LABEL_CLS}>Vaqt chegarasi (daqiqa)</label>
+                  <label className={LABEL_CLS}>Vaqt chegarasi, daqiqa</label>
                   <input
                     type="number"
                     min={5}
@@ -900,7 +1070,7 @@ export default function LibraryUploadModal({
                   />
                 </div>
                 <div>
-                  <label className={LABEL_CLS}>O&apos;tish balli (%)</label>
+                  <label className={LABEL_CLS}>O&apos;tish foizi</label>
                   <input
                     type="number"
                     min={10}
@@ -1066,7 +1236,7 @@ export default function LibraryUploadModal({
                             ),
                           }))
                         }
-                        placeholder="Formula yoki qoida (ixtiyoriy)"
+                        placeholder="Formula yoki qoida"
                         className="w-full h-9 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.02] px-3 text-[12.5px] text-slate-800 dark:text-slate-200 placeholder:text-slate-400 outline-none focus:border-slate-400 dark:focus:border-white/25"
                       />
 
@@ -1189,7 +1359,7 @@ export default function LibraryUploadModal({
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <label className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
-                        Javoblar kaliti (A / B / C / D)
+                        Javoblar kaliti
                       </label>
                       <input
                         type="number"
@@ -1254,7 +1424,7 @@ export default function LibraryUploadModal({
           {/* Description + Cover */}
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-3 items-end">
             <div>
-              <label className={LABEL_CLS}>Izoh (ixtiyoriy)</label>
+              <label className={LABEL_CLS}>Izoh</label>
               <input
                 type="text"
                 autoComplete="off"

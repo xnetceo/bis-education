@@ -23,3 +23,10 @@ Loyihada quyidagi 13 ta asosiy skill faol va majburiydir:
 
 ## 3. Kod O'zgarishlari Butunligi
 - Kodlarni hech qachon mayda matn bo'laklarga bo'lma. O'zgarishlarni real JSX/CSS fayllariga to'liq va butun holatda kiriting.
+
+## Active Project Skills (Mandatory)
+Before modifying any code, read and follow the relevant skill files:
+- UI / Design / Uzbek copy: `SKILL.md` and `.agents/skills/apple-hig-design/SKILL.md`
+- Go & API backend: `.agents/skills/go-backend-pro/SKILL.md`
+- Supabase / PostgreSQL / RAG: `.agents/skills/postgres-supabase-rag/SKILL.md`
+- Build / Vite 6+ / Cloudflare: `.agents/skills/cloudflare-vite6/SKILL.md`

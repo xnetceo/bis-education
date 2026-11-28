@@ -81,12 +81,27 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
       });
     }
 
+    const filterBenignGoCanceledLogs = (raw: string): string => {
+      return raw
+        .split(/\r?\n/)
+        .filter((line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return false;
+          // Precompiled Go binary logs one warning per optional table when a browser/caller cancels a request mid-flight.
+          if (trimmed.includes('optional_table_read_warning') && trimmed.includes('context canceled')) {
+            return false;
+          }
+          return true;
+        })
+        .join('\n');
+    };
+
     goProcess.stdout?.on('data', (chunk) => {
-      const text = chunk.toString().trim();
+      const text = filterBenignGoCanceledLogs(chunk.toString());
       if (text) console.log(`[Go API] ${text}`);
     });
     goProcess.stderr?.on('data', (chunk) => {
-      const text = chunk.toString().trim();
+      const text = filterBenignGoCanceledLogs(chunk.toString());
       if (text) console.error(`[Go API err] ${text}`);
     });
     goProcess.on('error', (err) => {
@@ -120,6 +135,9 @@ export function stopGoServer() {
     goReady = false;
   }
 }
+
+type CoalescedResponse = { status: number; contentType: string; buf: Buffer };
+const inFlightPlatformState = new Map<string, Promise<CoalescedResponse>>();
 
 export async function proxyToGoBackend(req: Request, res: Response) {
   try {
@@ -162,20 +180,40 @@ export async function proxyToGoBackend(req: Request, res: Response) {
       }
     }
 
-    let upstream: globalThis.Response;
-    try {
-      upstream = await fetch(targetUrl, fetchOptions);
-    } catch {
-      goReady = false;
-      await spawnGoServerIfNeeded();
-      upstream = await fetch(targetUrl, fetchOptions);
+    const executeUpstream = async (): Promise<CoalescedResponse> => {
+      let upstream: globalThis.Response;
+      try {
+        upstream = await fetch(targetUrl, fetchOptions);
+      } catch {
+        goReady = false;
+        await spawnGoServerIfNeeded();
+        upstream = await fetch(targetUrl, fetchOptions);
+      }
+      const contentType = upstream.headers.get('content-type') || 'application/json';
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      return { status: upstream.status, contentType, buf };
+    };
+
+    // Coalesce concurrent GET /api/platform/state calls for the same user so Go doesn't run duplicate 27-table loads
+    const isStateGet = req.method === 'GET' && req.originalUrl.split('?')[0] === '/api/platform/state';
+    let result: CoalescedResponse;
+    if (isStateGet && headers['Authorization']) {
+      const coalesceKey = `${headers['Authorization']}|${req.originalUrl}`;
+      let pending = inFlightPlatformState.get(coalesceKey);
+      if (!pending) {
+        pending = executeUpstream().finally(() => {
+          inFlightPlatformState.delete(coalesceKey);
+        });
+        inFlightPlatformState.set(coalesceKey, pending);
+      }
+      result = await pending;
+    } else {
+      result = await executeUpstream();
     }
 
-    const contentType = upstream.headers.get('content-type') || 'application/json';
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    res.status(upstream.status);
-    res.setHeader('Content-Type', contentType);
-    return res.send(buf);
+    res.status(result.status);
+    res.setHeader('Content-Type', result.contentType);
+    return res.send(result.buf);
   } catch (err: any) {
     return res.status(502).json({
       ok: false,

@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import LibraryUploadModal from './LibraryUploadModal';
-import LibraryMaterialViewer, { TvPairingModal, getPairedTv } from './LibraryMaterialViewer';
+import LibraryMaterialViewer from './LibraryMaterialViewer';
+import AiStudioModal from './AiStudioModal';
+import { fetchGroupLibraryBooks } from '../../services/nvidiaAiService';
+import { getTodaysUnitForGroup, normalizeGroupBook } from './curriculumPlanner';
 import {
   BookOpen,
   Video,
@@ -9,12 +12,13 @@ import {
   Plus,
   Search,
   Heart,
-  MonitorPlay,
+  Maximize2,
   Play,
   Star,
   Loader2,
   Clock,
-  Tv,
+  Sparkles,
+  Calendar,
 } from 'lucide-react';
 
 const LEVELS_ORDER = [
@@ -27,21 +31,21 @@ const LEVELS_ORDER = [
 ];
 
 const LEVEL_TITLES = {
-  Beginner: 'Beginner (A1)',
-  Elementary: 'Elementary (A2)',
-  'Pre-Intermediate': 'Pre-Intermediate (B1)',
-  Intermediate: 'Intermediate (B2)',
-  'Upper-Intermediate': 'Upper-Intermediate (C1)',
+  Beginner: 'Beginner',
+  Elementary: 'Elementary',
+  'Pre-Intermediate': 'Pre-Intermediate',
+  Intermediate: 'Intermediate',
+  'Upper-Intermediate': 'Upper-Intermediate',
   IELTS: 'IELTS Academic',
 };
 
 const LEVEL_COLORS = {
-  Beginner: { bg: 'linear-gradient(145deg, #0EA5E9 0%, #1D4ED8 100%)', tag: 'A1' },
-  Elementary: { bg: 'linear-gradient(145deg, #10B981 0%, #047857 100%)', tag: 'A2' },
-  'Pre-Intermediate': { bg: 'linear-gradient(145deg, #6366F1 0%, #3730A3 100%)', tag: 'B1' },
-  Intermediate: { bg: 'linear-gradient(145deg, #8B5CF6 0%, #5B21B6 100%)', tag: 'B2' },
-  'Upper-Intermediate': { bg: 'linear-gradient(145deg, #EC4899 0%, #9D174D 100%)', tag: 'C1' },
-  IELTS: { bg: 'linear-gradient(145deg, #F59E0B 0%, #B45309 100%)', tag: 'IELTS' },
+  Beginner: { bg: 'linear-gradient(145deg, #0369A1 0%, #0C4A6E 100%)', tag: 'A1' },
+  Elementary: { bg: 'linear-gradient(145deg, #0F766E 0%, #115E59 100%)', tag: 'A2' },
+  'Pre-Intermediate': { bg: 'linear-gradient(145deg, #1D4ED8 0%, #1E3A8A 100%)', tag: 'B1' },
+  Intermediate: { bg: 'linear-gradient(145deg, #1E293B 0%, #0F172A 100%)', tag: 'B2' },
+  'Upper-Intermediate': { bg: 'linear-gradient(145deg, #334155 0%, #1E293B 100%)', tag: 'C1' },
+  IELTS: { bg: 'linear-gradient(145deg, #B45309 0%, #78350F 100%)', tag: 'IELTS' },
 };
 
 function isUsableCoverUrl(url) {
@@ -132,40 +136,18 @@ function LibraryCardCover({ item, height = 164 }) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 6,
+          gap: 8,
           position: 'relative',
           zIndex: 1,
+          fontSize: 13,
+          fontWeight: 600,
+          color: 'rgba(255,255,255,0.88)',
         }}
       >
-        <span
-          style={{
-            fontSize: 10.5,
-            fontWeight: 800,
-            letterSpacing: '0.06em',
-            padding: '3px 8px',
-            borderRadius: 6,
-            background: 'rgba(255,255,255,0.22)',
-            backdropFilter: 'blur(4px)',
-          }}
-        >
-          {palette.tag}
-        </span>
-
+        <span>{palette.tag}</span>
         {item?.isPrimary && (
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-              fontSize: 10.5,
-              fontWeight: 800,
-              padding: '3px 7px',
-              borderRadius: 6,
-              background: '#FBBF24',
-              color: '#1E1B4B',
-            }}
-          >
-            <Star size={10} fill="currentColor" />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#FDE68A' }}>
+            <Star size={12} fill="currentColor" />
             Asosiy
           </span>
         )}
@@ -217,12 +199,14 @@ export default function LessonsScreen() {
   const {
     teacher,
     groups,
+    activeGroupId,
     libraryMaterials,
     createLibraryMaterial,
     setLibraryMaterialPrimary,
     likeLibraryMaterial,
     deleteLibraryMaterial,
-    openPresentationMode,
+    openClassroomReader,
+    showToast,
   } = usePlatform();
 
   const [activeTab, setActiveTab] = useState('books'); // 'books' | 'videos' | 'tests' | 'primary'
@@ -231,19 +215,63 @@ export default function LessonsScreen() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [viewerMaterialId, setViewerMaterialId] = useState(null);
   const [primaryTogglingId, setPrimaryTogglingId] = useState('');
-  const [pairedTv, setPairedTv] = useState(() => getPairedTv());
-  const [tvPairTargetId, setTvPairTargetId] = useState(null); // materialId waiting to cast after pairing
-  const [tvPairModalOpen, setTvPairModalOpen] = useState(false);
+  const [groupBooksApi, setGroupBooksApi] = useState([]);
+  const [aiStudioBook, setAiStudioBook] = useState(null);
 
-  const materials = useMemo(
-    () => (Array.isArray(libraryMaterials) ? libraryMaterials : []),
-    [libraryMaterials]
+  const activeGroup = useMemo(
+    () => (Array.isArray(groups) ? groups.find((g) => g.id === activeGroupId) || groups[0] || null : null),
+    [groups, activeGroupId]
   );
 
-  const defaultRoom = useMemo(() => {
-    const found = (Array.isArray(groups) ? groups : []).find((g) => String(g.room || '').trim());
-    return found?.room || '1-xona';
-  }, [groups]);
+  const loadGroupBooks = useCallback(async () => {
+    try {
+      const rows = await fetchGroupLibraryBooks(activeGroup?.id || '');
+      if (Array.isArray(rows)) {
+        setGroupBooksApi(rows.map(normalizeGroupBook));
+      }
+    } catch {
+      // keep existing materials gracefully
+    }
+  }, [activeGroup?.id]);
+
+  useEffect(() => {
+    loadGroupBooks();
+  }, [loadGroupBooks]);
+
+  const materials = useMemo(() => {
+    const base = Array.isArray(libraryMaterials) ? libraryMaterials : [];
+    const merged = new Map();
+    base.forEach((m) => {
+      if (m?.id) merged.set(m.id, m);
+    });
+    groupBooksApi.forEach((b) => {
+      if (!b?.id) return;
+      const existing = merged.get(b.id);
+      merged.set(b.id, {
+        ...(existing || {}),
+        ...b,
+        kind: existing?.kind || b.kind || 'book',
+        likes: existing?.likes ?? 0,
+        likedByMe: Boolean(existing?.likedByMe),
+      });
+    });
+    return Array.from(merged.values());
+  }, [libraryMaterials, groupBooksApi]);
+
+  const normalizedBooks = useMemo(
+    () => materials.filter((m) => m.kind === 'book').map(normalizeGroupBook),
+    [materials]
+  );
+
+  const todaysUnit = useMemo(
+    () =>
+      getTodaysUnitForGroup({
+        books: normalizedBooks,
+        groupId: activeGroup?.id || '',
+        scheduleDays: activeGroup?.sched || '',
+      }),
+    [normalizedBooks, activeGroup?.id, activeGroup?.sched]
+  );
 
   const viewerItem = useMemo(
     () => materials.find((m) => m.id === viewerMaterialId) || null,
@@ -292,27 +320,97 @@ export default function LessonsScreen() {
     }
   };
 
-  const handleCastToTv = (item, e) => {
+  const handleOpenMaterial = (item, e) => {
     if (e) e.stopPropagation();
-    if (!item?.id) return;
-    if (!pairedTv) {
-      setTvPairTargetId(item.id);
-      setTvPairModalOpen(true);
+    if (!item) return;
+    if (item.kind === 'book') {
+      setViewerMaterialId(null);
+      openClassroomReader(item);
       return;
     }
-    setViewerMaterialId(null);
-    openPresentationMode(item.id);
+    setViewerMaterialId(item.id);
   };
 
   const handleDelete = async (id) => {
     const ok = await deleteLibraryMaterial(id);
     if (ok) {
       setViewerMaterialId(null);
+      loadGroupBooks();
     }
   };
 
   return (
     <section className="screen-view active" id="screen-lessons">
+      {/* Bugungi dars Unit kartasi: tanlangan guruh bo'yicha avtomatik birinchi o'rinda */}
+      {activeGroup && (
+        <div
+          className="card-box"
+          data-testid="todays-unit-banner"
+          style={{
+            marginBottom: 16,
+            padding: '18px 20px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 14,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-700/10 text-blue-700 dark:text-blue-400 border border-blue-700/20">
+              <Calendar size={20} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-blue-700 dark:text-blue-400">
+                <span>{activeGroup.name}</span>
+                <span aria-hidden="true">·</span>
+                <span>Bugungi dars mavzusi</span>
+              </div>
+              <h2 className="mt-0.5 text-[18px] font-bold text-slate-900 dark:text-white truncate">
+                {todaysUnit.unitLabel}: {todaysUnit.unitTitle}
+              </h2>
+              <div className="mt-0.5 text-[13px] text-slate-500 dark:text-slate-400 truncate">
+                {todaysUnit.book
+                  ? `${todaysUnit.book.title} · ${todaysUnit.lessonsPerMonth} darslik reja · ${todaysUnit.unitNumber} / ${todaysUnit.totalUnits} unit`
+                  : "Ushbu guruh uchun shaxsiy yoki markaz kitobini yuklang va unit rejasini belgilang"}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {todaysUnit.book ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => openClassroomReader(todaysUnit.book)}
+                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Maximize2 size={14} />
+                  <span>Darsni ekranda ochish</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAiStudioBook(todaysUnit.book)}
+                  className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Sparkles size={14} className="text-blue-700 dark:text-blue-400" />
+                  <span>AI dars va test</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsUploadOpen(true)}
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus size={14} />
+                <span>Kitob va reja qo&apos;shish</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Library Top Shelf Header */}
       <div
         className="card-box"
@@ -333,12 +431,12 @@ export default function LessonsScreen() {
             gap: 12,
           }}
         >
-          {/* Clean Library Category Tabs (No redundant "Barchasi") */}
+          {/* Clean Library Category Tabs */}
           <div className="lib-sliding-tabs" style={{ flexWrap: 'wrap' }}>
             {[
               { id: 'books', label: 'Kitoblar', count: counts.books, icon: BookOpen },
               { id: 'videos', label: 'Video darslar', count: counts.videos, icon: Video },
-              { id: 'tests', label: 'Testlar va Mock', count: counts.tests, icon: FileCheck2 },
+              { id: 'tests', label: 'Testlar', count: counts.tests, icon: FileCheck2 },
               { id: 'primary', label: 'Asosiy', count: counts.primary, icon: Star },
             ].map((tab) => {
               const Icon = tab.icon;
@@ -384,26 +482,12 @@ export default function LessonsScreen() {
 
             <button
               type="button"
-              id="btnLibraryPairTv"
-              onClick={() => {
-                setTvPairTargetId(null);
-                setTvPairModalOpen(true);
-              }}
-              title="Sinf TV ekranini ulash"
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.08] transition cursor-pointer"
-            >
-              <Tv size={15} />
-              <span>{pairedTv ? pairedTv.name : 'TV ulash'}</span>
-            </button>
-
-            <button
-              type="button"
               id="btnOpenUploadMaterialModal"
               onClick={() => setIsUploadOpen(true)}
               className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-950 text-[13px] font-semibold hover:bg-slate-800 dark:hover:bg-slate-200 transition cursor-pointer"
             >
               <Plus size={15} />
-              <span>Material qo&apos;shish</span>
+              <span>Kitob / material qo&apos;shish</span>
             </button>
           </div>
         </div>
@@ -512,21 +596,26 @@ export default function LessonsScreen() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <LibraryCardCover item={item} height={158} />
 
-                  <div className="flex items-center gap-1.5 text-[12px] text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center gap-1.5 text-[13px] text-slate-500 dark:text-slate-400">
                     <span className="font-semibold text-slate-700 dark:text-slate-300">
                       {item.levelBadge || item.level}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1">
-                      {item.kind === 'test' && qCount > 0 ? (
-                        <>
+                    {item.kind === 'test' && qCount > 0 ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1">
                           <Clock size={12} />
                           {qCount} savol · {item.timeLimitMin || 45} daq
-                        </>
-                      ) : (
-                        item.duration || item.fileSize || item.author
-                      )}
-                    </span>
+                        </span>
+                      </>
+                    ) : (item.duration || item.fileSize || item.author) ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">
+                          {item.duration || item.fileSize || item.author}
+                        </span>
+                      </>
+                    ) : null}
                   </div>
 
                   <div>
@@ -557,7 +646,7 @@ export default function LessonsScreen() {
                   </div>
                 </div>
 
-                {/* Card Action Bar: Separate "O'qish/Ko'rish", "TV", Star & Instagram Heart Like */}
+                {/* Card Action Bar: Pro Fullscreen O'qish, AI Studiya, Star & Heart Like */}
                 <div
                   style={{
                     paddingTop: 10,
@@ -573,24 +662,32 @@ export default function LessonsScreen() {
                     <button
                       type="button"
                       className="btn btn-indigo btn-sm"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setViewerMaterialId(item.id);
-                      }}
+                      onClick={(e) => handleOpenMaterial(item, e)}
                     >
-                      {item.kind === 'video' ? <Play size={13} /> : <BookOpen size={13} />}
+                      {item.kind === 'video' ? (
+                        <Play size={13} />
+                      ) : item.kind === 'book' ? (
+                        <Maximize2 size={13} />
+                      ) : (
+                        <BookOpen size={13} />
+                      )}
                       <span>{openLabel}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={(e) => handleCastToTv(item, e)}
-                      title="TV ekranga chiqarish"
-                    >
-                      <MonitorPlay size={13} />
-                      <span>TV</span>
-                    </button>
+                    {item.kind === 'book' && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setAiStudioBook(normalizeGroupBook(item));
+                        }}
+                        title="AI dars rejasi va test yaratish"
+                      >
+                        <Sparkles size={13} />
+                        <span>AI Studiya</span>
+                      </button>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -613,7 +710,6 @@ export default function LessonsScreen() {
                       )}
                     </button>
 
-                    {/* Instagram-style 1-like-per-user heart button (count only) */}
                     <button
                       type="button"
                       className="btn btn-outline btn-sm"
@@ -621,7 +717,7 @@ export default function LessonsScreen() {
                         e.stopPropagation();
                         likeLibraryMaterial(item.id);
                       }}
-                      aria-label={`Layk (${item.likes || 0})`}
+                      aria-label={`Layk ${item.likes || 0}`}
                       style={{
                         padding: '6px 10px',
                         color: item.likedByMe ? '#EF4444' : undefined,
@@ -639,42 +735,47 @@ export default function LessonsScreen() {
         </div>
       )}
 
-      {/* Upload Material Modal (Isolated Drafts + 3-Mode Electronic Test Builder) */}
+      {/* Upload Material & Book Unit Planner Modal */}
       <LibraryUploadModal
         open={isUploadOpen}
         defaultLevel={selectedLevel !== 'all' ? selectedLevel : 'Pre-Intermediate'}
         teacherName={teacher?.name || "O'qituvchi"}
+        groups={groups}
+        activeGroupId={activeGroup?.id || ''}
         onClose={() => setIsUploadOpen(false)}
         onCreateMaterial={createLibraryMaterial}
+        onBookSaved={() => {
+          loadGroupBooks();
+          showToast("Kitob va unit rejasi saqlandi", 'success');
+        }}
       />
 
-      {/* In-App Book Reader / Video Player / Interactive Electronic Test Viewer */}
+      {/* Video Player / Interactive Electronic Test Viewer */}
       <LibraryMaterialViewer
         item={viewerItem}
         currentTeacher={teacher}
         onClose={() => setViewerMaterialId(null)}
         onLike={likeLibraryMaterial}
         onDelete={handleDelete}
-        onCastToTv={(mat) => handleCastToTv(mat)}
+        onOpenClassroomReader={(mat) => {
+          setViewerMaterialId(null);
+          openClassroomReader(mat);
+        }}
+        onOpenAiStudio={(mat) => {
+          setViewerMaterialId(null);
+          setAiStudioBook(normalizeGroupBook(mat));
+        }}
       />
 
-      {/* Smart TV Pairing Modal */}
-      <TvPairingModal
-        open={tvPairModalOpen}
-        defaultRoom={defaultRoom}
-        onClose={() => {
-          setTvPairModalOpen(false);
-          setTvPairTargetId(null);
-        }}
-        onPaired={(tvObj) => {
-          setPairedTv(tvObj);
-          setTvPairModalOpen(false);
-          if (tvPairTargetId) {
-            const target = tvPairTargetId;
-            setTvPairTargetId(null);
-            setViewerMaterialId(null);
-            openPresentationMode(target);
-          }
+      {/* AI Lesson Plan & Test Studio Modal */}
+      <AiStudioModal
+        open={Boolean(aiStudioBook)}
+        book={aiStudioBook}
+        activeGroup={activeGroup}
+        defaultUnitNumber={todaysUnit?.unitNumber || 1}
+        onClose={() => setAiStudioBook(null)}
+        onHomeworkAssigned={() => {
+          showToast("AI yaratgan topshiriq guruhga uyga vazifa sifatida biriktirildi", 'success');
         }}
       />
     </section>

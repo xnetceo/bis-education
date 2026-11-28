@@ -550,6 +550,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const matchedGroup = Array.isArray(grpLookup.data) && grpLookup.data[0] ? grpLookup.data[0] : null;
 
       if (matchedGroup?.group_id) {
+        const storagePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
         const insertPayload: Record<string, any> = {
           group_id: matchedGroup.group_id,
           sender_user_id: teacherUUID,
@@ -557,12 +558,16 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           message_type: msgType,
         };
         if (mediaUrl) insertPayload.media_url = mediaUrl;
+        if (storagePath) {
+          insertPayload.storage_path = storagePath;
+          mediaMeta.storage_path = storagePath;
+        }
         if (isUUID(String(body.replyToId || ''))) insertPayload.reply_to_message_id = body.replyToId;
         if (isUUID(String(body.clientMsgId || ''))) insertPayload.client_msg_id = body.clientMsgId;
         if (Object.keys(mediaMeta).length > 0) insertPayload.media_meta = mediaMeta;
 
         let ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
-        if (!ins.ok && extractMissingColumn(ins.errText)) {
+        for (let attempt = 0; attempt < 3 && !ins.ok && extractMissingColumn(ins.errText); attempt++) {
           const badCol = extractMissingColumn(ins.errText)!;
           delete insertPayload[badCol];
           ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
@@ -586,6 +591,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           text: row.message_text ?? text,
           type: msgType,
           mediaUrl,
+          ...(storagePath ? { storage_path: storagePath } : {}),
           date: dateIso,
           time: timeStr,
           createdAt: row.created_at || new Date().toISOString(),
@@ -654,6 +660,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         ).catch(() => {});
       }
 
+      const dmStoragePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
       const dmPayload: Record<string, any> = {
         conversation_id: conversationId,
         sender_user_id: teacherUUID,
@@ -662,10 +669,14 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         message_type: msgType,
       };
       if (mediaUrl) dmPayload.media_url = mediaUrl;
+      if (dmStoragePath) {
+        dmPayload.storage_path = dmStoragePath;
+        mediaMeta.storage_path = dmStoragePath;
+      }
       if (Object.keys(mediaMeta).length > 0) dmPayload.media_meta = mediaMeta;
 
       let dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
-      if (!dmIns.ok && extractMissingColumn(dmIns.errText)) {
+      for (let attempt = 0; attempt < 3 && !dmIns.ok && extractMissingColumn(dmIns.errText); attempt++) {
         const badCol = extractMissingColumn(dmIns.errText)!;
         delete dmPayload[badCol];
         dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
@@ -688,6 +699,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         text: dmRow.message_text ?? text,
         type: msgType,
         mediaUrl,
+        ...(dmStoragePath ? { storage_path: dmStoragePath } : {}),
         date: dateIso,
         time: timeStr,
         createdAt: dmRow.created_at || nowIso,
@@ -1159,22 +1171,19 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       likes: rows.filter((r) => r.rating === 'like').length,
       dislikes: rows.filter((r) => r.rating === 'dislike').length,
       reports: rows.filter((r) => r.rating === 'report').length,
-      byModel: {} as Record<string, { like: number; dislike: number; report: number }>,
     };
-    for (const r of rows) {
-      const m = String(r.model_used || 'unknown');
-      if (!summary.byModel[m]) summary.byModel[m] = { like: 0, dislike: 0, report: 0 };
-      if (r.rating === 'like' || r.rating === 'dislike' || r.rating === 'report') {
-        summary.byModel[m][r.rating as 'like' | 'dislike' | 'report'] += 1;
-      }
-    }
+
+    const sanitizedItems = rows.map((r) => {
+      const { model_used: _hiddenModel, ...rest } = r || {};
+      return rest;
+    });
 
     res.json({
       ok: true,
       storage,
       isAdmin,
       summary,
-      items: rows,
+      items: sanitizedItems,
     });
   });
 }

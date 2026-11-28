@@ -886,8 +886,15 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
 			fn()
 		}()
 	}
@@ -896,6 +903,10 @@ func (s *Store) FetchPlatformState(ctx context.Context, teacherUUID string) (map
 		runTask(func() {
 			var rows []map[string]any
 			if err := s.DoREST(ctx, http.MethodGet, tableQuery, nil, "", &rows); err != nil {
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+					*target = []map[string]any{}
+					return
+				}
 				if isMissingTableErr(err) {
 					missingMu.Lock()
 					missingTables = append(missingTables, tableName)

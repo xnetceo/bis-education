@@ -34,8 +34,8 @@ import {
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
-import { uploadPlatformFile } from '../../services/nvidiaAiService';
-import { putMediaInCache } from '../../services/chatMediaCache';
+import { uploadMediaToStorage } from '../../services/nvidiaAiService';
+import { isTemporaryLocalUrl, putMediaInCache } from '../../services/chatMediaCache';
 import MessengerBubble from './components/MessengerBubble';
 import { ChatSettingsSubview, FolderEditSubview } from './components/MessengerLeftSubviews';
 import {
@@ -616,6 +616,7 @@ export default function MessengerScreen() {
   const handleSaveToSavedMessages = useCallback(
     (msg) => {
       if (!msg) return;
+      const savedStoragePath = msg.storagePath || msg.storage_path || undefined;
       sendMessageToChat('saved', {
         text: msg.text,
         isPhoto: msg.isPhoto,
@@ -627,6 +628,10 @@ export default function MessengerScreen() {
         isDoc: msg.isDoc,
         docName: msg.docName,
         docSize: msg.docSize,
+        docUrl: msg.docUrl,
+        mediaUrl: msg.mediaUrl,
+        storagePath: savedStoragePath,
+        storage_path: savedStoragePath,
         isVoice: msg.isVoice,
         voiceDur: msg.voiceDur,
         voiceSeconds: msg.voiceSeconds,
@@ -1075,17 +1080,25 @@ export default function MessengerScreen() {
         ]);
         setTimeout(() => scrollToBottom(true), 30);
 
-        let resolvedUrl = typeof voiceBlobOrUrl === 'string' ? voiceBlobOrUrl : '';
+        let resolvedUrl = typeof voiceBlobOrUrl === 'string' && !isTemporaryLocalUrl(voiceBlobOrUrl)
+          ? voiceBlobOrUrl
+          : '';
+        let voiceStoragePath = '';
         if (typeof voiceBlobOrUrl !== 'string') {
           try {
             const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'm4a' : 'webm';
-            const uploaded = await uploadPlatformFile(voiceBlobOrUrl, {
+            const uploaded = await uploadMediaToStorage(voiceBlobOrUrl, {
               fileName: `voice-${Date.now()}.${ext}`,
               mimeType,
               bucket: 'bis-chat-media',
+              chatId: chatTargetId,
               signal: controller.signal,
             });
-            resolvedUrl = uploaded.url;
+            resolvedUrl = uploaded.signedUrl || uploaded.url || '';
+            voiceStoragePath = uploaded.storagePath || uploaded.storage_path || '';
+            if (!resolvedUrl || isTemporaryLocalUrl(resolvedUrl)) {
+              throw new Error("Ovozli xabarni xotiraga saqlab bo'lmadi");
+            }
           } catch (err) {
             if (err?.name === 'AbortError') return;
             setPendingUploads((prev) =>
@@ -1107,6 +1120,8 @@ export default function MessengerScreen() {
           voiceSeconds: elapsedRealSec,
           voiceSrc: resolvedUrl,
           mediaUrl: resolvedUrl,
+          storagePath: voiceStoragePath || undefined,
+          storage_path: voiceStoragePath || undefined,
         });
         setChatSharedMedia((prev) => [
           {
@@ -1295,10 +1310,11 @@ export default function MessengerScreen() {
       setTimeout(() => scrollToBottom(true), 30);
 
       try {
-        const uploaded = await uploadPlatformFile(uploadItem.file || uploadItem.dataUrl, {
+        const uploaded = await uploadMediaToStorage(uploadItem.file || uploadItem.dataUrl, {
           fileName: uploadItem.name,
           mimeType: uploadItem.file?.type,
           bucket: 'bis-chat-media',
+          chatId: chatTargetId,
           signal: controller.signal,
           onProgress: ({ loaded, total, percent }) => {
             const pct =
@@ -1323,7 +1339,11 @@ export default function MessengerScreen() {
             );
           },
         });
-        const mediaUrl = uploaded.url;
+        const mediaUrl = uploaded.signedUrl || uploaded.url || '';
+        const storagePath = uploaded.storagePath || uploaded.storage_path || '';
+        if (!mediaUrl || isTemporaryLocalUrl(mediaUrl)) {
+          throw new Error("Faylni serverga saqlab bo'lmadi");
+        }
         if (uploadItem.file instanceof Blob && mediaUrl) {
           putMediaInCache(mediaUrl, uploadItem.file, uploadItem.file.type).catch(() => {});
         }
@@ -1336,6 +1356,8 @@ export default function MessengerScreen() {
             docSize: uploadItem.sizeLabel,
             docUrl: mediaUrl,
             mediaUrl,
+            storagePath: storagePath || undefined,
+            storage_path: storagePath || undefined,
             text: captionText || undefined,
           });
           setChatSharedMedia((prev) => [
@@ -1352,6 +1374,8 @@ export default function MessengerScreen() {
             isVideo: true,
             videoUrl: mediaUrl,
             mediaUrl,
+            storagePath: storagePath || undefined,
+            storage_path: storagePath || undefined,
             videoTitle: uploadItem.name,
             text: captionText || undefined,
           });
@@ -1370,6 +1394,8 @@ export default function MessengerScreen() {
             isPhoto: true,
             photoUrl: mediaUrl,
             mediaUrl,
+            storagePath: storagePath || undefined,
+            storage_path: storagePath || undefined,
             photoTitle: uploadItem.name,
             photoRevealed: true,
             text: captionText || undefined,

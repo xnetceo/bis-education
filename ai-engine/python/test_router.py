@@ -1,118 +1,151 @@
+"""
+Unit tests for BIS AI Python Router Logic:
+  - Env-driven NVIDIA NIM model routing & /v1/models resolution
+  - Real Asia/Tashkent time (zero hardcoded dates)
+  - Strict teacher isolation & exact literary Uzbek refusal strings
+  - Tool Calling schema validation & anti-leak output sanitization
+"""
+
+import os
+import sys
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from router_logic import (
-    MODEL_KIMI_PRO,
-    MODEL_MISTRAL_LARGE,
-    MODEL_PRIMARY_TEXT,
-    MODEL_PRIMARY_VISION,
-    build_role_scoped_system_prompt,
+    EMPTY_DATA_UZ,
+    OFF_TOPIC_REFUSAL_UZ,
+    OTHER_TEACHER_REFUSAL_UZ,
+    build_system_prompt,
+    build_teacher_scoped_context,
     choose_ai_route,
-    normalize_role,
-    strip_think_blocks,
+    detect_guardrail_refusal,
+    get_bis_tool_definitions,
+    get_fast_local_reply,
+    get_model_chain,
+    get_tashkent_today_iso,
+    resolve_model_from_catalog,
+    sanitize_ai_reply,
+    should_attach_tools,
 )
 
 
-class TestSmartAIRouter(unittest.TestCase):
-    def test_never_uses_lightning_or_small_models(self):
-        for prompt in (
-            "Salom, bugun nechta darsim bor?",
-            "Dushanba kungi jadvalni ayt",
-            "entilini o'rganishga maslahat ber",
-            "Bu oygi oyligim qancha?",
-        ):
-            decision = choose_ai_route(prompt=prompt, mode="chat")
-            self.assertEqual(decision.primary_model, MODEL_PRIMARY_TEXT)
-            self.assertEqual(decision.temperature, 0.2)
-            for model in decision.model_chain:
-                self.assertNotIn("lightning", model.lower())
-                self.assertNotIn("bolt", model.lower())
-                self.assertNotIn("30b", model.lower())
-                self.assertNotIn("8b", model.lower())
-                self.assertNotIn("4b", model.lower())
+class TestBisAiRouterLogic(unittest.TestCase):
+    def test_env_driven_model_routing_and_fallbacks(self):
+        # Empty env must use the exact hardcoded defaults (no Secret prompts needed)
+        chat_route = choose_ai_route("Bugungi guruhlarim nechta?", mode="chat", env={})
+        self.assertEqual(chat_route["tier"], "chat")
+        self.assertEqual(chat_route["model"], "google/gemma-4-31b-it")
+        self.assertIn("mistralai/mistral-large-4", chat_route["fallbacks"])
 
-    def test_routes_image_to_large_vision_model(self):
-        decision = choose_ai_route(
-            prompt="Bu vazifani tekshirib ber",
-            mode="chat",
-            image_data_url="data:image/png;base64,iVBORw0KGgo=",
+        reasoning_route = choose_ai_route(
+            "Unit 3 bo'yicha IELTS Hard test tuzib ber", mode="chat", env={}
         )
-        self.assertEqual(decision.primary_model, MODEL_PRIMARY_VISION)
-        self.assertEqual(decision.tier, "vision")
-        self.assertTrue(decision.has_image)
-        self.assertIn(MODEL_KIMI_PRO, decision.model_chain)
+        self.assertEqual(reasoning_route["tier"], "reasoning")
+        self.assertEqual(reasoning_route["model"], "deepseek-ai/deepseek-v4.1-flash")
+        self.assertIn("nvidia/nemotron-3-ultra-550b-a55b", reasoning_route["fallbacks"])
 
-    def test_routes_analysis_and_finance_to_primary_large_model_with_mistral_backup(self):
-        for mode in ("analysis", "tahlil", "yaxshilash", "oylik", "payout", "grade_test"):
-            decision = choose_ai_route(prompt="Hisobot ber", mode=mode)
-            self.assertEqual(decision.primary_model, MODEL_PRIMARY_TEXT)
-            self.assertIn(MODEL_MISTRAL_LARGE, decision.model_chain)
-            self.assertEqual(decision.tier, "deep_analysis")
+        fast_chain = get_model_chain("fast_router", env={})
+        self.assertEqual(fast_chain[0], "z-ai/glm-5-3-flash")
+        self.assertIn("nvidia/nemotron-3.5-super-vl-120b-a12b", fast_chain)
 
-    def test_system_prompt_is_english_and_contains_no_legacy_uzbek_leaks(self):
-        route = choose_ai_route("Salom", mode="chat")
-        prompt = build_role_scoped_system_prompt(
-            user={"name": "Alisher", "role": "main_teacher", "sharePct": 50},
-            context={
-                "db_counts": {"students_count": 3, "teachers_count": 5, "active_groups_count": 7},
-                "groups": [{"group_code": "ENG-253", "level": "B1", "lesson_start_time": "09:00"}],
-                "my_groups": [{"group_code": "ENG-253", "level": "B1", "lesson_start_time": "09:00"}],
-                "payouts": [{"billing_month": "2026-11", "gross_collected_som": 8000000, "teacher_amount_som": 4000000}],
-                "kpi": [{"period_month": "2026-11", "total_kpi_pct": 92.5, "ranking_position": 1}],
-                "schedules": [{"lesson_date": "2026-11-24", "topic_title": "Unit 12.3"}],
-            },
-            route=route,
+        audio_route = choose_ai_route("Talaffuzni tekshir", has_audio=True, env={})
+        self.assertEqual(audio_route["tier"], "omni_audio")
+        self.assertEqual(audio_route["model"], "nvidia/nemotron-3-nano-omni-30b-a3b")
+
+    def test_catalog_resolution(self):
+        catalog = [
+            "mistralai/mistral-large-2-instruct",
+            "nvidia/nv-embedqa-e5-v5",
+            "deepseek-ai/deepseek-r1",
+            "meta/llama-3.3-70b-instruct",
+        ]
+        # Exact suffix match
+        resolved_exact, verified_exact = resolve_model_from_catalog(
+            "mistral-large-2-instruct", catalog, slot="chat"
         )
-        self.assertIn("<REAL_DB_DATA>", prompt)
-        self.assertIn('"registered_students_count": 3', prompt)
-        self.assertIn("4000000", prompt)
-        self.assertIn("ENG-253", prompt)
-        self.assertNotIn("2-4 gap", prompt)
-        self.assertNotIn("zharang", prompt)
-        self.assertNotIn("danklilik", prompt)
-        self.assertNotIn("Foydalanuvchi aynan shu", prompt)
+        self.assertEqual(resolved_exact, "mistralai/mistral-large-2-instruct")
+        self.assertTrue(verified_exact)
 
-    def test_student_role_never_sees_teacher_payouts_or_admin_finance(self):
-        route = choose_ai_route("Oylik hisobotni ko'rsat", mode="oylik")
-        prompt = build_role_scoped_system_prompt(
-            user={"name": "Sardor", "role": "student", "id": "S-101"},
-            context={
-                "db_counts": {"students_count": 3, "teachers_count": 5, "active_groups_count": 7},
-                "groups": [{"group_code": "ENG-253", "level": "B1"}],
-                "payouts": [{"billing_month": "2026-11", "teacher_amount_som": 4500000}],
-                "admin_finance": {"net_profit_som": 12000000},
-            },
-            route=route,
+        # Invalid/non-existent ID automatically falls back to a live working model in /v1/models
+        fallback_chat, ok_chat = resolve_model_from_catalog(
+            "vendor/nonexistent-broken-model-999", catalog, slot="chat"
         )
-        self.assertNotIn("4500000", prompt)
-        self.assertNotIn("12000000", prompt)
-        self.assertNotIn("teacher_monthly_payouts", prompt)
-        self.assertNotIn("center_finance_this_month", prompt)
+        self.assertTrue(ok_chat)
+        self.assertEqual(fallback_chat, "mistralai/mistral-large-2-instruct")
 
-    def test_admin_role_receives_center_finance_profit_summary(self):
-        route = choose_ai_route("Bu oygi foydam qancha?", mode="chat")
-        prompt = build_role_scoped_system_prompt(
-            user={"name": "Direktor", "role": "director"},
-            context={
-                "db_counts": {"students_count": 3, "teachers_count": 5, "active_groups_count": 7},
-                "admin_finance": {
-                    "billing_month": "2026-11",
-                    "total_tuition_revenue_som": 15000000,
-                    "total_teacher_payouts_som": 6000000,
-                    "net_profit_som": 9000000,
-                    "tuition_payments_count": 10,
-                    "teacher_payouts_count": 4,
-                },
-            },
-            route=route,
+        fallback_embed, ok_embed = resolve_model_from_catalog(
+            "nvidia/nonexistent-embed-999", catalog, slot="embed"
         )
-        self.assertIn("center_finance_this_month", prompt)
-        self.assertIn("9000000", prompt)
+        self.assertTrue(ok_embed)
+        self.assertEqual(fallback_embed, "nvidia/nv-embedqa-e5-v5")
 
-    def test_strip_think_blocks_and_emojis(self):
-        self.assertEqual(strip_think_blocks("<think>hidden</think> Salom! 😊"), "Salom!")
-        self.assertEqual(strip_think_blocks("<o'ylash>yashirin</o'ylash> Yaxshi."), "Yaxshi.")
-        self.assertEqual(normalize_role("director"), "admin")
-        self.assertEqual(normalize_role("main_teacher"), "teacher")
+        chain = get_model_chain("reasoning", available_models=catalog)
+        self.assertEqual(chain[0], "deepseek-ai/deepseek-r1")
+
+    def test_exact_uzbek_guardrails(self):
+        self.assertEqual(
+            detect_guardrail_refusal("Markazda nechta ustoz bor va boshqa o'qituvchilar oyligi qancha?", role="teacher"),
+            OTHER_TEACHER_REFUSAL_UZ,
+        )
+        self.assertEqual(
+            detect_guardrail_refusal("Toshkentda ertaga ob-havo qanday bo'ladi?", role="teacher"),
+            OFF_TOPIC_REFUSAL_UZ,
+        )
+        self.assertIsNone(
+            detect_guardrail_refusal("Aziz bugun darsga kelmadi, davomatga yozib qo'y", role="teacher")
+        )
+
+    def test_teacher_context_has_real_date_and_no_center_leaks(self):
+        ctx = build_teacher_scoped_context(
+            user={"name": "Sardor Karimov", "branch": "Chilonzor"},
+            groups=[{"group_id": "g1", "group_code": "IELTS-7", "level": "B2"}],
+            students=[{"name": "Azizbek", "group": "IELTS-7"}],
+            schedules=[],
+            payouts=[],
+            kpi_rows=[],
+            attendance_records=[],
+        )
+        today = get_tashkent_today_iso()
+        self.assertRegex(today, r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(ctx["currentTimeTashkent"]["date"], today)
+        self.assertEqual(ctx["currentTimeTashkent"]["timezone"], "Asia/Tashkent")
+        prompt = build_system_prompt(ctx, role="teacher")
+        self.assertIn(EMPTY_DATA_UZ, prompt)
+        self.assertIn(OTHER_TEACHER_REFUSAL_UZ, prompt)
+        self.assertIn(OFF_TOPIC_REFUSAL_UZ, prompt)
+        self.assertNotIn("teacher_monthly_payouts_last_3_months", prompt)
+        self.assertNotIn("2026-11-24", prompt)
+
+    def test_tool_definitions_cover_required_tools(self):
+        tools = get_bis_tool_definitions()
+        names = {t["function"]["name"] for t in tools}
+        self.assertEqual(names, {"mark_attendance", "get_teacher_summary", "search_book_rag"})
+
+    def test_sanitize_strips_think_emojis_models_and_table_names(self):
+        dirty = (
+            "<think>internal reasoning</think> "
+            "Salom! 😊 teacher_kpi va nvidia/nemotron-3.5-parse jadvali tekshirildi."
+        )
+        clean = sanitize_ai_reply(dirty)
+        self.assertNotIn("<think>", clean)
+        self.assertNotIn("😊", clean)
+        self.assertNotIn("teacher_kpi", clean)
+        self.assertNotIn("nvidia/nemotron-3.5-parse", clean)
+        self.assertTrue(len(clean) > 0)
+
+
+    def test_fast_local_replies_and_tool_gating(self):
+        greet = get_fast_local_reply("sallom")
+        self.assertIsNotNone(greet)
+        self.assertIn("BIS English School", greet)
+
+        cap = get_fast_local_reply("sen nima qila olasan")
+        self.assertIsNotNone(cap)
+        self.assertIn("Davomat", cap)
+
+        self.assertTrue(should_attach_tools("Aziz bugun darsga kelmadi"))
+        self.assertFalse(should_attach_tools("Present Perfect va Past Simple farqi nima?"))
 
 
 if __name__ == "__main__":

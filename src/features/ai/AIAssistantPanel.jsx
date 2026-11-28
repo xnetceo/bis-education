@@ -35,27 +35,6 @@ import {
   AiReportIssueModal,
 } from './AiMessageBlock';
 
-const QUICK_SUGGESTIONS = [
-  {
-    label: "Bugungi dars jadvalimni ko'rsat",
-    mode: 'chat',
-  },
-  {
-    label: "O'quvchilarning natijalarini tahlil qil",
-    mode: 'analysis',
-  },
-  {
-    label: 'Oylik hisobotimni tushuntirib ber',
-    mode: 'payout',
-  },
-];
-
-const SMART_MODE_ACTIONS = [
-  { id: 'analysis', label: 'Tahlil', prompt: "Guruhlarim va o'quvchilar natijalarini qisqa tahlil qilib ber." },
-  { id: 'improve', label: 'Yaxshilash', prompt: "Dars samaradorligini oshirish bo'yicha 3 ta aniq tavsiya ber." },
-  { id: 'payout', label: 'Oylik hisoboti', prompt: "Oylik hisobotim va to'lovlar holatini qisqa tushuntirib ber." },
-];
-
 const PINNED_STORAGE_KEY = 'bis_ai_pinned_convs_v1';
 const UNREAD_STORAGE_KEY = 'bis_ai_unread_convs_v1';
 
@@ -78,7 +57,11 @@ function saveIdSet(key, list) {
 }
 
 export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
-  const { aiModalOpen, setAiModalOpen } = usePlatform();
+  const { aiModalOpen, setAiModalOpen, activeGroupId, groups, refreshPlatformState } = usePlatform();
+  const activeGroup = useMemo(
+    () => (Array.isArray(groups) ? groups.find((g) => g.id === activeGroupId) || null : null),
+    [groups, activeGroupId]
+  );
 
   const [messages, setMessages] = useState([]);
   const [conversationId, setConversationId] = useState('');
@@ -339,6 +322,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         conversationId,
         mode: customMode,
         imageDataUrl: currentImage?.dataUrl || '',
+        groupId: activeGroupId || '',
       });
 
       const replyText =
@@ -350,20 +334,28 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         setConversationId(result.conversationId);
       }
 
+      const actionsExecuted = Array.isArray(result?.actionsExecuted)
+        ? result.actionsExecuted
+        : [];
+      const sources = Array.isArray(result?.sources) ? result.sources : [];
+
       const aiMsg = {
         id: `a-${Date.now()}`,
         role: 'assistant',
         content: replyText,
         userPrompt: finalPrompt,
-        modelUsed: result?.model || result?.routedModel || 'unknown',
-        routeTier: result?.routeTier || 'chat',
-        dbStats: result?.dbStats || null,
+        actionsExecuted,
+        sources,
         isFresh: true,
         rating: '',
         reported: false,
       };
 
       setMessages((prev) => [...prev, aiMsg]);
+
+      if (actionsExecuted.length > 0 && typeof refreshPlatformState === 'function') {
+        refreshPlatformState().catch(() => {});
+      }
 
       fetchAIConversations()
         .then((list) => {
@@ -424,13 +416,13 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           type="button"
           id="btnFloatingAiAssistant"
           onClick={() => setAiModalOpen(true)}
-          className={`fixed bottom-20 lg:bottom-6 right-5 z-40 h-12 w-12 sm:w-auto sm:px-4 rounded-2xl bg-[#111722] dark:bg-indigo-600 text-white flex items-center justify-center gap-2 shadow-[0_12px_30px_rgba(15,23,42,0.34)] hover:bg-[#1E293B] dark:hover:bg-indigo-500 active:scale-95 transition-all duration-200 border border-white/15 ${
+          className={`fixed bottom-[78px] lg:bottom-6 right-5 z-40 h-12 w-12 sm:w-auto sm:px-4 rounded-2xl bg-[#0F1D3A] dark:bg-blue-700 text-white flex items-center justify-center gap-2 shadow-[0_12px_28px_rgba(12,19,34,0.28)] hover:bg-[#1D4ED8] dark:hover:bg-blue-600 active:scale-95 transition-[transform,opacity,background-color] duration-200 border border-white/15 ${
             aiModalOpen ? 'scale-90 opacity-0 pointer-events-none' : ''
           }`}
           aria-label="BIS AI Yordamchini ochish"
           title="BIS AI Yordamchi"
         >
-          <FourPointSparkle className="w-5 h-5 text-indigo-300 dark:text-white" />
+          <FourPointSparkle className="w-5 h-5 text-blue-200 dark:text-white" />
           <span className="text-[13px] font-bold tracking-tight max-sm:hidden">BIS AI</span>
         </button>
       )}
@@ -466,7 +458,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                 </button>
 
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/10 text-blue-700 dark:text-blue-400">
                     <FourPointSparkle className="w-5 h-5" />
                   </span>
                   <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
@@ -482,7 +474,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   onClick={handleStartNewChat}
                   title="Yangi chat"
                   aria-label="Yangi chat"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <SquarePen size={17} />
                 </button>
@@ -493,9 +485,9 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   onClick={() => setActiveView((v) => (v === 'feedback' ? 'chat' : 'feedback'))}
                   title="Fikr-mulohazalar"
                   aria-label="Fikr-mulohazalar"
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                  className={`inline-flex h-9 w-9 items-center justify-center rounded-xl transition-colors ${
                     activeView === 'feedback'
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-blue-700 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
@@ -508,15 +500,15 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   onClick={() => setActiveView((v) => (v === 'history' ? 'chat' : 'history'))}
                   title="Oldingi chatlar"
                   aria-label="Oldingi chatlar"
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-bold transition ${
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-[13px] font-bold transition-colors ${
                     activeView === 'history'
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-blue-700 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   <History size={16} />
                   {conversations.length > 0 && (
-                    <span className="tabular-nums text-[11px]">{conversations.length}</span>
+                    <span className="tabular-nums text-[12px]">{conversations.length}</span>
                   )}
                 </button>
 
@@ -781,9 +773,6 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                                   : item.issue_category || 'Muammo xabari'}
                               </span>
                             </span>
-                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                              {item.model_used || 'unknown'}
-                            </span>
                           </div>
                           {item.user_prompt && (
                             <div className="text-[12.5px] text-slate-600 dark:text-slate-300">
@@ -809,38 +798,25 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
               ) : (
                 <div className="flex-1 flex flex-col min-h-0">
                   {!hasConversation ? (
-                    <div className="flex-1 flex flex-col justify-between px-5 py-6 overflow-y-auto">
-                      <div className="flex flex-col items-center text-center pt-8">
-                        <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                          <FourPointSparkle className="w-7 h-7" />
-                        </div>
-                        <h2 className="text-[21px] font-bold tracking-tight text-slate-900 dark:text-white">
-                          Salom! Men BIS AI yordamchisiman.
-                        </h2>
-                        <p className="mt-1.5 text-[13.5px] text-slate-500 dark:text-slate-400 max-w-[340px] leading-relaxed">
-                          Sizga qanday yordam bera olaman?
-                        </p>
+                    <div className="flex-1 flex flex-col items-center justify-center px-5 py-8 overflow-y-auto text-center">
+                      <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-700 dark:text-blue-400">
+                        <FourPointSparkle className="w-7 h-7" />
                       </div>
-
-                      <div className="space-y-2 pt-8 max-w-xl w-full mx-auto">
-                        {QUICK_SUGGESTIONS.map((item, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => handleSend(item.label, item.mode)}
-                            className="w-full text-left rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-4 py-3 text-[13.5px] leading-snug font-medium text-slate-800 dark:text-slate-100 hover:border-indigo-400 dark:hover:border-indigo-500/60 transition"
-                          >
-                            {item.label}
-                          </button>
-                        ))}
-                      </div>
+                      <h2 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white">
+                        Salom! Men BIS AI yordamchisiman.
+                      </h2>
+                      <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400 max-w-[340px] leading-relaxed">
+                        {activeGroup
+                          ? `${activeGroup.name} guruhi, dars kitoblaringiz yoki o'quvchilar davomati bo'yicha istalgan savol bering.`
+                          : "Guruhingiz, kitoblaringiz yoki o'quvchilar davomati bo'yicha istalgan savol bering."}
+                      </p>
                     </div>
                   ) : (
                     <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
                       {messages.map((msg) =>
                         msg.role === 'user' ? (
                           <div key={msg.id} className="flex justify-end" data-testid="user-message-bubble">
-                            <div className="max-w-[75%] rounded-2xl rounded-tr-sm bg-indigo-600 dark:bg-indigo-600 px-4 py-2.5 text-[15px] leading-[1.55] text-white whitespace-pre-line">
+                            <div className="max-w-[75%] rounded-2xl rounded-tr-sm bg-blue-700 dark:bg-blue-600 px-4 py-2.5 text-[15px] leading-[1.55] text-white whitespace-pre-line">
                               {msg.imageDataUrl && (
                                 <img
                                   src={msg.imageDataUrl}
@@ -869,22 +845,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   )}
 
                   {/* Bottom Composer Area */}
-                  <div className="px-4 pb-4 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-[#0D111C]">
-                    {/* Smart Router Quick Action Strip */}
-                    <div className="mb-2 flex items-center gap-1.5 overflow-x-auto">
-                      {SMART_MODE_ACTIONS.map((act) => (
-                        <button
-                          key={act.id}
-                          type="button"
-                          disabled={isLoading}
-                          onClick={() => handleSend(act.prompt, act.id)}
-                          className="shrink-0 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-white/[0.03] px-2.5 py-1 text-[12px] font-semibold text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 disabled:opacity-40 transition"
-                        >
-                          {act.label}
-                        </button>
-                      ))}
-                    </div>
-
+                  <div className="px-4 pb-4 pt-3 border-t border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-[#0D111C]">
                     {errorBanner && (
                       <div className="mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12.5px] font-semibold text-rose-600 dark:text-rose-400">
                         {errorBanner}
@@ -918,7 +879,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                         e.preventDefault();
                         handleSend();
                       }}
-                      className="flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#131A2A] px-2.5 py-2 focus-within:border-indigo-500 transition"
+                      className="flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#131A2A] px-2.5 py-2 focus-within:border-blue-600 transition-colors"
                     >
                       <input
                         ref={imageInputRef}
@@ -933,7 +894,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                         disabled={isLoading}
                         aria-label="Rasm yuklash"
                         title="Rasm tahlili uchun yuklash"
-                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-40 transition"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-blue-700 dark:hover:text-blue-400 disabled:opacity-40 transition-colors"
                       >
                         <ImagePlus size={18} />
                       </button>
@@ -960,7 +921,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                         type="submit"
                         id="aiAssistantSendBtn"
                         disabled={(!input.trim() && !attachedImage) || isLoading}
-                        className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0"
+                        className="h-9 w-9 rounded-xl bg-blue-700 text-white flex items-center justify-center hover:bg-blue-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors shrink-0"
                         aria-label="Yuborish"
                       >
                         {isLoading ? (

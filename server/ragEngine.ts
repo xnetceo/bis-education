@@ -1,4 +1,4 @@
-import zlib
+import zlib from 'node:zlib';
 
 export interface RagUnitMeta {
   unitNumber: number;

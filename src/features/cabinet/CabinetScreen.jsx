@@ -1590,7 +1590,7 @@ export default function CabinetScreen() {
                 </div>
 
                 <div>
-                  <label className="page-subtitle">Karta nomi (ixtiyoriy):</label>
+                  <label className="page-subtitle">Karta nomi:</label>
                   <input
                     type="text"
                     value={modalCardLabel}

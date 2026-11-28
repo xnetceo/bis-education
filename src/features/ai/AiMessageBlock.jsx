@@ -12,6 +12,8 @@ import {
   X,
   Send,
   Loader2,
+  CheckCircle2,
+  BookOpen,
 } from 'lucide-react';
 
 export const REPORT_ISSUE_CATEGORIES = [
@@ -75,7 +77,7 @@ export function AiThinkingIndicator({ hasImage = false }) {
       aria-live="polite"
       data-testid="ai-thinking-indicator"
     >
-      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-indigo-600 dark:text-indigo-400 bis-ai-sparkle-think">
+      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-blue-700 dark:text-blue-400 bis-ai-sparkle-think">
         <FourPointSparkle className="w-5 h-5" />
       </span>
       <span className="bis-ai-shimmer text-[14.5px] font-semibold tracking-tight">
@@ -218,7 +220,7 @@ export function AiMessageBlock({
       {/* Borderless, shadowless, flush AI prose on canvas */}
       <div className="flex items-start gap-2.5">
         <span
-          className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center text-indigo-600 dark:text-indigo-400"
+          className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center text-blue-700 dark:text-blue-400"
           aria-hidden="true"
         >
           <FourPointSparkle className="w-[18px] h-[18px]" />
@@ -235,7 +237,7 @@ export function AiMessageBlock({
                     {...props}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-indigo-600 dark:text-indigo-400 underline underline-offset-2"
+                    className="text-blue-700 dark:text-blue-400 underline underline-offset-2"
                   />
                 ),
               }}
@@ -243,6 +245,87 @@ export function AiMessageBlock({
               {visibleText}
             </ReactMarkdown>
           </div>
+
+          {/* Agent Action Confirmation Cards (e.g., attendance marked, excuse recorded) */}
+          {!isRevealing && Array.isArray(msg.actionsExecuted) && msg.actionsExecuted.length > 0 && (
+            <div className="mt-3 space-y-2" data-testid="ai-actions-executed">
+              {msg.actionsExecuted.map((act, idx) => {
+                const title =
+                  act?.title ||
+                  act?.label ||
+                  act?.summary ||
+                  act?.action ||
+                  'Amal bajarildi';
+                const detail =
+                  act?.detail ||
+                  act?.description ||
+                  [act?.studentName || act?.student, act?.groupName || act?.group, act?.status]
+                    .filter(Boolean)
+                    .join(' · ');
+                const failed = act?.ok === false || act?.status === 'failed';
+                return (
+                  <div
+                    key={act?.id || idx}
+                    className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] ${
+                      failed
+                        ? 'border-rose-500/30 bg-rose-500/[0.06] text-rose-700 dark:text-rose-300'
+                        : 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-800 dark:text-emerald-200'
+                    }`}
+                  >
+                    <CheckCircle2
+                      size={16}
+                      className={`mt-0.5 shrink-0 ${
+                        failed ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold leading-snug">{title}</div>
+                      {detail && (
+                        <div className="mt-0.5 text-[12px] opacity-85 leading-snug">{detail}</div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Compact NotebookLM-style RAG Source Citations */}
+          {!isRevealing && Array.isArray(msg.sources) && msg.sources.length > 0 && (
+            <div
+              className="mt-2.5 flex flex-wrap items-center gap-1.5"
+              data-testid="ai-rag-sources"
+            >
+              {msg.sources.map((src, idx) => {
+                const isObj = src && typeof src === 'object';
+                const bookTitle = isObj ? src.bookTitle || src.title || src.book || '' : '';
+                const unitText = isObj
+                  ? src.unit || (src.unitNumber ? `Unit ${src.unitNumber}` : '')
+                  : '';
+                const pageText = isObj
+                  ? src.page
+                    ? `${src.page}-bet`
+                    : src.pageRange
+                      ? `${src.pageRange}-bet`
+                      : ''
+                  : '';
+                const label = isObj
+                  ? [bookTitle, [unitText, pageText].filter(Boolean).join(', ')]
+                      .filter(Boolean)
+                      .join(' · ') || src.label || 'Kitob manbasi'
+                  : String(src);
+                return (
+                  <span
+                    key={idx}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-800/70 px-2.5 py-1 text-[11.5px] font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    <BookOpen size={12} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                    <span className="truncate max-w-[260px]">{label}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
           {/* Minimalist Flush Action Bar (No border box, quiet icons directly under text) */}
           {!isRevealing && (
@@ -252,7 +335,7 @@ export function AiMessageBlock({
                 onClick={handleCopy}
                 aria-label="Nusxa olish"
                 title="Nusxa olish"
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 ${
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 ${
                   copied ? 'text-emerald-600 dark:text-emerald-400' : ''
                 }`}
               >
@@ -265,7 +348,7 @@ export function AiMessageBlock({
                 onClick={handleShare}
                 aria-label="Ulashish"
                 title="Ulashish"
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100"
               >
                 <Share2 size={14} />
                 {sharedToast && <span>Ulashish uchun nusxalandi</span>}
@@ -277,9 +360,9 @@ export function AiMessageBlock({
                 aria-label="Yoqdi"
                 aria-pressed={activeRating === 'like'}
                 title="Yaxshi javob"
-                className={`inline-flex items-center justify-center rounded-lg p-1.5 transition hover:bg-slate-200/70 dark:hover:bg-white/[0.08] ${
+                className={`inline-flex items-center justify-center rounded-lg p-1.5 transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] ${
                   activeRating === 'like'
-                    ? 'text-indigo-600 dark:text-indigo-400'
+                    ? 'text-blue-700 dark:text-blue-400'
                     : 'hover:text-slate-800 dark:hover:text-slate-100'
                 }`}
               >
@@ -344,18 +427,6 @@ export function AiMessageBlock({
             </div>
           )}
 
-          {!isRevealing && (msg.modelUsed || msg.dbStats) && (
-            <div
-              data-testid="ai-debug-meta"
-              className="mt-1.5 text-[11px] font-mono text-slate-400 dark:text-slate-500 select-text"
-            >
-              Model: {msg.modelUsed || 'unknown'}
-              {typeof msg.dbStats?.studentsCount === 'number'
-                ? ` | DB talabalari: ${msg.dbStats.studentsCount}`
-                : ''}
-            </div>
-          )}
-
           {/* Compact inline optional note after clicking ThumbsDown */}
           {dislikeBoxOpen && (
             <form
@@ -367,7 +438,7 @@ export function AiMessageBlock({
                 value={dislikeComment}
                 onChange={(e) => setDislikeComment(e.target.value)}
                 data-transparent-input="true"
-                placeholder="Nima yoqmadi? (ixtiyoriy)"
+                placeholder="Nima yoqmadi?"
                 className="flex-1 bg-transparent text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 !border-0 !outline-none !ring-0"
               />
               {dislikeSaved ? (
@@ -460,9 +531,9 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
             {REPORT_ISSUE_CATEGORIES.map((cat) => (
               <label
                 key={cat}
-                className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-[13.5px] font-medium cursor-pointer transition ${
+                className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-[13.5px] font-medium cursor-pointer transition-colors ${
                   category === cat
-                    ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15 text-slate-900 dark:text-white'
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/15 text-slate-900 dark:text-white'
                     : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-white/[0.03]'
                 }`}
               >
@@ -472,7 +543,7 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
                   value={cat}
                   checked={category === cat}
                   onChange={() => setCategory(cat)}
-                  className="accent-indigo-600"
+                  className="accent-blue-700"
                 />
                 <span>{cat}</span>
               </label>
@@ -482,9 +553,9 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
           <div>
             <label
               htmlFor="aiReportCommentField"
-              className="block text-[12.5px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+              className="block text-[13px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
             >
-              Qo&apos;shimcha izoh (ixtiyoriy)
+              Qo&apos;shimcha izoh
             </label>
             <textarea
               id="aiReportCommentField"
@@ -492,7 +563,7 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               placeholder="Qaysi qismida xatolik borligini yozing..."
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#171F2E] px-3 py-2 text-[13.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#171F2E] px-3 py-2 text-[13.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-blue-600"
             />
           </div>
 
@@ -507,7 +578,7 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
             <button
               type="submit"
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-700 px-4 py-2 text-[13px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
             >
               {submitting && <Loader2 size={14} className="animate-spin" />}
               <span>Yuborish</span>

@@ -1,180 +1,169 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Loader2 } from 'lucide-react';
+import { ArrowRight, Loader2, BookOpen, Briefcase } from 'lucide-react';
+import atriumImg from '../../assets/images/bis_academy_atrium_1795802277391.jpg';
 
 export default function ProfileSelectPage() {
-    const navigate = useNavigate();
-    const [selectedProfile, setSelectedProfile] = useState('staff');
-    const [isLoading, setIsLoading] = useState(false);
+  const navigate = useNavigate();
+  const [selectedProfile, setSelectedProfile] = useState('staff');
+  const [isLoading, setIsLoading] = useState(false);
 
-    const handleNext = () => {
-        if (!selectedProfile) return;
-        setIsLoading(true);
+  const handleNext = () => {
+    if (!selectedProfile) return;
+    setIsLoading(true);
+    setTimeout(() => {
+      if (selectedProfile === 'staff') {
+        navigate('/login');
+      } else {
+        setIsLoading(false);
+      }
+    }, 180);
+  };
 
-        setTimeout(() => {
-            if (selectedProfile === 'staff') {
-                navigate('/login');
-            } else {
-                setIsLoading(false);
-            }
-        }, 200);
-    };
+  return (
+    <div className="v3-login-shell">
+      <div className="v3-backdrop-layer" aria-hidden="true">
+        <img
+          src={atriumImg}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="v3-backdrop-img"
+        />
+        <div className="v3-backdrop-scrim" />
+      </div>
 
-    return (
-        <div className="min-h-screen w-full bg-[#FFFFFF] flex flex-col justify-between p-6 lg:p-10 font-sans text-slate-900 select-none">
-            <div className="w-full max-w-[1400px] mx-auto flex-1 flex flex-col lg:flex-row items-center justify-between gap-8 lg:gap-12">
-
-                {/* ==================== CHAP QISM: PROFIL TANLASH ==================== */}
-                <div className="w-full lg:w-[46%] max-w-[520px] flex flex-col justify-between py-4">
-                    {/* Brand & Website row */}
-                    <div className="flex items-center justify-between mb-8 lg:mb-12">
-                        {/* Logo */}
-                        <div className="flex items-center gap-3">
-                            <img src="/bis-owl-navy.png" alt="BIS Logo" className="w-10 h-10 object-contain shrink-0" />
-                            <div className="leading-none">
-                                <span className="block text-xl font-extrabold text-slate-900 tracking-tight">BIS</span>
-                                <span className="block text-xs font-semibold text-slate-500 tracking-normal mt-0.5">English school</span>
-                            </div>
-                        </div>
-
-                        {/* Mobile Pill Button */}
-                        <a
-                            href="https://bis-school.uz"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="lg:hidden inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 transition-all shadow-sm"
-                        >
-                            <span>bis-school.uz</span>
-                            <span className="text-slate-400">↗</span>
-                        </a>
-                    </div>
-
-                    {/* Sarlavha */}
-                    <h1 className="text-4xl lg:text-[46px] font-black text-slate-950 tracking-tight mb-8 leading-tight">
-                        Choose your profile
-                    </h1>
-
-                    {/* Tanlov kartalari */}
-                    <div className="space-y-4 mb-8">
-                        {/* 1. STUDENT */}
-                        <div
-                            onClick={() => setSelectedProfile('student')}
-                            className={`w-full flex items-center justify-between p-4 sm:p-5 rounded-2xl transition-all duration-200 cursor-pointer ${selectedProfile === 'student'
-                                    ? 'bg-[#FFFBEB] border-2 border-[#FACC15] shadow-sm'
-                                    : 'bg-[#F3F4F6] border-2 border-transparent hover:border-slate-300'
-                                }`}
-                        >
-                            <div className="flex items-center gap-4">
-                                <div className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${selectedProfile === 'student' ? 'text-amber-600 bg-amber-100' : 'text-slate-500 bg-slate-200/70'
-                                    }`}>
-                                    <svg viewBox="0 0 24 24" className="w-6 h-6 fill-none stroke-current stroke-2 stroke-linecap-round stroke-linejoin-round">
-                                        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
-                                        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
-                                        <circle cx="12" cy="6" r="2" />
-                                    </svg>
-                                </div>
-                                <div>
-                                    <div className="text-base sm:text-lg font-bold text-slate-900 leading-tight">Student</div>
-                                    <div className="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">Do your homework on your computer</div>
-                                </div>
-                            </div>
-
-                            {/* Radio Indicator */}
-                            <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all ${selectedProfile === 'student' ? 'border-[#FACC15]' : 'border-slate-300'
-                                }`}>
-                                {selectedProfile === 'student' && (
-                                    <div className="w-3 h-3 rounded-full bg-[#FACC15]" />
-                                )}
-                            </div>
-                        </div>
-
-                        {/* 2. STAFF (TEACHER) */}
-                        <div
-                            onClick={() => setSelectedProfile('staff')}
-                            className={`w-full flex items-center justify-between p-4 sm:p-5 rounded-2xl transition-all duration-200 cursor-pointer ${selectedProfile === 'staff'
-                                    ? 'bg-[#FFFBEB] border-2 border-[#FACC15] shadow-sm'
-                                    : 'bg-[#F3F4F6] border-2 border-transparent hover:border-slate-300'
-                                }`}
-                        >
-                            <div className="flex items-center gap-4">
-                                <div className={`w-11 h-11 rounded-xl flex items-center justify-center transition-colors ${selectedProfile === 'staff' ? 'text-amber-600 bg-amber-100' : 'text-slate-500 bg-slate-200/70'
-                                    }`}>
-                                    <svg viewBox="0 0 24 24" className="w-6 h-6 fill-none stroke-current stroke-2 stroke-linecap-round stroke-linejoin-round">
-                                        <rect x="4" y="4" width="16" height="16" rx="2" />
-                                        <path d="M9 9h6" />
-                                        <path d="M9 13h6" />
-                                        <path d="M9 17h4" />
-                                        <circle cx="12" cy="2" r="1" />
-                                    </svg>
-                                </div>
-                                <div>
-                                    <div className="text-base sm:text-lg font-bold text-slate-900 leading-tight">Staff</div>
-                                    <div className="text-xs sm:text-sm font-medium text-slate-500 mt-0.5">Automated chain of process</div>
-                                </div>
-                            </div>
-
-                            {/* Radio Indicator */}
-                            <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all ${selectedProfile === 'staff' ? 'border-[#FACC15]' : 'border-slate-300'
-                                }`}>
-                                {selectedProfile === 'staff' && (
-                                    <div className="w-3 h-3 rounded-full bg-[#FACC15]" />
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* NEXT TUGMASI */}
-                    <button
-                        onClick={handleNext}
-                        disabled={!selectedProfile || isLoading}
-                        className={`w-full py-4 px-6 rounded-2xl font-black text-base flex items-center justify-center gap-2 transition-all duration-200 ${selectedProfile
-                                ? 'bg-[#FFC700] hover:bg-[#FBBF24] active:scale-[0.99] text-slate-950 shadow-md shadow-amber-500/20 cursor-pointer'
-                                : 'bg-[#F3F4F6] text-slate-400 cursor-not-allowed'
-                            }`}
-                    >
-                        {isLoading ? (
-                            <>
-                                <Loader2 className="w-5 h-5 animate-spin text-slate-950" />
-                                <span>Yuklanmoqda...</span>
-                            </>
-                        ) : (
-                            <>
-                                <span>Next</span>
-                                <ArrowRight className="w-5 h-5 stroke-[2.5]" />
-                            </>
-                        )}
-                    </button>
-                </div>
-
-                {/* ==================== O'NG QISM: 3D iMAC DESK MOCKUP ==================== */}
-                <div className="hidden lg:block w-[54%] max-w-[720px] aspect-[1366/633] relative rounded-[28px] overflow-hidden shadow-2xl border border-slate-200/80 bg-slate-900">
-                    {/* bis-school.uz pill button on top-right */}
-                    <div className="absolute top-5 right-5 z-20">
-                        <a
-                            href="https://bis-school.uz"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-white/20 bg-white/90 backdrop-blur-md hover:bg-white text-xs font-bold text-slate-900 transition-all shadow-md"
-                        >
-                            <span>bis-school.uz</span>
-                            <span className="text-slate-500">↗</span>
-                        </a>
-                    </div>
-
-                    {/* Real 3D Desk Studio Rendering */}
-                    <img
-                        src={selectedProfile === 'staff' ? '/desk_mockup_staff.png' : '/desk_mockup_yellow.png'}
-                        alt="BIS Platform Mockup"
-                        className="w-full h-full object-cover object-center transition-all duration-300"
-                    />
-                </div>
-
-            </div>
-
-            {/* Footer */}
-            <div className="w-full max-w-[1400px] mx-auto pt-6 text-left text-xs font-medium text-slate-400">
-                <span>https://bis-school.uz</span>
-            </div>
+      <header className="v3-top-bar">
+        <div className="v3-brand-lockup">
+          <img
+            src="/bis-owl-navy.png"
+            alt="BIS Ustoz"
+            className="v3-brand-mark"
+            width="32"
+            height="32"
+          />
+          <span className="v3-brand-wordmark">BIS Ustoz</span>
         </div>
-    );
+        <a
+          href="https://bis-school.uz"
+          target="_blank"
+          rel="noreferrer"
+          className="v3-top-meta hover:underline"
+        >
+          bis-school.uz
+        </a>
+      </header>
+
+      <main className="v3-stage">
+        <section className="v3-hero-copy">
+          <h1 className="v3-hero-title">Profilingizni tanlang.</h1>
+          <p className="v3-hero-subtitle">
+            O&apos;qituvchi boshqaruv paneli yoki o&apos;quvchi kabinetiga kiring.
+          </p>
+        </section>
+
+        <section className="v3-login-sheet" aria-label="Profil turi">
+          <h2 className="v3-sheet-heading">Rolni tanlang</h2>
+
+          <div className="space-y-3 mb-6" role="radiogroup" aria-label="Profil turi">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={selectedProfile === 'staff'}
+              onClick={() => setSelectedProfile('staff')}
+              className={`w-full flex items-center justify-between gap-4 p-4 rounded-xl border text-left transition-colors duration-150 cursor-pointer ${
+                selectedProfile === 'staff'
+                  ? 'border-[#1D4ED8] bg-[#EFF6FF]'
+                  : 'border-[#E2E6EC] bg-[#F8FAFC] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="flex items-center gap-3.5">
+                <span
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                    selectedProfile === 'staff'
+                      ? 'bg-[#1D4ED8] text-white'
+                      : 'bg-[#E2E8F0] text-[#334155]'
+                  }`}
+                >
+                  <Briefcase size={19} />
+                </span>
+                <div>
+                  <div className="text-[15px] font-bold text-[#0C1322]">Ustoz va xodimlar</div>
+                  <div className="text-[13px] text-[#4B5565]">
+                    Guruhlar, jurnal, darsliklar va moliya boshqaruvi
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                  selectedProfile === 'staff' ? 'border-[#1D4ED8]' : 'border-[#CBD5E1]'
+                }`}
+              >
+                {selectedProfile === 'staff' && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#1D4ED8]" />
+                )}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="radio"
+              aria-checked={selectedProfile === 'student'}
+              onClick={() => setSelectedProfile('student')}
+              className={`w-full flex items-center justify-between gap-4 p-4 rounded-xl border text-left transition-colors duration-150 cursor-pointer ${
+                selectedProfile === 'student'
+                  ? 'border-[#1D4ED8] bg-[#EFF6FF]'
+                  : 'border-[#E2E6EC] bg-[#F8FAFC] hover:border-[#CBD5E1]'
+              }`}
+            >
+              <div className="flex items-center gap-3.5">
+                <span
+                  className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 transition-colors duration-150 ${
+                    selectedProfile === 'student'
+                      ? 'bg-[#1D4ED8] text-white'
+                      : 'bg-[#E2E8F0] text-[#334155]'
+                  }`}
+                >
+                  <BookOpen size={19} />
+                </span>
+                <div>
+                  <div className="text-[15px] font-bold text-[#0C1322]">O&apos;quvchi</div>
+                  <div className="text-[13px] text-[#4B5565]">
+                    Uyga vazifalar va test topshiriqlari
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                  selectedProfile === 'student' ? 'border-[#1D4ED8]' : 'border-[#CBD5E1]'
+                }`}
+              >
+                {selectedProfile === 'student' && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#1D4ED8]" />
+                )}
+              </span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleNext}
+            disabled={!selectedProfile || isLoading}
+            className={`v3-btn ${selectedProfile ? 'is-ready' : 'is-idle'}`}
+          >
+            {isLoading ? (
+              <span className="v3-btn-loading">
+                <Loader2 size={18} className="animate-spin" />
+                <span>Yuklanmoqda...</span>
+              </span>
+            ) : (
+              <span className="v3-btn-loading">
+                <span>Davom etish</span>
+                <ArrowRight size={17} strokeWidth={2.2} />
+              </span>
+            )}
+          </button>
+        </section>
+      </main>
+    </div>
+  );
 }

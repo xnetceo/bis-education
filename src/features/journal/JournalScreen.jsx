@@ -88,28 +88,21 @@ export default function JournalScreen() {
 
   return (
     <section className="screen-view active" id="screen-marks">
-      {/* Group Tabs */}
+      {/* Scope toggle synced with central header Group Selector */}
       <div className="group-tabs-strip" id="marksGroupTabsStrip">
-        {visibleGroups.map((g) => (
-          <button
-            key={g.id}
-            type="button"
-            onClick={() => {
-              setActiveGroupId(g.id);
-              setShowAllStudentsInJournal(false);
-            }}
-            className={`group-tab-btn ${g.id === activeGroupId && !showAllStudentsInJournal ? 'active' : ''}`}
-          >
-            <span style={{ opacity: 0.85, fontWeight: 800 }}>{g.time.split('–')[0].trim()}</span>
-            <span>• {g.name}</span>
-          </button>
-        ))}
+        <button
+          type="button"
+          onClick={() => setShowAllStudentsInJournal(false)}
+          className={`group-tab-btn ${!showAllStudentsInJournal ? 'active' : ''}`}
+        >
+          <span>{currGroup.name}</span>
+        </button>
         <button
           type="button"
           onClick={() => setShowAllStudentsInJournal(true)}
           className={`group-tab-btn ${showAllStudentsInJournal ? 'active' : ''}`}
         >
-          <span>Barcha {students.length} o'quvchi</span>
+          <span>Barcha {students.length} o&apos;quvchi</span>
         </button>
       </div>
 

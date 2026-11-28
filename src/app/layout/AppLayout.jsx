@@ -8,6 +8,7 @@ import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
 import {
   LayoutDashboard,
   ClipboardCheck,
+  ClipboardList,
   Wallet,
   BookOpen,
   Calendar,
@@ -60,6 +61,7 @@ const NAV_ITEMS = [
     ],
   },
   { id: 'lessons', label: 'Kutubxona', icon: BookOpen, path: '/app/lessons' },
+  { id: 'homework', label: 'Vazifalar', icon: ClipboardList, path: '/app/homework' },
   { id: 'timetable', label: 'Dars jadvali', icon: Calendar, path: '/app/timetable' },
   { id: 'messages', label: 'Xabarlar', icon: MessageSquare, path: '/app/messages' },
   { id: 'ranking', label: 'Reyting', icon: Trophy, path: '/app/ranking' },
@@ -79,6 +81,7 @@ const SCREEN_TITLES_MAP = {
   '/app/finance/groups': 'Guruhlar',
   '/app/finance/top': "A'lochilar",
   '/app/lessons': 'Kutubxona',
+  '/app/homework': 'Vazifalar',
   '/app/timetable': 'Dars jadvali',
   '/app/messages': 'Xabarlar',
   '/app/ranking': 'Reyting',
@@ -90,6 +93,8 @@ export default function AppLayout() {
   const {
     teacher,
     groups,
+    activeGroupId,
+    setActiveGroupId,
     notifications,
     chatMeta,
     enableLessonNotifications,
@@ -106,11 +111,19 @@ export default function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const [openAccordions, setOpenAccordions] = useState({
     students: false,
     finance: false,
   });
   const sidebarRef = useRef(null);
+
+  useEffect(() => {
+    const onScroll = () => setHeaderScrolled(window.scrollY > 8);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const unreadNotifsCount = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read).length
@@ -261,6 +274,7 @@ export default function AppLayout() {
             type="button"
             className="sidebar-hamburger-btn"
             id="btnToggleSidebarHamburger"
+            aria-label={sidebarExpanded ? 'Menyuni yigish' : 'Menyuni kengaytirish'}
             onClick={(e) => {
               e.stopPropagation();
               setSidebarExpanded((prev) => !prev);
@@ -394,16 +408,40 @@ export default function AppLayout() {
 
       {/* ==================== ASOSIY ISH MAYDONI ==================== */}
       <div className="workspace-wrap">
-        <header className="top-header">
+        <header className={`top-header ${headerScrolled ? 'is-scrolled' : ''}`}>
           <div className="header-left-context">
             <div className="header-section-breadcrumb" id="headerActiveSectionTitle">
-              <ActiveIcon size={18} strokeWidth={2.3} />
+              <ActiveIcon size={18} strokeWidth={2.2} />
               <span id="headerActiveSectionText">{activeSectionTitle}</span>
             </div>
+
+            {Array.isArray(groups) && groups.length > 0 && (
+              <div
+                className="header-group-select-wrap"
+                data-testid="central-group-selector"
+              >
+                <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
+                <select
+                  id="centralActiveGroupSelect"
+                  aria-label="Faol guruhni tanlash"
+                  value={activeGroupId || groups[0]?.id || ''}
+                  onChange={(e) => setActiveGroupId(e.target.value)}
+                  className="truncate"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id} className="bg-white dark:bg-[#111722] text-slate-900 dark:text-white">
+                      {g.name}
+                      {g.time ? ` · ${g.time}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {activeLiveGroup && (
-              <div className="live-clock-bar" id="liveClockBar" title="Hozirgi faol dars">
+              <div className="header-live-status" id="liveClockBar" title="Hozirgi faol dars">
                 <span id="liveDayAndTimeText">
-                  {activeLiveGroup.name} • 1-xona • {activeLiveGroup.time.split('–')[0].trim()}
+                  {activeLiveGroup.name} · 1-xona · {activeLiveGroup.time.split('–')[0].trim()}
                 </span>
               </div>
             )}
@@ -414,10 +452,11 @@ export default function AppLayout() {
               type="button"
               className="theme-switch-pill"
               id="btnHeaderThemeToggle"
+              aria-label="Kun va tun rejimini almashtirish"
               onClick={handleToggleTheme}
               title="Kun va Tun rejimi"
             >
-              {isDark ? <Sun size={16} strokeWidth={2.3} /> : <Moon size={16} strokeWidth={2.3} />}
+              {isDark ? <Sun size={16} strokeWidth={2.2} /> : <Moon size={16} strokeWidth={2.2} />}
               <span id="headerThemeLabelText">{isDark ? 'Kun' : 'Tun'}</span>
             </button>
 
@@ -425,47 +464,41 @@ export default function AppLayout() {
               type="button"
               className={`icon-action-btn ${privacyMode ? 'privacy-active' : ''}`}
               id="btnHeaderPrivacyToggle"
+              aria-label="Summani yashirish"
               onClick={handleTogglePrivacy}
               title="Summani yashirish"
             >
-              {privacyMode ? <EyeOff size={18} strokeWidth={2.2} /> : <Eye size={18} strokeWidth={2.2} />}
+              {privacyMode ? <EyeOff size={18} strokeWidth={2.1} /> : <Eye size={18} strokeWidth={2.1} />}
             </button>
 
             <button
               type="button"
               className="icon-action-btn coin-action-btn"
               id="btnHeaderCoinsPopover"
+              aria-label="Bonus tangalar"
               onClick={openCoinsHistoryModal}
               title="Bonus tangalar"
             >
-              <Coins size={18} strokeWidth={2.2} />
+              <Coins size={18} strokeWidth={2.1} />
             </button>
 
             <button
               type="button"
               className="icon-action-btn"
               id="btnHeaderNotifications"
+              aria-label="Bildirishnomalar"
               onClick={openNotificationsDrawer}
               title={
                 unreadNotifsCount > 0
                   ? `${unreadNotifsCount} ta o'qilmagan bildirishnoma`
                   : 'Bildirishnomalar'
               }
-              style={{
-                position: 'relative',
-                ...(unreadNotifsCount > 0
-                  ? {
-                      borderColor: 'rgba(220, 38, 38, 0.45)',
-                      background: 'rgba(220, 38, 38, 0.08)',
-                      color: '#DC2626',
-                    }
-                  : {}),
-              }}
+              style={{ position: 'relative' }}
             >
               {unreadNotifsCount > 0 ? (
-                <BellRing size={18} strokeWidth={2.3} />
+                <BellRing size={18} strokeWidth={2.2} />
               ) : (
-                <Bell size={18} strokeWidth={2.2} />
+                <Bell size={18} strokeWidth={2.1} />
               )}
               {unreadNotifsCount > 0 && (
                 <span
@@ -474,19 +507,18 @@ export default function AppLayout() {
                     position: 'absolute',
                     top: -5,
                     right: -5,
-                    minWidth: 20,
-                    height: 20,
+                    minWidth: 19,
+                    height: 19,
                     padding: '0 5px',
                     borderRadius: 999,
                     background: '#DC2626',
                     color: '#FFFFFF',
                     fontSize: 11,
-                    fontWeight: 800,
+                    fontWeight: 700,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     border: '2px solid var(--bg-card)',
-                    boxShadow: '0 2px 8px rgba(220, 38, 38, 0.42)',
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
@@ -499,11 +531,12 @@ export default function AppLayout() {
               type="button"
               className="icon-action-btn"
               id="btnHeaderMessages"
+              aria-label="Xabarlar"
               onClick={() => navigate('/app/messages')}
               title="Xabarlar"
               style={{ position: 'relative' }}
             >
-              <MessageSquare size={18} strokeWidth={2.2} />
+              <MessageSquare size={18} strokeWidth={2.1} />
               {unreadMessagesCount > 0 && (
                 <span className="header-mini-badge" id="headerMessagesUnreadBadge">
                   {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
@@ -625,6 +658,13 @@ export default function AppLayout() {
             isActive: (p) => p === '/app/messages',
           },
           {
+            id: 'vazifalar',
+            label: 'Vazifalar',
+            path: '/app/homework',
+            icon: ClipboardList,
+            isActive: (p) => p.startsWith('/app/homework'),
+          },
+          {
             id: 'kutubxona',
             label: 'Kutubxona',
             path: '/app/lessons',
@@ -674,10 +714,9 @@ export default function AppLayout() {
             width: 'calc(100vw - 32px)',
             background: 'var(--bg-card)',
             border: '1px solid var(--border)',
-            borderLeft: `4px solid ${liveNotifBanner.tagColor || '#DC2626'}`,
             borderRadius: 14,
-            boxShadow: '0 16px 38px rgba(15, 23, 42, 0.22)',
-            padding: '13px 14px',
+            boxShadow: 'var(--shadow-lg)',
+            padding: '14px 16px',
             display: 'flex',
             alignItems: 'flex-start',
             gap: 12,
@@ -753,7 +792,7 @@ export default function AppLayout() {
         </div>
       )}
 
-      {/* Modals, Drawers, Fullscreen TV Reader */}
+      {/* Modals, Drawers, Fullscreen Classroom Reader */}
       <PlatformOverlays />
 
       {/* Spacious BIS AI Workspace Modal (launcher hidden inside Messenger so it never covers composer) */}

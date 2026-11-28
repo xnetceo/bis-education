@@ -15,8 +15,11 @@ import { formatVoiceClock } from '../messengerConstants';
 import {
   computeProgressRingMetrics,
   downloadMediaWithProgress,
+  extractStoragePath,
   formatMediaBytes,
   getCachedMediaObjectUrl,
+  isTemporaryLocalUrl,
+  refreshSignedMediaUrl,
   triggerDeviceFileDownload,
 } from '../../../services/chatMediaCache';
 
@@ -351,9 +354,9 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
     }
 
     // Agar foydalanuvchi mikrofondan haqiqiy ovoz yozgan bo'lsa (msg.voiceSrc mavjud)
-    if (msg.voiceSrc) {
-      try {
-        const audio = new Audio(msg.voiceSrc);
+    if (msg.voiceSrc || extractStoragePath(msg)) {
+      const startAudioFromUrl = (srcUrl, allowRefresh) => {
+        const audio = new Audio(srcUrl);
         audio.preload = 'auto';
         audioRef.current = audio;
 
@@ -375,17 +378,59 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
           setElapsed(0);
         };
 
-        audio.onerror = () => {
-          // Faqat audio fayl o'qilmasa fallback
+        audio.onerror = async () => {
+          if (allowRefresh) {
+            const sp = extractStoragePath(msg);
+            if (sp) {
+              const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+              if (freshUrl && freshUrl !== srcUrl) {
+                startAudioFromUrl(freshUrl, false);
+                return;
+              }
+            }
+          }
           synthStopRef.current = startFallbackVoiceTone(totalSec);
         };
 
         setPlaying(true);
         setElapsed(0);
-        audio.play().catch(() => {
+        audio.play().catch(async () => {
+          if (allowRefresh) {
+            const sp = extractStoragePath(msg);
+            if (sp) {
+              const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+              if (freshUrl && freshUrl !== srcUrl) {
+                startAudioFromUrl(freshUrl, false);
+                return;
+              }
+            }
+          }
           synthStopRef.current = startFallbackVoiceTone(totalSec);
         });
-        return;
+      };
+
+      try {
+        const initialVoiceSrc = msg.voiceSrc || '';
+        if (initialVoiceSrc && !isTemporaryLocalUrl(initialVoiceSrc)) {
+          startAudioFromUrl(initialVoiceSrc, true);
+          return;
+        }
+        const sp = extractStoragePath(msg);
+        if (sp) {
+          refreshSignedMediaUrl(sp, { force: true })
+            .then((fresh) => {
+              if (fresh) startAudioFromUrl(fresh, false);
+              else synthStopRef.current = startFallbackVoiceTone(totalSec);
+            })
+            .catch(() => {
+              synthStopRef.current = startFallbackVoiceTone(totalSec);
+            });
+          return;
+        }
+        if (initialVoiceSrc) {
+          startAudioFromUrl(initialVoiceSrc, false);
+          return;
+        }
       } catch {
         // Fallback pastda
       }
@@ -511,13 +556,16 @@ export default function MessengerBubble({
   onRetryUpload,
 }) {
   const isMine = Boolean(msg.mine ?? msg.me);
+  const storagePath = extractStoragePath(msg);
   const mediaTargetUrl = msg.photoUrl || msg.videoUrl || msg.docUrl || msg.mediaUrl || '';
-  const isLocalData =
-    mediaTargetUrl.startsWith('data:') || mediaTargetUrl.startsWith('blob:');
+  const isLocalData = isTemporaryLocalUrl(mediaTargetUrl);
 
   // Sender's own uploaded photos/videos are visible immediately; received media stays
   // behind a blurred download gate until cached on this device or tapped by the recipient.
   const [cachedObjectUrl, setCachedObjectUrl] = useState('');
+  const [refreshedMediaUrl, setRefreshedMediaUrl] = useState('');
+  const [isRefreshingMedia, setIsRefreshingMedia] = useState(false);
+  const refreshAttemptedRef = useRef(false);
   const [isCachedLocally, setIsCachedLocally] = useState(() => Boolean(isMine || isLocalData));
   const [downloadState, setDownloadState] = useState({
     active: false,
@@ -529,9 +577,44 @@ export default function MessengerBubble({
   const [imgBroken, setImgBroken] = useState(false);
   const showDatePill = Boolean(msg.date && msg.date !== prevDate);
 
-  // Hydrate from Browser Cache API on mount so previously downloaded media never re-downloads
+  const tryRefreshExpiredMedia = async ({ manual = false } = {}) => {
+    if (!storagePath) return '';
+    if (!manual && refreshAttemptedRef.current) return '';
+    refreshAttemptedRef.current = true;
+    setIsRefreshingMedia(true);
+    try {
+      const freshUrl = await refreshSignedMediaUrl(storagePath, { force: true });
+      if (freshUrl) {
+        setRefreshedMediaUrl(freshUrl);
+        setImgBroken(false);
+        return freshUrl;
+      }
+      return '';
+    } finally {
+      setIsRefreshingMedia(false);
+    }
+  };
+
+  // Reset refresh state & hydrate from Browser Cache API on mount/change
   useEffect(() => {
     let alive = true;
+    setRefreshedMediaUrl('');
+    setImgBroken(false);
+    refreshAttemptedRef.current = false;
+
+    if (isLocalData && storagePath) {
+      refreshSignedMediaUrl(storagePath, { force: false })
+        .then((fresh) => {
+          if (alive && fresh) {
+            setRefreshedMediaUrl(fresh);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        alive = false;
+      };
+    }
+
     if (!mediaTargetUrl || isLocalData) return () => {};
     getCachedMediaObjectUrl(mediaTargetUrl)
       .then((hit) => {
@@ -550,7 +633,7 @@ export default function MessengerBubble({
         }
       }
     };
-  }, [mediaTargetUrl, isLocalData]);
+  }, [mediaTargetUrl, isLocalData, storagePath]);
 
   const cancelActiveDownload = () => {
     if (downloadAbortRef.current) {
@@ -565,15 +648,19 @@ export default function MessengerBubble({
   };
 
   const startLazyMediaDownload = async (url, { saveToDevice = false, fileName = 'fayl' } = {}) => {
-    if (!url) return;
+    let targetUrl = refreshedMediaUrl || url;
+    if (!targetUrl && storagePath) {
+      targetUrl = await tryRefreshExpiredMedia({ manual: true });
+    }
+    if (!targetUrl) return;
     if (downloadState.active) return;
 
     const controller = new AbortController();
     downloadAbortRef.current = controller;
     setDownloadState({ active: true, progress: 6, loadedLabel: '0 B', failed: false });
 
-    try {
-      const res = await downloadMediaWithProgress(url, {
+    const attemptDownload = async (downloadUrl) =>
+      downloadMediaWithProgress(downloadUrl, {
         signal: controller.signal,
         onProgress: ({ loaded, percent }) => {
           setDownloadState({
@@ -584,6 +671,17 @@ export default function MessengerBubble({
           });
         },
       });
+
+    try {
+      let res;
+      try {
+        res = await attemptDownload(targetUrl);
+      } catch (firstErr) {
+        if (firstErr?.name === 'AbortError') throw firstErr;
+        const freshUrl = await tryRefreshExpiredMedia({ manual: true });
+        if (!freshUrl || freshUrl === targetUrl) throw firstErr;
+        res = await attemptDownload(freshUrl);
+      }
       setCachedObjectUrl(res.objectUrl);
       setIsCachedLocally(true);
       setDownloadState({ active: false, progress: 100, loadedLabel: '', failed: false });
@@ -623,10 +721,15 @@ export default function MessengerBubble({
   const reactionsList = getNormalizedReactions(msg);
   const hasMediaOrDoc = Boolean(msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName);
   const isPurePhoto = Boolean(
-    msg.isPhoto && msg.photoUrl && !msg.text && !msg.isVoice && !msg.isDoc && reactionsList.length === 0
+    msg.isPhoto &&
+      (msg.photoUrl || storagePath) &&
+      !msg.text &&
+      !msg.isVoice &&
+      !msg.isDoc &&
+      reactionsList.length === 0
   );
-  const resolvedPhotoSrc = cachedObjectUrl || msg.photoUrl;
-  const resolvedVideoSrc = cachedObjectUrl || msg.videoUrl;
+  const resolvedPhotoSrc = cachedObjectUrl || refreshedMediaUrl || msg.photoUrl;
+  const resolvedVideoSrc = cachedObjectUrl || refreshedMediaUrl || msg.videoUrl;
   const isPhotoReady = Boolean(isMine || isLocalData || isCachedLocally);
   const isVideoReady = Boolean(isMine || isLocalData || isCachedLocally);
 
@@ -735,18 +838,35 @@ export default function MessengerBubble({
             </button>
           )}
 
-          {msg.isPhoto && msg.photoUrl && (
+          {msg.isPhoto && (resolvedPhotoSrc || storagePath) && (
             <div className="chat-photo-frame relative overflow-hidden rounded-xl">
               {imgBroken ? (
-                <div className="flex h-36 w-56 flex-col items-center justify-center gap-1.5 rounded-xl bg-black/20 px-4 text-center text-xs opacity-75">
+                <div className="flex h-36 w-56 flex-col items-center justify-center gap-2 rounded-xl bg-black/20 px-4 text-center text-xs opacity-80">
                   <FileText size={20} />
-                  <span>{msg.photoTitle || 'Rasm mavjud emas'}</span>
+                  <span>{msg.photoTitle || 'Rasm yuklanmadi'}</span>
+                  {storagePath && (
+                    <button
+                      type="button"
+                      disabled={isRefreshingMedia}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        tryRefreshExpiredMedia({ manual: true });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-white/25"
+                    >
+                      <RotateCw size={11} className={isRefreshingMedia ? 'animate-spin' : ''} />
+                      <span>{isRefreshingMedia ? 'Yangilanmoqda...' : 'Qayta yuklash'}</span>
+                    </button>
+                  )}
                 </div>
               ) : isPhotoReady ? (
                 <img
                   src={resolvedPhotoSrc}
                   alt={msg.photoTitle || 'Foto'}
-                  onError={() => setImgBroken(true)}
+                  onError={async () => {
+                    const fresh = await tryRefreshExpiredMedia();
+                    if (!fresh) setImgBroken(true);
+                  }}
                   className={`chat-photo-msg ${
                     msg.isUploading ? 'scale-[1.02] blur-[3px] brightness-75' : ''
                   }`}
@@ -818,12 +938,15 @@ export default function MessengerBubble({
             </div>
           )}
 
-          {msg.isVideo && msg.videoUrl && (
+          {msg.isVideo && (resolvedVideoSrc || storagePath) && (
             <div className="relative mb-1.5 overflow-hidden rounded-xl">
               {isVideoReady ? (
                 <video
                   src={resolvedVideoSrc}
                   controls={!msg.isUploading}
+                  onError={() => {
+                    tryRefreshExpiredMedia();
+                  }}
                   className={`max-h-[280px] w-full rounded-xl bg-black object-cover ${
                     msg.isUploading ? 'blur-[2px] brightness-75' : ''
                   }`}

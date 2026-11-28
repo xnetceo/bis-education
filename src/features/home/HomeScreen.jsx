@@ -58,95 +58,16 @@ const MONTH_CALENDAR_COLS = [
   ],
 ];
 
-function StatusCardStudentIcon({ statusKey }) {
-  const shirtMap = {
-    total: '#2563EB',
-    active: '#059669',
-    new_trial: '#FACC15',
-    green_list: '#3B82F6',
-    potential_fail: '#0284C7',
-    absent: '#EF4444',
-    red_list: '#64748B',
-    black_list: '#334155',
-  };
-  const hairMap = {
-    total: '#3B2F2F',
-    active: '#1F2937',
-    new_trial: '#4B3621',
-    green_list: '#292524',
-    potential_fail: '#3F2E26',
-    absent: '#6B3E26',
-    red_list: '#1E293B',
-    black_list: '#111827',
-  };
-
-  const shirt = shirtMap[statusKey] || '#2563EB';
-  const hair = hairMap[statusKey] || '#3B2F2F';
-  const hasHalo = statusKey === 'red_list' || statusKey === 'black_list';
-  const hasGradCap = statusKey === 'total' || statusKey === 'green_list';
-
-  return (
-    <div className={`sc-avatar-badge sc-avatar-${statusKey}`} aria-hidden="true">
-      <svg width="34" height="34" viewBox="0 0 36 36" fill="none">
-        {hasHalo && (
-          <circle
-            cx="18"
-            cy="18"
-            r="14.5"
-            fill={statusKey === 'red_list' ? '#FFE4E6' : '#CBD5E1'}
-            stroke={statusKey === 'red_list' ? '#F43F5E' : '#0F172A'}
-            strokeWidth="2"
-          />
-        )}
-        <path
-          d="M8.5 30.5C8.5 25.5 12.6 22.8 18 22.8C23.4 22.8 27.5 25.5 27.5 30.5H8.5Z"
-          fill={shirt}
-        />
-        <path d="M15.2 22.9L18 26.8L20.8 22.9H15.2Z" fill="#FFFFFF" />
-        <rect x="16" y="19.6" width="4" height="3.8" rx="1.5" fill="#F6C8A8" />
-        <ellipse cx="18" cy="14.8" rx="5.2" ry="5.8" fill="#FAD4B8" />
-        <path
-          d="M12.6 14.3C12.6 10.6 14.9 8.4 18 8.4C21.1 8.4 23.4 10.6 23.4 14.3C22.4 12.2 20.5 11.4 18 11.4C15.5 11.4 13.6 12.2 12.6 14.3Z"
-          fill={hair}
-        />
-        {hasGradCap && (
-          <g>
-            <path d="M10.5 9.2L18 6L25.5 9.2L18 12.4L10.5 9.2Z" fill="#1E293B" />
-            <path d="M13.5 10.7V13.2C13.5 14 15.5 14.8 18 14.8C20.5 14.8 22.5 14 22.5 13.2V10.7" fill="#334155" />
-            <path d="M11.6 9.8V14.2" stroke="#FACC15" strokeWidth="1.3" strokeLinecap="round" />
-            <circle cx="11.6" cy="14.6" r="1" fill="#FACC15" />
-          </g>
-        )}
-        {statusKey === 'active' && (
-          <g>
-            <circle cx="27" cy="27" r="5" fill="#10B981" stroke="#FFFFFF" strokeWidth="1.5" />
-            <path d="M24.8 27L26.3 28.5L29.3 25.5" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </g>
-        )}
-        {statusKey === 'green_list' && (
-          <g>
-            <circle cx="27" cy="27" r="5" fill="#F59E0B" stroke="#FFFFFF" strokeWidth="1.5" />
-            <path d="M27 24.3L27.7 25.9L29.4 26.1L28.1 27.2L28.5 28.9L27 28L25.5 28.9L25.9 27.2L24.6 26.1L26.3 25.9L27 24.3Z" fill="#FFFFFF" />
-          </g>
-        )}
-        {statusKey === 'potential_fail' && (
-          <g>
-            <circle cx="26.5" cy="25.5" r="5" fill="#F43F5E" stroke="#FFFFFF" strokeWidth="1.5" />
-            <path d="M26.5 23.2V26" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" />
-            <circle cx="26.5" cy="27.8" r="0.9" fill="#FFFFFF" />
-          </g>
-        )}
-        {statusKey === 'red_list' && (
-          <g>
-            <circle cx="27" cy="9" r="4.6" fill="#F43F5E" stroke="#FFFFFF" strokeWidth="1.5" />
-            <path d="M27 6.8V9.5" stroke="#FFFFFF" strokeWidth="1.5" strokeLinecap="round" />
-            <circle cx="27" cy="11.2" r="0.8" fill="#FFFFFF" />
-          </g>
-        )}
-      </svg>
-    </div>
-  );
-}
+const STATUS_TONE_BAR = {
+  total: '#1D4ED8',
+  active: '#059669',
+  new_trial: '#D97706',
+  green_list: '#0F766E',
+  potential_fail: '#EA580C',
+  absent: '#DC2626',
+  red_list: '#BE123C',
+  black_list: '#334155',
+};
 
 export default function HomeScreen() {
   const {
@@ -269,10 +190,11 @@ export default function HomeScreen() {
 
   return (
     <section className="screen-view active" id="screen-home">
-      {/* KPI STATUS CARDS IN ONE COMPACT ROW */}
+      {/* Architectural KPI Status Strip */}
       <div className="status-cards-grid" id="home8StatusCards">
         {STATUS_CARDS_META.map((c) => {
           const liveCount = dynamicStatusCounts[c.key] ?? 0;
+          const tone = STATUS_TONE_BAR[c.key] || '#1D4ED8';
           return (
             <button
               key={c.key}
@@ -281,13 +203,17 @@ export default function HomeScreen() {
               className="status-card"
               onClick={() => handleStatusCardClick(c.key)}
             >
-              <StatusCardStudentIcon statusKey={c.key} />
-              <div className="sc-bottom-row">
-                <span className="sc-label-compact" title={c.label}>
-                  {c.label}
-                </span>
+              <div className="sc-kpi-top">
                 <span className="sc-num-compact">{liveCount}</span>
+                <span
+                  className="sc-tone-bar"
+                  style={{ backgroundColor: tone }}
+                  aria-hidden="true"
+                />
               </div>
+              <span className="sc-label-compact" title={c.label}>
+                {c.label}
+              </span>
             </button>
           );
         })}
@@ -306,67 +232,7 @@ export default function HomeScreen() {
         </div>
       ) : (
       <div id="homeInterNationWorkspace">
-        {/* TIER 2: Day Filter Pills */}
-        <div className="in-day-switcher-row">
-          <div className="in-day-pills-box">
-            {[
-              { id: 'today', label: `Bugun • ${todayName}` },
-              { id: 'odd', label: 'Dush • Chor • Jum' },
-              { id: 'even', label: 'Sesh • Pay • Shan' },
-              { id: 'daily', label: 'Har kuni' },
-            ].map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                className={`in-day-pill ${homeBentoSched === pill.id ? 'active' : ''}`}
-                onClick={() =>
-                  setHomeBentoSched((prev) => (prev === pill.id ? 'all' : pill.id))
-                }
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* TIER 2: Group Selection Tabs (Group name + start time only) */}
-        <div className="in-group-tabs-bar">
-          {filteredGroups.length === 0 ? (
-            <div className="in-group-empty-pill">
-              Bugun ({todayName}) ushbu filtrda dars yo'q
-            </div>
-          ) : (
-            filteredGroups.map((g) => {
-              const startTime = (g.time || '').split(/[–-]/)[0].trim();
-              return (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={`in-group-tab ${g.id === currGroup.id ? 'active' : ''}`}
-                  onClick={() => setActiveGroupId(g.id)}
-                >
-                  <Users size={16} strokeWidth={2.2} />
-                  <div style={{ textAlign: 'left', lineHeight: 1.25 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <span>{g.name}</span>
-                      {g.isLive && <span className="in-group-tab-live-dot" title="Jonli dars faol" />}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 11.5,
-                        color: 'var(--text-secondary)',
-                        fontWeight: 700,
-                        marginTop: 2,
-                      }}
-                    >
-                      {startTime}
-                    </div>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
+        {/* Active group controlled from single central Group Selector in header */}
 
         {/* 4 BENTO CARDS */}
         <div className="in-bento-4-grid">
@@ -873,7 +739,7 @@ export default function HomeScreen() {
                         fontSize: 13.5,
                       }}
                     >
-                      Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+                      Hozircha o&apos;quvchilar qo&apos;shilmagan · 0 ta o&apos;quvchi
                     </td>
                   </tr>
                 ) : null}
@@ -931,14 +797,14 @@ export default function HomeScreen() {
                                 width: 34,
                                 height: 34,
                                 borderRadius: 10,
-                                background: 'rgba(79, 70, 229, 0.12)',
-                                color: '#4F46E5',
+                                background: 'rgba(29, 78, 216, 0.10)',
+                                color: '#1D4ED8',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 fontWeight: 800,
                                 fontSize: 12.5,
-                                border: '1.5px solid rgba(79, 70, 229, 0.18)',
+                                border: '1px solid rgba(29, 78, 216, 0.22)',
                                 flexShrink: 0,
                               }}
                             >

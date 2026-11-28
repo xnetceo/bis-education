@@ -475,7 +475,7 @@ export default function TimetableScreen() {
                 </label>
 
                 <label className="tt-field">
-                  <span>Daraja (Level)</span>
+                  <span>Daraja</span>
                   <select value={newLevel} onChange={(e) => setNewLevel(e.target.value)}>
                     {LEVEL_OPTIONS.map((lvl) => (
                       <option key={lvl} value={lvl}>
