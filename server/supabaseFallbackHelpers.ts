@@ -129,10 +129,33 @@ export function randomHexToken(prefix: string, byteLen: number): string {
   return `${prefix}${crypto.randomBytes(byteLen).toString('hex')}`;
 }
 
+function cleanEnvSecret(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+}
+
+export function buildSupabaseAuthHeaders(apiKey: string): Record<string, string> {
+  const key = cleanEnvSecret(apiKey);
+  const headers: Record<string, string> = {
+    apikey: key,
+    Accept: 'application/json',
+  };
+  // Legacy JWT keys (eyJ...) require Authorization: Bearer <jwt>;
+  // New opaque Supabase keys (sb_secret_... / sb_publishable_...) are passed via apikey only.
+  if (key && !key.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
 export function resolveDirectSupabaseConfig(env: NodeJS.ProcessEnv = process.env): SupabaseConfig {
-  let rawUrl = String(
+  let rawUrl = cleanEnvSecret(
     env.SUPABASE_URL || env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || ''
-  ).trim();
+  );
   if (rawUrl && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
     rawUrl = `https://${rawUrl.replace(/^\/+/, '')}`;
   }
@@ -141,10 +164,10 @@ export function resolveDirectSupabaseConfig(env: NodeJS.ProcessEnv = process.env
   if (idx !== -1) {
     rawUrl = rawUrl.slice(0, idx + '.supabase.co'.length);
   }
-  const serviceKey = String(
+  const serviceKey = cleanEnvSecret(
     env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
-  ).trim();
-  const anonKey = String(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '').trim();
+  );
+  const anonKey = cleanEnvSecret(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '');
   return { url: rawUrl, serviceKey: serviceKey || anonKey, anonKey: anonKey || serviceKey };
 }
 
@@ -567,42 +590,49 @@ export async function sbRest<T = any>(
   if (!cfg.url || !cfg.serviceKey) {
     return { ok: false, status: 503, data: null, errorText: 'Supabase sozlanmagan' };
   }
-  const headers: Record<string, string> = {
-    apikey: cfg.serviceKey,
-    Authorization: `Bearer ${cfg.serviceKey}`,
-    Accept: 'application/json',
-  };
-  if (prefer) headers.Prefer = prefer;
+  const candidateKeys = Array.from(new Set([cfg.serviceKey, cfg.anonKey].filter(Boolean)));
   let reqBody: string | undefined;
   if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
     reqBody = JSON.stringify(body);
   }
-  try {
-    const resp = await fetch(`${cfg.url}/rest/v1/${relPath}`, {
-      method,
-      headers,
-      body: reqBody,
-      signal: AbortSignal.timeout(9000),
-    });
-    const text = await resp.text().catch(() => '');
-    if (!resp.ok) {
-      return { ok: false, status: resp.status, data: null, errorText: text };
-    }
-    if (!text) return { ok: true, status: resp.status, data: null, errorText: '' };
+
+  let lastResult: SbRestResult<T> = { ok: false, status: 503, data: null, errorText: 'Network error' };
+  for (let i = 0; i < candidateKeys.length; i++) {
+    const key = candidateKeys[i];
+    const headers: Record<string, string> = buildSupabaseAuthHeaders(key);
+    if (prefer) headers.Prefer = prefer;
+    if (reqBody !== undefined) headers['Content-Type'] = 'application/json';
     try {
-      return { ok: true, status: resp.status, data: JSON.parse(text) as T, errorText: '' };
-    } catch {
-      return { ok: true, status: resp.status, data: null, errorText: '' };
+      const resp = await fetch(`${cfg.url}/rest/v1/${relPath}`, {
+        method,
+        headers,
+        body: reqBody,
+        signal: AbortSignal.timeout(9000),
+      });
+      const text = await resp.text().catch(() => '');
+      if (!resp.ok) {
+        lastResult = { ok: false, status: resp.status, data: null, errorText: text };
+        if (resp.status === 401 && /invalid api key|invalid jwt/i.test(text) && i + 1 < candidateKeys.length) {
+          continue;
+        }
+        return lastResult;
+      }
+      if (!text) return { ok: true, status: resp.status, data: null, errorText: '' };
+      try {
+        return { ok: true, status: resp.status, data: JSON.parse(text) as T, errorText: '' };
+      } catch {
+        return { ok: true, status: resp.status, data: null, errorText: '' };
+      }
+    } catch (err: any) {
+      lastResult = {
+        ok: false,
+        status: 503,
+        data: null,
+        errorText: String(err?.message || err || 'Network error'),
+      };
     }
-  } catch (err: any) {
-    return {
-      ok: false,
-      status: 503,
-      data: null,
-      errorText: String(err?.message || err || 'Network error'),
-    };
   }
+  return lastResult;
 }
 
 export async function sbOptionalGet(relPath: string): Promise<any[]> {

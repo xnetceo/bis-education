@@ -19,11 +19,13 @@ from router_logic import (
     build_system_prompt,
     build_teacher_scoped_context,
     choose_ai_route,
+    detect_adaptive_reply_mode,
     detect_guardrail_refusal,
     get_bis_tool_definitions,
     get_fast_local_reply,
     get_model_chain,
     get_tashkent_today_iso,
+    parse_tool_calls_from_message,
     resolve_model_from_catalog,
     sanitize_ai_reply,
     should_attach_tools,
@@ -43,11 +45,11 @@ class TestBisAiRouterLogic(unittest.TestCase):
         )
         self.assertEqual(reasoning_route["tier"], "reasoning")
         self.assertEqual(reasoning_route["model"], "deepseek-ai/deepseek-v4.1-flash")
-        self.assertIn("nvidia/nemotron-3-ultra-550b-a55b", reasoning_route["fallbacks"])
+        self.assertIn("moonshotai/kimi-k3.1-pro", reasoning_route["fallbacks"])
 
         fast_chain = get_model_chain("fast_router", env={})
-        self.assertEqual(fast_chain[0], "z-ai/glm-5-3-flash")
-        self.assertIn("nvidia/nemotron-3.5-super-vl-120b-a12b", fast_chain)
+        self.assertEqual(fast_chain[0], "nvidia/nemotron-3.5-bolt-e4b")
+        self.assertIn("z-ai/glm-5-3-flash", fast_chain)
 
         audio_route = choose_ai_route("Talaffuzni tekshir", has_audio=True, env={})
         self.assertEqual(audio_route["tier"], "omni_audio")
@@ -122,23 +124,39 @@ class TestBisAiRouterLogic(unittest.TestCase):
         names = {t["function"]["name"] for t in tools}
         self.assertEqual(names, {"mark_attendance", "get_teacher_summary", "search_book_rag"})
 
-    def test_sanitize_strips_think_emojis_models_and_table_names(self):
+    def test_sanitize_strips_think_tool_calls_openers_emojis_models_and_table_names(self):
         dirty = (
-            "<think>internal reasoning</think> "
+            "<think>internal reasoning</think> Albatta! "
+            "<tool_call><function=mark_attendance><parameter=student_name>Aziz</parameter></function></tool_call> "
             "Salom! 😊 teacher_kpi va nvidia/nemotron-3.5-parse jadvali tekshirildi."
         )
         clean = sanitize_ai_reply(dirty)
         self.assertNotIn("<think>", clean)
+        self.assertNotIn("<tool_call>", clean)
+        self.assertNotIn("Albatta", clean)
         self.assertNotIn("😊", clean)
         self.assertNotIn("teacher_kpi", clean)
         self.assertNotIn("nvidia/nemotron-3.5-parse", clean)
         self.assertTrue(len(clean) > 0)
 
+    def test_xml_tool_parser_and_adaptive_reply_mode(self):
+        parsed = parse_tool_calls_from_message(
+            {
+                "content": "<tool_call><function=mark_attendance><parameter=student_name>Malika</parameter><parameter=status>excused</parameter></function></tool_call>"
+            }
+        )
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["name"], "mark_attendance")
+        self.assertEqual(parsed[0]["arguments"]["student_name"], "Malika")
+        self.assertEqual(parsed[0]["arguments"]["status"], "excused")
+
+        self.assertEqual(detect_adaptive_reply_mode("Rahmat!"), "casual_short")
+        self.assertEqual(detect_adaptive_reply_mode("Unit 5 bo'yicha IELTS Reading mashqi tuz"), "professor_deep")
 
     def test_fast_local_replies_and_tool_gating(self):
         greet = get_fast_local_reply("sallom")
         self.assertIsNotNone(greet)
-        self.assertIn("BIS English School", greet)
+        self.assertIn("Assalomu alaykum", greet)
 
         cap = get_fast_local_reply("sen nima qila olasan")
         self.assertIsNotNone(cap)

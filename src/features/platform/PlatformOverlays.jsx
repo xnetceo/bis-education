@@ -37,7 +37,6 @@ import {
   ArrowLeft,
   MessageSquare,
   AlertTriangle,
-  Sparkles,
   Plus,
   Users,
   Check,
@@ -1401,7 +1400,7 @@ export default function PlatformOverlays() {
                         }}
                         className="btn btn-indigo btn-sm"
                       >
-                        <Sparkles size={13} />
+                        <CalendarClock size={13} />
                         <span>Ko&apos;makka yozish</span>
                       </button>
                     </div>

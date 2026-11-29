@@ -598,4 +598,82 @@ export async function fetchHomeworkHub(groupId = '') {
   return fetchHomeworkAssignments(groupId);
 }
 
+export async function fetchGroupUnitProgress(groupId = '') {
+  const cleanId = String(groupId || '').trim();
+  if (!cleanId) return null;
+  const response = await fetch(
+    resolveApiUrl(`/api/groups/${encodeURIComponent(cleanId)}/unit-progress`),
+    {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) return null;
+  return data?.progress || null;
+}
+
+export async function saveGroupUnitProgress(groupId, payload = {}) {
+  const cleanId = String(groupId || '').trim();
+  if (!cleanId) throw new Error('Guruh tanlanmagan');
+  const response = await fetch(
+    resolveApiUrl(`/api/groups/${encodeURIComponent(cleanId)}/unit-progress`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload || {}),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || "Unit holatini saqlab bo'lmadi");
+  }
+  return data?.progress || null;
+}
+
+export async function requestTtsAudio(text, options = {}) {
+  const cleanText = String(text || '').trim();
+  if (!cleanText) return { ok: false, fallbackWebSpeech: true, audioDataUrl: '' };
+  try {
+    const response = await fetch(resolveApiUrl('/api/library/tts'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        text: cleanText,
+        voice: options.voice || 'English-US.Female-1',
+        language: options.language || 'en-US',
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (response.ok && data?.ok && data?.audioDataUrl) {
+      return {
+        ok: true,
+        fallbackWebSpeech: false,
+        audioDataUrl: data.audioDataUrl,
+        mimeType: data.mimeType || 'audio/wav',
+      };
+    }
+    return { ok: false, fallbackWebSpeech: true, audioDataUrl: '' };
+  } catch {
+    return { ok: false, fallbackWebSpeech: true, audioDataUrl: '' };
+  }
+}
+
+export async function fetchMediaStreamBuffer(storagePath) {
+  const cleanPath = String(storagePath || '').trim();
+  if (!cleanPath) throw new Error("Fayl yo'li ko'rsatilmagan");
+  const response = await fetch(
+    resolveApiUrl(`/api/media/stream?path=${encodeURIComponent(cleanPath)}`),
+    {
+      method: 'GET',
+      headers: getAuthHeaders({ Accept: '*/*' }),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Faylni yuklab bo'lmadi (${response.status})`);
+  }
+  return await response.arrayBuffer();
+}
+
+
 

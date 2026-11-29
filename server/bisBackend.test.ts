@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAdaptiveSystemPrompt,
+  detectAdaptiveReplyMode,
   detectDeterministicRefusal,
   getConfiguredModels,
   getFastLocalReply,
@@ -9,6 +11,7 @@ import {
   OFF_TOPIC_REFUSAL_UZ,
   OTHER_TEACHER_REFUSAL_UZ,
   parseMultipartBuffer,
+  parseToolCallsFromMessage,
   resolveModelFromCatalog,
   sanitizeUzbekAiReply,
 } from './nvidiaClient.ts';
@@ -16,6 +19,8 @@ import {
   buildBookPacingSchedule,
   computeHomeworkEvidenceMetrics,
   detectUnitsAndChunkText,
+  extractKeyVocabularyFromChunks,
+  filterChunksByPageRange,
 } from './ragEngine.ts';
 import { validateStoragePath } from './ragRoutes.ts';
 import {
@@ -39,11 +44,13 @@ test('NVIDIA NIM model config uses exact hardcoded defaults without needing env 
   assert.equal(cfg.chat, 'google/gemma-4-31b-it');
   assert.equal(cfg.chat_fallback, 'mistralai/mistral-large-4');
   assert.equal(cfg.reasoning, 'deepseek-ai/deepseek-v4.1-flash');
-  assert.equal(cfg.reasoning_fallback, 'nvidia/nemotron-3-ultra-550b-a55b');
-  assert.equal(cfg.fast_router, 'z-ai/glm-5-3-flash');
-  assert.equal(cfg.fast_router_fallback, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.equal(cfg.reasoning_fallback, 'moonshotai/kimi-k3.1-pro');
+  assert.equal(cfg.reasoning_secondary, 'nvidia/nemotron-3-ultra-550b-a55b');
+  assert.equal(cfg.fast_router, 'nvidia/nemotron-3.5-bolt-e4b');
+  assert.equal(cfg.fast_router_fallback, 'z-ai/glm-5-3-flash');
   assert.equal(cfg.parse, 'nvidia/nemotron-3.5-parse');
   assert.equal(cfg.embed, 'nvidia/nemotron-3.5-embed-8b');
+  assert.equal(cfg.embed_fallback, 'nvidia/nemotron-3.5-embed-1b');
   assert.equal(cfg.rerank, 'nvidia/nemotron-3.5-rerank-8b');
   assert.equal(cfg.omni_audio, 'nvidia/nemotron-3-nano-omni-30b-a3b');
   assert.equal(cfg.tts, 'nvidia/magpie-tts-zeroshot');
@@ -87,15 +94,75 @@ test('Deterministic Uzbek privacy and domain guardrails return exact messages', 
   );
 });
 
-test('Anti-leak sanitizer strips think tags, emojis, model names, and DB table names', () => {
+test('Anti-leak sanitizer strips think tags, raw tool_call XML, robotic openers, emojis, model names, and DB table names', () => {
   const dirty =
-    '<think>hidden chain</think> Salom! 🔥 teacher_kpi va nvidia/nemotron-3.5-parse hamda DB talabalari tekshirildi.';
+    '<think>hidden chain</think> Albatta! Ajoyib savol! <tool_call><function=mark_attendance><parameter=student_name>Aziz</parameter></function></tool_call> 🔥 teacher_kpi va nvidia/nemotron-3.5-parse hamda DB talabalari tekshirildi.';
   const clean = sanitizeUzbekAiReply(dirty);
   assert.ok(!clean.includes('<think>'));
+  assert.ok(!clean.includes('<tool_call>'));
+  assert.ok(!clean.includes('<function='));
+  assert.ok(!clean.toLowerCase().startsWith('albatta'));
+  assert.ok(!clean.toLowerCase().includes('ajoyib savol'));
   assert.ok(!clean.includes('🔥'));
   assert.ok(!clean.includes('teacher_kpi'));
   assert.ok(!clean.includes('nvidia/nemotron-3.5-parse'));
   assert.ok(!clean.includes('DB talabalari'));
+});
+
+test('Tool call parser handles native, XML <tool_call>, and JSON <tool_call> formats cleanly', () => {
+  const xmlMsg = {
+    content:
+      '<tool_call><function=mark_attendance><parameter=student_name>Azizbek</parameter><parameter=status>absent</parameter></function></tool_call>',
+  };
+  const xmlCalls = parseToolCallsFromMessage(xmlMsg);
+  assert.equal(xmlCalls.length, 1);
+  assert.equal(xmlCalls[0].name, 'mark_attendance');
+  assert.equal(xmlCalls[0].arguments.student_name, 'Azizbek');
+  assert.equal(xmlCalls[0].arguments.status, 'absent');
+
+  const jsonMsg = {
+    content:
+      '<tool_call>{"name":"search_book_rag","arguments":{"query":"Present Perfect","page_start":12,"page_end":16}}</tool_call>',
+  };
+  const jsonCalls = parseToolCallsFromMessage(jsonMsg);
+  assert.equal(jsonCalls.length, 1);
+  assert.equal(jsonCalls[0].name, 'search_book_rag');
+  assert.equal(jsonCalls[0].arguments.page_start, 12);
+  assert.equal(jsonCalls[0].arguments.page_end, 16);
+});
+
+test('Adaptive colleague/professor reply mode and silent teacher memory injection work accurately', () => {
+  assert.equal(detectAdaptiveReplyMode('Rahmat!'), 'casual_short');
+  assert.equal(detectAdaptiveReplyMode('Unit 4 bo\'yicha IELTS Reading mashqi tuz'), 'professor_deep');
+  assert.equal(detectAdaptiveReplyMode('14-18 betlardan tushuntir', true), 'professor_deep');
+
+  const prompt = buildAdaptiveSystemPrompt(
+    { teacher: { name: 'Dilnoza' } },
+    {
+      role: 'teacher',
+      adaptiveMode: 'professor_deep',
+      memoryFacts: [{ category: 'style', fact_text: 'Ustoz qisqa va aniq javoblarni yoqtiradi.' }],
+    }
+  );
+  assert.ok(prompt.includes('TEACHER_PREFERENCES_SILENT'));
+  assert.ok(prompt.includes('Ustoz qisqa va aniq javoblarni yoqtiradi.'));
+});
+
+test('Page-range RAG chunk filter and vocabulary extractor ground materials in exact pages', () => {
+  const chunks = [
+    { page_number: 10, content: 'Unit 1 introductory paragraphs about morning schedules.' },
+    { page_number: 14, content: 'Sustainable urbanization requires resilient infrastructure and commuter transit.' },
+    { page_number: 16, content: 'Resilient architecture mitigates congestion and improves neighborhood accessibility.' },
+    { page_number: 22, content: 'Final appendix and reference tables.' },
+  ];
+  const ranged = filterChunksByPageRange(chunks, 14, 16);
+  assert.equal(ranged.length, 2);
+  assert.equal(ranged[0].page_number, 14);
+  assert.equal(ranged[1].page_number, 16);
+
+  const vocab = extractKeyVocabularyFromChunks(ranged, 5);
+  assert.ok(vocab.length > 0);
+  assert.ok(vocab.some((v) => v.word === 'resilient' && v.source_page === 14));
 });
 
 test('Real Asia/Tashkent time produces valid YYYY-MM-DD and +05:00 ISO string', () => {
@@ -226,7 +293,10 @@ test('RAG unit chunker, pacing scheduler, and deterministic homework metrics wor
 
 test('Fast local replies answer Uzbek greetings and capability questions instantaneously', () => {
   const greet = getFastLocalReply('sallom');
-  assert.ok(greet && greet.includes('BIS English School'));
+  assert.ok(greet && greet.includes('Assalomu alaykum') && !greet.includes('sun\'iy intellekt'));
+
+  const thanks = getFastLocalReply('rahmat');
+  assert.ok(thanks && thanks.includes('Arzimaydi'));
 
   const cap = getFastLocalReply('sen nima qila olasan');
   assert.ok(cap && cap.includes('Davomat'));

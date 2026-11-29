@@ -1,92 +1,104 @@
 /* ==========================================================================
-   BIS USTOZ PLATFORMASI: EDITORIAL OXFORD MARINE DESIGN SYSTEM
-   Strict 2-Font Pairing (Bricolage Grotesque + Plus Jakarta Sans)
-   Strict 3-Size Body Type Scale, Single-Elevation Depth, 60-30-10 Palette
+   BIS USTOZ PLATFORMASI: HAND-CRAFTED EDTECH DESIGN SYSTEM (APPLE HIG / CRAFT)
+   Warm Layered Light Canvas (#F6F7FB) + Graphite-Slate Dark Mode (#0D1117)
+   Rich Indigo/Cobalt Accent + Emerald / Amber / Coral Semantic Palette
+   Unified Rounded Geometry (12px / 14px / 9999px) — Zero Square Legacy Corners
    ========================================================================== */
 
 :root {
-  /* 60-30-10 Light Palette: Architectural Paper-Stone + Gallery White + Oxford Marine */
-  --bg-primary: #F6F7F9;
-  --bg-app: #F6F7F9;
+  /* Light Palette: Warm Crisp Layered Canvas + Elevated Pure White Cards */
+  --bg-primary: #F6F7FB;
+  --bg-app: #F6F7FB;
   --bg-secondary: #FFFFFF;
-  --bg-tertiary: #EEF1F6;
-  --bg-subtle: #EEF1F6;
+  --bg-tertiary: #EEF1F8;
+  --bg-subtle: #F1F3F9;
   --bg-card: #FFFFFF;
   --bg-input: #FFFFFF;
-  --bg-hover: #EDF2F9;
+  --bg-hover: #EEF2FF;
 
-  --border-primary: #E2E6EC;
-  --border: #E2E6EC;
-  --border-secondary: #CBD3DF;
-  --border-strong: #CBD3DF;
+  --border-primary: #E4E8F1;
+  --border: #E4E8F1;
+  --border-secondary: #CFD7E6;
+  --border-strong: #CFD7E6;
 
-  --text-primary: #0C1322;
-  --text-main: #0C1322;
+  --text-primary: #0F172A;
+  --text-main: #0F172A;
   --text-secondary: #334155;
-  --text-muted: #4B5565;
+  --text-muted: #52607A;
   --text-inverse: #FFFFFF;
 
-  /* 10% Deliberate Accent: Oxford Marine Blue (zero default indigo/violet) */
-  --accent-primary: #1D4ED8;
-  --accent-secondary: #2563EB;
-  --accent-tertiary: #1E40AF;
-  --accent-soft: #EFF6FF;
-  --indigo-950: #0C1A3B;
-  --indigo-900: #11244D;
-  --indigo-800: #1E3A8A;
-  --indigo-700: #1E40AF;
-  --indigo-600: #1D4ED8;
-  --indigo-500: #2563EB;
-  --indigo-100: #DBEAFE;
-  --indigo-50: #EFF6FF;
+  /* Rich Deep Indigo/Cobalt Primary Accent + Semantic Harmony */
+  --accent-primary: #3730A3;
+  --accent-secondary: #4F46E5;
+  --accent-tertiary: #312E81;
+  --accent-soft: #EEF2FF;
+  --semantic-emerald: #059669;
+  --semantic-amber: #D97706;
+  --semantic-coral: #E11D48;
+  --indigo-950: #1E1B4B;
+  --indigo-900: #2E2A72;
+  --indigo-800: #312E81;
+  --indigo-700: #3730A3;
+  --indigo-600: #4338CA;
+  --indigo-500: #4F46E5;
+  --indigo-100: #E0E7FF;
+  --indigo-50: #EEF2FF;
 
-  /* Strictly 2 Font Families + Tabular Numerals */
+  /* Typography */
   --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
   --font-body: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 
-  /* Strict 3-Size Body Scale (Hero H1 & Brand Wordmark exempt) */
-  --text-heading: 1.125rem; /* 18px */
-  --text-body: 0.9375rem;   /* 15px */
-  --text-sm: 0.8125rem;     /* 13px */
+  /* Body Scale */
+  --text-heading: 1.125rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
 
-  /* Single-elevation subtle depth & crisp motion curve */
+  /* Crisp Apple HIG / Craft Radius Scale */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-pill: 9999px;
+
+  /* Soft Layered Shadows & Crisp Motion Curve */
   --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
-  --shadow-sm: 0 1px 2px rgba(12, 19, 34, 0.04);
-  --shadow-md: 0 6px 18px -6px rgba(12, 19, 34, 0.08);
-  --shadow-lg: 0 18px 40px -12px rgba(12, 19, 34, 0.16);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 14px -4px rgba(15, 23, 42, 0.08), 0 10px 24px -10px rgba(55, 48, 163, 0.08);
+  --shadow-lg: 0 18px 42px -12px rgba(15, 23, 42, 0.16);
 }
 
 .dark,
 body.theme-dark {
-  --bg-primary: #0A0E1A;
-  --bg-app: #0A0E1A;
-  --bg-secondary: #111722;
-  --bg-tertiary: #172033;
-  --bg-subtle: #172033;
-  --bg-card: #111722;
-  --bg-input: #172033;
-  --bg-hover: #1D2840;
+  --bg-primary: #0D1117;
+  --bg-app: #0D1117;
+  --bg-secondary: #161B22;
+  --bg-tertiary: #1C2330;
+  --bg-subtle: #1A212E;
+  --bg-card: #161B22;
+  --bg-input: #1C2330;
+  --bg-hover: #222B3B;
 
-  --border-primary: #1F2B42;
-  --border: #1F2B42;
-  --border-secondary: #2E3D59;
-  --border-strong: #2E3D59;
+  --border-primary: #263042;
+  --border: #263042;
+  --border-secondary: #34425B;
+  --border-strong: #34425B;
 
-  --text-primary: #F8FAFC;
-  --text-main: #F8FAFC;
+  --text-primary: #F1F5F9;
+  --text-main: #F1F5F9;
   --text-secondary: #CBD5E1;
   --text-muted: #94A3B8;
-  --text-inverse: #0A0E1A;
+  --text-inverse: #0D1117;
 
-  --accent-primary: #3B82F6;
-  --accent-secondary: #60A5FA;
-  --accent-tertiary: #2563EB;
-  --accent-soft: rgba(59, 130, 246, 0.14);
-  --indigo-600: #2563EB;
-  --indigo-500: #3B82F6;
-  --indigo-100: rgba(59, 130, 246, 0.22);
-  --indigo-50: rgba(59, 130, 246, 0.12);
+  --accent-primary: #6366F1;
+  --accent-secondary: #818CF8;
+  --accent-tertiary: #4F46E5;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --indigo-600: #4F46E5;
+  --indigo-500: #6366F1;
+  --indigo-100: rgba(99, 102, 241, 0.24);
+  --indigo-50: rgba(99, 102, 241, 0.14);
 }
 
 /* ==================== GLOBAL TYPOGRAPHY & MOTION HYGIENE ==================== */
@@ -569,7 +581,7 @@ body.theme-dark .header-teacher-chip .js-teacher-avatar {
   background: var(--accent-primary) !important;
 }
 
-/* ==================== SINGLE-ELEVATION CARDS & CALM SURFACES ==================== */
+/* ==================== ELEVATED LAYERED CARDS & UNIFIED ROUNDED GEOMETRY ==================== */
 body:not(.theme-dark),
 body:not(.theme-dark) .app-shell,
 body:not(.theme-dark) .workspace-wrap,
@@ -588,10 +600,10 @@ body:not(.theme-dark) .notif-clickable-card,
 body:not(.theme-dark) .support-slot-row,
 body:not(.theme-dark) .gradebook-card {
   background: #FFFFFF !important;
-  border: 1px solid #E2E6EC !important;
+  border: 1px solid #E4E8F1 !important;
   box-shadow: var(--shadow-sm) !important;
-  color: #0C1322 !important;
-  border-radius: 14px;
+  color: #0F172A !important;
+  border-radius: 16px !important;
 }
 
 body.theme-dark .card-box,
@@ -601,29 +613,90 @@ body.theme-dark .group-overview-card,
 body.theme-dark .in-bento-card,
 body.theme-dark .service-action-card,
 body.theme-dark .gradebook-card {
-  background: #111722 !important;
-  border: 1px solid #1F2B42 !important;
-  box-shadow: none !important;
-  color: #F8FAFC !important;
-  border-radius: 14px;
+  background: #161B22 !important;
+  border: 1px solid #263042 !important;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28) !important;
+  color: #F1F5F9 !important;
+  border-radius: 16px !important;
 }
 
-/* Remove purple matrix date headers -> Deep Oxford Marine */
+/* Unified Rounded Geometry — Neutralize any legacy border-radius: 0 buttons/pills/tabs/inputs */
+.btn,
+.btn-sm,
+.btn-indigo,
+.btn-outline,
+.btn-green,
+.act-svg-btn,
+.icon-action-btn,
+.matrix-merge-btn,
+.in-unit-nav-btn,
+.nav-btn,
+.nav-sub-btn,
+.header-group-select-wrap,
+.header-search-box,
+.lib-tab-btn,
+.group-tab-btn,
+.att-seg-btn,
+.mob-home-att-btn,
+.mob-home-coin-btn {
+  border-radius: 12px !important;
+}
+
+.day-pill-btn,
+.in-day-pill,
+.theme-switch-pill,
+.header-teacher-chip,
+.fin-capsule,
+.matrix-month-pill,
+.matrix-sched-badge,
+.group-rank-pill,
+.contact-phone-pill,
+.parent-tg-link {
+  border-radius: 9999px !important;
+}
+
+.matrix-circle-btn,
+.matrix-month-arrow,
+.score-bubble {
+  border-radius: 9999px !important;
+}
+
+.lib-sliding-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 14px !important;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-primary);
+}
+
+.lib-tab-btn {
+  border-radius: 10px !important;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([data-transparent-input="true"]),
+select:not(.header-group-select-wrap select),
+textarea {
+  border-radius: 12px !important;
+}
+
+/* Matrix date headers -> Deep Indigo-Slate */
 .gradebook-table thead th.matrix-date-th {
-  background: #0F1D3A !important;
+  background: #1E1B4B !important;
   color: #FFFFFF !important;
   font-weight: 700 !important;
-  border-bottom: 1px solid #1E3A8A !important;
+  border-bottom: 1px solid #312E81 !important;
   border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
 }
 
 body.theme-dark .gradebook-table thead th.matrix-date-th {
-  background: #142240 !important;
-  color: #F8FAFC !important;
-  border-bottom: 1px solid #1E3A8A !important;
+  background: #1E2540 !important;
+  color: #F1F5F9 !important;
+  border-bottom: 1px solid #312E81 !important;
 }
 
-/* Oxford Marine Primary Buttons & Active Controls */
+/* Primary Indigo/Cobalt Buttons & Active Controls */
 .btn-indigo,
 body.theme-dark .btn-indigo,
 .day-pill-btn.active,
@@ -636,13 +709,14 @@ body.theme-dark .group-tab-btn.active,
   background: var(--accent-primary) !important;
   color: #FFFFFF !important;
   border-color: var(--accent-primary) !important;
-  box-shadow: none !important;
+  box-shadow: 0 4px 12px -4px rgba(55, 48, 163, 0.35) !important;
 }
 
 .btn-indigo:hover,
 body.theme-dark .btn-indigo:hover {
   background: var(--accent-tertiary) !important;
   border-color: var(--accent-tertiary) !important;
+  transform: translateY(-1px);
 }
 
 body:not(.theme-dark) .btn-outline,
@@ -651,8 +725,8 @@ body:not(.theme-dark) .icon-action-btn,
 body:not(.theme-dark) .theme-switch-pill,
 body:not(.theme-dark) .header-teacher-chip {
   background: #FFFFFF !important;
-  border: 1px solid #D5DCE6 !important;
-  color: #0C1322 !important;
+  border: 1px solid #D8DFEC !important;
+  color: #0F172A !important;
   font-weight: 600 !important;
 }
 
@@ -661,9 +735,9 @@ body:not(.theme-dark) .act-svg-btn:hover,
 body:not(.theme-dark) .icon-action-btn:hover,
 body:not(.theme-dark) .theme-switch-pill:hover,
 body:not(.theme-dark) .header-teacher-chip:hover {
-  background: #EFF6FF !important;
-  border-color: #1D4ED8 !important;
-  color: #1D4ED8 !important;
+  background: #EEF2FF !important;
+  border-color: #4F46E5 !important;
+  color: #3730A3 !important;
 }
 
 body.theme-dark .btn-outline:hover,
@@ -671,28 +745,28 @@ body.theme-dark .act-svg-btn:hover,
 body.theme-dark .icon-action-btn:hover,
 body.theme-dark .theme-switch-pill:hover,
 body.theme-dark .header-teacher-chip:hover {
-  background: rgba(59, 130, 246, 0.16) !important;
-  border-color: #3B82F6 !important;
+  background: rgba(99, 102, 241, 0.16) !important;
+  border-color: #6366F1 !important;
   color: #FFFFFF !important;
 }
 
-/* ==================== ARCHITECTURAL HOME KPI STRIP ==================== */
+/* ==================== HAND-CRAFTED HOME KPI CARDS (7 RICH CARDS) ==================== */
 #home8StatusCards.status-cards-grid {
   display: grid !important;
   grid-template-columns: repeat(7, minmax(0, 1fr)) !important;
-  gap: 10px !important;
-  margin-bottom: 16px !important;
+  gap: 12px !important;
+  margin-bottom: 18px !important;
 }
 
-@media (max-width: 1200px) and (min-width: 901px) {
+@media (max-width: 1320px) and (min-width: 901px) {
   #home8StatusCards.status-cards-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
   }
 }
 
 #home8StatusCards .status-card {
-  padding: 14px 15px !important;
-  border-radius: 12px !important;
+  padding: 15px 16px !important;
+  border-radius: 16px !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: flex-start !important;
@@ -701,11 +775,14 @@ body.theme-dark .header-teacher-chip:hover {
   min-width: 0;
   text-align: left;
   cursor: pointer;
+  position: relative;
+  overflow: hidden;
 }
 
 #home8StatusCards .status-card:hover {
-  border-color: var(--accent-primary) !important;
-  transform: translateY(-1px);
+  border-color: var(--accent-secondary) !important;
+  box-shadow: var(--shadow-md) !important;
+  transform: translateY(-2px);
 }
 
 #home8StatusCards .sc-kpi-top {
@@ -716,32 +793,54 @@ body.theme-dark .header-teacher-chip:hover {
   gap: 8px;
 }
 
+#home8StatusCards .sc-icon-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 #home8StatusCards .sc-num-compact {
   font-family: var(--font-display);
-  font-size: 1.5rem !important;
-  font-weight: 700 !important;
+  font-size: 1.625rem !important;
+  font-weight: 800 !important;
   color: var(--text-primary) !important;
   line-height: 1 !important;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
 }
 
-#home8StatusCards .sc-tone-bar {
-  width: 22px;
-  height: 3px;
-  border-radius: 999px;
-  flex-shrink: 0;
+#home8StatusCards .sc-kpi-body {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 #home8StatusCards .sc-label-compact {
-  font-size: var(--text-sm) !important;
+  font-size: 0.8125rem !important;
+  font-weight: 700 !important;
+  color: var(--text-primary) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  width: 100%;
+  line-height: 1.3;
+}
+
+#home8StatusCards .sc-caption-compact {
+  font-size: 0.72rem !important;
   font-weight: 600 !important;
   color: var(--text-muted) !important;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   width: 100%;
-  line-height: 1.3;
+  line-height: 1.25;
 }
 
 /* ==================== MOBILE STICKY CAP & OVERFLOW HYGIENE ==================== */
@@ -838,12 +937,12 @@ body.theme-dark .header-teacher-chip:hover {
     display: flex !important;
     overflow-x: auto !important;
     scroll-snap-type: x proximity;
-    gap: 8px !important;
-    padding-bottom: 4px;
+    gap: 10px !important;
+    padding-bottom: 6px;
   }
 
   #home8StatusCards .status-card {
-    flex: 0 0 132px !important;
+    flex: 0 0 156px !important;
     scroll-snap-align: start;
   }
 }

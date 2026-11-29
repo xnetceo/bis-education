@@ -261,6 +261,35 @@ export async function getR2PresignedUrl(
   }
 }
 
+export async function getObjectBufferFromR2(
+  storagePath: string
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!client) return null;
+
+  const check = validateR2StoragePath(storagePath);
+  if (!check.valid || !check.normalizedPath) return null;
+
+  try {
+    const out = await client.send(
+      new GetObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: check.normalizedPath,
+      })
+    );
+    if (!out.Body) return null;
+    const bytes = await out.Body.transformToByteArray();
+    return {
+      buffer: Buffer.from(bytes),
+      contentType: String(out.ContentType || 'application/octet-stream'),
+    };
+  } catch (err: any) {
+    console.warn('[BIS-R2] GetObject failed:', err?.message || err);
+    return null;
+  }
+}
+
 export async function deleteObjectFromR2(storagePath: string): Promise<boolean> {
   const cfg = getR2Config();
   const client = getR2Client(cfg);

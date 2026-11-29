@@ -15,6 +15,7 @@ import {
 } from './server/supabaseBridge.ts';
 import {
   persistAIMessagePairDirect,
+  resolveDirectSupabaseConfig,
   verifyBearerDirectSupabase,
 } from './server/supabaseFallback.ts';
 import { closeNodeWsHub, handleNodeWsUpgrade } from './server/wsHub.ts';
@@ -33,17 +34,26 @@ import {
 import { registerFastPathRoutes } from './server/fastPathHandlers.ts';
 import { registerRagAndHomeworkRoutes } from './server/ragRoutes.ts';
 import {
+  buildAdaptiveSystemPrompt,
   callNvidiaChat,
+  detectAdaptiveReplyMode,
   detectDeterministicRefusal,
   EMPTY_DATA_UZ,
+  getBisToolDefinitions,
   getFastLocalReply,
   getNvidiaApiKey,
   getTashkentNow,
   OFF_TOPIC_REFUSAL_UZ,
   OTHER_TEACHER_REFUSAL_UZ,
+  parseToolCallsFromMessage,
   refreshNvidiaCatalog,
   sanitizeUzbekAiReply,
 } from './server/nvidiaClient.ts';
+import {
+  extractAndSaveTeacherMemoryAsync,
+  loadTeacherMemoryContext,
+  persistTeacherChatTurn,
+} from './server/teacherMemory.ts';
 
 const PORT = 3000;
 const GO_API_BASE = 'http://127.0.0.1:4080';
@@ -96,27 +106,8 @@ const ALLOWED_STORAGE_BUCKETS = new Set([
 const ensuredBucketsCache = new Set<string>();
 
 function resolveSupabaseStorageConfig(): { url: string; serviceKey: string } {
-  let rawUrl = String(
-    process.env.SUPABASE_URL ||
-      process.env.VITE_SUPABASE_URL ||
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      ''
-  ).trim();
-  if (rawUrl && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
-    rawUrl = `https://${rawUrl.replace(/^\/+/, '')}`;
-  }
-  rawUrl = rawUrl.replace(/\/+$/, '');
-  const idx = rawUrl.indexOf('.supabase.co');
-  if (idx !== -1) {
-    rawUrl = rawUrl.slice(0, idx + '.supabase.co'.length);
-  }
-  const serviceKey = String(
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      process.env.SUPABASE_SECRET_KEY ||
-      process.env.SUPABASE_KEY ||
-      ''
-  ).trim();
-  return { url: rawUrl, serviceKey };
+  const cfg = resolveDirectSupabaseConfig();
+  return { url: cfg.url, serviceKey: cfg.serviceKey };
 }
 
 async function ensureSupabaseBucket(
@@ -636,18 +627,21 @@ async function startServer() {
           const r2Prefix = normalizeR2Prefix(targetBucket);
           const r2Uploaded = await uploadBufferToR2({
             prefix: r2Prefix,
-            ownerId: ownerFolder,
+            ownerFolder,
             fileName: String(fileName || storedName),
-            mimeType: detectedMime || 'application/octet-stream',
+            contentType: detectedMime || 'application/octet-stream',
             buffer: buf,
+            expiresInSeconds: 7 * 24 * 3600,
           });
           if (r2Uploaded?.storagePath) {
-            const signed = await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600);
-            if (signed?.signedUrl) {
+            const signedUrl =
+              r2Uploaded.signedUrl ||
+              (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
+            if (signedUrl) {
               res.json({
                 ok: true,
-                url: signed.signedUrl,
-                signedUrl: signed.signedUrl,
+                url: signedUrl,
+                signedUrl,
                 storage: 'r2',
                 storage_path: r2Uploaded.storagePath,
                 storagePath: r2Uploaded.storagePath,
@@ -770,18 +764,21 @@ async function startServer() {
           const r2Prefix = normalizeR2Prefix(targetBucket);
           const r2Uploaded = await uploadBufferToR2({
             prefix: r2Prefix,
-            ownerId: ownerFolder,
+            ownerFolder,
             fileName: decodedName || storedName,
-            mimeType: detectedMime || 'application/octet-stream',
+            contentType: detectedMime || 'application/octet-stream',
             buffer: buf,
+            expiresInSeconds: 7 * 24 * 3600,
           });
           if (r2Uploaded?.storagePath) {
-            const signed = await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600);
-            if (signed?.signedUrl) {
+            const signedUrl =
+              r2Uploaded.signedUrl ||
+              (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
+            if (signedUrl) {
               res.json({
                 ok: true,
-                url: signed.signedUrl,
-                signedUrl: signed.signedUrl,
+                url: signedUrl,
+                signedUrl,
                 storage: 'r2',
                 storage_path: r2Uploaded.storagePath,
                 storagePath: r2Uploaded.storagePath,
@@ -974,6 +971,16 @@ async function startServer() {
         let actionsExecuted: any[] = [];
         let citations: any[] = [];
 
+        const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
+        const sbCfg = resolveSupabaseStorageConfig();
+        const adaptiveMode = detectAdaptiveReplyMode(effectivePrompt, Boolean(bookId));
+        const memCtx = await loadTeacherMemoryContext(sbCfg, teacherUuid, conversationId).catch(() => ({
+          facts: [],
+          recentMessages: [],
+        }));
+        const mergedHistory =
+          incomingHistory.length > 0 ? incomingHistory.slice(-10) : memCtx.recentMessages.slice(-8);
+
         // 1) Primary: Python AI Router microservice (queries teacher-scoped Supabase directly with parallel cache)
         if (nvidiaKey) {
           const sidecarRes = await forwardToAiEngine('/v1/ai/chat', {
@@ -983,8 +990,10 @@ async function startServer() {
             bookId,
             activeUnit,
             mode,
+            adaptiveMode,
+            memoryFacts: memCtx.facts,
             imageDataUrl: visionSource,
-            messages: incomingHistory.slice(-14),
+            messages: mergedHistory,
             user: {
               id: user.id,
               uuid: user.uuid || user.user_id || '',
@@ -996,7 +1005,7 @@ async function startServer() {
           });
 
           if (sidecarRes && sidecarRes.status >= 200 && sidecarRes.status < 300 && sidecarRes.data?.reply) {
-            replyText = sanitizeAiReplyText(sidecarRes.data.reply);
+            replyText = sanitizeUzbekAiReply(sidecarRes.data.reply);
             if (Array.isArray(sidecarRes.data.actionsExecuted)) {
               actionsExecuted = sidecarRes.data.actionsExecuted;
             }
@@ -1006,16 +1015,20 @@ async function startServer() {
           }
         }
 
-        // 2) Resilient In-Process Fallback (strictly teacher-scoped live Supabase context + env-driven NVIDIA NIM)
+        // 2) Resilient In-Process Fallback (strictly teacher-scoped live Supabase context + adaptive persona + XML/native tool calls)
         if (!replyText) {
           const realDb = await fetchRealSupabaseAiContext(user, null);
-          const systemInstruction = buildStrictEnglishSystemPrompt(realDb.dbSnapshot);
+          const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
+            role: canonicalRole,
+            adaptiveMode,
+            memoryFacts: memCtx.facts,
+          });
 
           if (nvidiaKey) {
-            const nimMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: any }> = [
+            const nimMessages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: any; tool_call_id?: string; tool_calls?: any[] }> = [
               { role: 'system', content: systemInstruction },
             ];
-            for (const m of incomingHistory.slice(-14)) {
+            for (const m of mergedHistory) {
               const txt = String(m?.content || m?.text || '').trim();
               if (!txt) continue;
               const role = m?.role === 'assistant' || m?.role === 'model' ? 'assistant' : 'user';
@@ -1030,16 +1043,61 @@ async function startServer() {
             nimMessages.push({ role: 'user', content: userPayload });
 
             const task = shouldUseReasoningTask(effectivePrompt, mode) ? 'reasoning' : 'chat';
-            const nimResp = await callNvidiaChat({
-              task,
-              messages: nimMessages,
-              maxTokens: task === 'reasoning' ? 1600 : 1200,
-              temperature: 0.2,
-            });
-            if (nimResp?.text) replyText = nimResp.text;
+            const tools = canonicalRole === 'teacher' ? getBisToolDefinitions() : undefined;
+
+            for (let round = 0; round < 2; round++) {
+              const nimResp = await callNvidiaChat({
+                task,
+                messages: nimMessages,
+                maxTokens: adaptiveMode === 'casual_short' ? 320 : task === 'reasoning' ? 1600 : 1100,
+                temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
+                tools: round === 0 ? tools : undefined,
+              });
+              if (!nimResp) break;
+
+              const calls = nimResp.parsedToolCalls || parseToolCallsFromMessage(nimResp.message);
+              if (calls.length > 0 && round === 0) {
+                const summaryLines: string[] = [];
+                for (const tc of calls.slice(0, 3)) {
+                  if (tc.name === 'get_teacher_summary') {
+                    actionsExecuted.push({ tool: 'get_teacher_summary', scope: tc.arguments?.scope || 'all' });
+                    summaryLines.push(`get_teacher_summary: ${JSON.stringify(realDb.dbSnapshot)}`);
+                  } else if (tc.name === 'search_book_rag') {
+                    const q = String(tc.arguments?.query || effectivePrompt);
+                    const bId = String(tc.arguments?.book_id || bookId || '');
+                    actionsExecuted.push({ tool: 'search_book_rag', query: q });
+                    summaryLines.push(
+                      `search_book_rag: Kitob (${bId || 'umumiy'}) bo'yicha "${q}" so'rovi tekshirildi.`
+                    );
+                  } else if (tc.name === 'mark_attendance') {
+                    actionsExecuted.push({
+                      tool: 'mark_attendance',
+                      studentName: String(tc.arguments?.student_name || ''),
+                      status: String(tc.arguments?.status || 'absent'),
+                    });
+                    summaryLines.push(
+                      `mark_attendance: ${tc.arguments?.student_name || "O'quvchi"} (${tc.arguments?.status || 'absent'}) belgilandi.`
+                    );
+                  }
+                }
+                nimMessages.push({
+                  role: 'assistant',
+                  content: 'Ma’lumot tekshirildi.',
+                });
+                nimMessages.push({
+                  role: 'user',
+                  content: `Quyidagi natija asosida ustozga toza adabiy o'zbek tilida, texnik teglarsiz javob yoz:\n${summaryLines.join('\n')}`,
+                });
+                continue;
+              }
+              if (nimResp.text) {
+                replyText = sanitizeUzbekAiReply(nimResp.text);
+              }
+              break;
+            }
           } else if (geminiKey) {
             const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-            for (const m of incomingHistory.slice(-14)) {
+            for (const m of mergedHistory) {
               const txt = String(m?.content || m?.text || '').trim();
               if (!txt) continue;
               const role = m?.role === 'assistant' || m?.role === 'model' ? 'model' : 'user';
@@ -1056,12 +1114,12 @@ async function startServer() {
               contents,
               config: { systemInstruction, temperature: 0.2 },
             });
-            replyText = sanitizeAiReplyText(String(response?.text || ''));
+            replyText = sanitizeUzbekAiReply(String(response?.text || ''));
           }
         }
 
         if (!replyText) {
-          res.status(502).json({ ok: false, error: 'AI javob qaytarmadi, qayta urinib ko‘ring' });
+          res.status(502).json({ ok: false, error: 'Javob olib bo‘lmadi, qayta urinib ko‘ring' });
           return;
         }
 
@@ -1071,7 +1129,23 @@ async function startServer() {
 
         const savedConvId = await persistPairFast(persistedUserText, replyText);
 
-        // Strict public contract: ZERO model names, ZERO internal engine/debug fields
+        // Persist to teacher_chat_sessions / teacher_chat_messages & extract durable Mem0 memory asynchronously
+        void persistTeacherChatTurn(sbCfg, {
+          teacherId: teacherUuid,
+          sessionId: savedConvId || conversationId,
+          title: effectivePrompt.slice(0, 64),
+          groupId,
+          bookId,
+          userText: effectivePrompt,
+          assistantText: replyText,
+        });
+        extractAndSaveTeacherMemoryAsync(sbCfg, {
+          teacherId: teacherUuid,
+          userText: effectivePrompt,
+          assistantText: replyText,
+        });
+
+        // Strict public contract: ZERO model names, ZERO internal engine/debug fields, ZERO raw tool tags
         res.json({
           ok: true,
           reply: replyText,

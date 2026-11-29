@@ -2,6 +2,7 @@ import type { Express, Request, Response } from 'express';
 import express from 'express';
 import { getR2PresignedUrl, isR2Configured, validateR2StoragePath } from './r2Storage.ts';
 import { broadcastWsEvent } from './wsHub.ts';
+import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -63,11 +64,7 @@ async function sbRest(
   body?: any,
   prefer?: string
 ): Promise<{ ok: boolean; status: number; data: any; errText: string }> {
-  const headers: Record<string, string> = {
-    apikey: cfg.serviceKey,
-    Authorization: `Bearer ${cfg.serviceKey}`,
-    Accept: 'application/json',
-  };
+  const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.serviceKey);
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }

@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   ClipboardList,
+  ClipboardCheck,
   Plus,
   Clock,
   CheckCircle2,
   XCircle,
-  Sparkles,
   Loader2,
   X,
   Mic,
@@ -13,14 +13,22 @@ import {
   Image as ImageIcon,
   AlertCircle,
   ChevronRight,
-  Users,
   RefreshCw,
+  BookOpen,
+  Video,
+  Upload,
+  SlidersHorizontal,
+  Volume2,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
   fetchHomeworkAssignments,
   createHomeworkAssignment,
   requestHomeworkSubmissionAiReview,
+  fetchGroupLibraryBooks,
+  fetchGroupUnitProgress,
+  uploadMediaToStorage,
+  requestTtsAudio,
 } from '../../services/nvidiaAiService';
 import {
   extractStoragePath,
@@ -33,6 +41,8 @@ import {
   formatHomeworkDueLabel,
   homeworkTypeLabel,
 } from './homeworkUtils';
+import { normalizeGroupBook } from '../lessons/curriculumPlanner';
+import AiStudioModal from '../lessons/AiStudioModal';
 
 function ResilientSubmissionImage({ url, storagePath, alt }) {
   const [src, setSrc] = useState(url || '');
@@ -65,11 +75,8 @@ function ResilientSubmissionImage({ url, storagePath, alt }) {
       return;
     }
     const fresh = await refreshSignedMediaUrl(path, { force: true });
-    if (fresh) {
-      setSrc(fresh);
-    } else {
-      setBroken(true);
-    }
+    if (fresh) setSrc(fresh);
+    else setBroken(true);
   };
 
   if (broken || !src) {
@@ -119,8 +126,8 @@ function ResilientSubmissionAudio({ url, storagePath }) {
   if (!src) return null;
 
   return (
-    <div className="rounded-xl border border-blue-700/20 bg-blue-700/[0.05] p-3 space-y-1.5">
-      <div className="flex items-center gap-2 text-[13px] font-semibold text-blue-700 dark:text-blue-400">
+    <div className="rounded-xl border border-indigo-500/25 bg-indigo-500/[0.05] p-3 space-y-1.5">
+      <div className="flex items-center gap-2 text-[13px] font-semibold text-indigo-700 dark:text-indigo-300">
         <Mic size={14} />
         <span>O&apos;quvchining ovozli javobi</span>
       </div>
@@ -130,31 +137,57 @@ function ResilientSubmissionAudio({ url, storagePath }) {
 }
 
 export default function HomeworkScreen() {
-  const { groups, students, activeGroupId, showToast } = usePlatform();
+  const { groups, students, activeGroupId, libraryMaterials, showToast } = usePlatform();
 
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState(null);
   const [selectedSubmissionId, setSelectedSubmissionId] = useState(null);
-  const [aiReviewLoadingId, setAiReviewLoadingId] = useState('');
+  const [reviewLoadingId, setReviewLoadingId] = useState('');
+  const [groupBooksApi, setGroupBooksApi] = useState([]);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [playingWord, setPlayingWord] = useState('');
 
-  // Create Homework Modal state
+  // Create Homework Modal state (mandatory Group + Book + Unit/PageRange binding)
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
   const [draft, setDraft] = useState({
-    title: '',
+    groupId: '',
+    bookId: '',
+    scopeMode: 'unit', // 'unit' | 'pages'
     unitLabel: 'Unit 1',
-    type: 'mixed',
+    pageStart: 1,
+    pageEnd: 10,
+    title: '',
+    type: 'test',
     dueAt: '',
+    videoUrl: '',
+    videoStoragePath: '',
     description: '',
   });
 
   const activeGroup = useMemo(
     () =>
-      (Array.isArray(groups) ? groups.find((g) => g.id === activeGroupId) || groups[0] || null : null),
+      Array.isArray(groups)
+        ? groups.find((g) => g.id === activeGroupId) || groups[0] || null
+        : null,
     [groups, activeGroupId]
   );
+
+  const allBooks = useMemo(() => {
+    const map = new Map();
+    (Array.isArray(libraryMaterials) ? libraryMaterials : [])
+      .filter((m) => m?.kind === 'book')
+      .forEach((b) => {
+        if (b?.id) map.set(b.id, normalizeGroupBook(b));
+      });
+    groupBooksApi.forEach((b) => {
+      if (b?.id) map.set(b.id, { ...(map.get(b.id) || {}), ...b });
+    });
+    return Array.from(map.values());
+  }, [libraryMaterials, groupBooksApi]);
 
   const groupStudents = useMemo(
     () =>
@@ -173,8 +206,14 @@ export default function HomeworkScreen() {
     setLoading(true);
     setErrorMsg('');
     try {
-      const rows = await fetchHomeworkAssignments(activeGroup.id);
+      const [rows, booksRes] = await Promise.all([
+        fetchHomeworkAssignments(activeGroup.id),
+        fetchGroupLibraryBooks(activeGroup.id).catch(() => []),
+      ]);
       setAssignments(rows.map(normalizeAssignment));
+      if (Array.isArray(booksRes)) {
+        setGroupBooksApi(booksRes.map(normalizeGroupBook));
+      }
     } catch (err) {
       setErrorMsg(err?.message || "Vazifalarni yuklab bo'lmadi");
     } finally {
@@ -187,6 +226,32 @@ export default function HomeworkScreen() {
     setSelectedSubmissionId(null);
     loadAssignments();
   }, [loadAssignments]);
+
+  // Auto-sync group's current Unit & course book whenever modal opens or target group changes
+  const syncDraftGroupProgress = useCallback(
+    async (targetGroupId) => {
+      if (!targetGroupId) return;
+      const prog = await fetchGroupUnitProgress(targetGroupId).catch(() => null);
+      setDraft((prev) => ({
+        ...prev,
+        groupId: targetGroupId,
+        unitLabel: prog?.current_unit ? `Unit ${prog.current_unit}` : prev.unitLabel || 'Unit 1',
+        bookId: prog?.book_id || prev.bookId || allBooks[0]?.id || '',
+      }));
+    },
+    [allBooks]
+  );
+
+  const openCreateModal = () => {
+    const gid = activeGroup?.id || groups[0]?.id || '';
+    setDraft((prev) => ({
+      ...prev,
+      groupId: gid,
+      bookId: prev.bookId || allBooks[0]?.id || '',
+    }));
+    setCreateOpen(true);
+    syncDraftGroupProgress(gid);
+  };
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedAssignmentId) || null,
@@ -230,30 +295,104 @@ export default function HomeworkScreen() {
     };
   }, [assignments, groupStudents.length]);
 
+  const handleUploadVideoFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingVideo(true);
+    try {
+      const uploaded = await uploadMediaToStorage(file, {
+        bucket: 'bis-library-media',
+        fileName: file.name,
+        mimeType: file.type || 'video/mp4',
+      });
+      setDraft((prev) => ({
+        ...prev,
+        videoUrl: uploaded.signedUrl || uploaded.url || '',
+        videoStoragePath: uploaded.storagePath || '',
+      }));
+      showToast('Video fayl yuklandi', 'success');
+    } catch (err) {
+      showToast(err?.message || "Video faylni yuklab bo'lmadi", 'error');
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+
   const handleCreateHomework = async (e) => {
     e.preventDefault();
+    const targetGroupId = draft.groupId || activeGroup?.id || '';
+    if (!targetGroupId) {
+      showToast('Qaysi guruhga berilishini tanlang', 'error');
+      return;
+    }
     if (!draft.title.trim()) {
       showToast('Vazifa nomini kiriting', 'error');
       return;
     }
+    const chosenBook = allBooks.find((b) => b.id === draft.bookId) || null;
+    if (allBooks.length > 0 && !chosenBook) {
+      showToast('Qaysi kitob asosida berilishini tanlang', 'error');
+      return;
+    }
+
+    const safeStart = Math.max(1, Number(draft.pageStart) || 1);
+    const safeEnd = Math.max(safeStart, Number(draft.pageEnd) || safeStart);
+    const computedScopeLabel =
+      draft.scopeMode === 'pages'
+        ? `${safeStart}–${safeEnd}-betlar`
+        : draft.unitLabel.trim() || 'Unit 1';
+
     setCreating(true);
     try {
       const res = await createHomeworkAssignment({
-        groupId: activeGroup?.id || '',
+        groupId: targetGroupId,
+        bookId: chosenBook?.id || '',
+        bookTitle: chosenBook?.title || '',
+        unitLabel: computedScopeLabel,
+        pageRange: draft.scopeMode === 'pages' ? `${safeStart}-${safeEnd}` : '',
         title: draft.title.trim(),
-        unitLabel: draft.unitLabel.trim() || 'Unit 1',
         type: draft.type,
         dueAt: draft.dueAt ? new Date(draft.dueAt).toISOString() : '',
         description: draft.description.trim(),
+        contentJson: {
+          source_book: chosenBook?.title || '',
+          unit_or_pages: computedScopeLabel,
+          pageRange: draft.scopeMode === 'pages' ? `${safeStart}-${safeEnd}` : '',
+          videoUrl: draft.videoUrl.trim(),
+          videoStoragePath: draft.videoStoragePath,
+        },
       });
-      const createdRow = normalizeAssignment(res?.assignment || res?.data || res || {
-        ...draft,
-        groupId: activeGroup?.id || '',
-      });
-      setAssignments((prev) => [createdRow, ...prev]);
+      const createdRow = normalizeAssignment(
+        res?.assignment ||
+          res?.data ||
+          res || {
+            ...draft,
+            groupId: targetGroupId,
+            bookId: chosenBook?.id || '',
+            bookTitle: chosenBook?.title || '',
+            unitLabel: computedScopeLabel,
+          }
+      );
+      if (targetGroupId === activeGroup?.id) {
+        setAssignments((prev) => [createdRow, ...prev]);
+      }
       setCreateOpen(false);
-      setDraft({ title: '', unitLabel: 'Unit 1', type: 'mixed', dueAt: '', description: '' });
-      showToast('Uyga vazifa yaratildi', 'success');
+      setDraft({
+        groupId: activeGroup?.id || '',
+        bookId: allBooks[0]?.id || '',
+        scopeMode: 'unit',
+        unitLabel: 'Unit 1',
+        pageStart: 1,
+        pageEnd: 10,
+        title: '',
+        type: 'test',
+        dueAt: '',
+        videoUrl: '',
+        videoStoragePath: '',
+        description: '',
+      });
+      showToast('Uyga vazifa yaratildi va guruhga biriktirildi', 'success');
     } catch (err) {
       showToast(err?.message || "Vazifa yaratib bo'lmadi", 'error');
     } finally {
@@ -261,9 +400,9 @@ export default function HomeworkScreen() {
     }
   };
 
-  const handleRunAiReview = async (submission) => {
-    if (!submission?.id || aiReviewLoadingId) return;
-    setAiReviewLoadingId(submission.id);
+  const handleRunReview = async (submission) => {
+    if (!submission?.id || reviewLoadingId) return;
+    setReviewLoadingId(submission.id);
     try {
       const res = await requestHomeworkSubmissionAiReview(submission.id, {
         assignmentId: selectedAssignment?.id || '',
@@ -272,7 +411,7 @@ export default function HomeworkScreen() {
       });
       const parsedReview = normalizeAiReview(res);
       if (!parsedReview) {
-        throw new Error("AI tahlil natijasi bo'sh qaytdi");
+        throw new Error("Tekshiruv natijasi bo'sh qaytdi");
       }
       setAssignments((prev) =>
         prev.map((hw) =>
@@ -288,11 +427,34 @@ export default function HomeworkScreen() {
               }
         )
       );
-      showToast('AI tahlil tayyor', 'success');
+      showToast('Tekshiruv xulosasi tayyor', 'success');
     } catch (err) {
-      showToast(err?.message || "AI tahlilini olib bo'lmadi", 'error');
+      showToast(err?.message || "Tekshiruv natijasini olib bo'lmadi", 'error');
     } finally {
-      setAiReviewLoadingId('');
+      setReviewLoadingId('');
+    }
+  };
+
+  const handleSpeakVocab = async (word) => {
+    if (!word || playingWord) return;
+    setPlayingWord(word);
+    try {
+      const tts = await requestTtsAudio(word);
+      if (tts.ok && tts.audioDataUrl) {
+        const audio = new Audio(tts.audioDataUrl);
+        await new Promise((resolve) => {
+          audio.onended = resolve;
+          audio.onerror = resolve;
+          audio.play().catch(resolve);
+        });
+      } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(word);
+        u.lang = 'en-US';
+        window.speechSynthesis.speak(u);
+      }
+    } finally {
+      setPlayingWord('');
     }
   };
 
@@ -316,7 +478,7 @@ export default function HomeworkScreen() {
             Uyga vazifalar va tekshiruv
           </h2>
           <p className="mt-1 flex items-center flex-wrap gap-1.5 text-[13px] text-slate-500 dark:text-slate-400">
-            <span className="font-semibold text-blue-700 dark:text-blue-400">
+            <span className="font-semibold text-indigo-700 dark:text-indigo-300">
               {activeGroup?.name || 'Guruh tanlanmagan'}
             </span>
             <span aria-hidden="true">·</span>
@@ -328,12 +490,12 @@ export default function HomeworkScreen() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={loadAssignments}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-white/[0.04] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
             <span>Yangilash</span>
@@ -341,10 +503,21 @@ export default function HomeworkScreen() {
 
           <button
             type="button"
+            id="btnOpenHomeworkStudio"
+            onClick={() => setStudioOpen(true)}
+            disabled={!activeGroup || allBooks.length === 0}
+            className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-[13px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 disabled:opacity-50 transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <SlidersHorizontal size={14} />
+            <span>Test va Dictation studiyasi</span>
+          </button>
+
+          <button
+            type="button"
             id="btnCreateHomework"
-            onClick={() => setCreateOpen(true)}
+            onClick={openCreateModal}
             disabled={!activeGroup}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold disabled:opacity-50 transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus size={15} />
             <span>Yangi vazifa</span>
@@ -372,30 +545,42 @@ export default function HomeworkScreen() {
       {/* Assignments List */}
       {loading ? (
         <div className="card-box p-10 flex items-center justify-center gap-2 text-[13.5px] text-slate-500">
-          <Loader2 size={17} className="animate-spin" />
+          <Loader2 size={17} className="animate-spin text-indigo-600" />
           <span>Vazifalar yuklanmoqda...</span>
         </div>
       ) : assignments.length === 0 ? (
         <div className="card-box p-10 text-center space-y-3">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-700/10 text-blue-700 dark:text-blue-400">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
             <ClipboardList size={22} />
           </div>
           <h3 className="text-[18px] font-bold text-slate-900 dark:text-white">
             Hozircha uyga vazifalar yaratilmagan
           </h3>
-          <p className="mx-auto max-w-md text-[15px] text-slate-500 dark:text-slate-400">
-            Guruh uchun yangi uyga vazifa qo&apos;shing yoki Kutubxonadagi AI Studiya orqali bir
-            bosishda test va mashq biriktiring.
+          <p className="mx-auto max-w-md text-[14.5px] text-slate-500 dark:text-slate-400">
+            Video darslik, individual test, yozma mashq, Dictation yoki Speaking topshirig&apos;ini
+            guruh va kitob betlariga bog&apos;lab yarating.
           </p>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            disabled={!activeGroup}
-            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 transition-colors cursor-pointer"
-          >
-            <Plus size={14} />
-            <span>Birinchi vazifani yaratish</span>
-          </button>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap pt-1">
+            <button
+              type="button"
+              onClick={openCreateModal}
+              disabled={!activeGroup}
+              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold transition cursor-pointer"
+            >
+              <Plus size={14} />
+              <span>Birinchi vazifani yaratish</span>
+            </button>
+            {allBooks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setStudioOpen(true)}
+                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 transition cursor-pointer"
+              >
+                <SlidersHorizontal size={14} />
+                <span>Studiyada test tuzish</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -409,11 +594,11 @@ export default function HomeworkScreen() {
                   setSelectedAssignmentId(hw.id);
                   setSelectedSubmissionId(hw.submissions[0]?.id || null);
                 }}
-                className="card-box p-5 flex flex-col justify-between gap-4 cursor-pointer hover:border-blue-700/45 transition-colors"
+                className="card-box p-5 flex flex-col justify-between gap-4 cursor-pointer hover:border-indigo-500/50 transition"
               >
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-[13px] text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-blue-700 dark:text-blue-400">
+                  <div className="flex items-center justify-between gap-2 text-[12.5px] text-slate-500 dark:text-slate-400">
+                    <span className="font-semibold text-indigo-700 dark:text-indigo-300 truncate">
                       {[hw.unitLabel, homeworkTypeLabel(hw.type)].filter(Boolean).join(' · ')}
                     </span>
                     <span className="inline-flex items-center gap-1 shrink-0">
@@ -426,6 +611,13 @@ export default function HomeworkScreen() {
                     {hw.title}
                   </h3>
 
+                  {hw.bookTitle && (
+                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 px-2.5 py-1 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 max-w-full">
+                      <BookOpen size={12} className="shrink-0 text-indigo-600 dark:text-indigo-400" />
+                      <span className="truncate">{hw.bookTitle}</span>
+                    </div>
+                  )}
+
                   {hw.description && (
                     <p className="text-[13px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
                       {hw.description}
@@ -433,18 +625,18 @@ export default function HomeworkScreen() {
                   )}
                 </div>
 
-                <div className="space-y-2.5 pt-3 border-t border-slate-200/80 dark:border-white/[0.08]">
+                <div className="space-y-2.5 pt-3 border-t border-slate-200/80 dark:border-slate-800">
                   <div className="flex items-center justify-between text-[13px]">
                     <span className="font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
                       {stats.submittedCount} / {stats.totalStudents} o&apos;quvchi topshirdi
                     </span>
-                    <span className="font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
                       {stats.completionPct}%
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.08]">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                     <div
-                      className="h-full rounded-full bg-blue-700 transition-[width] duration-200"
+                      className="h-full rounded-full bg-[#4F46E5] transition-[width] duration-200"
                       style={{ width: `${stats.completionPct}%` }}
                     />
                   </div>
@@ -471,16 +663,26 @@ export default function HomeworkScreen() {
           }}
         >
           <div
-            className="w-full max-w-4xl h-full bg-white dark:bg-[#101624] border-l border-slate-200 dark:border-white/[0.08] flex flex-col shadow-2xl overflow-hidden"
+            className="w-full max-w-4xl h-full bg-white dark:bg-[#161B22] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Drawer Header */}
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-white/[0.08] flex items-center justify-between gap-3">
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  {[selectedAssignment.unitLabel, homeworkTypeLabel(selectedAssignment.type)]
-                    .filter(Boolean)
-                    .join(' · ')}
+                <div className="flex items-center gap-2 flex-wrap text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
+                  <span>
+                    {[selectedAssignment.unitLabel, homeworkTypeLabel(selectedAssignment.type)]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                  {selectedAssignment.bookTitle && (
+                    <>
+                      <span>·</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {selectedAssignment.bookTitle}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <h3 className="text-[17px] font-bold text-slate-900 dark:text-white truncate">
                   {selectedAssignment.title}
@@ -490,7 +692,7 @@ export default function HomeworkScreen() {
                 type="button"
                 onClick={() => setSelectedAssignmentId(null)}
                 aria-label="Yopish"
-                className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -499,7 +701,7 @@ export default function HomeworkScreen() {
             {/* Drawer Split View */}
             <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
               {/* Left Column: Submitted & Pending Students */}
-              <div className="w-full md:w-72 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-white/[0.08] overflow-y-auto p-4 space-y-4">
+              <div className="w-full md:w-72 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 overflow-y-auto p-4 space-y-4">
                 <div>
                   <div className="text-[13px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
                     Topshirganlar · {selectedAssignment.submissions.length}
@@ -517,10 +719,10 @@ export default function HomeworkScreen() {
                             key={sub.id}
                             type="button"
                             onClick={() => setSelectedSubmissionId(sub.id)}
-                            className={`w-full text-left rounded-xl px-3 py-2.5 border transition-colors cursor-pointer ${
+                            className={`w-full text-left rounded-xl px-3 py-2.5 border transition cursor-pointer ${
                               active
-                                ? 'border-blue-700 bg-blue-50/80 dark:bg-blue-500/15'
-                                : 'border-slate-200/80 dark:border-white/[0.07] hover:bg-slate-50 dark:hover:bg-white/[0.04]'
+                                ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15'
+                                : 'border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -535,7 +737,7 @@ export default function HomeworkScreen() {
                             </div>
                             <div className="mt-0.5 text-[12px] text-slate-500 dark:text-slate-400">
                               {sub.aiReview?.scorePct != null
-                                ? `AI bahosi: ${sub.aiReview.scorePct}%`
+                                ? `Baho: ${sub.aiReview.scorePct}%`
                                 : sub.status === 'late'
                                   ? 'Kechikib topshirdi'
                                   : 'Darsdan oldin topshirdi'}
@@ -556,7 +758,7 @@ export default function HomeworkScreen() {
                       {pendingStudents.map((st) => (
                         <div
                           key={st.id}
-                          className="flex items-center justify-between rounded-lg px-2.5 py-2 text-[12.5px] text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-white/[0.02]"
+                          className="flex items-center justify-between rounded-xl px-2.5 py-2 text-[12.5px] text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50"
                         >
                           <span className="truncate">{st.name}</span>
                           <span className="text-[11px] text-rose-500 font-semibold">Kutilmoqda</span>
@@ -567,8 +769,47 @@ export default function HomeworkScreen() {
                 )}
               </div>
 
-              {/* Right Column: Selected Submission + AI Review Block */}
+              {/* Right Column: Selected Submission + Review Block */}
               <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                {selectedAssignment.videoUrl && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-800 dark:text-slate-200">
+                      <Video size={16} className="text-indigo-600 dark:text-indigo-400" />
+                      <span>Biriktirilgan video darslik</span>
+                    </div>
+                    <a
+                      href={selectedAssignment.videoUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+                    >
+                      Ochish
+                    </a>
+                  </div>
+                )}
+
+                {Array.isArray(selectedAssignment.contentJson?.vocab_items) &&
+                  selectedAssignment.contentJson.vocab_items.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3.5 space-y-2">
+                      <div className="text-[12.5px] font-bold text-slate-700 dark:text-slate-200">
+                        Dictation so&apos;zlari (tinglash)
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedAssignment.contentJson.vocab_items.map((v, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => handleSpeakVocab(v.word || String(v))}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-[#161B22] px-3 py-1 text-[12px] font-semibold text-slate-800 dark:text-slate-100 hover:border-indigo-500 cursor-pointer"
+                          >
+                            <Volume2 size={12} className="text-indigo-600 dark:text-indigo-400" />
+                            <span>{v.word || String(v)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                 {!selectedSubmission ? (
                   <div className="h-full flex flex-col items-center justify-center text-center py-12 text-slate-500">
                     <FileText size={28} className="mb-2 opacity-50" />
@@ -578,7 +819,7 @@ export default function HomeworkScreen() {
                   </div>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-200/80 dark:border-white/[0.08] pb-4">
+                    <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-200/80 dark:border-slate-800 pb-4">
                       <div>
                         <h4 className="text-[16px] font-bold text-slate-900 dark:text-white">
                           {selectedSubmission.studentName}
@@ -592,19 +833,19 @@ export default function HomeworkScreen() {
 
                       <button
                         type="button"
-                        disabled={aiReviewLoadingId === selectedSubmission.id}
-                        onClick={() => handleRunAiReview(selectedSubmission)}
-                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-blue-700 text-[13px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors cursor-pointer"
+                        disabled={reviewLoadingId === selectedSubmission.id}
+                        onClick={() => handleRunReview(selectedSubmission)}
+                        className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-[13px] font-semibold text-white disabled:opacity-50 transition cursor-pointer"
                       >
-                        {aiReviewLoadingId === selectedSubmission.id ? (
+                        {reviewLoadingId === selectedSubmission.id ? (
                           <Loader2 size={14} className="animate-spin" />
                         ) : (
-                          <Sparkles size={14} />
+                          <ClipboardCheck size={14} />
                         )}
                         <span>
                           {selectedSubmission.aiReview
-                            ? 'AI tahlilni yangilash'
-                            : 'AI bilan tahlil qilish'}
+                            ? 'Tekshiruvni yangilash'
+                            : 'Topshiriqni tekshirish'}
                         </span>
                       </button>
                     </div>
@@ -612,7 +853,7 @@ export default function HomeworkScreen() {
                     {/* Student Work Content */}
                     <div className="space-y-4">
                       {selectedSubmission.textAnswer && (
-                        <div className="rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] p-4">
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4">
                           <div className="text-[12px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
                             Yozma javob
                           </div>
@@ -655,7 +896,7 @@ export default function HomeworkScreen() {
                                   href={att.url}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-white/[0.1] px-3 py-2.5 text-[13px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-slate-50 dark:hover:bg-white/[0.04]"
+                                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-[13px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-slate-50 dark:hover:bg-slate-800/40"
                                 >
                                   <FileText size={15} />
                                   <span className="truncate">{att.fileName}</span>
@@ -675,14 +916,17 @@ export default function HomeworkScreen() {
                             {selectedSubmission.testAnswers.map((ans, idx) => (
                               <div
                                 key={idx}
-                                className="flex items-start justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-white/[0.07] bg-white dark:bg-white/[0.02] px-3.5 py-2.5 text-[13px]"
+                                className="flex items-start justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/40 px-3.5 py-2.5 text-[13px]"
                               >
                                 <div className="min-w-0">
                                   <div className="font-semibold text-slate-800 dark:text-slate-100">
                                     {ans.question}
                                   </div>
                                   <div className="mt-0.5 text-[12px] text-slate-500 dark:text-slate-400">
-                                    Javob: <strong className="text-slate-800 dark:text-slate-200">{ans.studentAnswer}</strong>
+                                    Javob:{' '}
+                                    <strong className="text-slate-800 dark:text-slate-200">
+                                      {ans.studentAnswer}
+                                    </strong>
                                     {ans.correctAnswer && ans.isCorrect === false && (
                                       <span className="ml-2 text-emerald-600 dark:text-emerald-400">
                                         To&apos;g&apos;risi: {ans.correctAnswer}
@@ -703,15 +947,15 @@ export default function HomeworkScreen() {
                       )}
                     </div>
 
-                    {/* AI Review Result Block */}
+                    {/* Review Result Block */}
                     {selectedSubmission.aiReview && (
                       <div
                         data-testid="homework-ai-review-card"
                         className="rounded-2xl border border-indigo-500/30 bg-indigo-500/[0.05] p-5 space-y-4"
                       >
                         <div className="flex items-center gap-2 text-[14px] font-bold text-indigo-700 dark:text-indigo-300">
-                          <Sparkles size={16} />
-                          <span>AI tekshiruv xulosasi</span>
+                          <ClipboardCheck size={16} />
+                          <span>Tekshiruv xulosasi</span>
                         </div>
 
                         {selectedSubmission.aiReview.summary && (
@@ -720,19 +964,18 @@ export default function HomeworkScreen() {
                           </p>
                         )}
 
-                        {/* Progress Bars: Vocabulary & Accuracy */}
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           {selectedSubmission.aiReview.vocabPct !== null && (
-                            <div className="rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200/80 dark:border-white/[0.08] p-3.5 space-y-2">
+                            <div className="rounded-xl bg-white dark:bg-[#0D1117] border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2">
                               <div className="flex items-center justify-between text-[12.5px]">
                                 <span className="font-semibold text-slate-600 dark:text-slate-300">
                                   So&apos;z yodlash darajasi
                                 </span>
-                                <span className="font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                                <span className="font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
                                   {selectedSubmission.aiReview.vocabPct}%
                                 </span>
                               </div>
-                              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-white/[0.08] overflow-hidden">
+                              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                                 <div
                                   className="h-full rounded-full bg-indigo-600"
                                   style={{ width: `${selectedSubmission.aiReview.vocabPct}%` }}
@@ -742,7 +985,7 @@ export default function HomeworkScreen() {
                           )}
 
                           {selectedSubmission.aiReview.accuracyPct !== null && (
-                            <div className="rounded-xl bg-white dark:bg-[#131B2E] border border-slate-200/80 dark:border-white/[0.08] p-3.5 space-y-2">
+                            <div className="rounded-xl bg-white dark:bg-[#0D1117] border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-2">
                               <div className="flex items-center justify-between text-[12.5px]">
                                 <span className="font-semibold text-slate-600 dark:text-slate-300">
                                   Umumiy aniqlik
@@ -751,7 +994,7 @@ export default function HomeworkScreen() {
                                   {selectedSubmission.aiReview.accuracyPct}%
                                 </span>
                               </div>
-                              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-white/[0.08] overflow-hidden">
+                              <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                                 <div
                                   className="h-full rounded-full bg-emerald-500"
                                   style={{ width: `${selectedSubmission.aiReview.accuracyPct}%` }}
@@ -760,6 +1003,47 @@ export default function HomeworkScreen() {
                             </div>
                           )}
                         </div>
+
+                        {(selectedSubmission.aiReview.matchedWords?.length > 0 ||
+                          selectedSubmission.aiReview.missedWords?.length > 0) && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {selectedSubmission.aiReview.matchedWords?.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="text-[12px] font-bold text-emerald-700 dark:text-emerald-400">
+                                  Yodlangan so&apos;zlar
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedSubmission.aiReview.matchedWords.map((w, i) => (
+                                    <span
+                                      key={i}
+                                      className="rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[12px] font-semibold text-emerald-700 dark:text-emerald-300"
+                                    >
+                                      {w}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {selectedSubmission.aiReview.missedWords?.length > 0 && (
+                              <div className="space-y-1.5">
+                                <div className="text-[12px] font-bold text-rose-600 dark:text-rose-400">
+                                  Takrorlash kerak so&apos;zlar
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {selectedSubmission.aiReview.missedWords.map((w, i) => (
+                                    <span
+                                      key={i}
+                                      className="rounded-full bg-rose-50 dark:bg-rose-500/15 px-2.5 py-0.5 text-[12px] font-semibold text-rose-700 dark:text-rose-300"
+                                    >
+                                      {w}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         {selectedSubmission.aiReview.weakAreas.length > 0 && (
                           <div className="space-y-1.5">
@@ -809,7 +1093,7 @@ export default function HomeworkScreen() {
         </div>
       )}
 
-      {/* Create Homework Modal */}
+      {/* Create Homework Modal (Mandatory 2-Way Binding: Group + Book + Unit/Pages) */}
       {createOpen && (
         <div
           className="fixed inset-0 z-[1470] flex items-center justify-center bg-slate-950/55 backdrop-blur-[2px] p-4"
@@ -818,10 +1102,10 @@ export default function HomeworkScreen() {
           }}
         >
           <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#111722] shadow-2xl overflow-hidden"
+            className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-6 py-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
               <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
                 Yangi uyga vazifa yaratish
               </h3>
@@ -829,13 +1113,122 @@ export default function HomeworkScreen() {
                 type="button"
                 onClick={() => setCreateOpen(false)}
                 aria-label="Yopish"
-                className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer"
+                className="h-8 w-8 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleCreateHomework} className="p-6 space-y-4">
+            <form onSubmit={handleCreateHomework} className="p-6 space-y-4 overflow-y-auto">
+              {/* Mandatory 1: Target Group & Mandatory 2: Source Book */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    1. Qaysi guruhga *
+                  </label>
+                  <select
+                    required
+                    value={draft.groupId}
+                    onChange={(e) => syncDraftGroupProgress(e.target.value)}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name} {g.time ? `· ${g.time}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    2. Qaysi kitobdan *
+                  </label>
+                  <select
+                    required={allBooks.length > 0}
+                    value={draft.bookId}
+                    onChange={(e) => setDraft((p) => ({ ...p, bookId: e.target.value }))}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  >
+                    {allBooks.length === 0 && <option value="">Avval kitob yuklang</option>}
+                    {allBooks.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Scope toggle: Unit OR Page Range */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-slate-600 dark:text-slate-300">
+                    Kitob bo&apos;limi (Unit yoki aniq betlar)
+                  </span>
+                  <div className="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 text-[11.5px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setDraft((p) => ({ ...p, scopeMode: 'unit' }))}
+                      className={`px-2.5 py-0.5 rounded-md cursor-pointer ${
+                        draft.scopeMode === 'unit'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Unit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft((p) => ({ ...p, scopeMode: 'pages' }))}
+                      className={`px-2.5 py-0.5 rounded-md cursor-pointer ${
+                        draft.scopeMode === 'pages'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Betlar oralig&apos;i
+                    </button>
+                  </div>
+                </div>
+
+                {draft.scopeMode === 'unit' ? (
+                  <input
+                    type="text"
+                    value={draft.unitLabel}
+                    onChange={(e) => setDraft((p) => ({ ...p, unitLabel: e.target.value }))}
+                    placeholder="Unit 4"
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  />
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <input
+                      type="number"
+                      min={1}
+                      value={draft.pageStart}
+                      onChange={(e) =>
+                        setDraft((p) => ({ ...p, pageStart: Math.max(1, Number(e.target.value) || 1) }))
+                      }
+                      placeholder="Dan-bet"
+                      className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                    />
+                    <input
+                      type="number"
+                      min={draft.pageStart}
+                      value={draft.pageEnd}
+                      onChange={(e) =>
+                        setDraft((p) => ({
+                          ...p,
+                          pageEnd: Math.max(p.pageStart, Number(e.target.value) || p.pageStart),
+                        }))
+                      }
+                      placeholder="Gacha-bet"
+                      className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div>
                 <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Vazifa nomi *
@@ -846,23 +1239,11 @@ export default function HomeworkScreen() {
                   value={draft.title}
                   onChange={(e) => setDraft((p) => ({ ...p, title: e.target.value }))}
                   placeholder="Unit 4: Yangi so'zlar va audio topshiriq"
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[14px] text-slate-900 dark:text-white outline-none focus:border-blue-700"
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[14px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    Unit
-                  </label>
-                  <input
-                    type="text"
-                    value={draft.unitLabel}
-                    onChange={(e) => setDraft((p) => ({ ...p, unitLabel: e.target.value }))}
-                    placeholder="Unit 4"
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  />
-                </div>
                 <div>
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     Topshiriq turi
@@ -870,39 +1251,70 @@ export default function HomeworkScreen() {
                   <select
                     value={draft.type}
                     onChange={(e) => setDraft((p) => ({ ...p, type: e.target.value }))}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
                   >
+                    <option value="test">Individual test</option>
+                    <option value="text">Yozma mashq</option>
+                    <option value="dictation">Dictation va lug&apos;at</option>
+                    <option value="voice">Speaking topshirig&apos;i</option>
+                    <option value="video">Video darslik</option>
                     <option value="mixed">Kompleks vazifa</option>
-                    <option value="text">Yozma vazifa</option>
-                    <option value="test">Test topshirig&apos;i</option>
-                    <option value="voice">Ovozli topshiriq</option>
-                    <option value="vocab">So&apos;z yodlash</option>
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Topshirish muddati
+                  </label>
+                  <input
+                    type="datetime-local"
+                    value={draft.dueAt}
+                    onChange={(e) => setDraft((p) => ({ ...p, dueAt: e.target.value }))}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Topshirish muddati
-                </label>
-                <input
-                  type="datetime-local"
-                  value={draft.dueAt}
-                  onChange={(e) => setDraft((p) => ({ ...p, dueAt: e.target.value }))}
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                />
-              </div>
+              {/* Video upload / link when type === 'video' */}
+              {draft.type === 'video' && (
+                <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/50 dark:bg-indigo-500/10 p-3.5 space-y-2.5">
+                  <label className="block text-[12px] font-semibold text-indigo-800 dark:text-indigo-200">
+                    Video havola yoki fayl yuklash
+                  </label>
+                  <input
+                    type="url"
+                    value={draft.videoUrl}
+                    onChange={(e) => setDraft((p) => ({ ...p, videoUrl: e.target.value }))}
+                    placeholder="https://youtube.com/watch?v=... yoki yuklangan video"
+                    className="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13px] text-slate-900 dark:text-white outline-none"
+                  />
+                  <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[12px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-indigo-400">
+                    {uploadingVideo ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Upload size={13} />
+                    )}
+                    <span>{uploadingVideo ? 'Yuklanmoqda...' : 'Video fayl yuklash'}</span>
+                    <input
+                      type="file"
+                      accept="video/*"
+                      className="hidden"
+                      onChange={handleUploadVideoFile}
+                    />
+                  </label>
+                </div>
+              )}
 
               <div>
                 <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                   Topshiriq sharti
                 </label>
                 <textarea
-                  rows={4}
+                  rows={3}
                   value={draft.description}
                   onChange={(e) => setDraft((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="O'quvchilar nima bajarishi kerakligini batafsil yozing..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] p-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  placeholder="O'quvchilar nima bajarishi kerakligini yozing..."
+                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] p-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
                 />
               </div>
 
@@ -910,14 +1322,14 @@ export default function HomeworkScreen() {
                 <button
                   type="button"
                   onClick={() => setCreateOpen(false)}
-                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-white/[0.12] text-[13px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
                 >
                   Bekor qilish
                 </button>
                 <button
                   type="submit"
-                  disabled={creating}
-                  className="inline-flex items-center gap-1.5 h-10 px-5 rounded-xl bg-blue-700 text-[13px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors cursor-pointer"
+                  disabled={creating || uploadingVideo}
+                  className="inline-flex items-center gap-1.5 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-[13px] font-semibold text-white disabled:opacity-50 transition cursor-pointer"
                 >
                   {creating && <Loader2 size={14} className="animate-spin" />}
                   <span>Yaratish</span>
@@ -927,6 +1339,20 @@ export default function HomeworkScreen() {
           </div>
         </div>
       )}
+
+      {/* Material Studio Modal launched directly from Uyga vazifalar */}
+      <AiStudioModal
+        open={studioOpen}
+        book={allBooks[0] || null}
+        books={allBooks}
+        activeGroup={activeGroup}
+        initialMode="homework"
+        onClose={() => setStudioOpen(false)}
+        onHomeworkAssigned={() => {
+          loadAssignments();
+          showToast('Topshiriq guruhga uyga vazifa sifatida biriktirildi', 'success');
+        }}
+      />
     </section>
   );
 }

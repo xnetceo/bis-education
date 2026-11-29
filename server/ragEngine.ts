@@ -543,6 +543,57 @@ export function retrieveTopRagChunks(
   return spread;
 }
 
+/**
+ * Strictly filter textbook chunks by exact page range (e.g., 14-18 bet) with safe bounds normalization.
+ */
+export function filterChunksByPageRange<T extends { page_number?: number; pageApprox?: number }>(
+  chunks: T[],
+  pageStart?: number | null,
+  pageEnd?: number | null
+): T[] {
+  if (!Array.isArray(chunks) || chunks.length === 0) return [];
+  const start = pageStart != null && Number.isFinite(Number(pageStart)) ? Math.max(1, Math.floor(Number(pageStart))) : null;
+  const end = pageEnd != null && Number.isFinite(Number(pageEnd)) ? Math.max(1, Math.floor(Number(pageEnd))) : null;
+  if (start === null && end === null) return chunks;
+  const lo = start !== null && end !== null ? Math.min(start, end) : start ?? 1;
+  const hi = start !== null && end !== null ? Math.max(start, end) : end ?? Number.MAX_SAFE_INTEGER;
+  return chunks.filter((c) => {
+    const p = Number(c.page_number ?? c.pageApprox ?? 1);
+    return p >= lo && p <= hi;
+  });
+}
+
+/**
+ * Extract meaningful English vocabulary words from textbook chunks for Dictation / Speaking studios.
+ */
+export function extractKeyVocabularyFromChunks(
+  chunks: Array<{ content?: string; contentText?: string; page_number?: number; pageApprox?: number }>,
+  limit = 10
+): Array<{ word: string; source_page: number }> {
+  const counts = new Map<string, { count: number; page: number }>();
+  for (const ch of chunks) {
+    const text = String(ch.content ?? ch.contentText ?? '');
+    const page = Number(ch.page_number ?? ch.pageApprox ?? 1);
+    const matches = text.match(/\b[A-Za-z]{5,18}\b/g) || [];
+    for (const raw of matches) {
+      const low = raw.toLowerCase();
+      if (STOP_WORDS.has(low) || /^(unit|page|exercise|lesson|answer|example|grammar|vocabulary)$/.test(low)) {
+        continue;
+      }
+      const prev = counts.get(low);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(low, { count: 1, page });
+      }
+    }
+  }
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1].count - a[1].count || b[0].length - a[0].length)
+    .slice(0, limit)
+    .map(([word, meta]) => ({ word, source_page: meta.page }));
+}
+
 const UZ_WEEKDAY_NAMES = [
   'Yakshanba',
   'Dushanba',

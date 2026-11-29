@@ -17,8 +17,7 @@ import {
   Star,
   Loader2,
   Clock,
-  Sparkles,
-  Calendar,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 const LEVELS_ORDER = [
@@ -345,75 +344,7 @@ export default function LessonsScreen() {
 
   return (
     <section className="screen-view active" id="screen-lessons">
-      {/* Bugungi dars Unit kartasi: tanlangan guruh bo'yicha avtomatik birinchi o'rinda */}
-      {activeGroup && (
-        <div
-          className="card-box"
-          data-testid="todays-unit-banner"
-          style={{
-            marginBottom: 16,
-            padding: '18px 20px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 14,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-700/10 text-blue-700 dark:text-blue-400 border border-blue-700/20">
-              <Calendar size={20} />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-blue-700 dark:text-blue-400">
-                <span>{activeGroup.name}</span>
-                <span aria-hidden="true">·</span>
-                <span>Bugungi dars mavzusi</span>
-              </div>
-              <h2 className="mt-0.5 text-[18px] font-bold text-slate-900 dark:text-white truncate">
-                {todaysUnit.unitLabel}: {todaysUnit.unitTitle}
-              </h2>
-              <div className="mt-0.5 text-[13px] text-slate-500 dark:text-slate-400 truncate">
-                {todaysUnit.book
-                  ? `${todaysUnit.book.title} · ${todaysUnit.lessonsPerMonth} darslik reja · ${todaysUnit.unitNumber} / ${todaysUnit.totalUnits} unit`
-                  : "Ushbu guruh uchun shaxsiy yoki markaz kitobini yuklang va unit rejasini belgilang"}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {todaysUnit.book ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => openClassroomReader(todaysUnit.book)}
-                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Maximize2 size={14} />
-                  <span>Darsni ekranda ochish</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAiStudioBook(todaysUnit.book)}
-                  className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.04] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/[0.08] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Sparkles size={14} className="text-blue-700 dark:text-blue-400" />
-                  <span>AI dars va test</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setIsUploadOpen(true)}
-                className="inline-flex items-center gap-1.5 h-10 px-4 rounded-lg bg-blue-700 text-white text-[13px] font-semibold hover:bg-blue-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Plus size={14} />
-                <span>Kitob va reja qo&apos;shish</span>
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Kutubxona — Qo'shimcha va markaz kitoblari ombori */}
 
       {/* Library Top Shelf Header */}
       <div
@@ -715,10 +646,10 @@ export default function LessonsScreen() {
                           e.stopPropagation();
                           setAiStudioBook(normalizeGroupBook(item));
                         }}
-                        title="AI dars rejasi va test yaratish"
+                        title="Betlar oralig'i yoki Unit bo'yicha test va mashq tuzish"
                       >
-                        <Sparkles size={13} />
-                        <span>AI Studiya</span>
+                        <SlidersHorizontal size={13} />
+                        <span>Material studiyasi</span>
                       </button>
                     )}
                   </div>
@@ -800,15 +731,16 @@ export default function LessonsScreen() {
         }}
       />
 
-      {/* AI Lesson Plan & Test Studio Modal */}
+      {/* Lesson Plan, Test & Dictation Studio Modal */}
       <AiStudioModal
         open={Boolean(aiStudioBook)}
         book={aiStudioBook}
+        books={normalizedBooks}
         activeGroup={activeGroup}
         defaultUnitNumber={todaysUnit?.unitNumber || 1}
         onClose={() => setAiStudioBook(null)}
         onHomeworkAssigned={() => {
-          showToast("AI yaratgan topshiriq guruhga uyga vazifa sifatida biriktirildi", 'success');
+          showToast('Topshiriq guruhga uyga vazifa sifatida biriktirildi', 'success');
         }}
       />
     </section>

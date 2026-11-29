@@ -1,127 +1,229 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   X,
-  Sparkles,
   BookOpen,
   Gamepad2,
   GraduationCap,
   Mic,
+  ClipboardList,
   Loader2,
   CheckCircle2,
   ClipboardCheck,
   Copy,
   Check,
   AlertCircle,
+  Volume2,
+  Eye,
+  EyeOff,
+  Trash2,
+  Pencil,
+  Shuffle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   generateLibraryContent,
   createHomeworkAssignment,
+  requestTtsAudio,
 } from '../../services/nvidiaAiService';
 
 const STUDIO_MODES = [
   {
     id: 'lesson_plan',
-    title: "Dars rejasi va o'yinlar",
-    subtitle: 'Qiziqarli bosqichlar, jamoaviy mashqlar va warm-up faoliyatlari',
+    title: 'Sinf dars rejasi',
+    subtitle: 'Bosqichma-bosqich dars ssenariysi, warm-up va jamoaviy mashqlar',
     icon: Gamepad2,
     homeworkType: 'text',
   },
   {
+    id: 'homework',
+    title: 'Individual uyga vazifa / Test',
+    subtitle: "Har bir o'quvchi uchun alohida aralashtiriladigan mashq va test",
+    icon: ClipboardList,
+    homeworkType: 'test',
+  },
+  {
     id: 'ielts_test',
-    title: 'IELTS darajadagi test',
-    subtitle: 'Murakkab Reading, Grammar va Vocabulary savollari hamda kalitlar',
+    title: 'Chuqurlashtirilgan / IELTS test',
+    subtitle: 'Murakkab Reading, Grammar, Vocabulary va akademik savollar',
     icon: GraduationCap,
     homeworkType: 'test',
   },
   {
-    id: 'voice_vocab_test',
-    title: "Ovozli va so'z yodlash testi",
-    subtitle: "Speaking savollari, talaffuz va faol lug'at tekshiruvi",
+    id: 'voice_dictation',
+    title: 'Speaking & Dictation',
+    subtitle: "Audio diktant so'zlari, talaffuz va Speaking Part 1–3 kartalari",
     icon: Mic,
-    homeworkType: 'voice',
+    homeworkType: 'dictation',
   },
 ];
 
-function extractGeneratedText(data) {
+const DIFFICULTY_TIERS = [
+  { id: 'standard', label: 'Standart', hint: 'Asosiy dars darajasi' },
+  { id: 'intermediate', label: "O'rtacha", hint: 'Mustahkamlash darajasi' },
+  { id: 'ielts_hard', label: 'IELTS / Qiyin', hint: 'Chuqurlashtirilgan imtihon darajasi' },
+];
+
+function extractFallbackMarkdown(data) {
   if (!data) return '';
   if (typeof data === 'string') return data;
   if (typeof data.content === 'string' && data.content.trim()) return data.content.trim();
   if (typeof data.markdown === 'string' && data.markdown.trim()) return data.markdown.trim();
   if (typeof data.result === 'string' && data.result.trim()) return data.result.trim();
   if (typeof data.text === 'string' && data.text.trim()) return data.text.trim();
-  if (Array.isArray(data.questions) && data.questions.length > 0) {
-    return data.questions
-      .map((q, idx) => {
-        const opts = Array.isArray(q.options)
-          ? q.options.map((o, i) => `   ${String.fromCharCode(65 + i)}) ${o}`).join('\n')
-          : '';
-        return `${idx + 1}. **${q.question || q.prompt}**\n${opts}`;
-      })
-      .join('\n\n');
-  }
   return '';
+}
+
+function speakWithBrowserFallback(text) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(String(text || ''));
+    utter.lang = 'en-US';
+    utter.rate = 0.92;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // ignore speech synthesis errors
+  }
 }
 
 export default function AiStudioModal({
   open,
   book,
+  books = [],
   activeGroup,
   defaultUnitNumber = 1,
+  initialMode = 'homework',
   onClose,
   onHomeworkAssigned,
 }) {
-  const totalUnits = Math.max(1, Number(book?.totalUnits) || 12);
+  const availableBooks = useMemo(() => {
+    const map = new Map();
+    if (book?.id) map.set(book.id, book);
+    (Array.isArray(books) ? books : []).forEach((b) => {
+      if (b?.id && !map.has(b.id)) map.set(b.id, b);
+    });
+    return Array.from(map.values());
+  }, [book, books]);
+
+  const [selectedBookId, setSelectedBookId] = useState(book?.id || availableBooks[0]?.id || '');
+  const selectedBook = useMemo(
+    () => availableBooks.find((b) => b.id === selectedBookId) || book || availableBooks[0] || null,
+    [availableBooks, selectedBookId, book]
+  );
+
+  const totalUnits = Math.max(1, Number(selectedBook?.totalUnits) || 12);
+
+  const [scopeMode, setScopeMode] = useState('unit'); // 'unit' | 'pages'
   const [selectedUnit, setSelectedUnit] = useState(
     Math.min(totalUnits, Math.max(1, Number(defaultUnitNumber) || 1))
   );
-  const [studioMode, setStudioMode] = useState('lesson_plan');
-  const [difficulty, setDifficulty] = useState('high');
+  const [pageStart, setPageStart] = useState(1);
+  const [pageEnd, setPageEnd] = useState(10);
+  const [studioMode, setStudioMode] = useState(initialMode || 'homework');
+  const [difficulty, setDifficulty] = useState('intermediate');
   const [extraNote, setExtraNote] = useState('');
+
   const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedText, setGeneratedText] = useState('');
-  const [generatedTitle, setGeneratedTitle] = useState('');
+  const [generatedData, setGeneratedData] = useState(null);
+  const [editedQuestions, setEditedQuestions] = useState([]);
+  const [editingIdx, setEditingIdx] = useState(-1);
+  const [showAnswerKey, setShowAnswerKey] = useState(false);
+  const [playingWordKey, setPlayingWordKey] = useState('');
+
   const [errorMsg, setErrorMsg] = useState('');
   const [assigningHw, setAssigningHw] = useState(false);
   const [hwAssignedSuccess, setHwAssignedSuccess] = useState(false);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setSelectedBookId(book?.id || availableBooks[0]?.id || '');
+      setSelectedUnit(Math.max(1, Number(defaultUnitNumber) || 1));
+      if (initialMode) setStudioMode(initialMode);
+      setHwAssignedSuccess(false);
+      setErrorMsg('');
+    }
+  }, [open, book?.id, defaultUnitNumber, initialMode, availableBooks]);
 
   const activeModeMeta = useMemo(
     () => STUDIO_MODES.find((m) => m.id === studioMode) || STUDIO_MODES[0],
     [studioMode]
   );
 
-  if (!open || !book) return null;
+  if (!open) return null;
+
+  const scopeLabel =
+    scopeMode === 'pages'
+      ? `${Math.min(pageStart, pageEnd)}–${Math.max(pageStart, pageEnd)}-betlar`
+      : `Unit ${selectedUnit}`;
 
   const handleGenerate = async () => {
     if (isGenerating) return;
+    if (!selectedBook) {
+      setErrorMsg('Avval kitob tanlang');
+      return;
+    }
     setIsGenerating(true);
     setErrorMsg('');
     setHwAssignedSuccess(false);
+    setEditingIdx(-1);
 
     try {
+      const safeStart = Math.max(1, Number(pageStart) || 1);
+      const safeEnd = Math.max(safeStart, Number(pageEnd) || safeStart);
       const data = await generateLibraryContent({
-        bookId: book.id,
-        bookTitle: book.title,
-        groupId: activeGroup?.id || book.groupId || '',
+        bookId: selectedBook.id,
+        bookTitle: selectedBook.title,
+        groupId: activeGroup?.id || selectedBook.groupId || '',
         groupName: activeGroup?.name || '',
-        unit: `Unit ${selectedUnit}`,
-        unitNumber: selectedUnit,
+        scopeMode,
+        unit: scopeMode === 'unit' ? `Unit ${selectedUnit}` : scopeLabel,
+        unitNumber: scopeMode === 'unit' ? selectedUnit : undefined,
+        pageStart: scopeMode === 'pages' ? safeStart : undefined,
+        pageEnd: scopeMode === 'pages' ? safeEnd : undefined,
         mode: studioMode,
         type: studioMode,
         difficulty,
         instructions: extraNote.trim(),
       });
 
-      const content = extractGeneratedText(data);
-      if (!content) {
-        throw new Error("AI bo'sh natija qaytardi. Qayta urinib ko'ring.");
+      const questionsList = Array.isArray(data?.questions) ? data.questions : [];
+      const vocabList = Array.isArray(data?.vocab_items) ? data.vocab_items : [];
+      const speakingList = Array.isArray(data?.speaking_parts) ? data.speaking_parts : [];
+      const lessonSections = Array.isArray(data?.lesson_sections) ? data.lesson_sections : [];
+      const fallbackText = extractFallbackMarkdown(data);
+
+      if (
+        questionsList.length === 0 &&
+        vocabList.length === 0 &&
+        speakingList.length === 0 &&
+        lessonSections.length === 0 &&
+        !fallbackText
+      ) {
+        throw new Error("Natija bo'sh qaytdi. Iltimos, qaytadan urinib ko'ring.");
       }
-      setGeneratedText(content);
-      setGeneratedTitle(
-        data?.title || `${book.title} · Unit ${selectedUnit}: ${activeModeMeta.title}`
-      );
+
+      setGeneratedData({
+        ...data,
+        title:
+          data?.title || `${selectedBook.title} · ${scopeLabel}: ${activeModeMeta.title}`,
+        summary_uz: data?.summary_uz || '',
+        source_book: data?.source_book || selectedBook.title,
+        unit_or_pages: data?.unit_or_pages || scopeLabel,
+        shuffle_per_student:
+          typeof data?.shuffle_per_student === 'boolean'
+            ? data.shuffle_per_student
+            : studioMode === 'homework' || studioMode === 'ielts_test',
+        lesson_sections: lessonSections,
+        vocab_items: vocabList,
+        speaking_parts: speakingList,
+        answer_key: Array.isArray(data?.answer_key) ? data.answer_key : [],
+        citations: Array.isArray(data?.citations) ? data.citations : [],
+        content: fallbackText,
+      });
+      setEditedQuestions(questionsList);
     } catch (err) {
       setErrorMsg(err?.message || "Material yaratib bo'lmadi");
     } finally {
@@ -129,22 +231,117 @@ export default function AiStudioModal({
     }
   };
 
+  const handlePlayWordAudio = async (key, text) => {
+    const clean = String(text || '').trim();
+    if (!clean || playingWordKey) return;
+    setPlayingWordKey(key);
+    try {
+      const tts = await requestTtsAudio(clean);
+      if (tts.ok && tts.audioDataUrl) {
+        const audio = new Audio(tts.audioDataUrl);
+        await new Promise((resolve) => {
+          audio.onended = resolve;
+          audio.onerror = resolve;
+          audio.play().catch(() => {
+            speakWithBrowserFallback(clean);
+            resolve();
+          });
+        });
+      } else {
+        speakWithBrowserFallback(clean);
+      }
+    } finally {
+      setPlayingWordKey('');
+    }
+  };
+
+  const handleUpdateQuestion = (idx, patch) => {
+    setEditedQuestions((prev) =>
+      prev.map((q, i) => (i === idx ? { ...q, ...patch } : q))
+    );
+  };
+
+  const handleDeleteQuestion = (idx) => {
+    setEditedQuestions((prev) => prev.filter((_, i) => i !== idx));
+    if (editingIdx === idx) setEditingIdx(-1);
+  };
+
+  const buildPlainSummaryText = () => {
+    if (!generatedData) return '';
+    const lines = [generatedData.title];
+    if (generatedData.summary_uz) lines.push(generatedData.summary_uz);
+    if (generatedData.lesson_sections?.length > 0) {
+      generatedData.lesson_sections.forEach((sec, idx) => {
+        lines.push(`\n${idx + 1}. ${sec.stage || sec.title} (${sec.duration_min || 10} daq)`);
+        if (sec.teacher_script_uz) lines.push(sec.teacher_script_uz);
+        if (sec.activity) lines.push(sec.activity);
+      });
+    }
+    if (editedQuestions.length > 0) {
+      lines.push('');
+      editedQuestions.forEach((q, idx) => {
+        lines.push(`${idx + 1}. ${q.prompt || q.question}`);
+        if (Array.isArray(q.options)) {
+          q.options.forEach((o, i) => lines.push(`   ${String.fromCharCode(65 + i)}) ${o}`));
+        }
+      });
+    }
+    if (generatedData.vocab_items?.length > 0) {
+      lines.push("\nLug'at va Dictation:");
+      generatedData.vocab_items.forEach((v, idx) => {
+        lines.push(`${idx + 1}. ${v.word}${v.translation_uz ? ` — ${v.translation_uz}` : ''}`);
+      });
+    }
+    if (generatedData.speaking_parts?.length > 0) {
+      lines.push('\nSpeaking savollari:');
+      generatedData.speaking_parts.forEach((sp) => {
+        lines.push(`- ${sp.part || 'Part'}: ${sp.prompt || sp.topic}`);
+      });
+    }
+    if (lines.length <= 2 && generatedData.content) {
+      return generatedData.content;
+    }
+    return lines.join('\n').trim();
+  };
+
   const handleAssignAsHomework = async () => {
-    if (!generatedText || assigningHw) return;
+    if (!generatedData || assigningHw) return;
     setAssigningHw(true);
     setErrorMsg('');
 
     try {
-      const tomorrow = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+      const dueAt = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
+      const targetVocab = (generatedData.vocab_items || [])
+        .map((v) => v?.word)
+        .filter(Boolean);
+      const descriptionText = buildPlainSummaryText();
+
       await createHomeworkAssignment({
-        groupId: activeGroup?.id || book.groupId || '',
-        bookId: book.id,
-        bookTitle: book.title,
-        unitLabel: `Unit ${selectedUnit}`,
-        title: generatedTitle || `Unit ${selectedUnit}: ${activeModeMeta.title}`,
-        description: generatedText,
+        groupId: activeGroup?.id || selectedBook?.groupId || '',
+        bookId: selectedBook?.id || '',
+        bookTitle: selectedBook?.title || generatedData.source_book || '',
+        unitLabel: scopeLabel,
+        pageRange: scopeMode === 'pages' ? `${pageStart}-${pageEnd}` : '',
+        title: generatedData.title,
+        description: descriptionText,
         type: activeModeMeta.homeworkType,
-        dueAt: tomorrow,
+        dueAt,
+        contentJson: {
+          mode: studioMode,
+          difficulty,
+          source_book: selectedBook?.title || generatedData.source_book || '',
+          unit_or_pages: scopeLabel,
+          pageRange: scopeMode === 'pages' ? `${pageStart}-${pageEnd}` : '',
+          shuffle_per_student: Boolean(generatedData.shuffle_per_student),
+          summary_uz: generatedData.summary_uz || '',
+          lesson_sections: generatedData.lesson_sections || [],
+          questions: editedQuestions,
+          vocab_items: generatedData.vocab_items || [],
+          target_vocab: targetVocab,
+          speaking_parts: generatedData.speaking_parts || [],
+          answer_key: generatedData.answer_key || [],
+          citations: generatedData.citations || [],
+        },
       });
       setHwAssignedSuccess(true);
       onHomeworkAssigned?.();
@@ -156,47 +353,49 @@ export default function AiStudioModal({
   };
 
   const handleCopy = async () => {
-    if (!generatedText) return;
+    const txt = buildPlainSummaryText();
+    if (!txt) return;
     try {
-      await navigator.clipboard.writeText(generatedText);
+      await navigator.clipboard.writeText(txt);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore
+      // ignore clipboard errors
     }
   };
 
   return (
     <div
-      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="AI Dars va Test Studiyasi"
+      aria-label="Dars, Test va Dictation studiyasi"
+      data-testid="material-studio-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
       <div
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#111722] shadow-2xl overflow-hidden"
+        className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200/80 dark:border-white/[0.08]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600/10 text-blue-700 dark:text-blue-400">
-              <Sparkles size={18} />
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+              <SlidersHorizontal size={18} />
             </div>
             <div className="min-w-0">
-              <h2 className="text-[16px] font-bold text-slate-900 dark:text-white truncate">
-                AI Dars va Test Studiyasi
+              <h2 className="text-[17px] font-bold text-slate-900 dark:text-white truncate">
+                Dars, Test va Dictation studiyasi
               </h2>
               <div className="flex items-center gap-2 text-[13px] text-slate-500 dark:text-slate-400 truncate">
                 <BookOpen size={12} />
-                <span className="truncate">{book.title}</span>
+                <span className="truncate">{selectedBook?.title || 'Kitob tanlang'}</span>
                 {activeGroup?.name && (
                   <>
                     <span>·</span>
-                    <span className="font-semibold text-blue-700 dark:text-blue-400">
+                    <span className="font-semibold text-indigo-700 dark:text-indigo-300">
                       {activeGroup.name}
                     </span>
                   </>
@@ -209,7 +408,7 @@ export default function AiStudioModal({
             type="button"
             onClick={onClose}
             aria-label="Yopish"
-            className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer"
+            className="h-8 w-8 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X size={18} />
           </button>
@@ -217,8 +416,8 @@ export default function AiStudioModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {/* Mode Selector */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {/* 4 Studio Modes */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {STUDIO_MODES.map((m) => {
               const Icon = m.icon;
               const active = studioMode === m.id;
@@ -230,26 +429,27 @@ export default function AiStudioModal({
                     setStudioMode(m.id);
                     setHwAssignedSuccess(false);
                   }}
-                  className={`text-left rounded-xl border p-3.5 transition-colors cursor-pointer ${
+                  className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
                     active
-                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-500/15'
-                      : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.02] hover:border-slate-300 dark:hover:border-white/20'
+                      ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15 shadow-sm'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 hover:border-indigo-300'
                   }`}
                 >
                   <div className="flex items-center gap-2">
-                    <Icon
-                      size={16}
-                      className={
+                    <span
+                      className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
                         active
-                          ? 'text-blue-700 dark:text-blue-300'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }
-                    />
-                    <span className="text-[13px] font-bold text-slate-900 dark:text-white">
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <Icon size={14} />
+                    </span>
+                    <span className="text-[13px] font-bold text-slate-900 dark:text-white leading-tight">
                       {m.title}
                     </span>
                   </div>
-                  <p className="mt-1.5 text-[13px] leading-snug text-slate-500 dark:text-slate-400">
+                  <p className="mt-2 text-[12px] leading-snug text-slate-500 dark:text-slate-400">
                     {m.subtitle}
                   </p>
                 </button>
@@ -257,80 +457,189 @@ export default function AiStudioModal({
             })}
           </div>
 
-          {/* Unit & Difficulty Controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[13px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Qaysi Unit asosida
-              </label>
-              <select
-                value={selectedUnit}
-                onChange={(e) => setSelectedUnit(Number(e.target.value) || 1)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-blue-600"
-              >
-                {Array.from({ length: totalUnits }).map((_, i) => (
-                  <option key={i + 1} value={i + 1}>
-                    Unit {i + 1}
-                    {book.unitTitles?.[i] ? `: ${book.unitTitles[i]}` : ''}
-                  </option>
-                ))}
-              </select>
+          {/* Book + Scope (Unit vs Page Range) + Difficulty Controls */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* Book selector */}
+              <div>
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Qaysi kitobdan
+                </label>
+                <select
+                  value={selectedBook?.id || ''}
+                  onChange={(e) => setSelectedBookId(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                >
+                  {availableBooks.length === 0 && (
+                    <option value="">Kitob topilmadi</option>
+                  )}
+                  {availableBooks.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Scope switcher + Unit or Page Range */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-300">
+                    Manba qamrovi
+                  </label>
+                  <div className="inline-flex rounded-lg bg-slate-200/80 dark:bg-slate-800 p-0.5 text-[11.5px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setScopeMode('unit')}
+                      className={`px-2.5 py-0.5 rounded-md transition cursor-pointer ${
+                        scopeMode === 'unit'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Unit bo&apos;yicha
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScopeMode('pages')}
+                      className={`px-2.5 py-0.5 rounded-md transition cursor-pointer ${
+                        scopeMode === 'pages'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Betlar oralig&apos;i
+                    </button>
+                  </div>
+                </div>
+
+                {scopeMode === 'unit' ? (
+                  <select
+                    value={selectedUnit}
+                    onChange={(e) => setSelectedUnit(Number(e.target.value) || 1)}
+                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                  >
+                    {Array.from({ length: totalUnits }).map((_, i) => (
+                      <option key={i + 1} value={i + 1}>
+                        Unit {i + 1}
+                        {selectedBook?.unitTitles?.[i] ? `: ${selectedBook.unitTitles[i]}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={1}
+                        value={pageStart}
+                        onChange={(e) => setPageStart(Math.max(1, Number(e.target.value) || 1))}
+                        aria-label="Dan-bet"
+                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] pl-3 pr-14 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-slate-400">
+                        dan-bet
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        min={pageStart}
+                        value={pageEnd}
+                        onChange={(e) =>
+                          setPageEnd(Math.max(pageStart, Number(e.target.value) || pageStart))
+                        }
+                        aria-label="Gacha-bet"
+                        className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] pl-3 pr-16 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-slate-400">
+                        gacha-bet
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div>
-              <label className="block text-[13px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Murakkablik darajasi
-              </label>
-              <select
-                value={difficulty}
-                onChange={(e) => setDifficulty(e.target.value)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-blue-600"
-              >
-                <option value="standard">Standart dars darajasi</option>
-                <option value="high">Yuqori IELTS darajasi</option>
-                <option value="challenge">Chuqurlashtirilgan imtihon</option>
-              </select>
+            {/* 3 Difficulty Tiers + Extra Note */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div>
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Murakkablik darajasi (3 bosqich)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {DIFFICULTY_TIERS.map((tier) => {
+                    const active = difficulty === tier.id;
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => setDifficulty(tier.id)}
+                        className={`rounded-xl border px-2.5 py-2 text-left transition cursor-pointer ${
+                          active
+                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-200 hover:border-indigo-400'
+                        }`}
+                      >
+                        <div className="text-[12px] font-bold leading-tight truncate">
+                          {tier.label}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Ustoz eslatmasi (ixtiyoriy)
+                </label>
+                <input
+                  type="text"
+                  value={extraNote}
+                  onChange={(e) => setExtraNote(e.target.value)}
+                  placeholder="Masalan: 12 ta savol, Past Continuous va lug'atga urg'u"
+                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-indigo-500"
+                />
+              </div>
             </div>
 
-            <div>
-              <label className="block text-[13px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                Qo&apos;shimcha talab
-              </label>
-              <input
-                type="text"
-                value={extraNote}
-                onChange={(e) => setExtraNote(e.target.value)}
-                placeholder="Masalan: 15 ta savol va javob kaliti"
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50 dark:bg-white/[0.03] px-3 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-blue-600"
-              />
-            </div>
-          </div>
+            <div className="flex items-center justify-between gap-3 flex-wrap pt-1">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <button
+                  type="button"
+                  id="btnGenerateStudioMaterial"
+                  disabled={isGenerating || !selectedBook}
+                  onClick={handleGenerate}
+                  className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-[13.5px] font-semibold text-white disabled:opacity-50 transition cursor-pointer shadow-sm"
+                >
+                  {isGenerating ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : (
+                    <SlidersHorizontal size={15} />
+                  )}
+                  <span>{isGenerating ? 'Material tayyorlanmoqda...' : 'Material tuzish'}</span>
+                </button>
 
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={handleGenerate}
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-blue-700 text-[13.5px] font-semibold text-white hover:bg-blue-800 disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {isGenerating ? (
-                <Loader2 size={15} className="animate-spin" />
-              ) : (
-                <Sparkles size={15} />
+                {generatedData && (
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 cursor-pointer"
+                  >
+                    {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
+                    <span>{copied ? 'Nusxalandi' : 'Nusxa olish'}</span>
+                  </button>
+                )}
+              </div>
+
+              {(studioMode === 'homework' || studioMode === 'ielts_test') && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-3 py-1 text-[12px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <Shuffle size={12} />
+                  Har bir o&apos;quvchi uchun alohida aralashtiriladi
+                </span>
               )}
-              <span>{isGenerating ? 'Tayyorlanmoqda...' : 'AI bilan yaratish'}</span>
-            </button>
-
-            {generatedText && (
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-slate-200 dark:border-white/[0.12] text-[13px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
-              >
-                {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                <span>{copied ? 'Nusxalandi' : 'Nusxa olish'}</span>
-              </button>
-            )}
+            </div>
           </div>
 
           {errorMsg && (
@@ -340,38 +649,346 @@ export default function AiStudioModal({
             </div>
           )}
 
-          {/* Generated Result Preview */}
-          {generatedText && (
-            <div className="rounded-xl border border-slate-200 dark:border-white/[0.1] bg-slate-50/70 dark:bg-[#0D1322] p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-3 flex-wrap border-b border-slate-200/80 dark:border-white/[0.08] pb-3">
-                <div className="text-[14px] font-bold text-slate-900 dark:text-white">
-                  {generatedTitle}
-                </div>
-                {hwAssignedSuccess ? (
-                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 size={15} />
-                    <span>Guruhga uyga vazifa sifatida biriktirildi</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={assigningHw}
-                    onClick={handleAssignAsHomework}
-                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-emerald-600 text-[12.5px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition cursor-pointer"
-                  >
-                    {assigningHw ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <ClipboardCheck size={14} />
+          {/* Teacher Preview Canvas */}
+          {generatedData && (
+            <div
+              data-testid="studio-preview-panel"
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1117] p-5 space-y-5"
+            >
+              {/* Preview Header + Assign CTA */}
+              <div className="flex items-start justify-between gap-3 flex-wrap border-b border-slate-200/80 dark:border-slate-800 pb-4">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    <span>{generatedData.source_book}</span>
+                    <span>·</span>
+                    <span>{generatedData.unit_or_pages}</span>
+                    {generatedData.citations?.length > 0 && (
+                      <>
+                        <span>·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Manba: {generatedData.citations.slice(0, 3).join(', ')}
+                        </span>
+                      </>
                     )}
-                    <span>Uyga vazifa sifatida biriktirish</span>
-                  </button>
-                )}
+                  </div>
+                  <h3 className="text-[16.5px] font-bold text-slate-900 dark:text-white">
+                    {generatedData.title}
+                  </h3>
+                  {generatedData.summary_uz && (
+                    <p className="text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {generatedData.summary_uz}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  {editedQuestions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAnswerKey((p) => !p)}
+                      className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 cursor-pointer"
+                    >
+                      {showAnswerKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      <span>{showAnswerKey ? 'Kalitni yashirish' : 'Javob kaliti'}</span>
+                    </button>
+                  )}
+
+                  {hwAssignedSuccess ? (
+                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 px-3.5 py-2 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 size={15} />
+                      <span>Guruhga uyga vazifa sifatida yuborildi</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      id="btnAssignGeneratedHomework"
+                      disabled={assigningHw}
+                      onClick={handleAssignAsHomework}
+                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-semibold text-white disabled:opacity-50 transition cursor-pointer"
+                    >
+                      {assigningHw ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <ClipboardCheck size={14} />
+                      )}
+                      <span>Tanlangan guruhga uyga vazifa sifatida yuborish</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="bis-ai-markdown max-h-[340px] overflow-y-auto pr-1 text-[13.5px] leading-relaxed text-slate-800 dark:text-slate-100">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{generatedText}</ReactMarkdown>
-              </div>
+              {/* 1. Lesson Plan Sections */}
+              {generatedData.lesson_sections?.length > 0 && (
+                <div className="space-y-3">
+                  <div className="text-[13px] font-bold text-slate-800 dark:text-slate-200">
+                    Dars bosqichlari ({generatedData.lesson_sections.length} ta)
+                  </div>
+                  <div className="space-y-2.5">
+                    {generatedData.lesson_sections.map((sec, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[14px] font-bold text-slate-900 dark:text-white">
+                            {idx + 1}. {sec.stage || sec.title}
+                          </span>
+                          {sec.duration_min && (
+                            <span className="rounded-full bg-indigo-50 dark:bg-indigo-500/15 px-2.5 py-0.5 text-[11.5px] font-bold text-indigo-700 dark:text-indigo-300 tabular-nums">
+                              {sec.duration_min} daqiqa
+                            </span>
+                          )}
+                        </div>
+                        {sec.objective && (
+                          <div className="text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            Maqsad: {sec.objective}
+                          </div>
+                        )}
+                        {sec.teacher_script_uz && (
+                          <p className="text-[13px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                            {sec.teacher_script_uz}
+                          </p>
+                        )}
+                        {sec.activity && (
+                          <div className="text-[12.5px] text-slate-600 dark:text-slate-400">
+                            Mashq: {sec.activity}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. Editable Question Cards */}
+              {editedQuestions.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[13px] font-bold text-slate-800 dark:text-slate-200">
+                      Savollar ({editedQuestions.length} ta)
+                    </span>
+                    <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                      Istalgan savolni tahrirlash yoki olib tashlash mumkin
+                    </span>
+                  </div>
+
+                  <div className="space-y-3">
+                    {editedQuestions.map((q, idx) => {
+                      const isEditing = editingIdx === idx;
+                      return (
+                        <div
+                          key={q.id || idx}
+                          className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex-1 min-w-0">
+                              {isEditing ? (
+                                <input
+                                  type="text"
+                                  value={q.prompt || q.question || ''}
+                                  onChange={(e) =>
+                                    handleUpdateQuestion(idx, {
+                                      prompt: e.target.value,
+                                      question: e.target.value,
+                                    })
+                                  }
+                                  className="w-full h-9 rounded-lg border border-indigo-400 bg-white dark:bg-[#0D1117] px-2.5 text-[13.5px] font-semibold text-slate-900 dark:text-white outline-none"
+                                />
+                              ) : (
+                                <div className="text-[14px] font-bold text-slate-900 dark:text-white leading-snug">
+                                  {idx + 1}. {q.prompt || q.question}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {q.page_ref && (
+                                <span className="rounded-md bg-slate-200/80 dark:bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                  {q.page_ref}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingIdx(isEditing ? -1 : idx)}
+                                title="Tahrirlash"
+                                aria-label="Savolni tahrirlash"
+                                className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                {isEditing ? <Check size={14} /> : <Pencil size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteQuestion(idx)}
+                                title="O'chirish"
+                                aria-label="Savolni o'chirish"
+                                className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {Array.isArray(q.options) && q.options.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {q.options.map((opt, oIdx) => {
+                                const letter = String.fromCharCode(65 + oIdx);
+                                const isAns =
+                                  showAnswerKey &&
+                                  (String(q.answer || '').trim().toUpperCase() === letter ||
+                                    String(q.answer || '').trim().toLowerCase() ===
+                                      String(opt || '').trim().toLowerCase());
+                                return (
+                                  <div
+                                    key={oIdx}
+                                    className={`rounded-lg border px-3 py-1.5 text-[13px] ${
+                                      isAns
+                                        ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 font-bold'
+                                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300'
+                                    }`}
+                                  >
+                                    {letter}) {opt}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {showAnswerKey && (
+                            <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 px-3 py-2 text-[12.5px] space-y-1">
+                              <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                                To&apos;g&apos;ri javob: {q.answer || 'Kitob asosida'}
+                              </div>
+                              {q.explanation_uz && (
+                                <div className="text-slate-700 dark:text-slate-300">
+                                  Izoh: {q.explanation_uz}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. Dictation & Vocabulary with Audio Playback */}
+              {generatedData.vocab_items?.length > 0 && (
+                <div className="space-y-3">
+                  <div className="text-[13px] font-bold text-slate-800 dark:text-slate-200">
+                    Dictation va faol lug&apos;at ({generatedData.vocab_items.length} ta so&apos;z)
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {generatedData.vocab_items.map((item, idx) => {
+                      const wordKey = `vocab-${idx}`;
+                      const isPlaying = playingWordKey === wordKey;
+                      return (
+                        <div
+                          key={wordKey}
+                          className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3.5 flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-[14.5px] font-extrabold text-slate-900 dark:text-white">
+                                {item.word}
+                              </span>
+                              {item.ipa && (
+                                <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                                  {item.ipa}
+                                </span>
+                              )}
+                            </div>
+                            {item.translation_uz && (
+                              <div className="text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                {item.translation_uz}
+                              </div>
+                            )}
+                            {item.example && (
+                              <div className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug">
+                                {item.example}
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handlePlayWordAudio(
+                                wordKey,
+                                item.dictation_sentence || item.example || item.word
+                              )
+                            }
+                            disabled={Boolean(playingWordKey)}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[12px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25 disabled:opacity-50 shrink-0 cursor-pointer"
+                          >
+                            {isPlaying ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <Volume2 size={13} />
+                            )}
+                            <span>Tinglash</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Speaking Part 1/2/3 Cards */}
+              {generatedData.speaking_parts?.length > 0 && (
+                <div className="space-y-3">
+                  <div className="text-[13px] font-bold text-slate-800 dark:text-slate-200">
+                    Speaking mashg&apos;ulotlari
+                  </div>
+                  <div className="space-y-2.5">
+                    {generatedData.speaking_parts.map((sp, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-4 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 dark:bg-amber-500/15 px-2.5 py-0.5 text-[11.5px] font-bold text-amber-700 dark:text-amber-300">
+                            <Mic size={11} />
+                            {sp.part || `Part ${idx + 1}`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handlePlayWordAudio(`sp-${idx}`, sp.prompt || sp.topic)}
+                            disabled={Boolean(playingWordKey)}
+                            className="inline-flex items-center gap-1 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                          >
+                            <Volume2 size={13} />
+                            <span>O&apos;qib berish</span>
+                          </button>
+                        </div>
+                        <div className="text-[14px] font-bold text-slate-900 dark:text-white">
+                          {sp.prompt || sp.topic}
+                        </div>
+                        {Array.isArray(sp.bullets) && sp.bullets.length > 0 && (
+                          <ul className="list-disc pl-5 space-y-1 text-[13px] text-slate-600 dark:text-slate-300">
+                            {sp.bullets.map((b, bIdx) => (
+                              <li key={bIdx}>{b}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Markdown fallback if only prose content was returned */}
+              {editedQuestions.length === 0 &&
+                !generatedData.lesson_sections?.length &&
+                !generatedData.vocab_items?.length &&
+                !generatedData.speaking_parts?.length &&
+                generatedData.content && (
+                  <div className="bis-ai-markdown max-h-[360px] overflow-y-auto pr-1 text-[13.5px] leading-relaxed text-slate-800 dark:text-slate-100">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                      {generatedData.content}
+                    </ReactMarkdown>
+                  </div>
+                )}
             </div>
           )}
         </div>

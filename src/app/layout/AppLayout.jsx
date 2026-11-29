@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Wallet,
+  BookMarked,
   BookOpen,
   Calendar,
   MessageSquare,
@@ -60,8 +61,9 @@ const NAV_ITEMS = [
       { id: 'finance-salary', label: 'Oylik daromad', icon: Coins, path: '/app/finance/salary' },
     ],
   },
+  { id: 'my-lessons', label: 'Darslarim', icon: BookMarked, path: '/app/my-lessons' },
   { id: 'lessons', label: 'Kutubxona', icon: BookOpen, path: '/app/lessons' },
-  { id: 'homework', label: 'Vazifalar', icon: ClipboardList, path: '/app/homework' },
+  { id: 'homework', label: 'Uyga vazifalar', icon: ClipboardList, path: '/app/homework' },
   { id: 'timetable', label: 'Dars jadvali', icon: Calendar, path: '/app/timetable' },
   { id: 'messages', label: 'Xabarlar', icon: MessageSquare, path: '/app/messages' },
   { id: 'ranking', label: 'Reyting', icon: Trophy, path: '/app/ranking' },
@@ -80,8 +82,9 @@ const SCREEN_TITLES_MAP = {
   '/app/finance/salary': 'Moliya • Oylik daromad',
   '/app/finance/groups': 'Guruhlar',
   '/app/finance/top': "A'lochilar",
+  '/app/my-lessons': 'Darslarim',
   '/app/lessons': 'Kutubxona',
-  '/app/homework': 'Vazifalar',
+  '/app/homework': 'Uyga vazifalar',
   '/app/timetable': 'Dars jadvali',
   '/app/messages': 'Xabarlar',
   '/app/ranking': 'Reyting',
@@ -666,11 +669,14 @@ export default function AppLayout() {
           },
           {
             id: 'kutubxona',
-            label: 'Kutubxona',
-            path: '/app/lessons',
-            icon: BookOpen,
+            label: 'Darslar',
+            path: '/app/my-lessons',
+            icon: BookMarked,
             isActive: (p) =>
-              p.startsWith('/app/lessons') || p === '/app/journal' || p === '/app/timetable',
+              p.startsWith('/app/my-lessons') ||
+              p.startsWith('/app/lessons') ||
+              p === '/app/journal' ||
+              p === '/app/timetable',
           },
           {
             id: 'profil',

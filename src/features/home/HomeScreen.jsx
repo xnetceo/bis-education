@@ -11,6 +11,11 @@ import {
 } from '../finance/financeUtils';
 import {
   Users,
+  UserPlus,
+  Award,
+  UserX,
+  ShieldAlert,
+  Wallet,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -58,15 +63,49 @@ const MONTH_CALENDAR_COLS = [
   ],
 ];
 
-const STATUS_TONE_BAR = {
-  total: '#1D4ED8',
-  active: '#059669',
-  new_trial: '#D97706',
-  green_list: '#0F766E',
-  potential_fail: '#EA580C',
-  absent: '#DC2626',
-  red_list: '#BE123C',
-  black_list: '#334155',
+const KPI_CARD_STYLES = {
+  total: {
+    icon: Users,
+    iconColor: '#3730A3',
+    badgeBg: 'rgba(79, 70, 229, 0.12)',
+    caption: (n) => (n > 0 ? 'Barcha faol guruhlar' : "O'quvchilar ro'yxati"),
+  },
+  new_trial: {
+    icon: UserPlus,
+    iconColor: '#D97706',
+    badgeBg: 'rgba(217, 119, 6, 0.13)',
+    caption: (n) => (n > 0 ? 'Sinov jarayonida' : 'Yangi sinov yo‘q'),
+  },
+  green_list: {
+    icon: Award,
+    iconColor: '#059669',
+    badgeBg: 'rgba(5, 150, 105, 0.12)',
+    caption: (n) => (n > 0 ? 'Yuqori natijali' : 'Maqsad sari'),
+  },
+  potential_fail: {
+    icon: AlertCircle,
+    iconColor: '#EA580C',
+    badgeBg: 'rgba(234, 88, 12, 0.12)',
+    caption: (n) => (n > 0 ? 'Alohida e’tibor' : 'Xavf kuzatilmadi'),
+  },
+  absent: {
+    icon: UserX,
+    iconColor: '#E11D48',
+    badgeBg: 'rgba(225, 29, 72, 0.12)',
+    caption: (n) => (n > 0 ? 'Bugungi yo‘qlama' : 'Barchasi darsda'),
+  },
+  red_list: {
+    icon: ShieldAlert,
+    iconColor: '#BE123C',
+    badgeBg: 'rgba(190, 18, 60, 0.12)',
+    caption: (n) => (n > 0 ? 'Ko‘mak darsi kerak' : 'Nazorat tinch'),
+  },
+  black_list: {
+    icon: Wallet,
+    iconColor: '#4338CA',
+    badgeBg: 'rgba(67, 56, 202, 0.12)',
+    caption: (n) => (n > 0 ? 'To‘lov kutilmoqda' : 'Qarzdorlik yo‘q'),
+  },
 };
 
 export default function HomeScreen() {
@@ -192,11 +231,13 @@ export default function HomeScreen() {
 
   return (
     <section className="screen-view active" id="screen-home">
-      {/* Architectural KPI Status Strip */}
+      {/* 7 Hand-Crafted KPI Cards with Distinct Soft-Tinted Icon Badges */}
       <div className="status-cards-grid" id="home8StatusCards">
         {STATUS_CARDS_META.map((c) => {
           const liveCount = dynamicStatusCounts[c.key] ?? 0;
-          const tone = STATUS_TONE_BAR[c.key] || '#1D4ED8';
+          const styleMeta = KPI_CARD_STYLES[c.key] || KPI_CARD_STYLES.total;
+          const KpiIcon = styleMeta.icon;
+          const captionText = styleMeta.caption(liveCount);
           return (
             <button
               key={c.key}
@@ -208,14 +249,24 @@ export default function HomeScreen() {
               <div className="sc-kpi-top">
                 <span className="sc-num-compact">{liveCount}</span>
                 <span
-                  className="sc-tone-bar"
-                  style={{ backgroundColor: tone }}
+                  className="sc-icon-badge"
+                  style={{
+                    backgroundColor: styleMeta.badgeBg,
+                    color: styleMeta.iconColor,
+                  }}
                   aria-hidden="true"
-                />
+                >
+                  <KpiIcon size={18} strokeWidth={2.2} />
+                </span>
               </div>
-              <span className="sc-label-compact" title={c.label}>
-                {c.label}
-              </span>
+              <div className="sc-kpi-body">
+                <span className="sc-label-compact" title={c.label}>
+                  {c.label}
+                </span>
+                <span className="sc-caption-compact" title={captionText}>
+                  {captionText}
+                </span>
+              </div>
             </button>
           );
         })}
@@ -890,7 +941,7 @@ export default function HomeScreen() {
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              {formatStudentParentLabel(s) || s.parentName || s.phone || '—'}
+                              {formatStudentParentLabel(s) || s.parentName || s.phone || "Aloqa kiritilmagan"}
                             </div>
                           </div>
                         </div>
@@ -1027,7 +1078,9 @@ export default function HomeScreen() {
                               style={{ textAlign: 'center' }}
                               title="Bayram / dam olish kuni"
                             >
-                              <span className="matrix-holiday-dash">—</span>
+                              <span className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                                Dam
+                              </span>
                             </td>
                           );
                         }
@@ -1146,7 +1199,7 @@ export default function HomeScreen() {
                     fontSize: 13,
                   }}
                 >
-                  Hozircha o&apos;quvchilar qo&apos;shilmagan — 0 ta o&apos;quvchi
+                  Hozircha o&apos;quvchilar qo&apos;shilmagan · 0 ta o&apos;quvchi
                 </div>
               )}
               {matrixStudents.map((s) => {

@@ -5,7 +5,7 @@ import {
   Check,
   Palette,
   Pipette,
-  Sparkles,
+  Zap,
   Star,
 } from 'lucide-react';
 import {
@@ -476,8 +476,8 @@ export function ChatSettingsSubview({
             }}
             className="tg-settings-menu-row"
           >
-            <span className="tg-settings-circle-icon bg-[#8B5CF6]">
-              <Sparkles size={18} className="text-white" />
+            <span className="tg-settings-circle-icon bg-[#4F46E5]">
+              <Zap size={18} className="text-white" />
             </span>
             <span className="min-w-0 flex-1 truncate text-left text-[14.5px] font-medium">
               Quvvat tejash

@@ -28,7 +28,7 @@ import {
   Send,
   Settings,
   Smile,
-  Sparkles,
+  GraduationCap,
   Trash2,
   Undo2,
   X,
@@ -1875,10 +1875,10 @@ export default function MessengerScreen() {
                       id="btnOpenBisAiFromChat"
                       onClick={() => openAiModal()}
                       className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-[12px] font-bold text-indigo-300 transition hover:bg-indigo-500/25"
-                      title="BIS AI Yordamchini ochish (barcha chatlarni tahlil qiladi)"
+                      title="Ustoz yordamchisini ochish"
                     >
-                      <Sparkles size={14} />
-                      <span>BIS AI</span>
+                      <GraduationCap size={14} />
+                      <span>Yordamchi</span>
                     </button>
                     <button
                       type="button"

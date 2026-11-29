@@ -11,10 +11,13 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
 import {
   extractTextFromBuffer,
   detectUnitsAndChunkText,
   retrieveTopRagChunks,
+  filterChunksByPageRange,
+  extractKeyVocabularyFromChunks,
   buildBookPacingSchedule,
   computeHomeworkEvidenceMetrics,
 } from './ragEngine.ts';
@@ -31,9 +34,14 @@ import {
 import {
   uploadBufferToR2,
   getR2PresignedUrl,
+  getObjectBufferFromR2,
   isR2Configured,
   normalizeR2Prefix,
 } from './r2Storage.ts';
+import {
+  getGroupUnitProgress,
+  upsertGroupUnitProgress,
+} from './teacherMemory.ts';
 import { formatSupabaseError } from './supabaseFallbackHelpers.ts';
 
 export interface RagRouteDeps {
@@ -171,11 +179,7 @@ async function sbRest(
   if (!cfg.url || !cfg.serviceKey) {
     return { ok: false, status: 0, data: null, errText: 'Supabase sozlanmagan' };
   }
-  const headers: Record<string, string> = {
-    apikey: cfg.serviceKey,
-    Authorization: `Bearer ${cfg.serviceKey}`,
-    Accept: 'application/json',
-  };
+  const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.serviceKey);
   if (payload !== undefined) headers['Content-Type'] = 'application/json';
   if (prefer) headers['Prefer'] = prefer;
   try {
@@ -229,8 +233,7 @@ async function uploadToSupabaseStorage(
     const resp = await fetch(uploadUrl, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${cfg.serviceKey}`,
-        apikey: cfg.serviceKey,
+        ...buildSupabaseAuthHeaders(cfg.serviceKey),
         'Content-Type': contentType || 'application/octet-stream',
         'x-upsert': 'true',
       },
@@ -364,7 +367,7 @@ function buildLessonUnitScheduleRows(params: {
       sampleExcerpt: '',
     })),
     totalLessons: safeLessons,
-    unitsCount: safeUnits,
+    unitsCountOverride: safeUnits,
     scheduleDays: 'Du-Cho-Ju',
     startDateIso: params.startDate || getTashkentNow().date,
   });
@@ -570,6 +573,188 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       signedUrl,
       url: signedUrl,
       expiresIn,
+    });
+  });
+
+  // Authenticated raw media/PDF byte stream proxy for PDF.js <canvas> rendering (zero SSRF, strict path allowlist)
+  app.get('/api/media/stream', async (req: Request, res: Response) => {
+    const authHeader =
+      String(req.headers.authorization || '').trim() ||
+      (req.query.token ? `Bearer ${String(req.query.token).trim()}` : '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const rawPath = String(req.query.path || '').trim();
+    const check = validateStoragePath(rawPath);
+    if (!check.valid) {
+      res.status(400).json({ ok: false, error: "Noto'g'ri fayl manzili" });
+      return;
+    }
+
+    const teacherId = resolveTeacherUuid(user).replace(/[^a-zA-Z0-9_-]/g, '');
+    const role = String(user.dbRole || user.role || 'teacher').toLowerCase();
+    const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
+    const isSharedCenterBook =
+      (check.bucket === 'library-books' || check.bucket === 'bis-library') &&
+      check.ownerPrefix === 'center';
+    const isChatShared = check.bucket === 'chat-media' || check.bucket === 'bis-chat-media';
+
+    if (!isAdmin && !isSharedCenterBook && !isChatShared && check.ownerPrefix !== teacherId) {
+      res.status(403).json({ ok: false, error: "Ushbu faylga kirish huquqi yo'q" });
+      return;
+    }
+
+    const canonicalPath = `${check.bucket}/${check.objectPath}`;
+    const ext = path.extname(check.objectPath).toLowerCase();
+    const fallbackMime =
+      ext === '.pdf'
+        ? 'application/pdf'
+        : ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg' || ext === '.jpeg'
+        ? 'image/jpeg'
+        : ext === '.webp'
+        ? 'image/webp'
+        : ext === '.mp3'
+        ? 'audio/mpeg'
+        : 'application/octet-stream';
+
+    // 1) Primary: Cloudflare R2 direct object fetch
+    if (isR2Configured()) {
+      const obj = await getObjectBufferFromR2(canonicalPath);
+      if (obj && obj.buffer.length > 0) {
+        res.setHeader('Content-Type', obj.contentType || fallbackMime);
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(obj.buffer);
+        return;
+      }
+    }
+
+    // 2) Fallback: Supabase Storage authenticated download
+    const cfg = deps.resolveSupabaseConfig();
+    if (cfg.url && cfg.serviceKey) {
+      const encodedObj = check.objectPath.split('/').map(encodeURIComponent).join('/');
+      const sbUrl = `${cfg.url}/storage/v1/object/authenticated/${encodeURIComponent(check.bucket)}/${encodedObj}`;
+      try {
+        const resp = await fetch(sbUrl, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${cfg.serviceKey}`,
+            apikey: cfg.serviceKey,
+          },
+          signal: AbortSignal.timeout(20000),
+        });
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          res.setHeader(
+            'Content-Type',
+            String(resp.headers.get('content-type') || fallbackMime).split(';')[0]
+          );
+          res.setHeader('Cache-Control', 'private, max-age=300');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.send(buf);
+          return;
+        }
+      } catch {
+        // fall through to local file check
+      }
+    }
+
+    // 3) Tertiary: Local uploads directory (strict basename confinement)
+    const safeLocalName = path.basename(check.objectPath);
+    const localFullPath = path.resolve(deps.uploadsDir, safeLocalName);
+    if (localFullPath.startsWith(path.resolve(deps.uploadsDir)) && fs.existsSync(localFullPath)) {
+      res.setHeader('Content-Type', fallbackMime);
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.sendFile(localFullPath);
+      return;
+    }
+
+    res.status(404).json({ ok: false, error: 'Fayl topilmadi' });
+  });
+
+  // ==========================================================================
+  // 1B. GROUP UNIT PROGRESS TRACKER (Darslarim Curriculum Center)
+  //     GET  /api/groups/:groupId/unit-progress
+  //     POST /api/groups/:groupId/unit-progress
+  // ==========================================================================
+  app.get('/api/groups/:groupId/unit-progress', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const groupId = String(req.params.groupId || '').trim();
+    if (!groupId) {
+      res.status(400).json({ ok: false, error: 'Guruh tanlanishi shart' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    const progress = await getGroupUnitProgress(cfg, teacherId, groupId);
+    res.json({ ok: true, progress });
+  });
+
+  app.post('/api/groups/:groupId/unit-progress', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const groupId = String(req.params.groupId || '').trim();
+    if (!groupId) {
+      res.status(400).json({ ok: false, error: 'Guruh tanlanishi shart' });
+      return;
+    }
+    const body = req.body || {};
+    const cfg = deps.resolveSupabaseConfig();
+    const progress = await upsertGroupUnitProgress(cfg, teacherId, {
+      groupId,
+      bookId: body.bookId ?? body.book_id,
+      bookTitle: body.bookTitle ?? body.book_title,
+      currentUnit: body.currentUnit ?? body.current_unit,
+      totalUnits: body.totalUnits ?? body.total_units,
+      completedUnits: body.completedUnits ?? body.completed_units,
+      extraUnits: body.extraUnits ?? body.extra_units,
+    });
+    res.json({ ok: true, progress });
+  });
+
+  // ==========================================================================
+  // 1C. MAGPIE TTS AUDIO ENDPOINT (Dictation & Pronunciation Studio)
+  //     POST /api/library/tts
+  // ==========================================================================
+  app.post('/api/library/tts', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const text = String(req.body?.text || '').trim().slice(0, 1200);
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'Ovozga aylantirish uchun matn kiriting' });
+      return;
+    }
+    const audio = await callNvidiaTts(text);
+    if (!audio) {
+      res.json({
+        ok: true,
+        fallbackWebSpeech: true,
+        text,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      fallbackWebSpeech: false,
+      mimeType: audio.mimeType,
+      audioDataUrl: `data:${audio.mimeType};base64,${audio.buffer.toString('base64')}`,
     });
   });
 
@@ -920,7 +1105,9 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
   });
 
   // ==========================================================================
-  // 4. RAG-GROUNDED GENERATION (lesson_plan | exercises | ielts_test | voice_test)
+  // 4. REAL 3-TIER PEDAGOGICAL STUDIO (lesson_plan | homework | ielts_test | voice_dictation)
+  //    Supports Unit OR Exact Page Range (pageStart..pageEnd), On-Demand Book Indexing,
+  //    Strict Structured JSON Preview, Zero Fake Stubs & Magpie TTS Audio
   //    POST /api/library/generate
   // ==========================================================================
   app.post('/api/library/generate', jsonLimit, async (req: Request, res: Response) => {
@@ -932,84 +1119,213 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const teacherId = resolveTeacherUuid(user);
     const {
       bookId,
+      bookTitle: requestedBookTitle = '',
+      groupId = '',
+      groupName = '',
+      scopeMode = 'unit',
       unitNumber,
+      pageStart,
+      pageEnd,
       type = 'lesson_plan',
       difficulty = 'standard',
+      questionCount = 10,
       topic = '',
+      fallbackText = '',
     } = req.body || {};
 
-    if (!bookId) {
-      res.status(400).json({ ok: false, error: 'Kitob tanlanishi shart' });
+    if (!bookId && !String(topic || '').trim()) {
+      res.status(400).json({ ok: false, error: 'Kitob yoki mavzu tanlanishi shart' });
       return;
     }
 
-    const validTypes = new Set(['lesson_plan', 'exercises', 'ielts_test', 'voice_test']);
-    const genType = validTypes.has(String(type)) ? String(type) : 'lesson_plan';
-    const genDiff = difficulty === 'ielts_hard' ? 'ielts_hard' : 'standard';
-    const unitNum = unitNumber != null && unitNumber !== '' ? Number(unitNumber) : null;
+    const rawType = String(type || 'lesson_plan').trim().toLowerCase();
+    const genType: 'lesson_plan' | 'homework' | 'ielts_test' | 'voice_dictation' =
+      rawType === 'exercises' || rawType === 'homework'
+        ? 'homework'
+        : rawType === 'ielts_test'
+        ? 'ielts_test'
+        : rawType === 'voice_test' || rawType === 'voice_dictation' || rawType === 'dictation'
+        ? 'voice_dictation'
+        : 'lesson_plan';
+
+    const rawDiff = String(difficulty || 'standard').trim().toLowerCase();
+    const genDiff: 'standard' | 'intermediate' | 'ielts_hard' =
+      rawDiff === 'ielts_hard'
+        ? 'ielts_hard'
+        : rawDiff === 'intermediate'
+        ? 'intermediate'
+        : 'standard';
+
+    const safeCount = Math.max(5, Math.min(20, Math.round(Number(questionCount) || 10)));
+    const isPagesScope =
+      scopeMode === 'pages' ||
+      (pageStart != null && pageStart !== '') ||
+      (pageEnd != null && pageEnd !== '');
+    const pStart = pageStart != null && pageStart !== '' ? Math.max(1, Math.floor(Number(pageStart))) : null;
+    const pEnd = pageEnd != null && pageEnd !== '' ? Math.max(1, Math.floor(Number(pageEnd))) : null;
+    const unitNum =
+      !isPagesScope && unitNumber != null && unitNumber !== '' ? Number(unitNumber) : null;
 
     const cfg = deps.resolveSupabaseConfig();
+    let resolvedBookTitle = String(requestedBookTitle || '').trim();
+    let bookRow: any = null;
     let candidateChunks: Array<{ unit_number: number; page_number: number; content: string; book_id: string }> = [];
+
+    // Resolve book metadata for title & potential on-demand indexing
+    if (bookId && cfg.url && cfg.serviceKey && isUuid(String(bookId))) {
+      const bMeta = await sbRest(
+        cfg,
+        'GET',
+        `library_books?id=eq.${encodeURIComponent(String(bookId))}&limit=1`
+      );
+      if (bMeta.ok && Array.isArray(bMeta.data) && bMeta.data[0]) {
+        bookRow = bMeta.data[0];
+        if (!resolvedBookTitle) resolvedBookTitle = String(bookRow.title || '');
+      }
+    }
 
     const searchQuery =
       String(topic || '').trim() ||
-      `Unit ${unitNum ?? 1} ${genType} ${genDiff === 'ielts_hard' ? 'IELTS C1 academic' : 'grammar vocabulary exercises'}`;
+      (isPagesScope
+        ? `${resolvedBookTitle} pages ${pStart ?? 1}-${pEnd ?? pStart ?? 5} ${genType} ${genDiff}`
+        : `${resolvedBookTitle} Unit ${unitNum ?? 1} ${genType} ${genDiff}`);
 
-    // Step 1: pgvector semantic search via NVIDIA Embed
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId) && isUuid(String(bookId))) {
-      const qVecs = await callNvidiaEmbeddings([searchQuery], 'query');
-      if (qVecs && qVecs[0]) {
-        const rpcRes = await sbRest(cfg, 'POST', 'rpc/match_library_chunks', {
-          p_query_embedding: `[${qVecs[0].join(',')}]`,
-          p_teacher_id: teacherId,
-          p_book_id: String(bookId),
-          p_unit_number: unitNum,
-          p_match_count: 10,
-        });
-        if (rpcRes.ok && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
-          candidateChunks = rpcRes.data;
+    // Step 1: Retrieve chunks strictly by page range OR unit + pgvector semantic search
+    if (bookId && cfg.url && cfg.serviceKey && isUuid(teacherId) && isUuid(String(bookId))) {
+      if (isPagesScope && (pStart !== null || pEnd !== null)) {
+        const filters = [`book_id=eq.${encodeURIComponent(String(bookId))}`];
+        const lo = pStart !== null && pEnd !== null ? Math.min(pStart, pEnd) : pStart ?? 1;
+        const hi = pStart !== null && pEnd !== null ? Math.max(pStart, pEnd) : pEnd ?? lo + 10;
+        filters.push(`page_number=gte.${lo}`);
+        filters.push(`page_number=lte.${hi}`);
+        const pRes = await sbRest(
+          cfg,
+          'GET',
+          `library_chunks?${filters.join('&')}&select=book_id,unit_number,page_number,content&order=page_number.asc&limit=30`
+        );
+        if (pRes.ok && Array.isArray(pRes.data)) {
+          candidateChunks = pRes.data;
+        }
+      } else {
+        const qVecs = await callNvidiaEmbeddings([searchQuery], 'query');
+        if (qVecs && qVecs[0]) {
+          const rpcRes = await sbRest(cfg, 'POST', 'rpc/match_library_chunks', {
+            p_query_embedding: `[${qVecs[0].join(',')}]`,
+            p_teacher_id: teacherId,
+            p_book_id: String(bookId),
+            p_unit_number: unitNum,
+            p_match_count: 12,
+          });
+          if (rpcRes.ok && Array.isArray(rpcRes.data) && rpcRes.data.length > 0) {
+            candidateChunks = rpcRes.data;
+          }
+        }
+        if (candidateChunks.length === 0) {
+          const filters = [`book_id=eq.${encodeURIComponent(String(bookId))}`];
+          if (unitNum !== null && Number.isFinite(unitNum)) {
+            filters.push(`unit_number=eq.${unitNum}`);
+          }
+          const cRes = await sbRest(
+            cfg,
+            'GET',
+            `library_chunks?${filters.join('&')}&select=book_id,unit_number,page_number,content&order=page_number.asc&limit=30`
+          );
+          if (cRes.ok && Array.isArray(cRes.data)) {
+            candidateChunks = cRes.data;
+          }
         }
       }
 
-      // Fallback to unit-filtered chunks from Supabase
-      if (candidateChunks.length === 0) {
-        const filters = [`book_id=eq.${encodeURIComponent(String(bookId))}`];
-        if (unitNum !== null && Number.isFinite(unitNum)) {
-          filters.push(`unit_number=eq.${unitNum}`);
-        }
-        const cRes = await sbRest(
-          cfg,
-          'GET',
-          `library_chunks?${filters.join('&')}&select=book_id,unit_number,page_number,content&limit=25`
-        );
-        if (cRes.ok && Array.isArray(cRes.data)) {
-          candidateChunks = cRes.data;
+      // On-demand automatic book indexing when a book has 0 chunks in library_chunks
+      if (candidateChunks.length === 0 && bookRow?.file_path) {
+        try {
+          let fileBuf: Buffer | null = null;
+          const filePath = String(bookRow.file_path);
+          if (isR2Configured()) {
+            const r2Obj = await getObjectBufferFromR2(filePath);
+            if (r2Obj?.buffer?.length) fileBuf = r2Obj.buffer;
+          }
+          if (!fileBuf) {
+            const pathCheck = validateStoragePath(filePath);
+            if (pathCheck.valid) {
+              const encObj = pathCheck.objectPath.split('/').map(encodeURIComponent).join('/');
+              const dl = await fetch(
+                `${cfg.url}/storage/v1/object/authenticated/${encodeURIComponent(pathCheck.bucket)}/${encObj}`,
+                {
+                  headers: { Authorization: `Bearer ${cfg.serviceKey}`, apikey: cfg.serviceKey },
+                  signal: AbortSignal.timeout(15000),
+                }
+              );
+              if (dl.ok) fileBuf = Buffer.from(await dl.arrayBuffer());
+            }
+          }
+          if (fileBuf && fileBuf.length > 0) {
+            const ext = path.extname(filePath).toLowerCase();
+            const mime = ext === '.pdf' ? 'application/pdf' : ext === '.docx' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : 'text/plain';
+            const parsedText =
+              (await callNvidiaParseDocument({ buffer: fileBuf, mimeType: mime, fileName: path.basename(filePath) })) ||
+              extractTextFromBuffer(fileBuf, path.basename(filePath), mime);
+            if (parsedText && parsedText.length > 30) {
+              const { chunks } = detectUnitsAndChunkText(parsedText, resolvedBookTitle || 'Darslik', Number(bookRow.total_units) || 12);
+              const indexedRows = chunks.slice(0, 120).map((c) => ({
+                id: crypto.randomUUID(),
+                book_id: String(bookId),
+                teacher_id: teacherId,
+                group_id: String(bookRow.group_id || groupId || ''),
+                unit_number: c.unitNumber || 1,
+                page_number: c.pageApprox || 1,
+                content: c.contentText,
+                metadata: { unitLabel: c.unitLabel, chunkIndex: c.chunkIndex, keywords: c.keywords },
+              }));
+              for (let i = 0; i < indexedRows.length; i += 25) {
+                await sbRest(cfg, 'POST', 'library_chunks', indexedRows.slice(i, i + 25), 'return=minimal');
+              }
+              const scoped = isPagesScope
+                ? filterChunksByPageRange(indexedRows, pStart, pEnd)
+                : unitNum !== null
+                ? indexedRows.filter((r) => r.unit_number === unitNum)
+                : indexedRows;
+              candidateChunks = (scoped.length > 0 ? scoped : indexedRows).slice(0, 20).map((r) => ({
+                book_id: String(bookId),
+                unit_number: r.unit_number,
+                page_number: r.page_number,
+                content: r.content,
+              }));
+            }
+          }
+        } catch (idxErr: any) {
+          console.warn('[ragRoutes] On-demand indexing warning:', idxErr?.message || idxErr);
         }
       }
     }
 
-    // Local store fallback
-    if (candidateChunks.length === 0) {
+    // Local store fallback (with corrected argument order!)
+    if (candidateChunks.length === 0 && bookId) {
       const store = readLocalStore();
-      const localChunks = store.chunks.filter(
-        (c) =>
-          c.book_id === String(bookId) &&
-          (c.teacher_id === teacherId || c.is_center_book === true) &&
-          (unitNum === null || c.unit_number === unitNum)
+      if (!resolvedBookTitle) {
+        const localBook = store.books.find((b) => b.id === String(bookId));
+        if (localBook?.title) resolvedBookTitle = String(localBook.title);
+      }
+      let localChunks = store.chunks.filter(
+        (c) => c.book_id === String(bookId) && (c.teacher_id === teacherId || c.is_center_book === true)
       );
+      if (isPagesScope) {
+        const ranged = filterChunksByPageRange(localChunks, pStart, pEnd);
+        if (ranged.length > 0) localChunks = ranged;
+      } else if (unitNum !== null) {
+        const byUnit = localChunks.filter((c) => c.unit_number === unitNum);
+        if (byUnit.length > 0) localChunks = byUnit;
+      }
       if (localChunks.length > 0) {
-        const retrieved = retrieveTopRagChunks(
-          searchQuery,
-          localChunks.map((c, idx) => ({
-            chunkIndex: idx,
-            unitNumber: c.unit_number || 1,
-            unitLabel: `Unit ${c.unit_number || 1}`,
-            pageApprox: c.page_number || 1,
-            contentText: c.content || '',
-            keywords: c.metadata?.keywords || [],
-          })),
-          8
-        );
+        const mappedForRag = localChunks.map((c, idx) => ({
+          chunkIndex: idx,
+          unitNumber: c.unit_number || 1,
+          unitLabel: `Unit ${c.unit_number || 1}`,
+          pageApprox: c.page_number || 1,
+          contentText: c.content || '',
+          keywords: c.metadata?.keywords || [],
+        }));
+        const retrieved = retrieveTopRagChunks(mappedForRag, searchQuery, 8, unitNum ?? undefined);
         candidateChunks = retrieved.map((r) => ({
           book_id: String(bookId),
           unit_number: r.unitNumber,
@@ -1019,41 +1335,109 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       }
     }
 
+    // Optional fallback text supplied by UI for built-in sample books
+    if (candidateChunks.length === 0 && String(fallbackText || '').trim().length > 30) {
+      const { chunks } = detectUnitsAndChunkText(String(fallbackText), resolvedBookTitle || 'Darslik');
+      const scoped = isPagesScope
+        ? filterChunksByPageRange(chunks, pStart, pEnd)
+        : unitNum !== null
+        ? chunks.filter((c) => c.unitNumber === unitNum)
+        : chunks;
+      candidateChunks = (scoped.length > 0 ? scoped : chunks).slice(0, 8).map((c) => ({
+        book_id: String(bookId || 'sample'),
+        unit_number: c.unitNumber,
+        page_number: c.pageApprox,
+        content: c.contentText,
+      }));
+    }
+
     // Step 2: Rerank passages via NVIDIA Rerank
-    const topChunks = await callNvidiaRerank(searchQuery, candidateChunks, 6);
+    const topChunks = await callNvidiaRerank(searchQuery, candidateChunks, 8);
     const contextPassages = topChunks
-      .map((c, i) => `[Manba ${i + 1} | Unit ${c.unit_number}, Bet ${c.page_number}]\n${String(c.content || '').slice(0, 900)}`)
+      .map(
+        (c, i) =>
+          `[Manba ${i + 1} | Unit ${c.unit_number}, ${c.page_number}-bet]\n${String(c.content || '').slice(0, 950)}`
+      )
       .join('\n\n');
 
+    const scopeLabel = isPagesScope
+      ? `${pStart ?? 1}–${pEnd ?? pStart ?? 5}-betlar`
+      : `Unit ${unitNum ?? 1}`;
+    const displayBook = resolvedBookTitle || 'Tanlangan darslik';
+
+    const difficultySpec: Record<'standard' | 'intermediate' | 'ielts_hard', string> = {
+      standard:
+        'TIER 1 — STANDART (A2-B1): Clear direct comprehension, foundational grammar & vocabulary exercises directly matching the unit.',
+      intermediate:
+        "TIER 2 — O'RTACHA (B1+-B2): Applied grammar transformation, contextual collocations, error correction, and moderate distractors.",
+      ielts_hard:
+        'TIER 3 — CHUQURLASHTIRILGAN / IELTS QIYIN (B2+-C1 / Band 7.5-8.5): Authentic IELTS True/False/Not Given, Matching Headings, Word-limit Gap-Fill (NO MORE THAN TWO WORDS), subtle academic paraphrasing and tricky distractors.',
+    };
+
+    const modeContract: Record<typeof genType, string> = {
+      lesson_plan: [
+        'MODE: SINF DARS REJASI (90-minute in-class teacher lesson plan).',
+        'Include interactive classroom warm-up, whiteboard examples, controlled practice, communicative pair/team activity, and wrap-up.',
+        'Populate "lesson_sections" with 5 timed stages AND populate "questions" with 5 quick in-class check questions.',
+      ].join(' '),
+      homework: [
+        'MODE: INDIVIDUAL UYGA VAZIFA / TEST (strictly solo self-study assignment for each student).',
+        'CRITICAL PEDAGOGY RULE: ZERO classroom pair work, ZERO team games, ZERO group discussions! Every single item must be solvable individually at home.',
+        `Generate exactly ${safeCount} varied, authentic questions (multiple_choice, gap_fill, error_correction, sentence_transformation) with options (where applicable), exact correct_answer, concise literary Uzbek explanation_uz, and source_page.`,
+      ].join(' '),
+      ielts_test: [
+        'MODE: CHUQURLASHTIRILGAN / IELTS TEST (authentic exam simulator).',
+        `Generate exactly ${safeCount} authentic IELTS-style items mixing "tfng" (True / False / Not Given), "matching_headings", "gap_fill" (NO MORE THAN TWO WORDS), and "multiple_choice" grounded in the passages.`,
+        'Every question MUST have exact correct_answer, Uzbek explanation_uz explaining why distractors fail, and source_page.',
+      ].join(' '),
+      voice_dictation: [
+        'MODE: SPEAKING & DICTATION STUDIO.',
+        'Extract 10 high-value English vocabulary words directly from the passages into "vocab_items" (word, phonetic IPA, definition_uz, example sentence, source_page).',
+        'Generate 3 authentic IELTS Speaking parts (Part 1, Part 2 Cue Card, Part 3 Discussion) in "speaking_parts" AND 6 dictation/pronunciation check items in "questions".',
+        'Include a clean 3-4 sentence natural English "audio_script" using the target words for TTS playback.',
+      ].join(' '),
+    };
+
     const systemPrompt = [
-      'You are an expert IELTS & English methodologist for BIS English School.',
-      'Generate strictly grounded educational content using ONLY the provided textbook excerpts.',
-      'Write instructions and teacher guidance in clean literary Uzbek (Latin script), and keep English test items/passages in natural academic English.',
-      'NEVER use emojis. NEVER mention AI model names or internal database terms.',
-      genDiff === 'ielts_hard'
-        ? 'DIFFICULTY: IELTS Hard (Band 7.5-8.5) — challenging distractors, paraphrasing, True/False/Not Given, academic lexis.'
-        : 'DIFFICULTY: Standard classroom level aligned with the unit.',
+      'You are an expert IELTS & English methodologist inside BIS English School.',
+      'Return ONLY valid JSON matching the exact schema below. No markdown fences, no commentary outside JSON.',
+      'All teacher notes, titles, and explanations MUST be in clean, polished literary Uzbek (Latin script). Keep English test stems, options, and vocabulary in natural academic English.',
+      'ZERO emojis. ZERO AI model names. ZERO database terms. Cite exact source_page integers from the provided passages.',
+      difficultySpec[genDiff],
+      modeContract[genType],
     ].join('\n');
 
-    const typePrompts: Record<string, string> = {
-      lesson_plan: 'Create a complete 90-minute structured lesson plan (Warm-up, Presentation, Controlled Practice, Communicative Activity, Homework) citing the exact pages/units.',
-      exercises: 'Create 12 varied classroom exercises (gap-fill, sentence transformation, vocabulary collocations, error correction) with a complete answer key.',
-      ielts_test: 'Create an authentic IELTS-format mini-test (Reading/Use of English with 10 hard questions + Writing/Speaking task) strictly based on the unit vocabulary and themes, with answer key.',
-      voice_test: 'Create a 5-question Speaking & Pronunciation voice test script based on the unit vocabulary, plus a short 4-sentence English listening prompt labeled "AUDIO_SCRIPT:" for TTS narration.',
-    };
+    const userPrompt = [
+      `Kitob: ${displayBook}`,
+      `Guruh: ${groupName || groupId || 'Tanlangan guruh'}`,
+      `Qamrov: ${scopeLabel}`,
+      topic ? `Qo'shimcha mavzu/talab: ${String(topic).trim()}` : '',
+      '',
+      'REQUIRED JSON SCHEMA:',
+      '{',
+      '  "title": "Uzbek title of the generated material",',
+      '  "summary_uz": "2-sentence literary Uzbek overview for the teacher",',
+      '  "lesson_sections": [{"stage": "Warm-up", "duration_min": 10, "activity_uz": "concrete teacher steps", "board_examples": ["example 1"], "source_page": 1}],',
+      '  "questions": [{"id": "q1", "type": "multiple_choice|gap_fill|tfng|matching_headings|error_correction|dictation", "prompt": "English question stem", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "correct_answer": "exact answer", "explanation_uz": "concise Uzbek explanation", "source_page": 1}],',
+      '  "vocab_items": [{"word": "english word", "phonetic": "/.../", "definition_uz": "o\'zbekcha ma\'nosi", "example": "English context sentence", "source_page": 1}],',
+      '  "speaking_parts": [{"part": "Part 1", "prompt": "English speaking prompt", "target_vocab": ["word1", "word2"], "follow_ups": ["question 1"]}],',
+      '  "audio_script": "short English dictation/listening script if voice_dictation else empty string"',
+      '}',
+      '',
+      'TEXTBOOK EXCERPTS:',
+      contextPassages ||
+        `Kitob matni hali to'liq indekslanmagan. ${displayBook} (${scopeLabel}) mavzusiga mos haqiqiy o'quv materiallarini tuzing.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const llmRes = await callNvidiaChat({
       task: 'reasoning',
       messages: [
         { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: `${typePrompts[genType]}\n\nTanlangan Unit: ${unitNum ?? 'Barchasi'}\n\nKITOB MATNLARI:\n${
-            contextPassages || "Kitob matni topilmadi, lekin umumiy mavzu bo'yicha standart tuzilma bering."
-          }`,
-        },
+        { role: 'user', content: userPrompt },
       ],
-      maxTokens: 2000,
+      maxTokens: 2800,
       temperature: 0.25,
     });
 
@@ -1061,44 +1445,182 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       console.error('[ragRoutes] /api/library/generate AI call failed for bookId=', bookId, 'type=', genType);
       res.status(502).json({
         ok: false,
-        error: "AI xizmati material yaratib bera olmadi. Bir ozdan so'ng qayta urinib ko'ring.",
+        error: "Material yaratib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.",
       });
       return;
     }
-    const generatedContent = sanitizeUzbekAiReply(llmRes.text);
 
-    // Optional Magpie TTS audio clip for voice_test
-    let audioAttachment: { storage_path: string; signedUrl: string } | undefined;
-    if (genType === 'voice_test') {
-      const scriptMatch = generatedContent.match(/AUDIO_SCRIPT:\s*([^\n]+(?:\n[^\n]+){0,4})/i);
-      const ttsText = scriptMatch ? scriptMatch[1].trim() : generatedContent.slice(0, 450);
-      const ttsAudio = await callNvidiaTts(ttsText);
-      if (ttsAudio) {
-        const ownerFolder = teacherId.replace(/[^a-zA-Z0-9_-]/g, '');
-        const uploadedAudio = await uploadMediaR2First(
-          deps,
-          'library-books',
-          ownerFolder,
-          `tts-${bookId}.mp3`,
-          ttsAudio.buffer,
-          ttsAudio.mimeType,
-          3600
-        );
-        if (uploadedAudio) {
-          audioAttachment = {
-            storage_path: uploadedAudio.storagePath,
-            signedUrl: uploadedAudio.signedUrl,
-          };
+    const parsedJson = parseJsonSafely(llmRes.text);
+    const defaultPage = topChunks[0]?.page_number || pStart || 1;
+
+    const normalizedQuestions = Array.isArray(parsedJson?.questions)
+      ? parsedJson.questions
+          .map((q: any, idx: number) => ({
+            id: String(q?.id || `q_${idx + 1}`),
+            type: String(q?.type || (genType === 'ielts_test' ? 'tfng' : 'multiple_choice')),
+            prompt: sanitizeUzbekAiReply(q?.prompt || q?.question || ''),
+            options: Array.isArray(q?.options)
+              ? q.options.map((o: any) => sanitizeUzbekAiReply(o)).filter(Boolean)
+              : [],
+            correct_answer: sanitizeUzbekAiReply(q?.correct_answer || q?.answer || ''),
+            explanation_uz: sanitizeUzbekAiReply(q?.explanation_uz || q?.explanation || ''),
+            source_page: Number(q?.source_page) || defaultPage,
+          }))
+          .filter((q: any) => q.prompt.length > 3)
+      : [];
+
+    const extractedVocabFallback =
+      genType === 'voice_dictation' && (!Array.isArray(parsedJson?.vocab_items) || parsedJson.vocab_items.length === 0)
+        ? extractKeyVocabularyFromChunks(topChunks, 8).map((v) => ({
+            word: v.word,
+            phonetic: '',
+            definition_uz: "Darslik matnidagi tayanch so'z",
+            example: `Use "${v.word}" in a complete sentence.`,
+            source_page: v.source_page,
+          }))
+        : [];
+
+    const normalizedVocab = Array.isArray(parsedJson?.vocab_items) && parsedJson.vocab_items.length > 0
+      ? parsedJson.vocab_items
+          .map((v: any) => ({
+            word: String(v?.word || '').trim(),
+            phonetic: String(v?.phonetic || '').trim(),
+            definition_uz: sanitizeUzbekAiReply(v?.definition_uz || ''),
+            example: sanitizeUzbekAiReply(v?.example || ''),
+            source_page: Number(v?.source_page) || defaultPage,
+          }))
+          .filter((v: any) => v.word.length >= 2)
+      : extractedVocabFallback;
+
+    const normalizedSections = Array.isArray(parsedJson?.lesson_sections)
+      ? parsedJson.lesson_sections
+          .map((s: any) => ({
+            stage: sanitizeUzbekAiReply(s?.stage || 'Bosqich'),
+            duration_min: Math.max(5, Math.min(45, Number(s?.duration_min) || 15)),
+            activity_uz: sanitizeUzbekAiReply(s?.activity_uz || s?.activity || ''),
+            board_examples: Array.isArray(s?.board_examples)
+              ? s.board_examples.map((e: any) => sanitizeUzbekAiReply(e)).filter(Boolean)
+              : [],
+            source_page: Number(s?.source_page) || defaultPage,
+          }))
+          .filter((s: any) => s.activity_uz.length > 3)
+      : [];
+
+    const normalizedSpeaking = Array.isArray(parsedJson?.speaking_parts)
+      ? parsedJson.speaking_parts
+          .map((sp: any) => ({
+            part: sanitizeUzbekAiReply(sp?.part || 'Part 1'),
+            prompt: sanitizeUzbekAiReply(sp?.prompt || ''),
+            target_vocab: Array.isArray(sp?.target_vocab) ? sp.target_vocab.map(String) : [],
+            follow_ups: Array.isArray(sp?.follow_ups) ? sp.follow_ups.map((f: any) => sanitizeUzbekAiReply(f)) : [],
+          }))
+          .filter((sp: any) => sp.prompt.length > 3)
+      : [];
+
+    const titleOut = sanitizeUzbekAiReply(
+      parsedJson?.title || `${displayBook} — ${scopeLabel}`
+    );
+    const summaryOut = sanitizeUzbekAiReply(parsedJson?.summary_uz || '');
+    const audioScript = sanitizeUzbekAiReply(parsedJson?.audio_script || '');
+
+    // Render crisp Markdown summary alongside structured JSON for backwards-compatible viewers
+    const mdLines: string[] = [`# ${titleOut}`];
+    if (summaryOut) mdLines.push('', summaryOut);
+    if (normalizedSections.length > 0) {
+      mdLines.push('', '## Dars bosqichlari');
+      normalizedSections.forEach((sec: any, idx: number) => {
+        mdLines.push(`${idx + 1}. **${sec.stage}** (${sec.duration_min} daq) [${sec.source_page}-bet]: ${sec.activity_uz}`);
+      });
+    }
+    if (normalizedVocab.length > 0) {
+      mdLines.push('', "## Tayanch lug'at (Dictation & Speaking)");
+      normalizedVocab.forEach((v: any, idx: number) => {
+        mdLines.push(`${idx + 1}. **${v.word}** ${v.phonetic} — ${v.definition_uz} [${v.source_page}-bet]`);
+      });
+    }
+    if (normalizedQuestions.length > 0) {
+      mdLines.push('', '## Savollar');
+      normalizedQuestions.forEach((q: any, idx: number) => {
+        mdLines.push(`${idx + 1}. ${q.prompt} [${q.source_page}-bet]`);
+        if (q.options.length > 0) {
+          mdLines.push(`   ${q.options.join(' | ')}`);
+        }
+      });
+    }
+    if (normalizedSpeaking.length > 0) {
+      mdLines.push('', '## Speaking topshiriqlari');
+      normalizedSpeaking.forEach((sp: any) => {
+        mdLines.push(`- **${sp.part}:** ${sp.prompt}`);
+      });
+    }
+    const generatedContent =
+      parsedJson && (normalizedQuestions.length > 0 || normalizedSections.length > 0 || normalizedVocab.length > 0)
+        ? mdLines.join('\n')
+        : sanitizeUzbekAiReply(llmRes.text);
+
+    // Optional Magpie TTS audio clip for voice_dictation
+    let audioAttachment: { storage_path?: string; signedUrl?: string; audioDataUrl?: string; script?: string } | undefined;
+    if (genType === 'voice_dictation') {
+      const ttsText =
+        audioScript ||
+        normalizedVocab.map((v: any) => v.word).join('. ') ||
+        generatedContent.slice(0, 400);
+      if (ttsText) {
+        const ttsAudio = await callNvidiaTts(ttsText);
+        if (ttsAudio) {
+          const ownerFolder = teacherId.replace(/[^a-zA-Z0-9_-]/g, '');
+          const uploadedAudio = await uploadMediaR2First(
+            deps,
+            'library-books',
+            ownerFolder,
+            `tts-${bookId || 'studio'}.mp3`,
+            ttsAudio.buffer,
+            ttsAudio.mimeType,
+            3600
+          );
+          audioAttachment = uploadedAudio
+            ? {
+                storage_path: uploadedAudio.storagePath,
+                signedUrl: uploadedAudio.signedUrl,
+                script: ttsText,
+              }
+            : {
+                audioDataUrl: `data:${ttsAudio.mimeType};base64,${ttsAudio.buffer.toString('base64')}`,
+                script: ttsText,
+              };
+        } else {
+          audioAttachment = { script: ttsText };
         }
       }
     }
 
     res.json({
       ok: true,
-      bookId: String(bookId),
+      bookId: String(bookId || ''),
+      groupId: String(groupId || ''),
+      source_book: displayBook,
+      unit_or_pages: scopeLabel,
+      scopeMode: isPagesScope ? 'pages' : 'unit',
       unitNumber: unitNum,
+      pageStart: pStart,
+      pageEnd: pEnd,
       type: genType,
+      mode: genType,
       difficulty: genDiff,
+      shuffle_per_student: genType === 'homework' || genType === 'ielts_test',
+      title: titleOut,
+      summary_uz: summaryOut,
+      lesson_sections: normalizedSections,
+      questions: normalizedQuestions,
+      vocab_items: normalizedVocab,
+      speaking_parts: normalizedSpeaking,
+      answer_key: normalizedQuestions.map((q: any, idx: number) => ({
+        index: idx + 1,
+        id: q.id,
+        correct_answer: q.correct_answer,
+        explanation_uz: q.explanation_uz,
+        source_page: q.source_page,
+      })),
       content: generatedContent,
       audio: audioAttachment,
       citations: topChunks.map((c) => ({
@@ -1397,7 +1919,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const evidence = computeHomeworkEvidenceMetrics({
       targetVocab,
       submissionText: studentText,
-      vocabAnswersText,
+      vocabAnswers: vocabAnswersText,
     });
 
     const hasAudio = Boolean(submission.audio_path || req.body?.audioDataUrl);
@@ -1508,7 +2030,13 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     res.json({
       ok: true,
       aiOffline: !parsedAi,
-      review: reviewRecord,
+      matched_words: evidence.matchedWords,
+      missed_words: evidence.missedWords,
+      review: {
+        ...reviewRecord,
+        matched_words: evidence.matchedWords,
+        missed_words: evidence.missedWords,
+      },
     });
   });
 }

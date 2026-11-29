@@ -38,6 +38,7 @@ from router_logic import (
     get_model_config,
     get_tashkent_today_iso,
     normalize_canonical_role,
+    parse_tool_calls_from_message,
     sanitize_ai_reply,
     should_attach_tools,
     validate_catalog_model_map,
@@ -562,10 +563,12 @@ def execute_tool_search_book_rag(
     uid = str(user.get("uuid") or user.get("user_id") or "").strip()
     book_id = str(args.get("book_id") or default_book_id or "").strip()
     unit_number = args.get("unit_number") if args.get("unit_number") is not None else default_unit
+    page_start = args.get("page_start")
+    page_end = args.get("page_end")
     query = str(args.get("query") or "").strip()
 
     candidates: List[Dict[str, Any]] = []
-    if query and uid:
+    if query and uid and page_start is None and page_end is None:
         vecs = call_nvidia_embeddings([query], input_type="query")
         if vecs and vecs[0]:
             rpc_payload: Dict[str, Any] = {
@@ -581,15 +584,19 @@ def execute_tool_search_book_rag(
             if ok_rpc and isinstance(rpc_rows, list):
                 candidates = rpc_rows
 
-    # Lexical fallback strictly scoped to teacher_id if pgvector RPC returned empty
+    # Lexical / page-range fallback strictly scoped to teacher_id
     if not candidates and uid:
         filters = [f"teacher_id=eq.{urllib.parse.quote(uid, safe='')}"]
         if book_id:
             filters.append(f"book_id=eq.{urllib.parse.quote(book_id, safe='')}")
         if isinstance(unit_number, int):
             filters.append(f"unit_number=eq.{unit_number}")
+        if isinstance(page_start, int):
+            filters.append(f"page_number=gte.{page_start}")
+        if isinstance(page_end, int):
+            filters.append(f"page_number=lte.{page_end}")
         ok_c, rows = sb_rest(
-            f"library_chunks?{'&'.join(filters)}&select=id,book_id,unit_number,page_number,content,metadata&limit=40"
+            f"library_chunks?{'&'.join(filters)}&select=id,book_id,unit_number,page_number,content,metadata&order=page_number.asc&limit=40"
         )
         if ok_c and isinstance(rows, list):
             q_tokens = [t for t in re.split(r"[^a-z0-9']+", query.lower()) if len(t) >= 3]
@@ -597,7 +604,7 @@ def execute_tool_search_book_rag(
             for row in rows:
                 content_low = str(row.get("content") or "").lower()
                 score = sum(content_low.count(tok) for tok in q_tokens) if q_tokens else 1
-                if score > 0 or not q_tokens:
+                if score > 0 or not q_tokens or page_start is not None:
                     scored.append((score, row))
             scored.sort(key=lambda x: x[0], reverse=True)
             candidates = [r for _, r in scored[:10]]
@@ -745,7 +752,14 @@ def handle_chat_request(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         active_group_id=group_id,
         active_unit=active_unit,
     )
-    system_prompt = build_system_prompt(context_snapshot, role=role)
+    adaptive_mode = str(body.get("adaptiveMode") or "standard").strip()
+    memory_facts = body.get("memoryFacts") if isinstance(body.get("memoryFacts"), list) else []
+    system_prompt = build_system_prompt(
+        context_snapshot,
+        role=role,
+        adaptive_mode=adaptive_mode,
+        memory_facts=memory_facts,
+    )
 
     # 4. Build conversation messages
     messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -784,7 +798,7 @@ def handle_chat_request(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     actions_executed: List[Dict[str, Any]] = []
     citations: List[Dict[str, Any]] = []
 
-    # 5. Call LLM with up to 2 tool-calling rounds
+    # 5. Call LLM with up to 2 tool-calling rounds (supports native OpenAI + XML <tool_call>)
     reply_text = ""
     for _round in range(2):
         msg = call_nim_completion(
@@ -799,23 +813,29 @@ def handle_chat_request(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         if not msg:
             break
 
-        tool_calls = msg.get("tool_calls")
-        if isinstance(tool_calls, list) and tool_calls:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": msg.get("content") or "",
-                    "tool_calls": tool_calls,
-                }
-            )
-            for tc in tool_calls[:4]:
-                fn = tc.get("function") or {}
-                fn_name = str(fn.get("name") or "")
-                raw_args = fn.get("arguments") or "{}"
-                try:
-                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                except Exception:
-                    parsed_args = {}
+        parsed_calls = parse_tool_calls_from_message(msg)
+        if parsed_calls and _round == 0:
+            native_tcs = msg.get("tool_calls")
+            if isinstance(native_tcs, list) and native_tcs:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.get("content") or "",
+                        "tool_calls": native_tcs,
+                    }
+                )
+            else:
+                messages.append(
+                    {
+                        "role": "assistant",
+                        "content": sanitize_ai_reply(msg.get("content")) or "Ma'lumot tekshirilmoqda.",
+                    }
+                )
+
+            tool_summaries: List[str] = []
+            for tc in parsed_calls[:4]:
+                fn_name = str(tc.get("name") or "")
+                parsed_args = tc.get("arguments") if isinstance(tc.get("arguments"), dict) else {}
 
                 if fn_name == "mark_attendance":
                     tool_out, act = execute_tool_mark_attendance(parsed_args, user, personal_data)
@@ -834,11 +854,26 @@ def handle_chat_request(body: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
                 else:
                     tool_out = {"ok": False, "error": "Noma'lum amal"}
 
+                if isinstance(native_tcs, list) and native_tcs:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": str(tc.get("id") or fn_name),
+                            "content": json.dumps(tool_out, ensure_ascii=False),
+                        }
+                    )
+                else:
+                    tool_summaries.append(f"{fn_name}: {json.dumps(tool_out, ensure_ascii=False)}")
+
+            if tool_summaries:
                 messages.append(
                     {
-                        "role": "tool",
-                        "tool_call_id": str(tc.get("id") or fn_name),
-                        "content": json.dumps(tool_out, ensure_ascii=False),
+                        "role": "user",
+                        "content": (
+                            "Quyidagi tekshirilgan natijalar asosida ustozga toza adabiy o'zbek tilida, "
+                            "hech qanday texnik teglarsiz javob yoz:\n"
+                            + "\n".join(tool_summaries)
+                        ),
                     }
                 )
             continue

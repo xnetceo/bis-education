@@ -5,6 +5,8 @@ export interface HomeworkAiReview {
   weakAreas: string[];
   mistakes: string[];
   recommendations: string[];
+  matchedWords: string[];
+  missedWords: string[];
   summary: string;
   reviewedAt: string;
 }
@@ -40,9 +42,12 @@ export interface HomeworkAssignment {
   bookId: string;
   bookTitle: string;
   unitLabel: string;
+  pageRange: string;
+  videoUrl: string;
+  contentJson: Record<string, unknown> | null;
   title: string;
   description: string;
-  type: 'text' | 'test' | 'voice' | 'vocab' | 'mixed';
+  type: 'text' | 'test' | 'voice' | 'vocab' | 'dictation' | 'video' | 'mixed';
   dueAt: string;
   createdAt: string;
   submissions: HomeworkSubmission[];
@@ -122,6 +127,13 @@ export function normalizeAiReview(raw: unknown): HomeworkAiReview | null {
   );
   const summary = String(nested.summary || nested.feedback || nested.overview || '').trim();
 
+  const matchedWords = toStringList(
+    nested.matchedWords ?? nested.matched_words ?? nested.knownWords
+  );
+  const missedWords = toStringList(
+    nested.missedWords ?? nested.missed_words ?? nested.missingWords
+  );
+
   if (
     vocabPct === null &&
     accuracyPct === null &&
@@ -129,6 +141,8 @@ export function normalizeAiReview(raw: unknown): HomeworkAiReview | null {
     weakAreas.length === 0 &&
     mistakes.length === 0 &&
     recommendations.length === 0 &&
+    matchedWords.length === 0 &&
+    missedWords.length === 0 &&
     !summary
   ) {
     return null;
@@ -141,6 +155,8 @@ export function normalizeAiReview(raw: unknown): HomeworkAiReview | null {
     weakAreas,
     mistakes,
     recommendations,
+    matchedWords,
+    missedWords,
     summary,
     reviewedAt: String(nested.reviewedAt || nested.reviewed_at || new Date().toISOString()),
   };
@@ -255,18 +271,32 @@ export function normalizeAssignment(raw: Record<string, unknown> = {}): Homework
       ? 'test'
       : typeRaw === 'voice' || typeRaw === 'speaking'
         ? 'voice'
-        : typeRaw === 'vocab' || typeRaw === 'vocabulary'
-          ? 'vocab'
-          : typeRaw === 'text'
-            ? 'text'
-            : 'mixed';
+        : typeRaw === 'dictation' || typeRaw === 'voice_dictation'
+          ? 'dictation'
+          : typeRaw === 'video'
+            ? 'video'
+            : typeRaw === 'vocab' || typeRaw === 'vocabulary'
+              ? 'vocab'
+              : typeRaw === 'text'
+                ? 'text'
+                : 'mixed';
+
+  const contentJson =
+    raw.contentJson && typeof raw.contentJson === 'object'
+      ? (raw.contentJson as Record<string, unknown>)
+      : raw.content_json && typeof raw.content_json === 'object'
+        ? (raw.content_json as Record<string, unknown>)
+        : null;
 
   return {
     id: String(raw.id || raw.assignment_id || `hw-${Date.now()}`),
     groupId: String(raw.groupId || raw.group_id || ''),
     bookId: String(raw.bookId || raw.book_id || ''),
-    bookTitle: String(raw.bookTitle || raw.book_title || '').trim(),
-    unitLabel: String(raw.unitLabel || raw.unit_label || raw.unit || '').trim(),
+    bookTitle: String(raw.bookTitle || raw.book_title || contentJson?.source_book || '').trim(),
+    unitLabel: String(raw.unitLabel || raw.unit_label || raw.unit || contentJson?.unit_or_pages || '').trim(),
+    pageRange: String(raw.pageRange || raw.page_range || contentJson?.pageRange || '').trim(),
+    videoUrl: String(raw.videoUrl || raw.video_url || contentJson?.videoUrl || '').trim(),
+    contentJson,
     title: String(raw.title || 'Uyga vazifa').trim(),
     description: String(raw.description || raw.instructions || raw.content || '').trim(),
     type,
@@ -320,13 +350,17 @@ export function formatHomeworkDueLabel(dueAtIso?: string, nowMs = Date.now()): s
 export function homeworkTypeLabel(type: HomeworkAssignment['type']): string {
   switch (type) {
     case 'test':
-      return 'Test topshirig‘i';
+      return 'Individual test';
     case 'voice':
-      return 'Ovozli topshiriq';
+      return 'Speaking topshirig‘i';
+    case 'dictation':
+      return 'Dictation va lug‘at';
+    case 'video':
+      return 'Video darslik';
     case 'vocab':
       return "So'z yodlash";
     case 'text':
-      return 'Yozma vazifa';
+      return 'Yozma mashq';
     default:
       return 'Kompleks vazifa';
   }

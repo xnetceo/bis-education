@@ -29,7 +29,7 @@ import {
   readFileAsDataUrl,
 } from '../../services/nvidiaAiService';
 import {
-  FourPointSparkle,
+  AssistantBadgeIcon,
   AiThinkingIndicator,
   AiMessageBlock,
   AiReportIssueModal,
@@ -455,14 +455,14 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           type="button"
           id="btnFloatingAiAssistant"
           onClick={() => setAiModalOpen(true)}
-          className={`fixed bottom-[78px] lg:bottom-6 right-5 z-40 h-12 w-12 sm:w-auto sm:px-4 rounded-2xl bg-[#0F1D3A] dark:bg-blue-700 text-white flex items-center justify-center gap-2 shadow-[0_12px_28px_rgba(12,19,34,0.28)] hover:bg-[#1D4ED8] dark:hover:bg-blue-600 active:scale-95 transition-[transform,opacity,background-color] duration-200 border border-white/15 ${
+          className={`fixed bottom-[78px] lg:bottom-6 right-5 z-40 h-12 w-12 sm:w-auto sm:px-4 rounded-2xl bg-[#312E81] dark:bg-indigo-600 text-white flex items-center justify-center gap-2 shadow-[0_12px_28px_rgba(30,27,75,0.28)] hover:bg-[#3730A3] dark:hover:bg-indigo-500 active:scale-95 transition-[transform,opacity,background-color] duration-200 border border-white/15 ${
             aiModalOpen ? 'scale-90 opacity-0 pointer-events-none' : ''
           }`}
-          aria-label="BIS AI Yordamchini ochish"
-          title="BIS AI Yordamchi"
+          aria-label="Ustoz yordamchisini ochish"
+          title="Ustoz yordamchisi"
         >
-          <FourPointSparkle className="w-5 h-5 text-blue-200 dark:text-white" />
-          <span className="text-[13px] font-bold tracking-tight max-sm:hidden">BIS AI</span>
+          <AssistantBadgeIcon className="w-5 h-5 text-indigo-100 dark:text-white" />
+          <span className="text-[13px] font-bold tracking-tight max-sm:hidden">Yordamchi</span>
         </button>
       )}
 
@@ -496,12 +496,12 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                   <span>Orqaga</span>
                 </button>
 
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600/10 text-blue-700 dark:text-blue-400">
-                    <FourPointSparkle className="w-5 h-5" />
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                    <AssistantBadgeIcon className="w-5 h-5" />
                   </span>
                   <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
-                    BIS AI
+                    Ustoz yordamchisi
                   </span>
                 </div>
               </div>
@@ -838,16 +838,16 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                 <div className="flex-1 flex flex-col min-h-0">
                   {!hasConversation ? (
                     <div className="flex-1 flex flex-col items-center justify-center px-5 py-8 overflow-y-auto text-center">
-                      <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-600/10 text-blue-700 dark:text-blue-400">
-                        <FourPointSparkle className="w-7 h-7" />
+                      <div className="mb-3 inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                        <AssistantBadgeIcon className="w-6 h-6" />
                       </div>
                       <h2 className="text-[20px] font-bold tracking-tight text-slate-900 dark:text-white">
-                        Salom! Men BIS AI yordamchisiman.
+                        Qanday yordam kerak, ustoz?
                       </h2>
-                      <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400 max-w-[340px] leading-relaxed">
+                      <p className="mt-1.5 text-[14px] text-slate-500 dark:text-slate-400 max-w-[350px] leading-relaxed">
                         {activeGroup
-                          ? `${activeGroup.name} guruhi, dars kitoblaringiz yoki o'quvchilar davomati bo'yicha istalgan savol bering.`
-                          : "Guruhingiz, kitoblaringiz yoki o'quvchilar davomati bo'yicha istalgan savol bering."}
+                          ? `${activeGroup.name} guruhi, darslik betlari, test tuzish yoki o'quvchilar holati bo'yicha yozing.`
+                          : "Guruhlaringiz, darslik sahifalari, davomat yoki mashqlar bo'yicha istalgan savolni yozing."}
                       </p>
                     </div>
                   ) : (

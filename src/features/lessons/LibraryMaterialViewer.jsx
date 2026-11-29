@@ -8,7 +8,8 @@ import {
   Clock,
   CheckCircle2,
   XCircle,
-  Sparkles,
+  SlidersHorizontal,
+  ClipboardCheck,
   Loader2,
   BookOpen,
   PlayCircle,
@@ -247,8 +248,8 @@ export default function LibraryMaterialViewer({
                 className="btn btn-outline btn-sm"
                 onClick={() => onOpenAiStudio(item)}
               >
-                <Sparkles size={14} />
-                <span>AI Studiya</span>
+                <SlidersHorizontal size={14} />
+                <span>Material studiyasi</span>
               </button>
             )}
 
@@ -592,8 +593,8 @@ export default function LibraryMaterialViewer({
                             disabled={aiLoading}
                             onClick={handleRequestAiAnalysis}
                           >
-                            {aiLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                            <span>AI tahlil</span>
+                            {aiLoading ? <Loader2 size={14} className="animate-spin" /> : <ClipboardCheck size={14} />}
+                            <span>Xatolarni tahlil qilish</span>
                           </button>
                         </div>
                       </>

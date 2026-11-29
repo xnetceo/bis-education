@@ -14,6 +14,7 @@ import {
   Loader2,
   CheckCircle2,
   BookOpen,
+  GraduationCap,
 } from 'lucide-react';
 
 export const REPORT_ISSUE_CATEGORIES = [
@@ -23,25 +24,8 @@ export const REPORT_ISSUE_CATEGORIES = [
   'Boshqa',
 ];
 
-export function FourPointSparkle({ className = 'w-5 h-5', stroke = false }) {
-  return (
-    <svg viewBox="0 0 36 36" fill="none" className={className} aria-hidden="true">
-      <path
-        d="M15 4C15.7 10.7 18.8 13.8 25.5 14.5C18.8 15.2 15.7 18.3 15 25C14.3 18.3 11.2 15.2 4.5 14.5C11.2 13.8 14.3 10.7 15 4Z"
-        fill={stroke ? 'none' : 'currentColor'}
-        stroke={stroke ? 'currentColor' : 'none'}
-        strokeWidth={stroke ? '1.8' : undefined}
-        strokeLinejoin="round"
-      />
-      <path
-        d="M26.5 19.5C26.9 22.7 28.4 24.2 31.6 24.6C28.4 25 26.9 26.5 26.5 29.7C26.1 26.5 24.6 25 21.4 24.6C24.6 24.2 26.1 22.7 26.5 19.5Z"
-        fill={stroke ? 'none' : 'currentColor'}
-        stroke={stroke ? 'currentColor' : 'none'}
-        strokeWidth={stroke ? '1.6' : undefined}
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+export function AssistantBadgeIcon({ className = 'w-5 h-5' }) {
+  return <GraduationCap className={className} strokeWidth={2.1} aria-hidden="true" />;
 }
 
 function normalizeDisplayText(raw) {
@@ -81,8 +65,8 @@ export function AiThinkingIndicator({ hasImage = false }) {
       aria-live="polite"
       data-testid="ai-thinking-indicator"
     >
-      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-blue-700 dark:text-blue-400 bis-ai-sparkle-think">
-        <FourPointSparkle className="w-5 h-5" />
+      <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+        <Loader2 className="w-4 h-4 animate-spin" />
       </span>
       <span className="bis-ai-shimmer text-[14.5px] font-semibold tracking-tight">
         {steps[stepIdx]}
@@ -224,10 +208,10 @@ export function AiMessageBlock({
       {/* Borderless, shadowless, flush AI prose on canvas */}
       <div className="flex items-start gap-2.5">
         <span
-          className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center text-blue-700 dark:text-blue-400"
+          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
           aria-hidden="true"
         >
-          <FourPointSparkle className="w-[18px] h-[18px]" />
+          <AssistantBadgeIcon className="w-4 h-4" />
         </span>
 
         <div className="min-w-0 flex-1">
