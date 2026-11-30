@@ -1271,6 +1271,42 @@ async function startServer() {
           } else if (groupBookSummaryFacts.length > 0) {
             realDb.dbSnapshot.my_books_and_units = groupBookSummaryFacts;
           }
+
+          // Strict Unit page_start..page_end RAG binding when bookId / activeUnitResolved is provided
+          let unitScopedChunksSummary = '';
+          if (bookId && isUuid(String(bookId))) {
+            try {
+              const unitNumToQuery = Number(activeUnitResolved) || 1;
+              const kitCheck = await querySupabaseRest(
+                `book_unit_kits?book_id=eq.${encodeURIComponent(String(bookId))}&unit_number=eq.${unitNumToQuery}&select=unit_number,unit_title,page_start,page_end&limit=1`
+              );
+              const kitRow = kitCheck.rows?.[0];
+              const pLo = Number(kitRow?.page_start) >= 1 ? Number(kitRow.page_start) : null;
+              const pHi = Number(kitRow?.page_end) >= (pLo || 1) ? Number(kitRow.page_end) : null;
+              const chunkQuery =
+                pLo !== null && pHi !== null
+                  ? `library_chunks?book_id=eq.${encodeURIComponent(String(bookId))}&page_number=gte.${pLo}&page_number=lte.${pHi}&select=unit_number,page_number,content&order=page_number.asc&limit=8`
+                  : `library_chunks?book_id=eq.${encodeURIComponent(String(bookId))}&unit_number=eq.${unitNumToQuery}&select=unit_number,page_number,content&order=page_number.asc&limit=8`;
+              const chRes = await querySupabaseRest(chunkQuery);
+              if (Array.isArray(chRes.rows) && chRes.rows.length > 0) {
+                unitScopedChunksSummary = chRes.rows
+                  .map(
+                    (c: any) =>
+                      `[Unit ${c.unit_number}, ${c.page_number}-bet] ${String(c.content || '').slice(0, 420)}`
+                  )
+                  .join('\n');
+                realDb.dbSnapshot.active_unit_book_excerpts = {
+                  unit_number: unitNumToQuery,
+                  unit_title: kitRow?.unit_title || `Unit ${unitNumToQuery}`,
+                  page_range: pLo && pHi ? `${pLo}-${pHi}` : undefined,
+                  excerpts: unitScopedChunksSummary,
+                };
+              }
+            } catch {
+              // non-fatal
+            }
+          }
+
           const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
             role: canonicalRole,
             adaptiveMode,
@@ -1320,7 +1356,9 @@ async function startServer() {
                     const bId = String(tc.arguments?.book_id || bookId || '');
                     actionsExecuted.push({ tool: 'search_book_rag', query: q });
                     summaryLines.push(
-                      `search_book_rag: Kitob (${bId || 'umumiy'}) bo'yicha "${q}" so'rovi tekshirildi.`
+                      unitScopedChunksSummary
+                        ? `search_book_rag (${bId}):\n${unitScopedChunksSummary}`
+                        : `search_book_rag: Kitob (${bId || 'umumiy'}) bo'yicha "${q}" so'rovi tekshirildi.`
                     );
                   } else if (tc.name === 'mark_attendance') {
                     actionsExecuted.push({

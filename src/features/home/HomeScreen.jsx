@@ -161,16 +161,7 @@ export default function HomeScreen() {
     : filteredGroups[0]?.id || activeGroupId;
 
   const currGroup = groups.find((g) => g.id === homeGroupId) || groups[0] || null;
-  const fallbackDbUnit =
-    Array.isArray(curriculumUnits) && curriculumUnits.length > 0
-      ? curriculumUnits[unitIndex % curriculumUnits.length]
-      : null;
-  const displayUnitTitle =
-    mergedUnitsText ||
-    currGroup?.unit ||
-    (currGroup?.unitCode ? `${currGroup.level} • ${currGroup.unitCode}` : '') ||
-    fallbackDbUnit?.title ||
-    `${currGroup?.level || 'Dars'} • Mavzu kiritilmagan`;
+  const displayUnitTitle = currGroup?.unitCode || 'Unit 1';
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
@@ -334,32 +325,14 @@ export default function HomeScreen() {
         <div className="in-bento-4-grid">
           <div
             className="in-bento-card"
-            style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}
+            style={{ justifyContent: 'center', alignItems: 'center', gap: 8 }}
           >
-            <button
-              type="button"
-              className="in-unit-nav-btn"
-              onClick={prevUnit}
-              title="Oldingi mavzu"
-              aria-label="Oldingi mavzu"
-            >
-              <ChevronLeft size={16} strokeWidth={2.4} />
-            </button>
-            <button
-              type="button"
-              id="btnEditCurriculumHome"
-              onClick={() => openCurriculumEditorModal(currGroup.id)}
-              title="Dars jadvali va mavzuni tahrirlash"
-              aria-label="Dars jadvali va mavzuni tahrirlash"
+            <div
               style={{
                 textAlign: 'center',
                 flex: 1,
                 minWidth: 0,
-                background: 'transparent',
-                border: 'none',
                 padding: '2px 4px',
-                cursor: 'pointer',
-                color: 'inherit',
               }}
             >
               <div
@@ -382,9 +355,9 @@ export default function HomeScreen() {
                 >
                   {currGroup.level} • {currGroup.daysUz}
                 </span>
-                <Pencil size={11} style={{ flexShrink: 0, color: 'var(--accent-primary)' }} />
               </div>
               <div
+                data-testid="home-active-unit-title"
                 style={{
                   fontSize: 15,
                   fontWeight: 800,
@@ -412,16 +385,7 @@ export default function HomeScreen() {
                   {currGroup.time} • {currGroup.room || '1-xona'}
                 </div>
               )}
-            </button>
-            <button
-              type="button"
-              className="in-unit-nav-btn"
-              onClick={nextUnit}
-              title="Keyingi mavzu"
-              aria-label="Keyingi mavzu"
-            >
-              <ChevronRight size={16} strokeWidth={2.4} />
-            </button>
+            </div>
           </div>
 
           <div

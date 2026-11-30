@@ -4,6 +4,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -447,3 +448,124 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
     };
   }
 }
+
+/**
+ * Verifies that an R2 storage key is well-formed (no traversal, valid prefix)
+ * AND strictly belongs to the authenticated teacher's owner folder.
+ */
+export function isR2KeyOwnedByTeacher(storageKey: string, teacherId: string): boolean {
+  const checked = validateR2StoragePath(storageKey);
+  if (!checked.valid) return false;
+  const owner = sanitizeR2Segment(teacherId, '');
+  if (!owner) return false;
+  const parts = checked.key.split('/');
+  return parts.length >= 3 && parts[1] === owner;
+}
+
+export interface R2PresignedPutResult {
+  ok: boolean;
+  uploadUrl?: string;
+  storageKey?: string;
+  contentType?: string;
+  expiresIn?: number;
+  bucket?: string;
+  code?: 'R2_NOT_CONFIGURED' | 'R2_PRESIGN_FAILED' | 'INVALID_INPUT';
+  error?: string;
+}
+
+/**
+ * Generates a direct 1-hop presigned PUT URL for browser XMLHttpRequest upload to Cloudflare R2.
+ * Signs ContentType and scopes key strictly under `<prefix>/<ownerFolder>/<timestamp>-<rand>-<fileName>`.
+ */
+export async function createR2PresignedPutUrl(params: {
+  prefix: string;
+  ownerFolder: string;
+  fileName: string;
+  contentType: string;
+  expiresInSeconds?: number;
+}): Promise<R2PresignedPutResult> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    return {
+      ok: false,
+      code: 'R2_NOT_CONFIGURED',
+      error: 'R2 ulanish/CORS xatosi: Cloudflare R2 kalitlari sozlanmagan.',
+    };
+  }
+
+  const cleanPrefix = normalizeR2Prefix(params.prefix);
+  const cleanOwner = sanitizeR2Segment(params.ownerFolder, 'shared');
+  const cleanName = sanitizeR2FileName(params.fileName);
+  const contentType = String(params.contentType || 'application/octet-stream').trim() || 'application/octet-stream';
+  const rand = crypto.randomBytes(4).toString('hex');
+  const storageKey = `${cleanPrefix}/${cleanOwner}/${Date.now()}-${rand}-${cleanName}`;
+  const expiresIn = Math.max(60, Math.min(3600, Math.floor(params.expiresInSeconds ?? 900)));
+
+  try {
+    const command = new PutObjectCommand({
+      Bucket: cfg.bucketName,
+      Key: storageKey,
+      ContentType: contentType,
+    });
+    const uploadUrl = await getSignedUrl(client, command, { expiresIn });
+    return {
+      ok: true,
+      uploadUrl,
+      storageKey,
+      contentType,
+      expiresIn,
+      bucket: cfg.bucketName,
+    };
+  } catch (err: any) {
+    console.warn('[r2Storage] createR2PresignedPutUrl failed:', err?.message || err);
+    return {
+      ok: false,
+      code: 'R2_PRESIGN_FAILED',
+      error: `R2 ulanish/CORS xatosi: ${String(err?.message || 'Presigned PUT URL yaratib bo‘lmadi').slice(0, 140)}`,
+    };
+  }
+}
+
+export interface R2HeadObjectResult {
+  exists: boolean;
+  contentLength?: number;
+  contentType?: string;
+  etag?: string;
+  error?: string;
+}
+
+/**
+ * Verifies via HeadObject that a direct presigned PUT upload actually landed in Cloudflare R2.
+ */
+export async function headObjectInR2(storagePath: string): Promise<R2HeadObjectResult> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    return { exists: false, error: 'R2 kalitlari sozlanmagan' };
+  }
+  const check = validateR2StoragePath(storagePath);
+  if (!check.valid) {
+    return { exists: false, error: "Noto'g'ri storage key" };
+  }
+  try {
+    const out = await client.send(
+      new HeadObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: check.key,
+      })
+    );
+    return {
+      exists: true,
+      contentLength: Number(out.ContentLength || 0),
+      contentType: String(out.ContentType || ''),
+      etag: String(out.ETag || ''),
+    };
+  } catch (err: any) {
+    return {
+      exists: false,
+      error: String(err?.name || err?.message || 'Object not found in R2').slice(0, 160),
+    };
+  }
+}
+

@@ -835,6 +835,197 @@ export async function fetchBookUnitKits(bookId) {
   };
 }
 
+/**
+ * 1-Hop Direct Presigned PUT Step 1: Request signed PUT URL & storage_key from backend.
+ */
+export async function requestPresignedUpload({
+  fileName,
+  contentType,
+  fileSize,
+  prefix = 'course-books',
+  signal,
+} = {}) {
+  const response = await fetch(resolveApiUrl('/api/media/presign-upload'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      fileName: String(fileName || 'textbook.pdf'),
+      contentType: String(contentType || 'application/pdf'),
+      fileSize: Number(fileSize) || 0,
+      prefix: String(prefix || 'course-books'),
+    }),
+    signal,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false || !data?.uploadUrl || !data?.storageKey) {
+    const err = new Error(
+      data?.error || 'R2 ulanish/CORS xatosi: Presigned URL yaratib bo‘lmadi'
+    );
+    err.code = data?.code || 'R2_CONFIG_ERROR';
+    err.status = response.status;
+    throw err;
+  }
+  return data;
+}
+
+/**
+ * 1-Hop Direct Presigned PUT Step 2: Upload raw file directly from browser to Cloudflare R2 via XMLHttpRequest.
+ * Never proxies twice through the Node backend!
+ */
+export function uploadFileDirectToR2({
+  uploadUrl,
+  file,
+  contentType,
+  onProgress,
+  signal,
+} = {}) {
+  return new Promise((resolve, reject) => {
+    if (!uploadUrl || !file) {
+      reject(new Error('R2 ulanish/CORS xatosi: Yuklash havolasi yoki fayl topilmadi'));
+      return;
+    }
+    if (signal?.aborted) {
+      reject(new DOMException('Yuklash bekor qilindi', 'AbortError'));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    const totalBytes = Number(file.size) || 1;
+
+    const handleAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // ignore
+      }
+      reject(new DOMException('Yuklash bekor qilindi', 'AbortError'));
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    xhr.open('PUT', uploadUrl, true);
+    const resolvedMime = String(contentType || file.type || 'application/octet-stream').trim();
+    if (resolvedMime) {
+      xhr.setRequestHeader('Content-Type', resolvedMime);
+    }
+
+    xhr.upload.onprogress = (ev) => {
+      if (typeof onProgress !== 'function') return;
+      const loaded = ev.lengthComputable ? ev.loaded : 0;
+      const total = ev.lengthComputable && ev.total > 0 ? ev.total : totalBytes;
+      const pct = Math.min(99, Math.max(1, Math.round((loaded / total) * 100)));
+      onProgress({
+        loaded,
+        total,
+        percent: pct,
+      });
+    };
+
+    xhr.onload = () => {
+      if (signal) signal.removeEventListener('abort', handleAbort);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (typeof onProgress === 'function') {
+          onProgress({ loaded: totalBytes, total: totalBytes, percent: 100 });
+        }
+        resolve({
+          ok: true,
+          status: xhr.status,
+          etag: xhr.getResponseHeader('ETag') || '',
+        });
+      } else {
+        const err = new Error(
+          `R2 ulanish/CORS xatosi (HTTP ${xhr.status}): Fayl bulutli xotiraga qabul qilinmadi`
+        );
+        err.code = 'R2_PUT_HTTP_ERROR';
+        err.status = xhr.status;
+        reject(err);
+      }
+    };
+
+    xhr.onerror = () => {
+      if (signal) signal.removeEventListener('abort', handleAbort);
+      const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const err = new Error(
+        isOffline
+          ? 'Internet aloqasini tekshiring'
+          : 'R2 ulanish/CORS xatosi yoki internet uzildi'
+      );
+      err.code = isOffline ? 'NETWORK_OFFLINE' : 'R2_CORS_OR_NETWORK_ERROR';
+      reject(err);
+    };
+
+    xhr.send(file);
+  });
+}
+
+/**
+ * 1-Hop Direct Presigned PUT Step 3: Confirm object in R2 via HeadObject and persist lightweight metadata to Supabase DB.
+ */
+export async function confirmLibraryBookUpload(payload = {}, { signal } = {}) {
+  const response = await fetch(resolveApiUrl('/api/library/books/confirm'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(payload || {}),
+    signal,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    const err = new Error(
+      data?.error || data?.message || 'R2 ulanish/CORS xatosi: Kitob tasdiqlanmadi'
+    );
+    err.code = data?.code || 'R2_CONFIRM_FAILED';
+    err.status = response.status;
+    throw err;
+  }
+  return data;
+}
+
+/**
+ * Updates unit count, titles, and exact page_start..page_end ranges for a book.
+ */
+export async function saveBookUnitKits(bookId, kits = [], bookTitle = '') {
+  const cleanId = String(bookId || '').trim();
+  if (!cleanId) throw new Error('Kitob tanlanmagan');
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(cleanId)}/kits`),
+    {
+      method: 'PUT',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ kits, bookTitle }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Unitlar va betlar oralig'ini saqlab bo'lmadi");
+  }
+  return {
+    ok: true,
+    bookId: cleanId,
+    totalUnits: Number(data?.totalUnits) || kits.length,
+    kits: Array.isArray(data?.kits) ? data.kits : [],
+  };
+}
+
+/**
+ * Fetches all group_unit_progress records for the authenticated teacher (Single Source of Truth).
+ */
+export async function fetchAllGroupsUnitProgress() {
+  try {
+    const response = await fetch(resolveApiUrl('/api/groups/unit-progress-all'), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) return {};
+    return data?.byGroup && typeof data.byGroup === 'object' ? data.byGroup : {};
+  } catch {
+    return {};
+  }
+}
+
+
 
 
 

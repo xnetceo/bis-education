@@ -45,6 +45,7 @@ import { getYouTubeEmbedUrl } from './libraryUtils';
 import { extractReaderArtifact } from '../ai/aiUxUtils';
 import { AiThinkingIndicator } from '../ai/AiMessageBlock';
 import { ReaderArtifactCard, ReaderArtifactViewer } from './ReaderArtifactViewer';
+import { getBookTypeMeta } from './lessonUploadUtils';
 
 if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -89,11 +90,17 @@ function hexToRgba(hex, alpha) {
 }
 
 export default function FullscreenClassroomReader({
-  material,
+  material: initialMaterial,
+  groupBooks = [],
   activeGroup,
   todaysUnit,
   onClose,
 }) {
+  const [activeMaterial, setActiveMaterial] = useState(initialMaterial);
+  useEffect(() => {
+    setActiveMaterial(initialMaterial);
+  }, [initialMaterial]);
+  const material = activeMaterial || initialMaterial;
   const containerRef = useRef(null);
   const stageRef = useRef(null);
   const pdfCanvasLeftRef = useRef(null);
@@ -695,8 +702,8 @@ export default function FullscreenClassroomReader({
     >
       {/* Compact Pro Classroom Header */}
       <header className="flex items-center justify-between gap-2.5 px-4 py-2 border-b border-white/[0.08] bg-[#161B22] shrink-0 flex-wrap">
-        {/* Left: Book Title + Group */}
-        <div className="flex items-center gap-2.5 min-w-0">
+        {/* Left: Book Title + Group + Multi-Book Switcher */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
             <BookOpen size={16} />
           </div>
@@ -715,6 +722,37 @@ export default function FullscreenClassroomReader({
               )}
             </div>
           </div>
+
+          {Array.isArray(groupBooks) && groupBooks.length > 1 && (
+            <div
+              data-testid="reader-group-books-switcher"
+              className="inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] p-1 ml-1 flex-wrap"
+            >
+              {groupBooks.map((gb) => {
+                const isSelected = gb?.id === material?.id;
+                const meta = getBookTypeMeta(gb?.bookType || gb?.book_type);
+                return (
+                  <button
+                    key={gb.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveMaterial(gb);
+                      setPage(1);
+                      setPageInput('1');
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    <span className="truncate max-w-[130px]">{gb.title}</span>
+                    <span className="text-[9.5px] opacity-80">({meta.label})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread */}

@@ -4,52 +4,55 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
-  ChevronRight,
-  Clock,
   FileText,
+  GitMerge,
   Layers,
   Loader2,
   Maximize2,
   Plus,
   Search,
-  SlidersHorizontal,
+  Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
-  analyzeLibraryBook,
+  confirmLibraryBookUpload,
+  deleteLibraryBook,
   deleteMediaObject,
   fetchBookUnitKits,
   fetchGroupLibraryBooks,
   fetchGroupUnitProgress,
-  generateBookPacingPlan,
+  requestPresignedUpload,
+  saveBookUnitKits,
   saveGroupUnitProgress,
-  saveLibraryBookPlan,
-  uploadLibraryBook,
-  uploadPlatformFile,
+  uploadFileDirectToR2,
 } from '../../services/nvidiaAiService';
 import { getTodaysUnitForGroup, normalizeGroupBook } from './curriculumPlanner';
-import AiStudioModal from './AiStudioModal';
+import {
+  compressImageToWebP,
+  computeSequentialMergeState,
+  computeSequentialUnitStatus,
+  createLatestRequestGuard,
+  formatUnifiedUnitDisplay,
+  getBookTypeMeta,
+  parseUnitNumberFromCode,
+} from './lessonUploadUtils';
+import GroupUploadQueueBar from './GroupUploadQueueBar';
+import GroupScheduleAndBooksModal from './GroupScheduleAndBooksModal';
 
 // Module-level caches for 0ms unit and group switching
 const groupLessonsCache = new Map();
 const bookUnitKitsCache = new Map();
 
-function parseUnitNumberFromCode(unitCode) {
-  const m = String(unitCode || '').match(/(\d+)/);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isFinite(n) && n >= 1 ? n : null;
-}
-
 export default function MyLessonsScreen() {
   const {
     groups,
-    students,
     activeGroupId,
     setActiveGroupId,
+    saveGroupCurriculum,
+    syncGroupUnitProgressToContext,
     openClassroomReader,
     showToast,
   } = usePlatform();
@@ -62,6 +65,10 @@ export default function MyLessonsScreen() {
     [groups, activeGroupId]
   );
 
+  // Monotonic sequence guard so stale responses NEVER bounce unit state backward
+  const requestGuardRef = useRef(createLatestRequestGuard());
+  const uploadControllersRef = useRef(new Map());
+
   const [groupSearch, setGroupSearch] = useState('');
   const [groupBooksApi, setGroupBooksApi] = useState(() => {
     const cached = activeGroup?.id ? groupLessonsCache.get(activeGroup.id) : null;
@@ -71,36 +78,26 @@ export default function MyLessonsScreen() {
     const cached = activeGroup?.id ? groupLessonsCache.get(activeGroup.id) : null;
     return cached?.progress || null;
   });
-  const [unitKits, setUnitKits] = useState([]);
-  const [loading, setLoading] = useState(() => !(activeGroup?.id && groupLessonsCache.has(activeGroup.id)));
+  const [unitKitsByBookId, setUnitKitsByBookId] = useState({});
+  const [loading, setLoading] = useState(
+    () => !(activeGroup?.id && groupLessonsCache.has(activeGroup.id))
+  );
   const [saving, setSaving] = useState(false);
+
+  // Local 0ms preview unit (clicking a unit card previews its details at 0ms without writing to DB!)
+  const [previewUnit, setPreviewUnit] = useState(null);
+
+  // Unified Schedule & Multi-Book Upload Modal state
+  const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
+
+  // Telegram-style non-blocking direct R2 upload queue
+  const [uploadQueue, setUploadQueue] = useState([]);
 
   // Extra unit modal state
   const [extraModalOpen, setExtraModalOpen] = useState(false);
   const [extraTitle, setExtraTitle] = useState('');
   const [extraPages, setExtraPages] = useState('');
   const [extraBookId, setExtraBookId] = useState('');
-
-  // Upload group textbook modal state (strictly per-group, separated from Kutubxona)
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [bookTitle, setBookTitle] = useState('');
-  const [bookFile, setBookFile] = useState(null);
-  const [uploadingBook, setUploadingBook] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const bookFileInputRef = useRef(null);
-  const uploadAbortRef = useRef(null);
-  const uploadedOrphanPathRef = useRef('');
-
-  // Smart AI Course Pacing Planner modal state
-  const [pacingModalOpen, setPacingModalOpen] = useState(false);
-  const [pacingCurrentUnit, setPacingCurrentUnit] = useState(1);
-  const [pacingLessonsPerUnit, setPacingLessonsPerUnit] = useState(1);
-  const [pacingLoading, setPacingLoading] = useState(false);
-  const [pacingPlan, setPacingPlan] = useState(null);
-  const [pacingSaving, setPacingSaving] = useState(false);
-
-  // Lesson Plan studio modal state (strictly Sinf dars rejasi)
-  const [studioOpen, setStudioOpen] = useState(false);
 
   const filteredGroups = useMemo(() => {
     const list = Array.isArray(groups) ? groups : [];
@@ -114,51 +111,57 @@ export default function MyLessonsScreen() {
     );
   }, [groups, groupSearch]);
 
-  const groupStudentCount = useMemo(() => {
-    if (!activeGroup?.id) return 0;
-    return (Array.isArray(students) ? students : []).filter(
-      (s) => s.group === activeGroup.id
-    ).length;
-  }, [students, activeGroup?.id]);
-
-  const loadData = useCallback(async ({ force = false } = {}) => {
-    if (!activeGroup?.id) {
-      setGroupBooksApi([]);
-      setUnitProgress(null);
-      setLoading(false);
-      return;
-    }
-    const cached = !force ? groupLessonsCache.get(activeGroup.id) : null;
-    if (cached) {
-      setGroupBooksApi(cached.books);
-      setUnitProgress(cached.progress);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    try {
-      const [booksRes, progressRes] = await Promise.all([
-        fetchGroupLibraryBooks(activeGroup.id, 'group').catch(() => []),
-        fetchGroupUnitProgress(activeGroup.id).catch(() => null),
-      ]);
-      const normalized = Array.isArray(booksRes) ? booksRes.map(normalizeGroupBook) : [];
-      groupLessonsCache.set(activeGroup.id, {
-        books: normalized,
-        progress: progressRes,
-        updatedAt: Date.now(),
-      });
-      setGroupBooksApi(normalized);
-      setUnitProgress(progressRes);
-    } finally {
-      setLoading(false);
-    }
-  }, [activeGroup?.id]);
+  const loadData = useCallback(
+    async ({ force = false } = {}) => {
+      if (!activeGroup?.id) {
+        setGroupBooksApi([]);
+        setUnitProgress(null);
+        setLoading(false);
+        return;
+      }
+      const cached = !force ? groupLessonsCache.get(activeGroup.id) : null;
+      if (cached) {
+        setGroupBooksApi(cached.books);
+        setUnitProgress(cached.progress);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+      const seq = requestGuardRef.current.nextSeq();
+      try {
+        const [booksRes, progressRes] = await Promise.all([
+          fetchGroupLibraryBooks(activeGroup.id, 'group').catch(() => []),
+          fetchGroupUnitProgress(activeGroup.id).catch(() => null),
+        ]);
+        const normalized = Array.isArray(booksRes) ? booksRes.map(normalizeGroupBook) : [];
+        // Only apply if no newer mutation happened while loading
+        if (!requestGuardRef.current.isLatest(seq)) {
+          setGroupBooksApi(normalized);
+          return;
+        }
+        groupLessonsCache.set(activeGroup.id, {
+          books: normalized,
+          progress: progressRes,
+          updatedAt: Date.now(),
+        });
+        setGroupBooksApi(normalized);
+        setUnitProgress(progressRes);
+        if (progressRes && typeof syncGroupUnitProgressToContext === 'function') {
+          syncGroupUnitProgressToContext(activeGroup.id, progressRes);
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeGroup?.id, syncGroupUnitProgressToContext]
+  );
 
   useEffect(() => {
+    setPreviewUnit(null);
     loadData();
   }, [loadData]);
 
-  // Listen for instant Jurnal <-> Darslarim curriculum updates
+  // Listen for curriculum sync events
   useEffect(() => {
     const onCurriculumSynced = (ev) => {
       const targetId = ev?.detail?.groupId;
@@ -185,10 +188,14 @@ export default function MyLessonsScreen() {
   }, [groupBooksApi, activeGroup?.id]);
 
   const primaryBook = useMemo(() => {
+    const mainTextbook = groupBooks.find(
+      (b) => (b.bookType || b.book_type) === 'main_textbook'
+    );
     if (unitProgress?.book_id) {
       const found = groupBooks.find((b) => b.id === unitProgress.book_id);
       if (found) return found;
     }
+    if (mainTextbook) return mainTextbook;
     const todays = getTodaysUnitForGroup({
       books: groupBooks,
       groupId: activeGroup?.id || '',
@@ -198,47 +205,49 @@ export default function MyLessonsScreen() {
     return groupBooks.find((b) => b.isPrimary) || groupBooks[0] || null;
   }, [groupBooks, unitProgress?.book_id, activeGroup?.id, activeGroup?.sched]);
 
-  // Fetch frozen book_unit_kits ONCE per book and keep cached in memory (0ms unit switching!)
+  // Fetch frozen book_unit_kits for all attached group books and keep cached in memory
   useEffect(() => {
-    const bid = primaryBook?.id;
-    if (!bid) {
-      setUnitKits([]);
-      return;
-    }
-    const cachedKits = bookUnitKitsCache.get(bid);
-    if (Array.isArray(cachedKits) && cachedKits.length > 0) {
-      setUnitKits(cachedKits);
-      return;
-    }
+    if (groupBooks.length === 0) return;
     let cancelled = false;
-    fetchBookUnitKits(bid)
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res?.kits) ? res.kits : [];
-        if (list.length > 0) {
-          bookUnitKitsCache.set(bid, list);
-          setUnitKits(list);
-        } else {
-          setUnitKits([]);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setUnitKits([]);
-      });
+    groupBooks.forEach((book) => {
+      const bid = book?.id;
+      if (!bid) return;
+      const cachedKits = bookUnitKitsCache.get(bid);
+      if (Array.isArray(cachedKits) && cachedKits.length > 0) {
+        setUnitKitsByBookId((prev) => (prev[bid] ? prev : { ...prev, [bid]: cachedKits }));
+        return;
+      }
+      fetchBookUnitKits(bid)
+        .then((res) => {
+          if (cancelled) return;
+          const list = Array.isArray(res?.kits) ? res.kits : [];
+          if (list.length > 0) {
+            bookUnitKitsCache.set(bid, list);
+            setUnitKitsByBookId((prev) => ({ ...prev, [bid]: list }));
+          }
+        })
+        .catch(() => {});
+    });
     return () => {
       cancelled = true;
     };
-  }, [primaryBook?.id, primaryBook?.status]);
+  }, [groupBooks]);
 
-  // Auto-poll while newly uploaded book is indexing real units in background
+  // Auto-poll while any newly uploaded book is indexing in background
   useEffect(() => {
-    if (!primaryBook?.id || primaryBook.status !== 'indexing') return;
+    const indexingBooks = groupBooks.filter((b) => b.status === 'indexing');
+    if (indexingBooks.length === 0) return;
     const timer = setInterval(() => {
-      bookUnitKitsCache.delete(primaryBook.id);
+      indexingBooks.forEach((b) => bookUnitKitsCache.delete(b.id));
       loadData({ force: true });
     }, 3500);
     return () => clearInterval(timer);
-  }, [primaryBook?.id, primaryBook?.status, loadData]);
+  }, [groupBooks, loadData]);
+
+  const unitKits = useMemo(
+    () => (primaryBook?.id ? unitKitsByBookId[primaryBook.id] || [] : []),
+    [primaryBook?.id, unitKitsByBookId]
+  );
 
   const kitsByNumber = useMemo(() => {
     const map = {};
@@ -262,133 +271,472 @@ export default function MyLessonsScreen() {
     Math.max(1, Number(unitProgress?.current_unit) || journalUnitNum || 1)
   );
 
-  const completedUnits = useMemo(
-    () =>
-      Array.isArray(unitProgress?.completed_units)
-        ? unitProgress.completed_units.map((u) => Number(u)).filter((n) => Number.isFinite(n))
-        : [],
-    [unitProgress?.completed_units]
-  );
+  const mergedUnits = useMemo(() => {
+    const raw = Array.isArray(unitProgress?.merged_units) ? unitProgress.merged_units : [];
+    const valid = raw
+      .map((n) => Number(n))
+      .filter((n) => Number.isFinite(n) && (n === currentUnit || n === currentUnit + 1));
+    return Array.from(new Set(valid)).sort((a, b) => a - b);
+  }, [unitProgress?.merged_units, currentUnit]);
+
+  const isNextUnitMerged =
+    mergedUnits.includes(currentUnit) && mergedUnits.includes(currentUnit + 1);
+
+  const displayedUnitNum = previewUnit && previewUnit >= 1 && previewUnit <= totalUnits
+    ? previewUnit
+    : currentUnit;
+  const isPreviewingOtherUnit = displayedUnitNum !== currentUnit;
+
+  // Sequential schedule-bound completed count: all units strictly before currentUnit
+  const completedCount = Math.max(0, currentUnit - 1);
+  const completionPct = Math.round((completedCount / totalUnits) * 100);
+
   const extraUnits = useMemo(
-    () => (Array.isArray(unitProgress?.extra_units) ? unitProgress.extra_units : []),
+    () =>
+      (Array.isArray(unitProgress?.extra_units) ? unitProgress.extra_units : []).filter(
+        (item) => item && item.id !== '__merged_units_meta__'
+      ),
     [unitProgress?.extra_units]
   );
 
-  const unitScheduleByNumber = useMemo(() => {
-    const map = {};
-    const slots = Array.isArray(primaryBook?.unitPlan) ? primaryBook.unitPlan : [];
-    slots.forEach((slot) => {
-      const n = Number(slot?.unitNumber || slot?.unit_number);
-      if (n >= 1 && !map[n]) {
-        map[n] = slot;
-      }
-    });
-    return map;
-  }, [primaryBook?.unitPlan]);
+  const activeUnitKit = kitsByNumber[displayedUnitNum] || null;
+  const canonicalUnitCode = formatUnifiedUnitDisplay(
+    { current_unit: currentUnit, merged_units: mergedUnits },
+    `Unit ${currentUnit}`
+  );
+  const canonicalUnitDisplay = { unitCode: canonicalUnitCode };
 
-  const activeUnitKit = kitsByNumber[currentUnit] || null;
   const rawUnitTitle = String(
-    activeUnitKit?.unit_title ||
-      unitScheduleByNumber[currentUnit]?.unitTitle ||
+    kitsByNumber[currentUnit]?.unit_title ||
       primaryBook?.unitTitles?.[currentUnit - 1] ||
       ''
   ).trim();
+
   const unitHeadingDisplay =
     !rawUnitTitle ||
     rawUnitTitle.toLowerCase() === `unit ${currentUnit}` ||
     rawUnitTitle.toLowerCase() === `mavzu ${currentUnit}`
-      ? `Unit ${currentUnit}`
+      ? canonicalUnitDisplay.unitCode
       : rawUnitTitle.toLowerCase().startsWith(`unit ${currentUnit}`)
-        ? rawUnitTitle
-        : `Unit ${currentUnit} — ${rawUnitTitle}`;
-  const completionPct = Math.round((completedUnits.length / totalUnits) * 100);
+        ? isNextUnitMerged
+          ? `${canonicalUnitDisplay.unitCode} — ${rawUnitTitle.replace(/^unit\s*\d+\s*[:—–-]?\s*/i, '')}`
+          : rawUnitTitle
+        : `${canonicalUnitDisplay.unitCode} — ${rawUnitTitle}`;
 
-  // Optimistic instant persistence (0ms perceived latency + cache sync)
-  const persistProgress = async (nextState, successMsg = '') => {
-    if (!activeGroup?.id) return;
-    const prevSnapshot = unitProgress;
-    const mergedOptimistic = {
-      ...(unitProgress || {}),
-      group_id: activeGroup.id,
-      book_id: nextState.book_id ?? primaryBook?.id ?? '',
-      book_title: nextState.book_title ?? primaryBook?.title ?? '',
-      current_unit: nextState.current_unit ?? currentUnit,
-      total_units: nextState.total_units ?? totalUnits,
-      completed_units: nextState.completed_units ?? completedUnits,
-      extra_units: nextState.extra_units ?? extraUnits,
-    };
-    setUnitProgress(mergedOptimistic);
-    const cached = groupLessonsCache.get(activeGroup.id);
-    if (cached) {
-      groupLessonsCache.set(activeGroup.id, { ...cached, progress: mergedOptimistic });
-    }
-    if (successMsg) showToast(successMsg, 'success');
+  // Monotonic sequence-guarded persistence (prevents out-of-order responses from bouncing unit state)
+  const persistProgress = useCallback(
+    async (nextState, successMsg = '') => {
+      if (!activeGroup?.id) return;
+      const seq = requestGuardRef.current.nextSeq();
+      const nextCurrentUnit = Math.max(
+        1,
+        Math.min(
+          Number(nextState.total_units ?? totalUnits) || 12,
+          Number(nextState.current_unit ?? currentUnit) || 1
+        )
+      );
+      const sequentialCompleted = Array.from(
+        { length: Math.max(0, nextCurrentUnit - 1) },
+        (_, idx) => idx + 1
+      );
+      const nextMerged = Array.isArray(nextState.merged_units)
+        ? nextState.merged_units
+        : nextState.current_unit && nextState.current_unit !== currentUnit
+          ? []
+          : mergedUnits;
 
-    setSaving(true);
-    try {
-      const saved = await saveGroupUnitProgress(activeGroup.id, {
-        bookId: mergedOptimistic.book_id,
-        bookTitle: mergedOptimistic.book_title,
-        currentUnit: mergedOptimistic.current_unit,
-        totalUnits: mergedOptimistic.total_units,
-        completedUnits: mergedOptimistic.completed_units,
-        extraUnits: mergedOptimistic.extra_units,
-      });
-      if (saved) {
-        setUnitProgress(saved);
-        const curCache = groupLessonsCache.get(activeGroup.id);
-        if (curCache) {
-          groupLessonsCache.set(activeGroup.id, { ...curCache, progress: saved });
+      const mergedOptimistic = {
+        ...(unitProgress || {}),
+        group_id: activeGroup.id,
+        book_id: nextState.book_id ?? primaryBook?.id ?? '',
+        book_title: nextState.book_title ?? primaryBook?.title ?? '',
+        current_unit: nextCurrentUnit,
+        total_units: nextState.total_units ?? totalUnits,
+        completed_units: sequentialCompleted,
+        merged_units: nextMerged,
+        extra_units: nextState.extra_units ?? extraUnits,
+      };
+
+      setUnitProgress(mergedOptimistic);
+      if (typeof syncGroupUnitProgressToContext === 'function') {
+        syncGroupUnitProgressToContext(activeGroup.id, mergedOptimistic);
+      }
+      const cached = groupLessonsCache.get(activeGroup.id);
+      if (cached) {
+        groupLessonsCache.set(activeGroup.id, { ...cached, progress: mergedOptimistic });
+      }
+      if (successMsg) showToast(successMsg, 'success');
+
+      setSaving(true);
+      try {
+        const saved = await saveGroupUnitProgress(activeGroup.id, {
+          bookId: mergedOptimistic.book_id,
+          bookTitle: mergedOptimistic.book_title,
+          currentUnit: mergedOptimistic.current_unit,
+          totalUnits: mergedOptimistic.total_units,
+          completedUnits: mergedOptimistic.completed_units,
+          mergedUnits: mergedOptimistic.merged_units,
+          extraUnits: mergedOptimistic.extra_units,
+        });
+        // Ignore stale network responses if a newer action occurred
+        if (!requestGuardRef.current.isLatest(seq)) return;
+        if (saved) {
+          setUnitProgress(saved);
+          if (typeof syncGroupUnitProgressToContext === 'function') {
+            syncGroupUnitProgressToContext(activeGroup.id, saved);
+          }
+          const curCache = groupLessonsCache.get(activeGroup.id);
+          if (curCache) {
+            groupLessonsCache.set(activeGroup.id, { ...curCache, progress: saved });
+          }
+        }
+      } catch (err) {
+        if (!requestGuardRef.current.isLatest(seq)) return;
+        showToast(err?.message || "Unit holatini saqlab bo'lmadi", 'error');
+      } finally {
+        if (requestGuardRef.current.isLatest(seq)) {
+          setSaving(false);
         }
       }
-    } catch (err) {
-      setUnitProgress(prevSnapshot);
-      showToast(err?.message || "Unit holatini saqlab bo'lmadi", 'error');
-    } finally {
-      setSaving(false);
+    },
+    [
+      activeGroup?.id,
+      currentUnit,
+      extraUnits,
+      mergedUnits,
+      primaryBook?.id,
+      primaryBook?.title,
+      showToast,
+      syncGroupUnitProgressToContext,
+      totalUnits,
+      unitProgress,
+    ]
+  );
+
+  // Clicking a unit card ONLY previews it locally at 0ms (never mutates DB or causes bounce-back!)
+  const handlePreviewUnitCard = (unitNum) => {
+    setPreviewUnit(unitNum === currentUnit ? null : unitNum);
+  };
+
+  // Strictly sequential next-unit merge toggle (e.g. Unit 1 + Unit 2 -> Unit 1–2)
+  const handleToggleMergeNextSequentialUnit = async () => {
+    if (currentUnit >= totalUnits) return;
+    const action = isNextUnitMerged ? 'unmerge_next' : 'merge_next';
+    const nextState = computeSequentialMergeState({
+      currentUnit,
+      totalUnits,
+      mergedUnits,
+      action,
+    });
+    setPreviewUnit(null);
+    await persistProgress(
+      {
+        current_unit: nextState.currentUnit,
+        merged_units: nextState.mergedUnits,
+      },
+      action === 'merge_next'
+        ? `Bugungi dars uchun Unit ${currentUnit}–${currentUnit + 1} birlashtirildi`
+        : `Unit ${currentUnit + 1} birlashmasi ajratildi`
+    );
+  };
+
+  // Direct 1-Hop Presigned PUT upload execution for a single queued book item
+  const executeDirectBookUpload = useCallback(
+    async (queueItem) => {
+      const itemId = queueItem.id;
+      const targetGroupId = queueItem.groupId;
+      const controller = new AbortController();
+      uploadControllersRef.current.set(itemId, controller);
+
+      const updateItem = (patch) => {
+        setUploadQueue((prev) =>
+          prev.map((it) => (it.id === itemId ? { ...it, ...patch } : it))
+        );
+      };
+
+      let orphanStorageKey = '';
+      try {
+        let uploadBlob = queueItem.file;
+        let uploadMime = queueItem.file.type || 'application/octet-stream';
+        let uploadFileName = queueItem.file.name;
+
+        // 1) Client-side Canvas -> WebP compression for images (0.78 quality)
+        if (uploadMime.startsWith('image/')) {
+          updateItem({
+            status: 'compressing',
+            progress: 4,
+            statusText: 'Rasm WebP formatga siqilmoqda...',
+          });
+          const compressedRes = await compressImageToWebP(queueItem.file, 0.78);
+          const compressed = compressedRes?.file || compressedRes;
+          if (compressed instanceof File) {
+            uploadBlob = compressed;
+            uploadMime = compressed.type || 'image/webp';
+            uploadFileName = compressed.name;
+          }
+        }
+
+        if (controller.signal.aborted) return;
+
+        // 2) Request 1-hop Cloudflare R2 presigned PUT URL
+        updateItem({
+          status: 'uploading',
+          progress: 6,
+          fileSize: uploadBlob.size,
+          statusText: 'R2 bulutli xotiraga ulanilmoqda...',
+        });
+
+        const presign = await requestPresignedUpload({
+          fileName: uploadFileName,
+          contentType: uploadMime,
+          fileSize: uploadBlob.size,
+          prefix: 'library',
+          groupId: targetGroupId,
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+        orphanStorageKey = presign.storageKey;
+        updateItem({ storageKey: orphanStorageKey });
+
+        // 3) Upload directly from browser to Cloudflare R2 via XHR PUT (1-hop, zero backend double-hop!)
+        await uploadFileDirectToR2({
+          uploadUrl: presign.uploadUrl,
+          file: uploadBlob,
+          contentType: presign.contentType || uploadMime,
+          signal: controller.signal,
+          onProgress: ({ percent }) => {
+            const scaled = Math.max(8, Math.min(94, Math.round(percent * 0.94)));
+            updateItem({
+              status: 'uploading',
+              progress: scaled,
+              statusText: `Yuklanmoqda... ${scaled}%`,
+            });
+          },
+        });
+
+        if (controller.signal.aborted) {
+          if (orphanStorageKey) deleteMediaObject(orphanStorageKey).catch(() => {});
+          return;
+        }
+
+        // 4) Confirm R2 object via HeadObject & save lightweight metadata to Supabase DB
+        updateItem({
+          status: 'confirming',
+          progress: 96,
+          statusText: 'Tasdiqlanmoqda va Unitlar ajratilmoqda...',
+        });
+
+        const sizeLabel =
+          uploadBlob.size >= 1024 * 1024
+            ? `${(uploadBlob.size / (1024 * 1024)).toFixed(1)} MB`
+            : `${Math.max(1, Math.round(uploadBlob.size / 1024))} KB`;
+
+        const confirmed = await confirmLibraryBookUpload({
+          storageKey: orphanStorageKey,
+          title: queueItem.title,
+          bookType: queueItem.bookType,
+          groupId: targetGroupId,
+          level: queueItem.groupLevel || 'Pre-Intermediate',
+          subject: 'Ingliz tili',
+          fileName: uploadFileName,
+          mimeType: uploadMime,
+          fileSize: sizeLabel,
+          isPrimary: queueItem.bookType === 'main_textbook',
+          signal: controller.signal,
+        });
+
+        if (controller.signal.aborted) return;
+        orphanStorageKey = ''; // Persisted in DB cleanly
+
+        const createdBook = confirmed?.book || confirmed?.data || confirmed;
+        const createdBookId = createdBook?.id || '';
+
+        updateItem({
+          status: 'done',
+          progress: 100,
+          bookId: createdBookId,
+          statusText: 'Saqlandi · Fonda indekslanmoqda',
+        });
+
+        if (createdBookId) {
+          bookUnitKitsCache.delete(createdBookId);
+        }
+        groupLessonsCache.delete(targetGroupId);
+        await loadData({ force: true });
+
+        // Auto-remove completed queue item after 4 seconds
+        setTimeout(() => {
+          setUploadQueue((prev) => prev.filter((it) => it.id !== itemId || it.status !== 'done'));
+        }, 4000);
+      } catch (err) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          if (orphanStorageKey) {
+            deleteMediaObject(orphanStorageKey).catch(() => {});
+          }
+          return;
+        }
+        if (orphanStorageKey) {
+          deleteMediaObject(orphanStorageKey).catch(() => {});
+        }
+        updateItem({
+          status: 'error',
+          statusText:
+            err?.message || 'Internet aloqasini tekshiring · Qayta urinib ko‘ring',
+        });
+      } finally {
+        uploadControllersRef.current.delete(itemId);
+      }
+    },
+    [loadData]
+  );
+
+  const handleCancelUploadItem = useCallback((itemId) => {
+    const ctrl = uploadControllersRef.current.get(itemId);
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore
+      }
+      uploadControllersRef.current.delete(itemId);
+    }
+    setUploadQueue((prev) => {
+      const target = prev.find((it) => it.id === itemId);
+      if (target?.storageKey && target.status !== 'done') {
+        deleteMediaObject(target.storageKey).catch(() => {});
+      }
+      if (target?.bookId && target.status !== 'done') {
+        deleteLibraryBook(target.bookId).catch(() => {});
+      }
+      return prev.filter((it) => it.id !== itemId);
+    });
+  }, []);
+
+  const handleCancelAllUploads = useCallback(() => {
+    uploadControllersRef.current.forEach((ctrl) => {
+      try {
+        ctrl.abort();
+      } catch {
+        // ignore
+      }
+    });
+    uploadControllersRef.current.clear();
+    setUploadQueue((prev) => {
+      prev.forEach((target) => {
+        if (target?.storageKey && target.status !== 'done') {
+          deleteMediaObject(target.storageKey).catch(() => {});
+        }
+      });
+      return prev.filter((it) => it.status === 'done');
+    });
+    showToast('Barcha faol yuklashlar bekor qilindi', 'info');
+  }, [showToast]);
+
+  const handleRetryUploadItem = useCallback(
+    (itemId) => {
+      const target = uploadQueue.find((it) => it.id === itemId);
+      if (!target) return;
+      setUploadQueue((prev) =>
+        prev.map((it) =>
+          it.id === itemId
+            ? { ...it, status: 'uploading', progress: 5, statusText: 'Qayta yuklanmoqda...' }
+            : it
+        )
+      );
+      executeDirectBookUpload(target);
+    },
+    [uploadQueue, executeDirectBookUpload]
+  );
+
+  // Unified handler when clicking "Saqlash" in GroupScheduleAndBooksModal
+  const handleSaveScheduleAndQueueBooks = async ({ schedulePayload, booksToUpload = [] }) => {
+    if (!activeGroup?.id) return;
+
+    // 1) Save group schedule + currentUnit if provided
+    if (schedulePayload) {
+      const nextUnitNum = Math.max(1, Number(schedulePayload.currentUnit) || currentUnit);
+      setPreviewUnit(null);
+      if (typeof saveGroupCurriculum === 'function') {
+        await saveGroupCurriculum(activeGroup.id, {
+          level: schedulePayload.level,
+          sched: schedulePayload.sched,
+          startTime: schedulePayload.startTime,
+          endTime: schedulePayload.endTime,
+          room: schedulePayload.room,
+          currentUnit: nextUnitNum,
+          unitCode: `Unit ${nextUnitNum}`,
+        });
+      }
+      await persistProgress({
+        current_unit: nextUnitNum,
+        merged_units: nextUnitNum !== currentUnit ? [] : mergedUnits,
+      });
+    }
+
+    // 2) Enqueue all selected books into the non-blocking Telegram-style direct R2 upload queue
+    if (Array.isArray(booksToUpload) && booksToUpload.length > 0) {
+      const newItems = booksToUpload.map((b, idx) => ({
+        id: `up_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        groupId: activeGroup.id,
+        groupLevel: schedulePayload?.level || activeGroup.level || 'Pre-Intermediate',
+        file: b.file,
+        fileName: b.file.name,
+        fileSize: b.file.size,
+        title: b.title || b.file.name.replace(/\.[a-zA-Z0-9]+$/, ''),
+        bookType: b.bookType || 'main_textbook',
+        status: 'queued',
+        progress: 2,
+        statusText: 'Navbatda...',
+        storageKey: '',
+        bookId: '',
+      }));
+
+      setUploadQueue((prev) => [...newItems, ...prev]);
+      // Start all uploads concurrently in background without blocking the modal or screen
+      newItems.forEach((item) => {
+        executeDirectBookUpload(item);
+      });
     }
   };
 
-  const handleSelectCourseBook = async (bookId) => {
-    const chosen = groupBooks.find((b) => b.id === bookId);
-    if (!chosen) return;
-    await persistProgress(
-      {
-        book_id: chosen.id,
-        book_title: chosen.title,
-        total_units: Math.max(1, Number(chosen.totalUnits) || 12),
-        current_unit: 1,
-      },
-      `Asosiy darslik yangilandi: ${chosen.title}`
-    );
+  // Manual save of Unit count & exact page_start..page_end ranges for a book
+  const handleSaveBookUnitKits = async (bookId, normalizedKits) => {
+    if (!bookId || !Array.isArray(normalizedKits)) return;
+    try {
+      const res = await saveBookUnitKits(bookId, normalizedKits);
+      const savedKits = Array.isArray(res?.kits) ? res.kits : normalizedKits;
+      bookUnitKitsCache.set(bookId, savedKits);
+      setUnitKitsByBookId((prev) => ({ ...prev, [bookId]: savedKits }));
+      if (bookId === primaryBook?.id && savedKits.length !== totalUnits) {
+        await persistProgress({
+          total_units: savedKits.length,
+          current_unit: Math.min(currentUnit, savedKits.length),
+        });
+      }
+      if (activeGroup?.id) groupLessonsCache.delete(activeGroup.id);
+      await loadData({ force: true });
+      showToast(
+        `Kitobning ${savedKits.length} ta Unit va betlar oralig'i saqlandi`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err?.message || "Unit va betlar oralig'ini saqlab bo'lmadi", 'error');
+    }
   };
 
-  const handleAdvanceNextUnit = async () => {
-    const nextCompleted = Array.from(new Set([...completedUnits, currentUnit])).sort((a, b) => a - b);
-    const nextUnitNum = Math.min(totalUnits, currentUnit + 1);
-    await persistProgress(
-      {
-        current_unit: nextUnitNum,
-        completed_units: nextCompleted,
-      },
-      currentUnit < totalUnits
-        ? `Unit ${currentUnit} yakunlandi, Unit ${nextUnitNum} faollashtirildi`
-        : `Barcha ${totalUnits} ta Unit yakunlandi`
-    );
-  };
-
-  const handleSelectUnit = (unitNum) => {
-    if (unitNum === currentUnit) return;
-    persistProgress({ current_unit: unitNum });
-  };
-
-  const handleToggleUnitDone = (e, unitNum) => {
-    e.stopPropagation();
-    const exists = completedUnits.includes(unitNum);
-    const nextCompleted = exists
-      ? completedUnits.filter((n) => n !== unitNum)
-      : [...completedUnits, unitNum].sort((a, b) => a - b);
-    persistProgress({ completed_units: nextCompleted });
+  const handleDeleteGroupBook = async (book, ev) => {
+    if (ev) ev.stopPropagation();
+    if (!book?.id || !activeGroup?.id) return;
+    try {
+      await deleteLibraryBook(book.id);
+      bookUnitKitsCache.delete(book.id);
+      groupLessonsCache.delete(activeGroup.id);
+      await loadData({ force: true });
+      showToast(`"${book.title}" kitobi o'chirildi`, 'info');
+    } catch (err) {
+      showToast(err?.message || "Kitobni o'chirib bo'lmadi", 'error');
+    }
   };
 
   const handleAddExtraUnit = async (e) => {
@@ -423,240 +771,26 @@ export default function MyLessonsScreen() {
     await persistProgress({ extra_units: nextExtras }, "Qo'shimcha Unit olib tashlandi");
   };
 
-  const clearSelectedBookFile = () => {
-    if (uploadAbortRef.current) {
-      try {
-        uploadAbortRef.current.abort();
-      } catch {
-        // ignore
-      }
-      uploadAbortRef.current = null;
-    }
-    if (uploadedOrphanPathRef.current) {
-      const orphan = uploadedOrphanPathRef.current;
-      uploadedOrphanPathRef.current = '';
-      deleteMediaObject(orphan).catch(() => {});
-    }
-    setBookFile(null);
-    setUploadProgress(0);
-    setUploadingBook(false);
-    if (bookFileInputRef.current) {
-      bookFileInputRef.current.value = '';
-    }
-  };
-
-  const closeAndResetUploadModal = () => {
-    clearSelectedBookFile();
-    setBookTitle('');
-    setUploadModalOpen(false);
-  };
-
-  // Upload textbook strictly for this group (does NOT pollute Kutubxona; AI extracts real unit count & titles)
-  const handleUploadGroupBook = async (e) => {
-    e.preventDefault();
-    if (!activeGroup?.id || uploadingBook) return;
-    const cleanTitle = bookTitle.trim() || (bookFile ? bookFile.name.replace(/\.[^.]+$/, '') : '');
-    if (!cleanTitle) {
-      showToast('Guruh darsligi nomini kiriting', 'error');
-      return;
-    }
-    if (!bookFile) {
-      showToast('Darslik yoki hujjat faylini tanlang', 'error');
-      return;
-    }
-
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    uploadedOrphanPathRef.current = '';
-    setUploadingBook(true);
-    setUploadProgress(5);
-
-    try {
-      const uploaded = await uploadPlatformFile(bookFile, {
-        fileName: bookFile.name,
-        mimeType: bookFile.type || 'application/octet-stream',
-        bucket: 'bis-library',
-        signal: controller.signal,
-        onProgress: ({ percent, loaded, total }) => {
-          const pct =
-            typeof percent === 'number'
-              ? Math.max(8, Math.min(90, Math.round(percent * 0.9)))
-              : total > 0
-                ? Math.max(8, Math.min(90, Math.round((loaded / total) * 90)))
-                : 40;
-          setUploadProgress(pct);
-        },
-      });
-
-      if (controller.signal.aborted) {
-        if (uploaded?.storagePath) {
-          deleteMediaObject(uploaded.storagePath).catch(() => {});
-        }
-        return;
-      }
-
-      if (uploaded?.storagePath) {
-        uploadedOrphanPathRef.current = uploaded.storagePath;
-      }
-      setUploadProgress(94);
-
-      const sizeLabel =
-        bookFile.size >= 1024 * 1024
-          ? `${(bookFile.size / (1024 * 1024)).toFixed(1)} MB`
-          : `${Math.max(1, Math.round(bookFile.size / 1024))} KB`;
-
-      const bookRes = await uploadLibraryBook({
-        title: cleanTitle,
-        level: activeGroup.level || 'Pre-Intermediate',
-        subject: 'Ingliz tili',
-        groupId: activeGroup.id,
-        sourceType: 'group_course',
-        isCenterBook: false,
-        fileUrl: uploaded.url || uploaded.signedUrl || '',
-        storagePath: uploaded.storagePath || '',
-        fileName: bookFile.name,
-        mimeType: bookFile.type || 'application/octet-stream',
-        fileSize: sizeLabel,
-        isPrimary: true,
-        lessonsPerMonth: 12,
-      });
-
-      if (controller.signal.aborted) return;
-
-      // Saved to DB cleanly -> no longer an orphan
-      uploadedOrphanPathRef.current = '';
-      setUploadProgress(100);
-
-      const createdBook = bookRes?.book || bookRes?.data || bookRes;
-      const newBookId = createdBook?.id || '';
-      const resolvedUnitsCount = Math.max(1, Number(createdBook?.total_units || createdBook?.totalUnits) || 12);
-
-      // Freeze book structure ONCE in DB (non-blocking)
-      if (newBookId) {
-        bookUnitKitsCache.delete(newBookId);
-        analyzeLibraryBook(newBookId, {
-          title: cleanTitle,
-          level: activeGroup.level || 'Pre-Intermediate',
-          subject: 'Ingliz tili',
-        }).catch(() => {});
-
-        await saveGroupUnitProgress(activeGroup.id, {
-          bookId: newBookId,
-          bookTitle: cleanTitle,
-          currentUnit: 1,
-          totalUnits: resolvedUnitsCount,
-          completedUnits: [],
-          extraUnits,
-        }).catch(() => {});
-      }
-
-      uploadAbortRef.current = null;
-      setUploadModalOpen(false);
-      setBookTitle('');
-      setBookFile(null);
-      setUploadProgress(0);
-      groupLessonsCache.delete(activeGroup.id);
-      await loadData({ force: true });
-      showToast(`${activeGroup.name} guruhi uchun darslik yuklandi, Unitlar avtomatik ajratilmoqda`, 'success');
-    } catch (err) {
-      if (err?.name === 'AbortError' || controller.signal.aborted) {
-        return;
-      }
-      if (uploadedOrphanPathRef.current) {
-        const orphan = uploadedOrphanPathRef.current;
-        uploadedOrphanPathRef.current = '';
-        deleteMediaObject(orphan).catch(() => {});
-      }
-      showToast(err?.message || "Darslikni yuklab bo'lmadi", 'error');
-    } finally {
-      uploadAbortRef.current = null;
-      setUploadingBook(false);
-    }
-  };
-
-  // Smart AI Course Pacing Planner
-  const openPacingPlanner = () => {
-    setPacingCurrentUnit(currentUnit);
-    setPacingLessonsPerUnit(1);
-    setPacingPlan(null);
-    setPacingModalOpen(true);
-  };
-
-  const handleGeneratePacingPlan = async () => {
-    if (!primaryBook?.id || !activeGroup?.id || pacingLoading) return;
-    setPacingLoading(true);
-    try {
-      const res = await generateBookPacingPlan(primaryBook.id, {
-        groupId: activeGroup.id,
-        groupName: activeGroup.name,
-        groupLevel: activeGroup.level || '',
-        bookTitle: primaryBook.title,
-        scheduleDays: activeGroup.sched || activeGroup.daysUz || 'Toq',
-        currentUnit: pacingCurrentUnit,
-        totalUnits,
-        lessonsPerUnit: pacingLessonsPerUnit,
-        studentCount: groupStudentCount,
-      });
-      setPacingPlan(res);
-    } catch (err) {
-      showToast(err?.message || "Kurs taqvimini tuzib bo'lmadi", 'error');
-    } finally {
-      setPacingLoading(false);
-    }
-  };
-
-  const handleConfirmPacingPlan = async () => {
-    if (!pacingPlan || !primaryBook?.id || !activeGroup?.id || pacingSaving) return;
-    setPacingSaving(true);
-    try {
-      const slots = Array.isArray(pacingPlan.slots)
-        ? pacingPlan.slots
-        : Array.isArray(pacingPlan.schedule)
-          ? pacingPlan.schedule
-          : [];
-      await saveLibraryBookPlan({
-        bookId: primaryBook.id,
-        groupId: activeGroup.id,
-        totalUnits,
-        lessonsPerMonth: Math.max(4, Math.min(28, Number(pacingPlan.lessonsPerMonth) || 12)),
-        startDateIso: slots[0]?.dateIso || new Date().toISOString().slice(0, 10),
-        slots,
-      });
-      const doneBeforeCurrent = Array.from(
-        { length: Math.max(0, pacingCurrentUnit - 1) },
-        (_, i) => i + 1
-      );
-      await persistProgress({
-        book_id: primaryBook.id,
-        book_title: primaryBook.title,
-        current_unit: pacingCurrentUnit,
-        total_units: totalUnits,
-        completed_units: Array.from(new Set([...completedUnits, ...doneBeforeCurrent])).sort(
-          (a, b) => a - b
-        ),
-      });
-      setPacingModalOpen(false);
-      groupLessonsCache.delete(activeGroup.id);
-      await loadData({ force: true });
-      showToast('Kurs taqvimi tasdiqlandi va guruhga saqlandi', 'success');
-    } catch (err) {
-      showToast(err?.message || "Rejani saqlab bo'lmadi", 'error');
-    } finally {
-      setPacingSaving(false);
-    }
-  };
-
   return (
-    <section className="screen-view active pb-20" id="screen-my-lessons" data-testid="my-lessons-screen">
-      {/* 10-12 Group Switcher Strip */}
+    <section
+      className="screen-view active pb-20"
+      id="screen-my-lessons"
+      data-testid="my-lessons-screen"
+    >
+      {/* 1. Single Fast Group Switcher Bar (Supports 10-12+ groups, shown ONCE without topbar/hero duplication) */}
       {Array.isArray(groups) && groups.length > 0 && (
-        <div className="card-box p-4 mb-5 space-y-3" data-testid="my-lessons-group-switcher">
+        <div className="card-box p-4 mb-4 space-y-3" data-testid="my-lessons-group-switcher">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <Users size={16} className="text-indigo-600 dark:text-indigo-400" />
               <span className="text-[14px] font-bold text-slate-900 dark:text-white">
                 Guruhlarim ({groups.length} ta)
               </span>
+              {activeGroup && (
+                <span className="text-[12px] font-semibold text-slate-500 dark:text-slate-400">
+                  · {activeGroup.daysUz} · {activeGroup.time} · {activeGroup.room || '1-xona'}
+                </span>
+              )}
             </div>
             {groups.length > 4 && (
               <div className="relative w-full sm:w-64">
@@ -679,6 +813,7 @@ export default function MyLessonsScreen() {
           <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
             {filteredGroups.map((g) => {
               const isSelected = g.id === activeGroup?.id;
+              const pillLabel = isSelected ? canonicalUnitDisplay.unitCode : g.unitCode || 'Unit 1';
               return (
                 <button
                   key={g.id}
@@ -700,11 +835,9 @@ export default function MyLessonsScreen() {
                     >
                       {g.name}
                     </span>
-                    {(isSelected ? `Unit ${currentUnit}` : g.unitCode) && (
-                      <span className="shrink-0 rounded-full bg-indigo-600/10 dark:bg-indigo-400/20 px-2 py-0.5 text-[10.5px] font-bold text-indigo-700 dark:text-indigo-200">
-                        {isSelected ? `Unit ${currentUnit}` : g.unitCode}
-                      </span>
-                    )}
+                    <span className="shrink-0 rounded-full bg-indigo-600/10 dark:bg-indigo-400/20 px-2 py-0.5 text-[10.5px] font-bold text-indigo-700 dark:text-indigo-200">
+                      {pillLabel}
+                    </span>
                   </div>
                   <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
                     <span>{g.level || 'Umumiy'}</span>
@@ -722,8 +855,16 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* Course Hero Card */}
-      <div className="card-box p-5 sm:p-6 mb-5">
+      {/* 2. Non-blocking Telegram-Style Multi-Book Upload Queue */}
+      <GroupUploadQueueBar
+        items={uploadQueue}
+        onCancelItem={handleCancelUploadItem}
+        onCancelAll={handleCancelAllUploads}
+        onRetryItem={handleRetryUploadItem}
+      />
+
+      {/* 3. Clean "Bugungi dars" Hero Card (No 3x group name duplication, no redundant buttons) */}
+      <div className="card-box p-5 sm:p-6 mb-5" data-testid="today-lesson-hero-card">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
             <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/25">
@@ -731,190 +872,196 @@ export default function MyLessonsScreen() {
             </div>
 
             <div className="min-w-0 space-y-1.5">
-              <div className="flex items-center flex-wrap gap-2 text-[13px] font-semibold text-indigo-700 dark:text-indigo-300">
-                <span>{activeGroup?.name || 'Guruh tanlanmagan'}</span>
-                {activeGroup?.level && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{activeGroup.level}</span>
-                  </>
-                )}
-                {activeGroup?.time && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                      <Clock size={12} />
-                      {activeGroup.time}
-                    </span>
-                  </>
-                )}
-              </div>
-
-              <h2 className="text-[20px] sm:text-[22px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug">
-                {primaryBook ? unitHeadingDisplay : 'Guruh darsligi biriktirilmagan'}
-              </h2>
-
-              <div className="flex items-center flex-wrap gap-2.5 text-[13px] text-slate-600 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
-                  <BookOpen size={14} className="text-indigo-600 dark:text-indigo-400" />
-                  {primaryBook?.title || 'Ushbu guruhga shaxsiy darslik yuklang'}
-                </span>
-                {primaryBook && (
+              <div className="flex items-center flex-wrap gap-2 text-[12px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                <span>Bugungi dars</span>
+                {kitsByNumber[currentUnit]?.page_range && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">
-                      {completedUnits.length} / {totalUnits} Unit o&apos;tilgan ({completionPct}%)
+                      {kitsByNumber[currentUnit].page_range}-betlar
+                    </span>
+                  </>
+                )}
+                {groupBooks.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                      {completedCount} / {totalUnits} Unit yakunlangan ({completionPct}%)
                     </span>
                   </>
                 )}
               </div>
+
+              <h2
+                data-testid="my-lessons-active-unit-heading"
+                className="text-[20px] sm:text-[22px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug"
+              >
+                {groupBooks.length > 0 ? unitHeadingDisplay : `${canonicalUnitDisplay.unitCode} — Guruh kitoblari biriktirilmagan`}
+              </h2>
+
+              {/* Sequential Next-Unit Merge Pill (strictly currentUnit + 1 only) */}
+              {groupBooks.length > 0 && currentUnit < totalUnits && (
+                <div className="pt-0.5 flex items-center flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="btn-merge-next-sequential-unit"
+                    onClick={handleToggleMergeNextSequentialUnit}
+                    className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-lg text-[12px] font-bold transition cursor-pointer ${
+                      isNextUnitMerged
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35'
+                        : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 hover:bg-indigo-500/20'
+                    }`}
+                  >
+                    <GitMerge size={12} />
+                    <span>
+                      {isNextUnitMerged
+                        ? `Unit ${currentUnit + 1} birlashmasini ajratish`
+                        : `+ Unit ${currentUnit + 1} ni bugungi darsga birlashtirish`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Primary Actions */}
+          {/* Clean Primary Actions: ONLY "Bugungi darsni ochish" and "Dars jadvali va kitoblar" */}
           <div className="flex items-center flex-wrap gap-2.5 shrink-0">
-            {primaryBook ? (
-              <>
-                <button
-                  type="button"
-                  id="btnOpenTodayLessonFullscreen"
-                  onClick={() => openClassroomReader(primaryBook)}
-                  className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold shadow-sm transition cursor-pointer"
-                >
-                  <Maximize2 size={15} />
-                  <span>Bugungi darsni ochish</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="btnOpenLessonPlanStudio"
-                  onClick={() => setStudioOpen(true)}
-                  className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
-                >
-                  <SlidersHorizontal size={15} />
-                  <span>Sinf dars rejasi</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="btnOpenCoursePacingPlanner"
-                  onClick={openPacingPlanner}
-                  className="btn-outline inline-flex items-center gap-2 h-10 px-3.5 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
-                >
-                  <Calendar size={15} />
-                  <span>Kurs taqvimi</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="btnAdvanceNextUnit"
-                  onClick={handleAdvanceNextUnit}
-                  disabled={!activeGroup}
-                  className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13.5px] font-semibold disabled:opacity-50 transition cursor-pointer"
-                >
-                  <ChevronRight size={15} />
-                  <span>Keyingi Unitga o&apos;tish</span>
-                </button>
-              </>
-            ) : (
+            {primaryBook && (
               <button
                 type="button"
-                id="btnUploadFirstGroupBook"
-                onClick={() => setUploadModalOpen(true)}
-                disabled={!activeGroup}
-                className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold shadow-sm transition cursor-pointer"
+                id="btnOpenTodayLessonFullscreen"
+                data-testid="btn-open-today-lesson"
+                onClick={() => openClassroomReader(primaryBook, { groupBooks })}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold shadow-sm transition cursor-pointer"
               >
-                <Upload size={15} />
-                <span>Guruh darsligini yuklash</span>
+                <Maximize2 size={15} />
+                <span>Bugungi darsni ochish</span>
               </button>
             )}
+
+            <button
+              type="button"
+              id="btnOpenScheduleAndBooksModal"
+              data-testid="btn-open-schedule-and-books"
+              onClick={() => setScheduleBooksModalOpen(true)}
+              disabled={!activeGroup}
+              className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
+            >
+              <Calendar size={15} />
+              <span>Dars jadvali va kitoblar</span>
+            </button>
           </div>
         </div>
 
-        {/* Course Progress Bar + Group Book Selector + Upload New Group Textbook */}
-        <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex-1 min-w-0 space-y-1.5">
-            <div className="flex items-center justify-between text-[12.5px] font-semibold text-slate-600 dark:text-slate-400">
-              <span>Kurs o&apos;zlashtirish ko&apos;rsatkichi</span>
-              <span className="tabular-nums text-indigo-700 dark:text-indigo-300 font-bold">
-                {primaryBook ? `${completionPct}%` : '0%'}
-              </span>
-            </div>
-            <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[#4F46E5] transition-[width] duration-300"
-                style={{ width: `${primaryBook ? Math.max(4, completionPct) : 0}%` }}
-              />
-            </div>
-          </div>
+        {/* Attached Multi-Books Shelf (Asosiy darslik, So'z yodlash, O'qish, Qo'shimcha mashqlar) */}
+        <div className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {groupBooks.length > 0 ? (
+            <div className="flex items-center flex-wrap gap-2" data-testid="group-attached-books-list">
+              {groupBooks.map((book) => {
+                const meta = getBookTypeMeta(book.bookType || book.book_type);
+                const isMain = book.id === primaryBook?.id;
+                return (
+                  <div
+                    key={book.id}
+                    data-testid={`group-book-chip-${book.id}`}
+                    onClick={() => openClassroomReader(book, { groupBooks })}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openClassroomReader(book, { groupBooks });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[12.5px] font-bold transition cursor-pointer ${
+                      isMain
+                        ? 'border-indigo-500/45 bg-indigo-50/70 dark:bg-indigo-500/15 text-slate-900 dark:text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-200 hover:border-indigo-400'
+                    }`}
+                  >
+                    <BookOpen size={13} style={{ color: meta.color }} />
+                    <span className="truncate max-w-[180px]">{book.title}</span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        padding: '1px 6px',
+                        borderRadius: 6,
+                        color: meta.color,
+                        background: meta.bg,
+                        border: `1px solid ${meta.border}`,
+                      }}
+                    >
+                      {meta.label}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(ev) => handleDeleteGroupBook(book, ev)}
+                      title="Kitobni o'chirish"
+                      aria-label={`${book.title} kitobini o'chirish`}
+                      className="ml-0.5 text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                );
+              })}
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            {groupBooks.length > 0 && (
-              <select
-                aria-label="Guruhning asosiy darsligini tanlash"
-                value={primaryBook?.id || ''}
-                onChange={(e) => handleSelectCourseBook(e.target.value)}
-                className="h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 text-[13px] font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-indigo-500 max-w-[240px]"
+              <button
+                type="button"
+                data-testid="btn-quick-add-group-book"
+                onClick={() => setScheduleBooksModalOpen(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-dashed border-indigo-400/50 text-indigo-600 dark:text-indigo-300 text-[12px] font-bold hover:bg-indigo-500/10 transition cursor-pointer"
               >
-                {groupBooks.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.title}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="button"
-              id="btnUploadGroupTextbook"
-              onClick={() => setUploadModalOpen(true)}
-              disabled={!activeGroup}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-[13px] font-semibold hover:border-indigo-500 transition cursor-pointer"
-            >
-              <Upload size={14} />
-              <span>Guruh darsligini yuklash</span>
-            </button>
-
-            <button
-              type="button"
-              id="btnAddExtraUnit"
-              onClick={() => setExtraModalOpen(true)}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[13px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition cursor-pointer"
-            >
-              <Plus size={14} />
-              <span>Qo&apos;shimcha Unit</span>
-            </button>
-          </div>
+                <Plus size={13} />
+                <span>Kitob qo&apos;shish</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between w-full gap-3 flex-wrap">
+              <span className="text-[13px] text-slate-500 dark:text-slate-400">
+                Ushbu guruhga hali darslik kitoblar (Asosiy darslik, So&apos;z yodlash, O&apos;qish) biriktirilmagan.
+              </span>
+              <button
+                type="button"
+                onClick={() => setScheduleBooksModalOpen(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-bold hover:bg-indigo-600/25 transition cursor-pointer"
+              >
+                <Upload size={13} />
+                <span>+ Kitoblarni yuklash</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Unit Roadmap Grid or Clean Empty State */}
+      {/* 4. Sequential Schedule-Bound Unit Roadmap Grid (0ms Preview on Click, Zero Bounce-Back) */}
       {loading ? (
         <div className="card-box p-10 flex items-center justify-center gap-2 text-[14px] text-slate-500">
           <Loader2 size={18} className="animate-spin text-indigo-600" />
           <span>Guruh dars dasturi yuklanmoqda...</span>
         </div>
-      ) : !primaryBook ? (
+      ) : groupBooks.length === 0 ? (
         <div className="card-box p-10 text-center space-y-3" data-testid="my-lessons-empty-book">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
             <BookOpen size={22} />
           </div>
           <h3 className="text-[18px] font-bold text-slate-900 dark:text-white">
-            {activeGroup?.name || 'Ushbu guruh'} uchun darslik hali yuklanmagan
+            {activeGroup?.name || 'Ushbu guruh'} uchun darslik kitoblar hali yuklanmagan
           </h3>
           <p className="mx-auto max-w-lg text-[14px] text-slate-500 dark:text-slate-400">
-            Har bir guruhning o&apos;z darsligi shu yerda alohida saqlanadi va umumiy markaz
-            kutubxonasi bilan aralashmaydi. Darslikni yuklagach, Unitlar va kurs taqvimini bir
-            zumda tasdiqlashingiz mumkin.
+            Guruhga bir vaqtning o&apos;zida Asosiy darslik, So&apos;z yodlash, O&apos;qish va
+            Qo&apos;shimcha mashq kitoblarini yuklashingiz hamda har bir Unit betlar oralig&apos;ini
+            belgilashingiz mumkin.
           </p>
           <div className="pt-1">
             <button
               type="button"
-              onClick={() => setUploadModalOpen(true)}
+              onClick={() => setScheduleBooksModalOpen(true)}
               className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold transition cursor-pointer"
             >
               <Upload size={15} />
-              <span>Guruh darsligini yuklash</span>
+              <span>Dars jadvali va kitoblarni sozlash</span>
             </button>
           </div>
         </div>
@@ -927,19 +1074,33 @@ export default function MyLessonsScreen() {
                   Asosiy darslik bosqichlari ({totalUnits} ta Unit)
                 </h3>
                 <p className="text-[13px] text-slate-500 dark:text-slate-400">
-                  Joriy dars mavzusini almashtirish uchun istalgan Unit ustiga bosing
+                  Istalgan Unit ustiga bosib mavzu va betlar oralig&apos;ini ko&apos;ring · Unitlar dars
+                  jadvali bo&apos;yicha ketma-ket ({canonicalUnitDisplay.unitCode}) boradi
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {saving && (
                   <span className="inline-flex items-center gap-1 text-[12px] text-slate-400">
                     <Loader2 size={12} className="animate-spin" />
                     Saqlanmoqda
                   </span>
                 )}
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 px-3 py-1 text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                {isPreviewingOtherUnit && (
+                  <button
+                    type="button"
+                    data-testid="btn-return-to-today-unit"
+                    onClick={() => setPreviewUnit(null)}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1 text-[12px] font-bold text-amber-700 dark:text-amber-300 border border-amber-500/30 cursor-pointer"
+                  >
+                    <span>Ko&apos;rilmoqda: Unit {displayedUnitNum} · Bugungi darsga qaytish</span>
+                  </button>
+                )}
+                <span
+                  data-testid="roadmap-current-unit-pill"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 px-3 py-1 text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300"
+                >
                   <Layers size={13} />
-                  Hozir: Unit {currentUnit}
+                  Bugun: {canonicalUnitDisplay.unitCode}
                 </span>
               </div>
             </div>
@@ -947,44 +1108,45 @@ export default function MyLessonsScreen() {
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
               {Array.from({ length: totalUnits }).map((_, idx) => {
                 const uNum = idx + 1;
-                const isActive = uNum === currentUnit;
-                const isDone = completedUnits.includes(uNum);
-                const slot = unitScheduleByNumber[uNum];
+                const seqStatus = computeSequentialUnitStatus(uNum, currentUnit, mergedUnits);
+                const isTodayActive = seqStatus === 'active' || seqStatus === 'merged';
+                const isDone = seqStatus === 'completed';
+                const isPreviewSelected = displayedUnitNum === uNum;
                 const kit = kitsByNumber[uNum];
                 const rawCardTitle =
-                  kit?.unit_title ||
-                  slot?.unitTitle ||
-                  primaryBook?.unitTitles?.[idx] ||
-                  '';
+                  kit?.unit_title || primaryBook?.unitTitles?.[idx] || '';
                 const uTitle =
                   String(rawCardTitle)
                     .replace(new RegExp(`^unit\\s*${uNum}\\s*[:—–-]?\\s*`, 'i'), '')
                     .trim() || `Unit ${uNum}`;
+
                 return (
                   <div
                     key={uNum}
                     role="button"
                     tabIndex={0}
                     data-testid={`unit-card-${uNum}`}
-                    onClick={() => handleSelectUnit(uNum)}
+                    onClick={() => handlePreviewUnitCard(uNum)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        handleSelectUnit(uNum);
+                        handlePreviewUnitCard(uNum);
                       }
                     }}
                     className={`rounded-2xl border p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
-                      isActive
+                      isTodayActive
                         ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15 shadow-sm'
-                        : isDone
-                          ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/50 dark:bg-emerald-500/10'
-                          : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/50 hover:border-indigo-400'
+                        : isPreviewSelected
+                          ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-500/10'
+                          : isDone
+                            ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/50 dark:bg-emerald-500/10'
+                            : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/50 hover:border-indigo-400'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span
                         className={`text-[12px] font-extrabold tabular-nums ${
-                          isActive
+                          isTodayActive
                             ? 'text-indigo-700 dark:text-indigo-300'
                             : isDone
                               ? 'text-emerald-700 dark:text-emerald-300'
@@ -993,29 +1155,30 @@ export default function MyLessonsScreen() {
                       >
                         Unit {uNum}
                       </span>
-                      <button
-                        type="button"
-                        onClick={(e) => handleToggleUnitDone(e, uNum)}
-                        title={isDone ? "O'tilgan deb belgilangan" : "O'tilgan deb belgilash"}
-                        aria-label={`Unit ${uNum} holatini o'zgartirish`}
-                        className={`h-5 w-5 rounded-full inline-flex items-center justify-center transition cursor-pointer ${
-                          isDone
-                            ? 'bg-emerald-600 text-white'
-                            : 'border border-slate-300 dark:border-slate-600 text-transparent hover:border-emerald-500'
-                        }`}
-                      >
-                        <CheckCircle2 size={12} />
-                      </button>
+                      {isDone && (
+                        <span
+                          className="h-5 w-5 rounded-full bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center"
+                          title="Jadval bo'yicha yakunlangan"
+                        >
+                          <CheckCircle2 size={12} />
+                        </span>
+                      )}
                     </div>
                     <div className="text-[13px] font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug">
                       {uTitle}
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      <span>{isActive ? 'Faol dars' : isDone ? 'Yakunlangan' : 'Rejada'}</span>
-                      {(slot?.dateIso || kit?.page_range) && (
-                        <span className="tabular-nums opacity-80">
-                          {slot?.dateIso ? slot.dateIso.slice(5) : `${kit.page_range}-bet`}
-                        </span>
+                      <span>
+                        {seqStatus === 'active'
+                          ? 'Bugungi dars'
+                          : seqStatus === 'merged'
+                            ? 'Birlashtirilgan'
+                            : isDone
+                              ? 'Yakunlangan'
+                              : 'Rejada'}
+                      </span>
+                      {kit?.page_range && (
+                        <span className="tabular-nums opacity-80">{kit.page_range}-bet</span>
                       )}
                     </div>
                   </div>
@@ -1023,7 +1186,7 @@ export default function MyLessonsScreen() {
               })}
             </div>
 
-            {/* Instant 0ms Active Unit Preview Strip (from cached book_unit_kits) */}
+            {/* Instant 0ms Unit Preview Panel (from cached book_unit_kits) */}
             {activeUnitKit && (
               <div
                 data-testid="active-unit-kit-panel"
@@ -1031,51 +1194,36 @@ export default function MyLessonsScreen() {
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
-                    <span>Unit {currentUnit} tafsiloti</span>
+                    <span>
+                      Unit {displayedUnitNum} tafsiloti{' '}
+                      {isPreviewingOtherUnit ? "(Ko'rilmoqda)" : '(Bugungi dars)'}
+                    </span>
                     {activeUnitKit.page_range && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{activeUnitKit.page_range}-betlar</span>
                       </>
                     )}
-                    {unitScheduleByNumber[currentUnit]?.dateIso && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">
-                          Reja sanasi: {unitScheduleByNumber[currentUnit].dateIso}
-                        </span>
-                      </>
-                    )}
                   </div>
                   <div className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {activeUnitKit.unit_title || `Unit ${currentUnit}`}
+                    {activeUnitKit.unit_title || `Unit ${displayedUnitNum}`}
                   </div>
                   {activeUnitKit.summary_uz && (
                     <p className="text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed">
                       {activeUnitKit.summary_uz}
                     </p>
                   )}
-                  {Array.isArray(activeUnitKit.frozen_vocab_json) &&
-                    activeUnitKit.frozen_vocab_json.length > 0 && (
-                      <div className="pt-1 text-[12px] text-slate-600 dark:text-slate-400">
-                        <strong className="text-slate-800 dark:text-slate-200">
-                          Faol lug&apos;at:
-                        </strong>{' '}
-                        {activeUnitKit.frozen_vocab_json
-                          .slice(0, 6)
-                          .map((v) => v.word || String(v))
-                          .join(' · ')}
-                      </div>
-                    )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStudioOpen(true)}
-                  className="shrink-0 inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold transition cursor-pointer"
-                >
-                  <SlidersHorizontal size={14} />
-                  <span>Sinf dars rejasi</span>
-                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleBooksModalOpen(true)}
+                    className="btn-outline inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-[12.5px] font-semibold cursor-pointer"
+                  >
+                    <span>Betlarni tahrirlash</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1145,325 +1293,19 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* Upload Group Textbook Modal (Strictly scoped to activeGroup) */}
-      {uploadModalOpen && (
-        <div
-          className="fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeAndResetUploadModal();
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Guruh darsligini yuklash"
-            className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
-                  Guruh darsligini yuklash
-                </h3>
-                <p className="text-[12px] text-slate-500 dark:text-slate-400">
-                  Faqat {activeGroup?.name || 'tanlangan guruh'} uchun saqlanadi
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeAndResetUploadModal}
-                aria-label="Yopish"
-                className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            <form onSubmit={handleUploadGroupBook} className="p-5 space-y-4">
-              <div>
-                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Darslik nomi *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={bookTitle}
-                  onChange={(e) => setBookTitle(e.target.value)}
-                  placeholder="Masalan: Laser A2+ Student's Book"
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                />
-              </div>
-
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.05] px-3.5 py-2.5 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Kitob yuklangach, uning <strong>haqiqiy Unitlar soni</strong> va har bir Unit
-                sarlavhasi avtomatik ajratib olinadi.
-              </div>
-
-              <div>
-                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Kitob yoki hujjat fayli *
-                </label>
-                <input
-                  ref={bookFileInputRef}
-                  type="file"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      setBookFile(f);
-                      setUploadProgress(0);
-                      if (!bookTitle.trim()) {
-                        setBookTitle(f.name.replace(/\.[^.]+$/, ''));
-                      }
-                    }
-                    e.target.value = '';
-                  }}
-                />
-                <div className="relative flex items-center gap-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-[#0D1117] px-4 py-3.5 hover:border-indigo-500 transition">
-                  <button
-                    type="button"
-                    disabled={uploadingBook}
-                    onClick={() => bookFileInputRef.current?.click()}
-                    className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 cursor-pointer disabled:opacity-70"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-slate-800 dark:text-slate-100 truncate">
-                        {bookFile ? bookFile.name : 'Istalgan kitob yoki hujjatni tanlang'}
-                      </div>
-                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                        {bookFile
-                          ? `${(bookFile.size / (1024 * 1024)).toFixed(2)} MB`
-                          : 'PDF, DOCX, EPUB, PPTX, DJVU, TXT va boshqalar · 100 MB gacha'}
-                      </div>
-                    </div>
-                    {!bookFile && (
-                      <Upload size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
-                    )}
-                  </button>
-                  {bookFile && (
-                    <button
-                      type="button"
-                      onClick={clearSelectedBookFile}
-                      aria-label="Tanlangan faylni o'chirish"
-                      title="Faylni o'chirish"
-                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:bg-rose-500/15 hover:text-rose-500 transition cursor-pointer shrink-0"
-                    >
-                      <X size={15} />
-                    </button>
-                  )}
-                </div>
-
-                {uploadingBook && (
-                  <div className="mt-2.5 space-y-1">
-                    <div className="flex items-center justify-between text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
-                      <span>Bulutli xotiraga yuklanmoqda...</span>
-                      <span className="tabular-nums font-semibold text-indigo-600 dark:text-indigo-400">
-                        {uploadProgress}%
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-indigo-600 transition-all duration-200"
-                        style={{ width: `${Math.max(5, uploadProgress)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={closeAndResetUploadModal}
-                  className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
-                >
-                  Bekor qilish
-                </button>
-                <button
-                  type="submit"
-                  disabled={uploadingBook || !bookFile}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {uploadingBook && <Loader2 size={14} className="animate-spin" />}
-                  <span>
-                    {uploadingBook ? `Yuklanmoqda (${uploadProgress}%)` : 'Saqlash'}
-                  </span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Smart AI Course Pacing Planner Modal */}
-      {pacingModalOpen && primaryBook && (
-        <div
-          className="fixed inset-0 z-[1476] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !pacingSaving) setPacingModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Kurs taqvimi va Unit taqsimoti"
-            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#161B22] shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-[16.5px] font-bold text-slate-900 dark:text-white">
-                  Kurs taqvimi va Unit taqsimoti
-                </h3>
-                <p className="text-[12.5px] text-slate-500 dark:text-slate-400">
-                  {activeGroup?.name} · {primaryBook.title} · {activeGroup?.sched || 'Toq kunlar'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => !pacingSaving && setPacingModalOpen(false)}
-                aria-label="Yopish"
-                className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    Hozir qaysi Unitdasiz
-                  </label>
-                  <select
-                    value={pacingCurrentUnit}
-                    onChange={(e) => setPacingCurrentUnit(Number(e.target.value) || 1)}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    {Array.from({ length: totalUnits }).map((_, i) => {
-                      const n = i + 1;
-                      const labelTitle = String(
-                        kitsByNumber[n]?.unit_title || primaryBook?.unitTitles?.[i] || ''
-                      )
-                        .replace(new RegExp(`^unit\\s*${n}\\s*[:—–-]?\\s*`, 'i'), '')
-                        .trim();
-                      return (
-                        <option key={n} value={n}>
-                          Unit {n}
-                          {labelTitle && labelTitle.toLowerCase() !== `unit ${n}`
-                            ? `: ${labelTitle}`
-                            : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                    Har 1 Unit uchun dars soni
-                  </label>
-                  <select
-                    value={pacingLessonsPerUnit}
-                    onChange={(e) => setPacingLessonsPerUnit(Number(e.target.value) || 1)}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    <option value={1}>1 dars = 1 Unit</option>
-                    <option value={2}>2 dars = 1 Unit</option>
-                    <option value={3}>3 dars = 1 Unit</option>
-                  </select>
-                </div>
-
-                <div className="flex items-end">
-                  <button
-                    type="button"
-                    onClick={handleGeneratePacingPlan}
-                    disabled={pacingLoading}
-                    className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold disabled:opacity-50 transition cursor-pointer"
-                  >
-                    {pacingLoading ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : (
-                      <Calendar size={14} />
-                    )}
-                    <span>{pacingLoading ? 'Hisoblanmoqda...' : 'Taqvimni tuzish'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {pacingPlan && (
-                <div className="space-y-4">
-                  <div className="rounded-xl border border-indigo-500/25 bg-indigo-50/70 dark:bg-indigo-500/10 p-4 space-y-1">
-                    <div className="text-[13.5px] font-bold text-indigo-900 dark:text-indigo-200">
-                      Taxminiy yakunlash sanasi: {pacingPlan.estimatedFinishDate || '—'} · Jami{' '}
-                      {pacingPlan.totalRemainingLessons || pacingPlan.slots?.length || 0} ta dars
-                    </div>
-                    {pacingPlan.summaryUz && (
-                      <p className="text-[13px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                        {pacingPlan.summaryUz}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800">
-                    {(pacingPlan.slots || pacingPlan.schedule || []).map((slot, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px] bg-white dark:bg-[#0D1117]"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-bold text-indigo-700 dark:text-indigo-300">
-                            Unit {slot.unitNumber}
-                          </span>
-                          <span className="mx-1.5 text-slate-400">·</span>
-                          <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            {String(
-                              slot.unitTitle ||
-                                slot.topicTitle ||
-                                kitsByNumber[slot.unitNumber]?.unit_title ||
-                                ''
-                            )
-                              .replace(new RegExp(`^unit\\s*${slot.unitNumber}\\s*[:—–-]?\\s*`, 'i'), '')
-                              .trim() || `Unit ${slot.unitNumber}`}
-                          </span>
-                        </div>
-                        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
-                          {slot.dateIso}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPacingModalOpen(false)}
-                className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-[13px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
-              >
-                Yopish
-              </button>
-              {pacingPlan && (
-                <button
-                  type="button"
-                  onClick={handleConfirmPacingPlan}
-                  disabled={pacingSaving}
-                  className="inline-flex items-center gap-1.5 h-9 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[13px] font-semibold disabled:opacity-50 cursor-pointer"
-                >
-                  {pacingSaving ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <CheckCircle2 size={14} />
-                  )}
-                  <span>Rejani tasdiqlash</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Unified Dars jadvali va kitoblar Modal (Schedule + Multi-Book + Unit Page Ranges) */}
+      <GroupScheduleAndBooksModal
+        open={scheduleBooksModalOpen}
+        onClose={() => setScheduleBooksModalOpen(false)}
+        activeGroup={activeGroup}
+        currentUnit={currentUnit}
+        totalUnits={totalUnits}
+        groupBooks={groupBooks}
+        unitKitsByBookId={unitKitsByBookId}
+        onSaveScheduleAndQueueBooks={handleSaveScheduleAndQueueBooks}
+        onSaveBookUnitKits={handleSaveBookUnitKits}
+        onDeleteBook={handleDeleteGroupBook}
+      />
 
       {/* Add Extra Unit Modal */}
       {extraModalOpen && (
@@ -1557,31 +1399,6 @@ export default function MyLessonsScreen() {
           </div>
         </div>
       )}
-
-      {/* Focused Lesson Plan Modal (ONLY Sinf dars rejasi — zero homework/IELTS clutter) */}
-      <AiStudioModal
-        open={studioOpen}
-        book={
-          primaryBook
-            ? {
-                ...primaryBook,
-                totalUnits,
-                unitTitles:
-                  unitKits.length > 0
-                    ? unitKits.map((k) => k.unit_title)
-                    : primaryBook.unitTitles || [],
-              }
-            : null
-        }
-        books={groupBooks}
-        activeGroup={activeGroup}
-        defaultUnitNumber={currentUnit}
-        frozenKit={activeUnitKit}
-        unitKits={unitKits}
-        initialMode="lesson_plan"
-        allowedModes={['lesson_plan']}
-        onClose={() => setStudioOpen(false)}
-      />
     </section>
   );
 }

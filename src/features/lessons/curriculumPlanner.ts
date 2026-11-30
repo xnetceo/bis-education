@@ -39,6 +39,8 @@ export interface NormalizedGroupBook {
   fileSize: string;
   cover: string;
   groupId: string;
+  bookType: string;
+  book_type: string;
   isCenterBook: boolean;
   sourceType: 'personal' | 'group_course' | 'center';
   status: string;
@@ -281,6 +283,20 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
     fileSize: String(raw.fileSize || raw.file_size || '').trim(),
     cover: String(raw.cover || raw.coverUrl || raw.cover_url || '').trim(),
     groupId,
+    bookType: String(
+      raw.bookType ||
+        raw.book_type ||
+        analysisObj?.book_type ||
+        analysisObj?.bookType ||
+        'main_textbook'
+    ).trim(),
+    book_type: String(
+      raw.book_type ||
+        raw.bookType ||
+        analysisObj?.book_type ||
+        analysisObj?.bookType ||
+        'main_textbook'
+    ).trim(),
     isCenterBook,
     sourceType,
     status: String(raw.status || 'ready').trim(),

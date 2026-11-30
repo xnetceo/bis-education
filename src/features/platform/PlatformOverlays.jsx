@@ -148,6 +148,7 @@ export default function PlatformOverlays() {
       {classroomReader?.open && resolvedReaderMaterial && (
         <FullscreenClassroomReader
           material={resolvedReaderMaterial}
+          groupBooks={classroomReader?.groupBooks || []}
           activeGroup={activeGroupForReader}
           todaysUnit={todaysUnitForReader}
           onClose={closeClassroomReader}

@@ -52,6 +52,7 @@ export interface GroupUnitProgress {
   book_id: string;
   book_title: string;
   current_unit: number;
+  merged_units?: number[];
   total_units: number;
   completed_units: number[];
   extra_units: GroupExtraUnit[];
@@ -657,6 +658,8 @@ export async function getGroupUnitProgress(
   const tid = String(teacherId || '').trim();
   const gid = String(groupId || '').trim();
   const nowIso = getTashkentNow().iso;
+  const store = readLocalMemoryStore();
+  const localFound = store.progress.find((p) => p.teacher_id === tid && p.group_id === gid);
 
   if (cfg.url && cfg.serviceKey && isUuid(tid) && gid) {
     const res = await sbRest(
@@ -666,24 +669,32 @@ export async function getGroupUnitProgress(
     );
     if (res.ok && Array.isArray(res.data) && res.data[0]) {
       const row = res.data[0];
+      const currentUnit = Math.max(1, Number(row.current_unit) || 1);
+      const rawExtras = Array.isArray(row.extra_units) ? row.extra_units : [];
+      const metaMerged = rawExtras.find((e: any) => e?.id === '__merged_units__');
+      const mergedFromMeta = Array.isArray(metaMerged?.mergedUnits)
+        ? metaMerged.mergedUnits.map((n: any) => Number(n)).filter((n: number) => n >= currentUnit)
+        : Array.isArray(localFound?.merged_units)
+          ? localFound.merged_units
+          : [];
+      const cleanExtras = rawExtras.filter((e: any) => e?.id !== '__merged_units__');
       return {
         id: row.id,
         teacher_id: tid,
         group_id: gid,
         book_id: String(row.book_id || ''),
         book_title: String(row.book_title || ''),
-        current_unit: Math.max(1, Number(row.current_unit) || 1),
+        current_unit: currentUnit,
+        merged_units: mergedFromMeta,
         total_units: Math.max(1, Number(row.total_units) || 12),
         completed_units: Array.isArray(row.completed_units) ? row.completed_units : [],
-        extra_units: Array.isArray(row.extra_units) ? row.extra_units : [],
+        extra_units: cleanExtras,
         updated_at: String(row.updated_at || nowIso),
       };
     }
   }
 
-  const store = readLocalMemoryStore();
-  const found = store.progress.find((p) => p.teacher_id === tid && p.group_id === gid);
-  if (found) return found;
+  if (localFound) return localFound;
 
   return {
     teacher_id: tid,
@@ -691,11 +702,61 @@ export async function getGroupUnitProgress(
     book_id: '',
     book_title: '',
     current_unit: 1,
+    merged_units: [],
     total_units: 12,
     completed_units: [],
     extra_units: [],
     updated_at: nowIso,
   };
+}
+
+export async function listAllGroupUnitProgress(
+  cfg: SupabaseCfg,
+  teacherId: string
+): Promise<GroupUnitProgress[]> {
+  const tid = String(teacherId || '').trim();
+  if (!tid) return [];
+  const store = readLocalMemoryStore();
+  const byGroup = new Map<string, GroupUnitProgress>();
+  for (const lp of store.progress.filter((p) => p.teacher_id === tid)) {
+    if (lp.group_id) byGroup.set(lp.group_id, lp);
+  }
+  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+    const res = await sbRest(
+      cfg,
+      'GET',
+      `group_unit_progress?teacher_id=eq.${encodeURIComponent(tid)}&order=updated_at.desc&limit=50`
+    );
+    if (res.ok && Array.isArray(res.data)) {
+      for (const row of res.data) {
+        const gid = String(row.group_id || '').trim();
+        if (!gid) continue;
+        const currentUnit = Math.max(1, Number(row.current_unit) || 1);
+        const rawExtras = Array.isArray(row.extra_units) ? row.extra_units : [];
+        const metaMerged = rawExtras.find((e: any) => e?.id === '__merged_units__');
+        const localMatch = byGroup.get(gid);
+        const mergedUnits = Array.isArray(metaMerged?.mergedUnits)
+          ? metaMerged.mergedUnits.map((n: any) => Number(n)).filter((n: number) => n >= currentUnit)
+          : Array.isArray(localMatch?.merged_units)
+            ? localMatch!.merged_units
+            : [];
+        byGroup.set(gid, {
+          id: row.id,
+          teacher_id: tid,
+          group_id: gid,
+          book_id: String(row.book_id || ''),
+          book_title: String(row.book_title || ''),
+          current_unit: currentUnit,
+          merged_units: mergedUnits,
+          total_units: Math.max(1, Number(row.total_units) || 12),
+          completed_units: Array.isArray(row.completed_units) ? row.completed_units : [],
+          extra_units: rawExtras.filter((e: any) => e?.id !== '__merged_units__'),
+          updated_at: String(row.updated_at || ''),
+        });
+      }
+    }
+  }
+  return Array.from(byGroup.values());
 }
 
 export async function upsertGroupUnitProgress(
@@ -706,6 +767,7 @@ export async function upsertGroupUnitProgress(
     bookId?: string;
     bookTitle?: string;
     currentUnit?: number;
+    mergedUnits?: number[];
     totalUnits?: number;
     completedUnits?: number[];
     extraUnits?: GroupExtraUnit[];
@@ -716,26 +778,73 @@ export async function upsertGroupUnitProgress(
   const prev = await getGroupUnitProgress(cfg, tid, gid);
   const nowIso = getTashkentNow().iso;
 
+  const nextCurrentUnit = Math.max(
+    1,
+    Math.min(60, Number(payload.currentUnit ?? prev.current_unit) || 1)
+  );
+  const nextTotalUnits = Math.max(
+    1,
+    Math.min(60, Number(payload.totalUnits ?? prev.total_units) || 12)
+  );
+
+  // Enforce sequential rule: mergedUnits can only be sequential starting at nextCurrentUnit (e.g. [1, 2])
+  let nextMergedUnits: number[] = Array.isArray(prev.merged_units) ? prev.merged_units : [];
+  if (payload.mergedUnits !== undefined) {
+    const rawMerged = Array.isArray(payload.mergedUnits)
+      ? Array.from(new Set(payload.mergedUnits.map((n) => Number(n)).filter((n) => n >= 1 && n <= nextTotalUnits))).sort(
+          (a, b) => a - b
+        )
+      : [];
+    // Keep only contiguous sequential numbers starting from nextCurrentUnit
+    const validSeq: number[] = [];
+    for (const num of rawMerged) {
+      if (validSeq.length === 0) {
+        if (num === nextCurrentUnit) validSeq.push(num);
+        else if (num === nextCurrentUnit + 1) validSeq.push(nextCurrentUnit, num);
+      } else if (num === validSeq[validSeq.length - 1] + 1) {
+        validSeq.push(num);
+      }
+    }
+    nextMergedUnits = validSeq.length > 1 ? validSeq : [];
+  } else if (payload.currentUnit !== undefined && payload.currentUnit !== prev.current_unit) {
+    // When advancing current_unit, reset merged span unless explicitly provided
+    nextMergedUnits = [];
+  }
+
+  // Completed units are strictly sequential (< nextCurrentUnit)
+  const autoCompleted = Array.from({ length: Math.max(0, nextCurrentUnit - 1) }, (_, idx) => idx + 1);
+  const cleanExtraUnits = (Array.isArray(payload.extraUnits) ? payload.extraUnits.slice(0, 30) : prev.extra_units).filter(
+    (e: any) => e?.id !== '__merged_units__'
+  );
+
   const next: GroupUnitProgress = {
     id: prev.id || crypto.randomUUID(),
     teacher_id: tid,
     group_id: gid,
     book_id: payload.bookId !== undefined ? String(payload.bookId || '') : prev.book_id,
     book_title: payload.bookTitle !== undefined ? String(payload.bookTitle || '') : prev.book_title,
-    current_unit: Math.max(
-      1,
-      Math.min(60, Number(payload.currentUnit ?? prev.current_unit) || 1)
-    ),
-    total_units: Math.max(
-      1,
-      Math.min(60, Number(payload.totalUnits ?? prev.total_units) || 12)
-    ),
-    completed_units: Array.isArray(payload.completedUnits)
-      ? Array.from(new Set(payload.completedUnits.map((n) => Number(n)).filter((n) => n >= 1))).sort((a, b) => a - b)
-      : prev.completed_units,
-    extra_units: Array.isArray(payload.extraUnits) ? payload.extraUnits.slice(0, 30) : prev.extra_units,
+    current_unit: nextCurrentUnit,
+    merged_units: nextMergedUnits,
+    total_units: nextTotalUnits,
+    completed_units: autoCompleted,
+    extra_units: cleanExtraUnits,
     updated_at: nowIso,
   };
+
+  // Encode merged_units inside extra_units for Supabase JSONB column compatibility
+  const dbExtraUnits =
+    nextMergedUnits.length > 1
+      ? [
+          ...cleanExtraUnits,
+          {
+            id: '__merged_units__',
+            unitNumber: nextCurrentUnit,
+            title: `Unit ${nextMergedUnits[0]}–${nextMergedUnits[nextMergedUnits.length - 1]}`,
+            mergedUnits: nextMergedUnits,
+            addedAt: nowIso,
+          },
+        ]
+      : cleanExtraUnits;
 
   let savedDb = false;
   if (cfg.url && cfg.serviceKey && isUuid(tid) && gid) {
@@ -755,29 +864,46 @@ export async function upsertGroupUnitProgress(
           current_unit: next.current_unit,
           total_units: next.total_units,
           completed_units: next.completed_units,
-          extra_units: next.extra_units,
+          extra_units: dbExtraUnits,
           updated_at: nowIso,
         },
         'return=minimal'
       );
       savedDb = upd.ok;
     } else {
-      const ins = await sbRest(cfg, 'POST', 'group_unit_progress', next, 'return=minimal');
+      const ins = await sbRest(
+        cfg,
+        'POST',
+        'group_unit_progress',
+        {
+          id: next.id,
+          teacher_id: next.teacher_id,
+          group_id: next.group_id,
+          book_id: next.book_id,
+          book_title: next.book_title,
+          current_unit: next.current_unit,
+          total_units: next.total_units,
+          completed_units: next.completed_units,
+          extra_units: dbExtraUnits,
+          updated_at: nowIso,
+        },
+        'return=minimal'
+      );
       savedDb = ins.ok;
     }
   }
 
-  if (!savedDb) {
-    const store = readLocalMemoryStore();
-    const idx = store.progress.findIndex((p) => p.teacher_id === tid && p.group_id === gid);
-    if (idx >= 0) {
-      store.progress[idx] = next;
-    } else {
-      store.progress.unshift(next);
-    }
-    writeLocalMemoryStore(store);
+  // Always update local mirror so reloads and tests are instant
+  const store = readLocalMemoryStore();
+  const idx = store.progress.findIndex((p) => p.teacher_id === tid && p.group_id === gid);
+  if (idx >= 0) {
+    store.progress[idx] = next;
+  } else {
+    store.progress.unshift(next);
   }
+  writeLocalMemoryStore(store);
 
+  void savedDb;
   return next;
 }
 

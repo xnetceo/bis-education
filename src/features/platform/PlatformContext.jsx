@@ -12,7 +12,15 @@ import { formatMoney as baseFormatMoney, getNowTimeStr } from '../../shared/util
 import { checkSupabaseConnection, supabase } from '../../services/supabaseClient';
 import { isTemporaryLocalUrl } from '../../services/chatMediaCache';
 import { socketService } from '../../services/socket';
-import { askNvidiaAI } from '../../services/nvidiaAiService';
+import {
+  askNvidiaAI,
+  fetchAllGroupsUnitProgress,
+  saveGroupUnitProgress,
+} from '../../services/nvidiaAiService';
+import {
+  formatUnifiedUnitDisplay,
+  parseUnitNumberFromCode,
+} from '../lessons/lessonUploadUtils';
 import {
   buildReceptionGateAlert,
   getDebtorStudents,
@@ -187,8 +195,43 @@ export function PlatformProvider({ children }) {
   const [extraCards, setExtraCards] = useState([]);
   const [isPlatformLoading, setIsPlatformLoading] = useState(true);
   const [platformLoadError, setPlatformLoadError] = useState('');
+  const [groupUnitProgressMap, setGroupUnitProgressMap] = useState({});
 
-  const groups = recomputeGroupsFromStudents(rawGroups, students);
+  const syncGroupUnitProgressToContext = useCallback((groupId, progressObj) => {
+    const cleanGid = String(groupId || progressObj?.group_id || '').trim();
+    if (!cleanGid || !progressObj) return;
+    setGroupUnitProgressMap((prev) => ({
+      ...prev,
+      [cleanGid]: {
+        ...(prev[cleanGid] || {}),
+        ...progressObj,
+        group_id: cleanGid,
+      },
+    }));
+  }, []);
+
+  const baseGroups = recomputeGroupsFromStudents(rawGroups, students);
+  const groups = React.useMemo(() => {
+    return baseGroups.map((g) => {
+      const prog = groupUnitProgressMap[g.id] || null;
+      // Normalize any legacy decimal code like "Unit 12.3" when no progress row exists yet
+      const cleanFallbackCode =
+        String(g.unitCode || '').includes('12.3')
+          ? 'Unit 1'
+          : g.unitCode || 'Unit 1';
+      const unitCode = formatUnifiedUnitDisplay(prog, cleanFallbackCode);
+      const currentUnitNumber = parseUnitNumberFromCode(prog?.current_unit ?? cleanFallbackCode) || 1;
+      const mergedUnits = Array.isArray(prog?.merged_units) ? prog.merged_units : [];
+      return {
+        ...g,
+        unitCode,
+        unit: g.level ? `${g.level} • ${unitCode}` : unitCode,
+        currentUnitNumber,
+        mergedUnits,
+        activeBookTitle: prog?.book_title || g.bookTitle || '',
+      };
+    });
+  }, [baseGroups, groupUnitProgressMap]);
 
   const [activeGroupId, setActiveGroupId] = useState('');
   const [unitIndex, setUnitIndex] = useState(0);
@@ -225,6 +268,7 @@ export function PlatformProvider({ children }) {
     open: false,
     bookIdOrIdx: null,
     material: null,
+    groupBooks: [],
   });
 
   // Messenger state (100% live from DB + WS + Supabase Realtime)
@@ -581,6 +625,13 @@ export function PlatformProvider({ children }) {
           setPlatformLoadError('');
           applyBackendState(data);
         }
+        fetchAllGroupsUnitProgress()
+          .then((byGroup) => {
+            if (byGroup && typeof byGroup === 'object') {
+              setGroupUnitProgressMap((prev) => ({ ...prev, ...byGroup }));
+            }
+          })
+          .catch(() => {});
       } else {
         const errBody = await res.json().catch(() => ({}));
         const msg = humanizeApiError(
@@ -640,6 +691,13 @@ export function PlatformProvider({ children }) {
             setPlatformLoadError('');
             applyBackendState(data);
           }
+          fetchAllGroupsUnitProgress()
+            .then((byGroup) => {
+              if (mounted && byGroup && typeof byGroup === 'object') {
+                setGroupUnitProgressMap((prev) => ({ ...prev, ...byGroup }));
+              }
+            })
+            .catch(() => {});
         } else {
           const errBody = await res.json().catch(() => ({}));
           const msg = humanizeApiError(
@@ -1027,6 +1085,22 @@ export function PlatformProvider({ children }) {
           return { ok: false, error: d?.error || d?.message };
         }
         if (d?.state) applyBackendState(d.state);
+        const rawUnitVal = payload?.currentUnit ?? payload?.unitCode;
+        if (rawUnitVal !== undefined && rawUnitVal !== null) {
+          const parsedUnitNum = parseUnitNumberFromCode(rawUnitVal) || 1;
+          try {
+            const savedProg = await saveGroupUnitProgress(groupId, {
+              currentUnit: parsedUnitNum,
+              mergedUnits: Array.isArray(payload?.mergedUnits) ? payload.mergedUnits : [],
+              ...(payload?.totalUnits ? { totalUnits: Number(payload.totalUnits) } : {}),
+            });
+            if (savedProg) {
+              syncGroupUnitProgressToContext(groupId, savedProg);
+            }
+          } catch {
+            // Non-blocking fallback
+          }
+        }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
             new CustomEvent('bis:curriculum-synced', { detail: { groupId, payload } })
@@ -3180,23 +3254,26 @@ export function PlatformProvider({ children }) {
     []
   );
 
-  const openClassroomReader = useCallback((materialOrId) => {
+  const openClassroomReader = useCallback((materialOrId, extraOptions = {}) => {
+    const groupBooks = Array.isArray(extraOptions?.groupBooks) ? extraOptions.groupBooks : [];
     if (materialOrId && typeof materialOrId === 'object') {
       setClassroomReader({
         open: true,
         bookIdOrIdx: materialOrId.id || null,
         material: materialOrId,
+        groupBooks,
       });
     } else {
       setClassroomReader({
         open: true,
         bookIdOrIdx: materialOrId ?? null,
         material: null,
+        groupBooks,
       });
     }
   }, []);
   const closeClassroomReader = useCallback(
-    () => setClassroomReader({ open: false, bookIdOrIdx: null, material: null }),
+    () => setClassroomReader({ open: false, bookIdOrIdx: null, material: null, groupBooks: [] }),
     []
   );
 
@@ -3213,6 +3290,8 @@ export function PlatformProvider({ children }) {
     setPrimaryCard,
     deleteExtraCard,
     groups,
+    groupUnitProgressMap,
+    syncGroupUnitProgressToContext,
     students,
     staffUsers,
     curriculumUnits,

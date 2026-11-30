@@ -446,7 +446,7 @@ export default function AppLayout() {
 
             {Array.isArray(groups) &&
               groups.length > 0 &&
-              ['/app/journal', '/app/my-lessons', '/app/homework', '/app/students'].some((prefix) =>
+              ['/app/journal', '/app/homework', '/app/students'].some((prefix) =>
                 location.pathname.startsWith(prefix)
               ) && (() => {
                 const selectedGroup =

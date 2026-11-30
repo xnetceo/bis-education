@@ -46,20 +46,10 @@ export default function JournalScreen() {
   );
 
   const currGroup = groups.find((g) => g.id === activeGroupId) || groups[0] || null;
-  const fallbackDbUnit =
-    Array.isArray(curriculumUnits) && curriculumUnits.length > 0
-      ? curriculumUnits[unitIndex % curriculumUnits.length]
-      : null;
-  const displayUnitTitle =
-    mergedUnitsText ||
-    currGroup?.unit ||
-    (currGroup?.unitCode ? `${currGroup.level} • ${currGroup.unitCode}` : '') ||
-    fallbackDbUnit?.title ||
-    `${currGroup?.level || 'Dars'} • Mavzu kiritilmagan`;
+  const displayUnitTitle = currGroup?.unitCode || 'Unit 1';
   const displayUnitTopic =
-    currGroup?.unitTopic ||
-    fallbackDbUnit?.topic ||
-    `${currGroup?.daysUz || ''} • ${currGroup?.time || ''}`;
+    currGroup?.activeBookTitle ||
+    `${currGroup?.time || ''} • ${currGroup?.room || '1-xona'}`;
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
@@ -109,42 +99,18 @@ export default function JournalScreen() {
       {/* 4 Summary Widgets */}
       <div className="xray-widgets-grid">
         <div className="xray-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }}>
             <span className="page-subtitle">
               {currGroup.level} • {currGroup.daysUz}
             </span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button
-                type="button"
-                id="btnEditCurriculumJournal"
-                className="btn btn-outline btn-sm"
-                onClick={() => openCurriculumEditorModal(currGroup.id)}
-                title="Dars jadvali va mavzuni tahrirlash"
-              >
-                <Pencil size={12} />
-                <span>Tahrirlash</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={openMergeUnitsModal}
-              >
-                Biriktirish
-              </button>
-            </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 }}>
-            <button type="button" className="act-svg-btn" onClick={prevUnit} title="Oldingi mavzu">
-              &lt;
-            </button>
-            <div style={{ fontWeight: 800, fontSize: 14.5, color: 'var(--text-main)', textAlign: 'center' }}>
-              {displayUnitTitle}
-            </div>
-            <button type="button" className="act-svg-btn" onClick={nextUnit} title="Keyingi mavzu">
-              &gt;
-            </button>
+          <div
+            data-testid="journal-active-unit-title"
+            style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)', textAlign: 'center', marginTop: 6 }}
+          >
+            {displayUnitTitle}
           </div>
-          <div className="page-subtitle" style={{ textAlign: 'center' }}>
+          <div className="page-subtitle" style={{ textAlign: 'center', marginTop: 2 }}>
             {displayUnitTopic}
           </div>
         </div>

@@ -138,7 +138,7 @@ function ResilientSubmissionAudio({ url, storagePath }) {
 }
 
 export default function HomeworkScreen() {
-  const { groups, students, activeGroupId, libraryMaterials, showToast } = usePlatform();
+  const { groups, students, activeGroupId, libraryMaterials, showToast, syncGroupUnitProgressToContext } = usePlatform();
 
   const [assignments, setAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -232,15 +232,29 @@ export default function HomeworkScreen() {
   const syncDraftGroupProgress = useCallback(
     async (targetGroupId) => {
       if (!targetGroupId) return;
-      const prog = await fetchGroupUnitProgress(targetGroupId).catch(() => null);
+      const targetGrp = (Array.isArray(groups) ? groups : []).find((g) => g.id === targetGroupId);
+      const canonicalLabel = targetGrp?.unitCode || 'Unit 1';
       setDraft((prev) => ({
         ...prev,
         groupId: targetGroupId,
-        unitLabel: prog?.current_unit ? `Unit ${prog.current_unit}` : prev.unitLabel || 'Unit 1',
+        unitLabel: canonicalLabel,
+      }));
+      const prog = await fetchGroupUnitProgress(targetGroupId).catch(() => null);
+      if (prog && typeof syncGroupUnitProgressToContext === 'function') {
+        syncGroupUnitProgressToContext(targetGroupId, prog);
+      }
+      setDraft((prev) => ({
+        ...prev,
+        groupId: targetGroupId,
+        unitLabel: prog?.current_unit
+          ? Array.isArray(prog.merged_units) && prog.merged_units.length > 1
+            ? `Unit ${prog.merged_units[0]}–${prog.merged_units[prog.merged_units.length - 1]}`
+            : `Unit ${prog.current_unit}`
+          : canonicalLabel,
         bookId: prog?.book_id || prev.bookId || allBooks[0]?.id || '',
       }));
     },
-    [allBooks]
+    [allBooks, groups, syncGroupUnitProgressToContext]
   );
 
   const openCreateModal = () => {
@@ -248,6 +262,7 @@ export default function HomeworkScreen() {
     setDraft((prev) => ({
       ...prev,
       groupId: gid,
+      unitLabel: activeGroup?.unitCode || prev.unitLabel || 'Unit 1',
       bookId: prev.bookId || allBooks[0]?.id || '',
     }));
     setCreateOpen(true);
