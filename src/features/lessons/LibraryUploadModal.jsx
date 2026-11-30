@@ -20,6 +20,8 @@ import {
   uploadPlatformFile,
   uploadLibraryBook,
   saveLibraryBookPlan,
+  validateYouTubeUrl,
+  deleteMediaObject,
 } from '../../services/nvidiaAiService';
 import {
   buildTestTemplateCsv,
@@ -75,7 +77,7 @@ function createInitialDrafts(defaultLevel = 'Pre-Intermediate', defaultGroupId =
       level: defaultLevel,
       subject: 'Ingliz tili',
       groupId: defaultGroupId || '',
-      sourceType: 'personal',
+      sourceType: 'center',
       totalUnits: 12,
       lessonsPerMonth: 12,
       startDateIso: todayIso,
@@ -160,6 +162,14 @@ export default function LibraryUploadModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [inlineError, setInlineError] = useState('');
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+  const [ytCheck, setYtCheck] = useState({
+    status: 'idle', // 'idle' | 'checking' | 'valid' | 'invalid'
+    videoId: '',
+    title: '',
+    authorName: '',
+    thumbnailUrl: '',
+    error: '',
+  });
 
   const bookFileRef = useRef(null);
   const videoFileRef = useRef(null);
@@ -228,6 +238,9 @@ export default function LibraryUploadModal({
 
   const resetAndClose = () => {
     cancelAllUploads();
+    [drafts.book?.storagePath, drafts.video?.storagePath, drafts.test?.storagePath]
+      .filter(Boolean)
+      .forEach((sp) => deleteMediaObject(sp).catch(() => {}));
     setDrafts(createInitialDrafts(defaultLevel));
     setActiveKind('book');
     setUploadingState({
@@ -239,8 +252,53 @@ export default function LibraryUploadModal({
     });
     setUploadProgressMap({ book: 0, video: 0, testPdf: 0 });
     setInlineError('');
+    setYtCheck({
+      status: 'idle',
+      videoId: '',
+      title: '',
+      authorName: '',
+      thumbnailUrl: '',
+      error: '',
+    });
     setExitConfirmOpen(false);
     onClose();
+  };
+
+  const verifyYouTubeLink = async (rawUrl) => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) {
+      setYtCheck({ status: 'idle', videoId: '', title: '', authorName: '', thumbnailUrl: '', error: '' });
+      return null;
+    }
+    setYtCheck((p) => ({ ...p, status: 'checking', error: '' }));
+    const result = await validateYouTubeUrl(clean);
+    if (result?.valid) {
+      setYtCheck({
+        status: 'valid',
+        videoId: result.videoId || '',
+        title: result.title || '',
+        authorName: result.authorName || '',
+        thumbnailUrl: result.thumbnailUrl || '',
+        error: '',
+      });
+      updateDraft('video', (d) => ({
+        ...d,
+        videoUrl: result.canonicalUrl || clean,
+        title: d.title.trim() ? d.title : result.title || d.title,
+        cover: d.cover || result.thumbnailUrl || '',
+      }));
+      return result;
+    }
+    const errText = result?.error || "Faqat haqiqiy va mavjud YouTube video havolasini kiriting";
+    setYtCheck({
+      status: 'invalid',
+      videoId: '',
+      title: '',
+      authorName: '',
+      thumbnailUrl: '',
+      error: errText,
+    });
+    return null;
   };
 
   const requestClose = () => {
@@ -417,10 +475,22 @@ export default function LibraryUploadModal({
       if (!resolvedVideo) {
         setInlineError(
           d.videoInputMode === 'url'
-            ? 'YouTube yoki video havolasini kiriting'
+            ? 'YouTube video havolasini kiriting'
             : 'Fayl hali yuklanmadi — video faylini tanlang'
         );
         return;
+      }
+      if (d.videoInputMode === 'url') {
+        const verified =
+          ytCheck.status === 'valid' && ytCheck.videoId
+            ? ytCheck
+            : await verifyYouTubeLink(resolvedVideo);
+        if (!verified || !verified.videoId) {
+          setInlineError(
+            "Faqat haqiqiy va mavjud YouTube video havolasi qabul qilinadi (masalan: https://www.youtube.com/watch?v=...)"
+          );
+          return;
+        }
       }
     }
 
@@ -623,7 +693,6 @@ export default function LibraryUploadModal({
         <input
           ref={bookFileRef}
           type="file"
-          accept=".pdf,.doc,.docx,.ppt,.pptx,.epub,.txt"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -969,29 +1038,99 @@ export default function LibraryUploadModal({
               </div>
 
               {currentDraft.videoInputMode === 'url' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="sm:col-span-2">
-                    <label className={LABEL_CLS}>YouTube havolasi *</label>
-                    <input
-                      type="url"
-                      autoComplete="off"
-                      value={currentDraft.videoUrl}
-                      onChange={(e) => updateDraft('video', { videoUrl: e.target.value })}
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      className={INPUT_CLS}
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className={LABEL_CLS}>YouTube havolasi *</label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="url"
+                          autoComplete="off"
+                          value={currentDraft.videoUrl}
+                          onChange={(e) => {
+                            updateDraft('video', { videoUrl: e.target.value });
+                            if (ytCheck.status !== 'idle') {
+                              setYtCheck({
+                                status: 'idle',
+                                videoId: '',
+                                title: '',
+                                authorName: '',
+                                thumbnailUrl: '',
+                                error: '',
+                              });
+                            }
+                          }}
+                          onBlur={() => {
+                            if (currentDraft.videoUrl.trim()) {
+                              verifyYouTubeLink(currentDraft.videoUrl);
+                            }
+                          }}
+                          placeholder="https://www.youtube.com/watch?v=..."
+                          className={INPUT_CLS}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => verifyYouTubeLink(currentDraft.videoUrl)}
+                          disabled={!currentDraft.videoUrl.trim() || ytCheck.status === 'checking'}
+                          className={SECONDARY_BTN_CLS + ' shrink-0 h-10'}
+                        >
+                          {ytCheck.status === 'checking' ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <CheckCircle2 size={14} />
+                          )}
+                          <span>Tekshirish</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className={LABEL_CLS}>Davomiyligi</label>
+                      <input
+                        type="text"
+                        autoComplete="off"
+                        value={currentDraft.duration}
+                        onChange={(e) => updateDraft('video', { duration: e.target.value })}
+                        placeholder="14:30"
+                        className={INPUT_CLS}
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className={LABEL_CLS}>Davomiyligi</label>
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      value={currentDraft.duration}
-                      onChange={(e) => updateDraft('video', { duration: e.target.value })}
-                      placeholder="14:30"
-                      className={INPUT_CLS}
-                    />
-                  </div>
+
+                  {ytCheck.status === 'invalid' && (
+                    <div
+                      role="alert"
+                      className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-[12.5px] font-semibold text-rose-600 dark:text-rose-300"
+                    >
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>{ytCheck.error}</span>
+                    </div>
+                  )}
+
+                  {ytCheck.status === 'valid' && (
+                    <div className="flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+                      {ytCheck.thumbnailUrl && (
+                        <img
+                          src={ytCheck.thumbnailUrl}
+                          alt={ytCheck.title || 'YouTube preview'}
+                          className="h-14 w-24 rounded-lg object-cover shrink-0 border border-white/10"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="inline-flex items-center gap-1.5 text-[11.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 size={13} />
+                          <span>YouTube videosi tasdiqlandi</span>
+                        </div>
+                        <div className="text-[13px] font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                          {ytCheck.title || currentDraft.title || 'YouTube video'}
+                        </div>
+                        {ytCheck.authorName && (
+                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
+                            Kanal: {ytCheck.authorName}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.02] p-4">

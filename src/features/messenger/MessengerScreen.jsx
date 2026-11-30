@@ -817,7 +817,7 @@ export default function MessengerScreen() {
     });
   };
 
-  // Send / Save Edit message
+  // Send / Save Edit message (0ms optimistic composer clear)
   const handleSendTextMessage = (e) => {
     e?.preventDefault();
     if (!activeChat) return;
@@ -825,9 +825,13 @@ export default function MessengerScreen() {
 
     if (editTarget) {
       if (!trimmed && !editTarget.isMediaOrDoc) return;
-      editMessageInChat(activeChat.id, editTarget.idx, trimmed);
+      const targetEdit = editTarget;
       setEditTarget(null);
-      showToast(editTarget.isMediaOrDoc ? 'Rasm/fayl ostidagi yozuv saqlandi' : 'Xabar tahrirlandi');
+      pushDraftChange('');
+      setIsExpandedComposer(false);
+      setEmojiMenuOpen(false);
+      editMessageInChat(activeChat.id, targetEdit.idx, trimmed);
+      showToast(targetEdit.isMediaOrDoc ? 'Rasm/fayl ostidagi yozuv saqlandi' : 'Xabar tahrirlandi');
     } else {
       if (!trimmed) return;
       const payload = { text: trimmed };
@@ -835,13 +839,12 @@ export default function MessengerScreen() {
         payload.replyTo = replyTarget;
         setReplyTarget(null);
       }
+      pushDraftChange('');
+      setIsExpandedComposer(false);
+      setEmojiMenuOpen(false);
       sendMessageToChat(activeChat.id, payload);
-      setTimeout(() => scrollToBottom(true), 40);
+      requestAnimationFrame(() => scrollToBottom(true));
     }
-
-    pushDraftChange('');
-    setIsExpandedComposer(false);
-    setEmojiMenuOpen(false);
   };
 
   // ==================== HAQIQIY OVOZ YOZISH (REAL MICROPHONE AUDIO) ====================

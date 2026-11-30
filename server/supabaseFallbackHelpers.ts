@@ -3,6 +3,7 @@
  * Matches live PostgreSQL ENUMs and schema conventions from backend/internal/platform/helpers.go.
  */
 import crypto from 'node:crypto';
+import { executePgRest, isPgFallbackAvailable } from './pgFallback.ts';
 
 export interface SupabaseConfig {
   url: string;
@@ -580,6 +581,13 @@ export function sbWriteOrFail(
   return false;
 }
 
+let cachedRejectedServiceKey = '';
+let lastSupabaseTransportMode: 'service_rest' | 'direct_postgres' | 'anon_rest' | 'unconfigured' = 'unconfigured';
+
+export function getSupabaseTransportMode() {
+  return lastSupabaseTransportMode;
+}
+
 export async function sbRest<T = any>(
   method: string,
   relPath: string,
@@ -587,19 +595,76 @@ export async function sbRest<T = any>(
   prefer?: string
 ): Promise<SbRestResult<T>> {
   const cfg = resolveDirectSupabaseConfig();
-  if (!cfg.url || !cfg.serviceKey) {
+  const hasPg = isPgFallbackAvailable();
+  if (!cfg.url && !hasPg) {
+    lastSupabaseTransportMode = 'unconfigured';
     return { ok: false, status: 503, data: null, errorText: 'Supabase sozlanmagan' };
   }
-  const candidateKeys = Array.from(new Set([cfg.serviceKey, cfg.anonKey].filter(Boolean)));
+
   let reqBody: string | undefined;
   if (body !== undefined) {
     reqBody = JSON.stringify(body);
   }
 
-  let lastResult: SbRestResult<T> = { ok: false, status: 503, data: null, errorText: 'Network error' };
-  for (let i = 0; i < candidateKeys.length; i++) {
-    const key = candidateKeys[i];
-    const headers: Record<string, string> = buildSupabaseAuthHeaders(key);
+  const serviceKeyUsable =
+    Boolean(cfg.url) &&
+    Boolean(cfg.serviceKey) &&
+    cfg.serviceKey !== cfg.anonKey &&
+    cfg.serviceKey !== cachedRejectedServiceKey;
+
+  if (serviceKeyUsable) {
+    const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.serviceKey);
+    if (prefer) headers.Prefer = prefer;
+    if (reqBody !== undefined) headers['Content-Type'] = 'application/json';
+    try {
+      const resp = await fetch(`${cfg.url}/rest/v1/${relPath}`, {
+        method,
+        headers,
+        body: reqBody,
+        signal: AbortSignal.timeout(9000),
+      });
+      const text = await resp.text().catch(() => '');
+      if (resp.ok) {
+        lastSupabaseTransportMode = 'service_rest';
+        if (!text) return { ok: true, status: resp.status, data: null, errorText: '' };
+        try {
+          return { ok: true, status: resp.status, data: JSON.parse(text) as T, errorText: '' };
+        } catch {
+          return { ok: true, status: resp.status, data: null, errorText: '' };
+        }
+      }
+      if (resp.status === 401 && /invalid api key|invalid jwt/i.test(text)) {
+        cachedRejectedServiceKey = cfg.serviceKey;
+        console.warn('[Supabase REST] SUPABASE_SERVICE_ROLE_KEY rejected (401); switching to direct PostgreSQL fallback.');
+      } else {
+        return { ok: false, status: resp.status, data: null, errorText: text };
+      }
+    } catch (err: any) {
+      if (!hasPg) {
+        return {
+          ok: false,
+          status: 503,
+          data: null,
+          errorText: String(err?.message || err || 'Network error'),
+        };
+      }
+    }
+  }
+
+  // Prefer direct PostgreSQL via DATABASE_URL whenever serviceKey is unavailable/rejected
+  // because anonKey is filtered by RLS and returns 0 rows on protected tables like public.users.
+  if (hasPg) {
+    const pgRes = await executePgRest<T>(method, relPath, body, prefer);
+    if (pgRes.ok || pgRes.status !== 503) {
+      lastSupabaseTransportMode = 'direct_postgres';
+      return pgRes;
+    }
+    console.warn(`[PG Fallback Error] ${method} ${relPath.split('?')[0]}: ${pgRes.errorText.slice(0, 180)}`);
+  }
+
+  // Last resort: try anonKey if present (works for public/RLS-open endpoints)
+  if (cfg.url && cfg.anonKey) {
+    const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.anonKey);
     if (prefer) headers.Prefer = prefer;
     if (reqBody !== undefined) headers['Content-Type'] = 'application/json';
     try {
@@ -611,12 +676,9 @@ export async function sbRest<T = any>(
       });
       const text = await resp.text().catch(() => '');
       if (!resp.ok) {
-        lastResult = { ok: false, status: resp.status, data: null, errorText: text };
-        if (resp.status === 401 && /invalid api key|invalid jwt/i.test(text) && i + 1 < candidateKeys.length) {
-          continue;
-        }
-        return lastResult;
+        return { ok: false, status: resp.status, data: null, errorText: text };
       }
+      lastSupabaseTransportMode = 'anon_rest';
       if (!text) return { ok: true, status: resp.status, data: null, errorText: '' };
       try {
         return { ok: true, status: resp.status, data: JSON.parse(text) as T, errorText: '' };
@@ -624,7 +686,7 @@ export async function sbRest<T = any>(
         return { ok: true, status: resp.status, data: null, errorText: '' };
       }
     } catch (err: any) {
-      lastResult = {
+      return {
         ok: false,
         status: 503,
         data: null,
@@ -632,7 +694,8 @@ export async function sbRest<T = any>(
       };
     }
   }
-  return lastResult;
+
+  return { ok: false, status: 503, data: null, errorText: 'Supabase ulanishi topilmadi' };
 }
 
 export async function sbOptionalGet(relPath: string): Promise<any[]> {

@@ -420,3 +420,157 @@ test('Node WebSocket Hub rejects unauthorized upgrade attempts with HTTP 401', a
   assert.equal(destroyed, true);
 });
 
+test('PostgreSQL fallback builder strictly validates identifiers and parameterizes all PostgREST filters', async () => {
+  const {
+    assertSafeIdent,
+    buildFilterClause,
+    buildOrderClause,
+    buildSelectColumns,
+  } = await import('./pgFallback.ts');
+
+  assert.equal(assertSafeIdent('display_code'), '"display_code"');
+  assert.throws(() => assertSafeIdent('users; DROP TABLE users--'));
+  assert.throws(() => assertSafeIdent('1bad_ident'));
+
+  const params: unknown[] = [];
+  assert.equal(buildFilterClause('user_id', 'eq.abc-123', params), '"user_id" = $1');
+  assert.equal(buildFilterClause('role', 'in.(main_teacher,director)', params), '"role" IN ($2, $3)');
+  assert.equal(buildFilterClause('email', 'ilike.*@bis.uz', params), '"email"::text ILIKE $4');
+  assert.equal(buildFilterClause('archived_at', 'is.null', params), '"archived_at" IS NULL');
+  assert.deepEqual(params, ['abc-123', 'main_teacher', 'director', '%@bis.uz']);
+
+  assert.equal(buildSelectColumns('user_id,display_code,role'), '"user_id", "display_code", "role"');
+  assert.equal(buildOrderClause('created_at.asc,user_id.desc.nullslast'), ' ORDER BY "created_at" ASC, "user_id" DESC NULLS LAST');
+});
+
+test('verifyPasswordHash supports bcrypt ($2a/$2b/$2y), SHA-256 hex, and constant-time comparison', async () => {
+  const { sha256Hex } = await import('./supabaseFallbackHelpers.ts');
+  const bcryptHash = await hashPasswordBcrypt('TeacherPass2026!');
+  const phpStyleHash = bcryptHash.replace(/^\$2[ab]\$/, '$2y$');
+  assert.equal(await verifyPasswordHash(phpStyleHash, 'TeacherPass2026!'), true);
+  assert.equal(await verifyPasswordHash(phpStyleHash, 'WrongPass'), false);
+
+  const shaHash = sha256Hex('MyCode123');
+  assert.equal(await verifyPasswordHash(shaHash, 'MyCode123'), true);
+  assert.equal(await verifyPasswordHash(shaHash, 'WrongCode'), false);
+});
+
+test('Notification classifier and server-side upcoming lesson alert window behave deterministically', async () => {
+  const {
+    classifyNotificationCategory,
+    getNotifTagColor,
+    computeUpcomingLessonAlerts,
+  } = await import('./notificationScheduler.ts');
+
+  assert.equal(classifyNotificationCategory('Jonli dars', 'BIS 3:30 darsi'), 'lesson');
+  assert.equal(classifyNotificationCategory('Davomat eslatmasi', 'Davomatni belgilang'), 'attendance');
+  assert.equal(classifyNotificationCategory('Uyga vazifa', 'Yangi vazifa topshirildi'), 'homework');
+  assert.equal(classifyNotificationCategory("To'lov", 'Qarzdorlik ogohlantirishi'), 'finance');
+  assert.equal(classifyNotificationCategory('Reception', "Yangi sinov o'quvchi"), 'reception');
+  assert.equal(getNotifTagColor('lesson'), '#16A34A');
+  assert.equal(getNotifTagColor('attendance'), '#D97706');
+
+  const groups = [
+    {
+      groupId: 'g-1',
+      groupCode: 'BIS 3:30 5:00',
+      teacherId: 't-1',
+      room: '1-xona',
+      scheduleType: 'odd_days_1_5h',
+      lessonStartTime: '15:30:00',
+      lessonDurationMin: 90,
+    },
+  ];
+  const teacherPrefs = new Map([
+    ['t-1', { teacherId: 't-1', notificationsEnabled: true, notifyBeforeMinutes: 10 }],
+  ]);
+
+  // Monday ('Du' -> odd day), 15:23 -> 7 mins before 15:30 (inside 10-min window)
+  const alertsInside = computeUpcomingLessonAlerts({
+    nowMinutes: 15 * 60 + 23,
+    todayIso: '2026-11-30',
+    weekdayShortUz: 'Du',
+    groups,
+    teacherPrefs,
+  });
+  assert.equal(alertsInside.length, 1);
+  assert.equal(alertsInside[0].groupId, 'g-1');
+  assert.ok(alertsInside[0].titleText.includes('7 daqiqa'));
+
+  // 15:00 -> 30 mins before 15:30 (outside 10-min window)
+  const alertsEarly = computeUpcomingLessonAlerts({
+    nowMinutes: 15 * 60,
+    todayIso: '2026-11-30',
+    weekdayShortUz: 'Du',
+    groups,
+    teacherPrefs,
+  });
+  assert.equal(alertsEarly.length, 0);
+
+  // Tuesday ('Se' -> even day, odd group doesn't run) -> 0 alerts
+  const alertsWrongDay = computeUpcomingLessonAlerts({
+    nowMinutes: 15 * 60 + 25,
+    todayIso: '2026-12-01',
+    weekdayShortUz: 'Se',
+    groups,
+    teacherPrefs,
+  });
+  assert.equal(alertsWrongDay.length, 0);
+
+  // Disabled notifications -> 0 alerts
+  const alertsDisabled = computeUpcomingLessonAlerts({
+    nowMinutes: 15 * 60 + 25,
+    todayIso: '2026-11-30',
+    weekdayShortUz: 'Du',
+    groups,
+    teacherPrefs: new Map([
+      ['t-1', { teacherId: 't-1', notificationsEnabled: false, notifyBeforeMinutes: 10 }],
+    ]),
+  });
+  assert.equal(alertsDisabled.length, 0);
+});
+
+test('Strict YouTube validator accepts real 11-char YouTube links and rejects non-YouTube URLs', async () => {
+  const { extractYouTubeVideoId, buildDeterministicBookAnalysis } = await import('./ragRoutes.ts');
+
+  assert.equal(
+    extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+    'dQw4w9WgXcQ'
+  );
+  assert.equal(extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ?t=42'), 'dQw4w9WgXcQ');
+  assert.equal(
+    extractYouTubeVideoId('https://youtube.com/shorts/dQw4w9WgXcQ'),
+    'dQw4w9WgXcQ'
+  );
+  assert.equal(extractYouTubeVideoId('https://google.com/watch?v=dQw4w9WgXcQ'), null);
+  assert.equal(extractYouTubeVideoId('https://example.com/video'), null);
+  assert.equal(extractYouTubeVideoId('https://youtube.com/watch?v=short'), null);
+
+  const analysis = buildDeterministicBookAnalysis({
+    title: 'Laser A2+ Student Book',
+    level: 'Pre-Intermediate',
+    subject: 'Ingliz tili',
+    totalUnits: 12,
+  });
+  assert.equal(analysis.totalUnits, 12);
+  assert.ok(Array.isArray(analysis.compatibleTestTypes) && analysis.compatibleTestTypes.length > 0);
+  assert.ok(Array.isArray(analysis.incompatibleTestTypes) && analysis.incompatibleTestTypes.length > 0);
+  assert.equal(analysis.unitTitles.length, 12);
+});
+
+test('Universal book and document upload validator allows all books/docs and blocks executables', async () => {
+  const { resolveSafeExt } = await import('./ragRoutes.ts');
+  assert.equal(resolveSafeExt('laser-a2.pdf', 'application/pdf'), '.pdf');
+  assert.equal(resolveSafeExt('ielts-book.epub', 'application/epub+zip'), '.epub');
+  assert.equal(resolveSafeExt('grammar.djvu', ''), '.djvu');
+  assert.equal(resolveSafeExt('reader.fb2', ''), '.fb2');
+  assert.equal(resolveSafeExt('slides.pptx', ''), '.pptx');
+  assert.equal(resolveSafeExt('notes.rtf', ''), '.rtf');
+  assert.equal(resolveSafeExt('workbook.docx', 'application/octet-stream'), '.docx');
+  assert.equal(resolveSafeExt('malware.exe', 'application/octet-stream'), '');
+  assert.equal(resolveSafeExt('script.sh', 'text/plain'), '');
+  assert.equal(resolveSafeExt('shell.php', 'text/plain'), '');
+});
+
+
+

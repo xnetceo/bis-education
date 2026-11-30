@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { callNvidiaChat, getTashkentNow } from './nvidiaClient.ts';
-import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
+import { sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
 
 export interface SupabaseCfg {
   url: string;
@@ -114,36 +114,14 @@ function isUuid(val: string): boolean {
 }
 
 async function sbRest(
-  cfg: SupabaseCfg,
+  _cfg: SupabaseCfg,
   method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   pathQuery: string,
   payload?: any,
   prefer = ''
 ): Promise<{ ok: boolean; status: number; data: any }> {
-  if (!cfg.url || !cfg.serviceKey) {
-    return { ok: false, status: 0, data: null };
-  }
-  const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.serviceKey);
-  if (payload !== undefined) headers['Content-Type'] = 'application/json';
-  if (prefer) headers['Prefer'] = prefer;
-  try {
-    const resp = await fetch(`${cfg.url}/rest/v1/${pathQuery}`, {
-      method,
-      headers,
-      body: payload !== undefined ? JSON.stringify(payload) : undefined,
-      signal: AbortSignal.timeout(8000),
-    });
-    const text = await resp.text().catch(() => '');
-    let data: any = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = text;
-    }
-    return { ok: resp.ok, status: resp.status, data };
-  } catch {
-    return { ok: false, status: 0, data: null };
-  }
+  const res = await sbUnifiedRest(method, pathQuery, payload, prefer);
+  return { ok: res.ok, status: res.status, data: res.data };
 }
 
 export async function loadTeacherMemoryContext(

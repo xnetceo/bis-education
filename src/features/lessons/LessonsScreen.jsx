@@ -226,7 +226,7 @@ export default function LessonsScreen() {
   const loadGroupBooks = useCallback(async () => {
     try {
       setBooksLoadError('');
-      const rows = await fetchGroupLibraryBooks(activeGroup?.id || '');
+      const rows = await fetchGroupLibraryBooks('', 'center');
       if (Array.isArray(rows)) {
         setGroupBooksApi(rows.map(normalizeGroupBook));
       }
@@ -235,7 +235,7 @@ export default function LessonsScreen() {
       setBooksLoadError(msg);
       showToast(msg, 'error');
     }
-  }, [activeGroup?.id, showToast]);
+  }, [showToast]);
 
   useEffect(() => {
     loadGroupBooks();
@@ -244,11 +244,16 @@ export default function LessonsScreen() {
   const materials = useMemo(() => {
     const base = Array.isArray(libraryMaterials) ? libraryMaterials : [];
     const merged = new Map();
+    const isPrivateGroupBook = (item) =>
+      item?.sourceType === 'group_course' ||
+      item?.authorRole === 'Guruh darsligi' ||
+      (item?.isCenterBook === false && Boolean(item?.groupId));
+
     base.forEach((m) => {
-      if (m?.id) merged.set(m.id, m);
+      if (m?.id && !isPrivateGroupBook(m)) merged.set(m.id, m);
     });
     groupBooksApi.forEach((b) => {
-      if (!b?.id) return;
+      if (!b?.id || isPrivateGroupBook(b)) return;
       const existing = merged.get(b.id);
       merged.set(b.id, {
         ...(existing || {}),
@@ -646,10 +651,10 @@ export default function LessonsScreen() {
                           e.stopPropagation();
                           setAiStudioBook(normalizeGroupBook(item));
                         }}
-                        title="Betlar oralig'i yoki Unit bo'yicha test va mashq tuzish"
+                        title="Ushbu kitob asosida test va uyga vazifa tuzish"
                       >
                         <SlidersHorizontal size={13} />
-                        <span>Material studiyasi</span>
+                        <span>Test tuzish</span>
                       </button>
                     )}
                   </div>
@@ -731,13 +736,16 @@ export default function LessonsScreen() {
         }}
       />
 
-      {/* Lesson Plan, Test & Dictation Studio Modal */}
+      {/* Book Test & Homework Studio Modal */}
       <AiStudioModal
         open={Boolean(aiStudioBook)}
         book={aiStudioBook}
         books={normalizedBooks}
         activeGroup={activeGroup}
         defaultUnitNumber={todaysUnit?.unitNumber || 1}
+        initialMode="homework"
+        allowedModes={['homework', 'ielts_test', 'voice_dictation']}
+        compatibleTestTypes={aiStudioBook?.compatibleTestTypes || null}
         onClose={() => setAiStudioBook(null)}
         onHomeworkAssigned={() => {
           showToast('Topshiriq guruhga uyga vazifa sifatida biriktirildi', 'success');

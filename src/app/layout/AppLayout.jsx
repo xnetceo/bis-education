@@ -418,28 +418,32 @@ export default function AppLayout() {
               <span id="headerActiveSectionText">{activeSectionTitle}</span>
             </div>
 
-            {Array.isArray(groups) && groups.length > 0 && (
-              <div
-                className="header-group-select-wrap"
-                data-testid="central-group-selector"
-              >
-                <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
-                <select
-                  id="centralActiveGroupSelect"
-                  aria-label="Faol guruhni tanlash"
-                  value={activeGroupId || groups[0]?.id || ''}
-                  onChange={(e) => setActiveGroupId(e.target.value)}
-                  className="truncate"
+            {Array.isArray(groups) &&
+              groups.length > 0 &&
+              ['/app/journal', '/app/my-lessons', '/app/homework'].some((prefix) =>
+                location.pathname.startsWith(prefix)
+              ) && (
+                <div
+                  className="header-group-select-wrap"
+                  data-testid="central-group-selector"
                 >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id} className="bg-white dark:bg-[#111722] text-slate-900 dark:text-white">
-                      {g.name}
-                      {g.time ? ` · ${g.time}` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+                  <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
+                  <select
+                    id="centralActiveGroupSelect"
+                    aria-label="Faol guruhni tanlash"
+                    value={activeGroupId || groups[0]?.id || ''}
+                    onChange={(e) => setActiveGroupId(e.target.value)}
+                    className="truncate"
+                  >
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id} className="bg-white dark:bg-[#111722] text-slate-900 dark:text-white">
+                        {g.name}
+                        {g.time ? ` · ${g.time}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
             {activeLiveGroup && (
               <div className="header-live-status" id="liveClockBar" title="Hozirgi faol dars">

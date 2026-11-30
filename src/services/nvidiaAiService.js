@@ -64,6 +64,7 @@ export async function askNvidiaAI({
     actionsExecuted: rawActions,
     sources: rawSources,
     citations: rawSources,
+    thinkingSteps: Array.isArray(data?.thinkingSteps) ? data.thinkingSteps : [],
     routeTier: data?.routeTier || 'chat',
   };
 }
@@ -475,9 +476,12 @@ export async function fetchFreshMediaUrl(storagePath) {
   return String(data?.url || data?.signedUrl || data?.signed_url || '').trim();
 }
 
-export async function fetchGroupLibraryBooks(groupId = '') {
-  const qs = groupId ? `?groupId=${encodeURIComponent(groupId)}` : '';
-  const response = await fetch(resolveApiUrl(`/api/library/books${qs}`), {
+export async function fetchGroupLibraryBooks(groupId = '', scope = '') {
+  const qs = new URLSearchParams();
+  if (groupId) qs.set('groupId', groupId);
+  if (scope) qs.set('scope', scope);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const response = await fetch(resolveApiUrl(`/api/library/books${query}`), {
     method: 'GET',
     headers: getAuthHeaders(),
   });
@@ -659,21 +663,113 @@ export async function requestTtsAudio(text, options = {}) {
   }
 }
 
-export async function fetchMediaStreamBuffer(storagePath) {
+export async function fetchMediaStreamBuffer(storagePath, materialId = '') {
   const cleanPath = String(storagePath || '').trim();
-  if (!cleanPath) throw new Error("Fayl yo'li ko'rsatilmagan");
-  const response = await fetch(
-    resolveApiUrl(`/api/media/stream?path=${encodeURIComponent(cleanPath)}`),
-    {
-      method: 'GET',
-      headers: getAuthHeaders({ Accept: '*/*' }),
-    }
-  );
+  const cleanId = String(materialId || '').trim();
+  if (!cleanPath && !cleanId) throw new Error("Fayl yo'li ko'rsatilmagan");
+  const qs = new URLSearchParams();
+  if (cleanPath) qs.set('path', cleanPath);
+  if (cleanId) qs.set('materialId', cleanId);
+  const response = await fetch(resolveApiUrl(`/api/media/stream?${qs.toString()}`), {
+    method: 'GET',
+    headers: getAuthHeaders({ Accept: '*/*' }),
+  });
   if (!response.ok) {
     throw new Error(`Faylni yuklab bo'lmadi (${response.status})`);
   }
   return await response.arrayBuffer();
 }
+
+export async function validateYouTubeUrl(url) {
+  const response = await fetch(resolveApiUrl('/api/library/validate-youtube'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ url: String(url || '').trim() }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.valid) {
+    return {
+      valid: false,
+      error: data?.error || "Faqat haqiqiy YouTube havolasini kiriting.",
+    };
+  }
+  return data;
+}
+
+export async function analyzeLibraryBook(bookId, payload = {}) {
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(String(bookId || 'book'))}/analyze`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload || {}),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Kitob tahlilini olib bo'lmadi");
+  }
+  return data;
+}
+
+export async function generateBookPacingPlan(bookId, payload = {}) {
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(String(bookId || 'book'))}/pacing-plan`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload || {}),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Kurs taqvimini tuzib bo'lmadi");
+  }
+  return data;
+}
+
+export async function fetchMaterialComments(materialId) {
+  if (!materialId) return [];
+  const response = await fetch(
+    resolveApiUrl(`/api/library/materials/${encodeURIComponent(String(materialId))}/comments`),
+    { method: 'GET', headers: getAuthHeaders() }
+  );
+  const data = await response.json().catch(() => ({}));
+  return response.ok && Array.isArray(data?.comments) ? data.comments : [];
+}
+
+export async function postMaterialComment(materialId, bodyText) {
+  const response = await fetch(
+    resolveApiUrl(`/api/library/materials/${encodeURIComponent(String(materialId))}/comments`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ bodyText }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Izohni saqlab bo'lmadi");
+  }
+  return data.comment;
+}
+
+export async function deleteMediaObject(storagePath) {
+  const clean = String(storagePath || '').trim();
+  if (!clean) return false;
+  try {
+    const response = await fetch(resolveApiUrl('/api/media/object'), {
+      method: 'DELETE',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ storagePath: clean }),
+    });
+    const data = await response.json().catch(() => ({}));
+    return Boolean(response.ok && data?.ok);
+  } catch {
+    return false;
+  }
+}
+
 
 
 

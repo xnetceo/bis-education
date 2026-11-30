@@ -161,8 +161,13 @@ export default function CabinetScreen() {
     return `@${cleaned.replace(/^@+/, '')}`;
   };
 
+  const isPhoneDirty = phone.trim() !== String(teacher.phone || '').trim();
+  const isTelegramDirty =
+    normalizeTelegramInput(telegram) !== normalizeTelegramInput(teacher.telegram || '');
+  const isProfileDirty = isPhoneDirty || isTelegramDirty;
+
   const handleSaveChanges = async () => {
-    if (profileSaving) return;
+    if (profileSaving || !isProfileDirty) return;
     const normalizedTg = normalizeTelegramInput(telegram);
     setTelegram(normalizedTg);
     setProfileSaving(true);
@@ -177,6 +182,11 @@ export default function CabinetScreen() {
     } finally {
       setProfileSaving(false);
     }
+  };
+
+  const handleResetProfileDraft = () => {
+    setPhone(teacher.phone || '');
+    setTelegram(teacher.telegram || '');
   };
 
   const openSelectCardModal = () => {
@@ -521,17 +531,29 @@ export default function CabinetScreen() {
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  id="btnSaveTeacherProfile"
-                  className="btn btn-indigo"
-                  disabled={profileSaving}
-                  onClick={handleSaveChanges}
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
-                >
-                  {profileSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-                  <span>Saqlash</span>
-                </button>
+                {isProfileDirty && (
+                  <>
+                    <button
+                      type="button"
+                      id="btnSaveTeacherProfile"
+                      className="btn btn-indigo"
+                      disabled={profileSaving}
+                      onClick={handleSaveChanges}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+                    >
+                      {profileSaving ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
+                      <span>Saqlash</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-outline"
+                      disabled={profileSaving}
+                      onClick={handleResetProfileDraft}
+                    >
+                      Bekor qilish
+                    </button>
+                  </>
+                )}
                 {!teacher.notificationsEnabled && (
                   <button
                     type="button"

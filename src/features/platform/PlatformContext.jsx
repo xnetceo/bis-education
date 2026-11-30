@@ -253,6 +253,7 @@ export function PlatformProvider({ children }) {
   const syncTimerRef = useRef(null);
   const themeSyncedOnceRef = useRef(false);
   const seenNotifIdsRef = useRef(new Set());
+  const locallyReadNotifIdsRef = useRef(new Set());
   const notifsInitializedRef = useRef(false);
   const bannerTimerRef = useRef(null);
   const serverTimeOffsetMsRef = useRef(0);
@@ -405,7 +406,11 @@ export function PlatformProvider({ children }) {
         setSupportDispatchQueue(stateObj.supportDispatchQueue);
       }
       if (Array.isArray(stateObj.notifications)) {
-        const incomingList = stateObj.notifications;
+        const incomingList = stateObj.notifications.map((n) =>
+          n?.id && locallyReadNotifIdsRef.current.has(n.id)
+            ? { ...n, read: true, unread: false }
+            : n
+        );
         if (!notifsInitializedRef.current) {
           incomingList.forEach((n) => {
             if (n?.id) seenNotifIdsRef.current.add(n.id);
@@ -677,19 +682,21 @@ export function PlatformProvider({ children }) {
     const unsubEvents = socketService.onPlatformEvent((evt) => {
       if (!evt?.type) return;
 
+      if (evt.type === 'notification:created') {
+        const targetTeacherId = evt.payload?.teacherId;
+        const notifObj = evt.payload?.notification;
+        if (notifObj && (!targetTeacherId || !teacher.uuid || targetTeacherId === teacher.uuid)) {
+          if (notifObj.id) seenNotifIdsRef.current.add(notifObj.id);
+          setNotifications((prev) => {
+            const exists = prev.some((x) => x.id === notifObj.id);
+            return exists ? prev : [notifObj, ...prev];
+          });
+          triggerLiveNotifBanner(notifObj);
+        }
+        return;
+      }
+
       if (evt.type === 'lesson:auto_started') {
-        const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
-        triggerLiveNotifBanner({
-          id: `auto-start-${Date.now()}`,
-          name: `${gName} darsi boshlandi`,
-          title: `${gName} darsi boshlandi`,
-          text: `${gName} guruhining darsi jadval bo'yicha avtomatik boshlandi.`,
-          tag: 'Avto-dars',
-          tagColor: '#16A34A',
-          category: 'lesson',
-          groupCode: gName,
-          time: getNowTimeStr(),
-        });
         scheduleSilentSync();
         return;
       }
@@ -1247,17 +1254,6 @@ export function PlatformProvider({ children }) {
           }
 
           if (!d?.alreadyLive) {
-            triggerLiveNotifBanner({
-              id: `auto-start-${gid}-${Date.now()}`,
-              name: `${gName} darsi boshlandi`,
-              title: `${gName} darsi boshlandi`,
-              text: `${gName} guruhining darsi jadval bo'yicha avtomatik boshlandi (${room}). Davomatni belgilashingiz mumkin.`,
-              tag: 'Avto-dars',
-              tagColor: '#16A34A',
-              category: 'lesson',
-              groupCode: gid,
-              time: getNowTimeStr(),
-            });
             showToast(`${gName}: Dars jadval bo'yicha avtomatik boshlandi`, 'success');
           }
         } catch (err) {
@@ -2942,7 +2938,12 @@ export function PlatformProvider({ children }) {
   }, []);
 
   const markAllNotificationsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true, unread: false })));
+    setNotifications((prev) => {
+      prev.forEach((n) => {
+        if (n?.id) locallyReadNotifIdsRef.current.add(n.id);
+      });
+      return prev.map((n) => ({ ...n, read: true, unread: false }));
+    });
     teacherFetch('/api/notifications/mark-all-read', { method: 'POST' })
       .then((r) => r.json())
       .then((d) => {
@@ -2955,6 +2956,7 @@ export function PlatformProvider({ children }) {
   const markNotificationRead = useCallback(
     async (notifId) => {
       if (!notifId) return;
+      locallyReadNotifIdsRef.current.add(notifId);
       setNotifications((prev) =>
         prev.map((n) => (n.id === notifId ? { ...n, read: true, unread: false } : n))
       );

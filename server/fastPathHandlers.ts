@@ -2,7 +2,7 @@ import type { Express, Request, Response } from 'express';
 import express from 'express';
 import { getR2PresignedUrl, isR2Configured, validateR2StoragePath } from './r2Storage.ts';
 import { broadcastWsEvent } from './wsHub.ts';
-import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
+import { sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -58,32 +58,14 @@ function isUUID(v: string): boolean {
 }
 
 async function sbRest(
-  cfg: { url: string; serviceKey: string },
+  _cfg: { url: string; serviceKey: string },
   method: string,
   pathAndQuery: string,
   body?: any,
   prefer?: string
 ): Promise<{ ok: boolean; status: number; data: any; errText: string }> {
-  const headers: Record<string, string> = buildSupabaseAuthHeaders(cfg.serviceKey);
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-  if (prefer) {
-    headers['Prefer'] = prefer;
-  }
-  const resp = await fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
-    method,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-  const text = await resp.text().catch(() => '');
-  let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
-  }
-  return { ok: resp.ok, status: resp.status, data, errText: resp.ok ? '' : text };
+  const res = await sbUnifiedRest(method, pathAndQuery, body, prefer);
+  return { ok: res.ok, status: res.status, data: res.data, errText: res.errorText };
 }
 
 function parseTimeRange(rawTime: string, fallbackDur = 90) {

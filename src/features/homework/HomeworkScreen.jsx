@@ -509,7 +509,7 @@ export default function HomeworkScreen() {
             className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50 dark:bg-indigo-500/15 text-[13px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 disabled:opacity-50 transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal size={14} />
-            <span>Test va Dictation studiyasi</span>
+            <span>AI test / IELTS / Dictation</span>
           </button>
 
           <button
@@ -520,7 +520,7 @@ export default function HomeworkScreen() {
             className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold disabled:opacity-50 transition cursor-pointer whitespace-nowrap shrink-0"
           >
             <Plus size={15} />
-            <span>Yangi vazifa</span>
+            <span>Qo&apos;lda vazifa yaratish</span>
           </button>
         </div>
       </div>
@@ -1340,13 +1340,14 @@ export default function HomeworkScreen() {
         </div>
       )}
 
-      {/* Material Studio Modal launched directly from Uyga vazifalar */}
+      {/* Material Studio Modal launched directly from Uyga vazifalar (Homework / IELTS / Dictation only) */}
       <AiStudioModal
         open={studioOpen}
         book={allBooks[0] || null}
         books={allBooks}
         activeGroup={activeGroup}
         initialMode="homework"
+        allowedModes={['homework', 'ielts_test', 'voice_dictation']}
         onClose={() => setStudioOpen(false)}
         onHomeworkAssigned={() => {
           loadAssignments();

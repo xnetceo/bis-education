@@ -15,6 +15,9 @@ import {
   CheckCircle2,
   BookOpen,
   GraduationCap,
+  ChevronDown,
+  Lightbulb,
+  FileText,
 } from 'lucide-react';
 
 export const REPORT_ISSUE_CATEGORIES = [
@@ -41,36 +44,134 @@ function normalizeDisplayText(raw) {
     .trim();
 }
 
-export function AiThinkingIndicator({ hasImage = false }) {
-  const [stepIdx, setStepIdx] = useState(0);
+function formatDurationUz(seconds) {
+  const s = Math.max(1, Math.round(Number(seconds) || 1));
+  if (s < 60) return `${s} soniya`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem > 0 ? `${m} daq ${rem} soniya` : `${m} daqiqa`;
+}
 
-  const steps = hasImage
-    ? ["Rasm ko'rib chiqilmoqda...", "Ma'lumotlar tekshirilmoqda...", 'Javob tayyorlanmoqda...']
-    : ['Tahlil qilinmoqda...', "Ma'lumotlar tekshirilmoqda...", 'Javob tayyorlanmoqda...'];
+export function AiThinkingIndicator({ hasImage = false }) {
+  const [elapsedSec, setElapsedSec] = useState(1);
+  const [expanded, setExpanded] = useState(false);
+
+  const phases = hasImage
+    ? [
+        {
+          headline: 'Rasm mazmunini tahlil qilmoqda...',
+          title: 'Rasm o‘qilmoqda',
+          detail: 'Yuklangan rasm va undagi matnlar ko‘rib chiqilmoqda.',
+        },
+        {
+          headline: 'Guruh va darslik kontekstini solishtirmoqda...',
+          title: 'Kontekst tekshirilmoqda',
+          detail: 'Tanlangan guruh, joriy Unit va ustoz xotirasi inobatga olinmoqda.',
+        },
+        {
+          headline: 'Aniq javobni shakllantirmoqda...',
+          title: 'Javob yozilmoqda',
+          detail: 'Qisqa, tushunarli va amaliy javob tayyorlanmoqda.',
+        },
+      ]
+    : [
+        {
+          headline: 'O‘ylamoqda...',
+          title: 'Savol tahlil qilinmoqda',
+          detail: 'So‘rov mazmuni va kerakli ma’lumotlar aniqlanmoqda.',
+        },
+        {
+          headline: 'Guruh va darslik ma’lumotlarini ko‘rmoqda...',
+          title: 'Manbalar tekshirilmoqda',
+          detail: 'Guruh holati, joriy darslik Unitlari va avvalgi izohlar ko‘rib chiqilmoqda.',
+        },
+        {
+          headline: 'Javobni shakllantirmoqda...',
+          title: 'Xulosa tayyorlanmoqda',
+          detail: 'Aniq va amaliy javob shakllantirilmoqda.',
+        },
+      ];
 
   useEffect(() => {
-    setStepIdx(0);
-    const t1 = setTimeout(() => setStepIdx(1), 2500);
-    const t2 = setTimeout(() => setStepIdx(2), 5000);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-    };
+    setElapsedSec(1);
+    const interval = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
   }, [hasImage]);
+
+  const activeIdx = elapsedSec >= 5 ? 2 : elapsedSec >= 2 ? 1 : 0;
+  const activePhase = phases[activeIdx];
+  const visibleHistory = phases.slice(0, activeIdx + 1);
 
   return (
     <div
-      className="flex items-center gap-2.5 py-2 px-0.5 select-none"
+      className="w-full max-w-2xl select-none"
       role="status"
       aria-live="polite"
       data-testid="ai-thinking-indicator"
     >
-      <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-        <Loader2 className="w-4 h-4 animate-spin" />
-      </span>
-      <span className="bis-ai-shimmer text-[14.5px] font-semibold tracking-tight">
-        {steps[stepIdx]}
-      </span>
+      <div
+        className={`rounded-xl transition-colors ${
+          expanded
+            ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141923]'
+            : ''
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setExpanded((p) => !p)}
+          aria-expanded={expanded}
+          className="group/think flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <Lightbulb
+              size={15}
+              className="shrink-0 text-indigo-500 dark:text-indigo-400 animate-pulse"
+            />
+            <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+              {activePhase.headline}
+            </span>
+            <span className="text-[12px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+              {formatDurationUz(elapsedSec)}
+            </span>
+          </span>
+          <ChevronDown
+            size={15}
+            className={`shrink-0 text-slate-400 dark:text-slate-500 transition-all duration-200 ${
+              expanded
+                ? 'rotate-180 opacity-100'
+                : 'opacity-0 group-hover/think:opacity-100 group-focus-visible/think:opacity-100'
+            }`}
+          />
+        </button>
+
+        {expanded && (
+          <div className="border-t border-slate-200/70 dark:border-white/[0.06] px-3.5 py-3 space-y-3">
+            {visibleHistory.map((item, idx) => (
+              <div key={item.title} className="flex items-start gap-2.5">
+                {idx === 0 ? (
+                  <Lightbulb
+                    size={14}
+                    className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+                  />
+                ) : (
+                  <FileText
+                    size={14}
+                    className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+                  />
+                )}
+                <div className="min-w-0 text-[12.5px] leading-relaxed">
+                  <div className="font-semibold text-slate-700 dark:text-slate-200">
+                    {item.title}
+                  </div>
+                  <div className="text-slate-500 dark:text-slate-400">{item.detail}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -92,6 +193,7 @@ export function AiMessageBlock({
   const [dislikeComment, setDislikeComment] = useState('');
   const [dislikeSending, setDislikeSending] = useState(false);
   const [dislikeSaved, setDislikeSaved] = useState(false);
+  const [stepsExpanded, setStepsExpanded] = useState(false);
 
   const moreMenuRef = useRef(null);
 
@@ -215,6 +317,78 @@ export function AiMessageBlock({
         </span>
 
         <div className="min-w-0 flex-1">
+          {Array.isArray(msg.thinkingSteps) && msg.thinkingSteps.length > 0 && (
+            <div className="mb-2.5" data-testid="ai-thinking-trace">
+              <div
+                className={`rounded-xl transition-colors ${
+                  stepsExpanded
+                    ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141923]'
+                    : 'inline-block max-w-full'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => setStepsExpanded((prev) => !prev)}
+                  aria-expanded={stepsExpanded}
+                  className={`group/think flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100/90 dark:hover:bg-white/[0.05] hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer ${
+                    stepsExpanded ? 'w-full' : ''
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <Lightbulb size={14} className="shrink-0 text-slate-400 dark:text-slate-500" />
+                    <span className="truncate">
+                      {msg.thinkingSeconds
+                        ? `O‘ylash jarayoni · ${formatDurationUz(msg.thinkingSeconds)}`
+                        : 'O‘ylash jarayoni'}
+                    </span>
+                  </span>
+                  <ChevronDown
+                    size={14}
+                    className={`shrink-0 text-slate-400 dark:text-slate-500 transition-all duration-200 ${
+                      stepsExpanded
+                        ? 'rotate-180 opacity-100'
+                        : 'opacity-0 group-hover/think:opacity-100 group-focus-visible/think:opacity-100'
+                    }`}
+                  />
+                </button>
+
+                {stepsExpanded && (
+                  <div className="border-t border-slate-200/70 dark:border-white/[0.06] px-3.5 py-3 space-y-2.5">
+                    {msg.thinkingSeconds && (
+                      <div className="flex items-start gap-2.5">
+                        <Lightbulb
+                          size={14}
+                          className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        />
+                        <div className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-200">
+                          {formatDurationUz(msg.thinkingSeconds)} davomida tahlil qilindi
+                        </div>
+                      </div>
+                    )}
+                    {msg.thinkingSteps.map((step, idx) => (
+                      <div key={idx} className="flex items-start gap-2.5 text-[12.5px] leading-relaxed">
+                        <FileText
+                          size={14}
+                          className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                            {step.label}
+                          </div>
+                          {step.detail && (
+                            <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                              {step.detail}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="bis-ai-markdown">
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}

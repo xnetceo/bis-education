@@ -1,0 +1,716 @@
+/**
+ * Strictly parameterized PostgreSQL fallback adapter for PostgREST-style queries.
+ * Activated automatically when SUPABASE_SERVICE_ROLE_KEY is rejected (401 Invalid API key)
+ * and DATABASE_URL is configured, preserving full server-side DB access without exposing secrets.
+ */
+import pg, { Pool } from 'pg';
+
+// Match Supabase PostgREST JSON serialization exactly:
+// DATE (1082) -> 'YYYY-MM-DD', TIMESTAMPTZ (1184) -> ISO-8601 string,
+// BIGINT/INT8 (20) -> JS number (safe range), NUMERIC (1700) -> JS number.
+pg.types.setTypeParser(1082, (val: string) => val);
+pg.types.setTypeParser(1114, (val: string) => val);
+pg.types.setTypeParser(1184, (val: string) => {
+  const d = new Date(val);
+  return Number.isNaN(d.getTime()) ? val : d.toISOString();
+});
+pg.types.setTypeParser(20, (val: string) => {
+  const n = Number(val);
+  return Number.isSafeInteger(n) ? n : val;
+});
+pg.types.setTypeParser(1700, (val: string) => {
+  const n = Number(val);
+  return Number.isFinite(n) ? n : val;
+});
+
+export interface PgRestResult<T = any> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  errorText: string;
+}
+
+const IDENT_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+let sharedPool: Pool | null = null;
+let sharedPoolUrl = '';
+const columnTypeCache = new Map<string, Map<string, { dataType: string; udtName: string }>>();
+
+export function resolveDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = String(
+    env.DATABASE_URL || env.SUPABASE_DB_URL || env.POSTGRES_URL || ''
+  )
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/[\r\n]+/g, '')
+    .trim();
+  if (!raw) return '';
+  if (!raw.startsWith('postgres://') && !raw.startsWith('postgresql://')) return '';
+  return raw;
+}
+
+export function isPgFallbackAvailable(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(resolveDatabaseUrl(env));
+}
+
+function getPool(): Pool | null {
+  const url = resolveDatabaseUrl();
+  if (!url) return null;
+  if (sharedPool && sharedPoolUrl === url) return sharedPool;
+
+  if (sharedPool) {
+    sharedPool.end().catch(() => {});
+    sharedPool = null;
+    columnTypeCache.clear();
+  }
+
+  const isLocal = /@(localhost|127\.0\.0\.1|::1)(:|\/)/i.test(url);
+  sharedPool = new Pool({
+    connectionString: url,
+    max: 6,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 6_000,
+    ssl: isLocal ? undefined : { rejectUnauthorized: false },
+  });
+  sharedPool.on('error', (err) => {
+    console.warn('[PG Fallback Pool Warning]:', err?.message || err);
+  });
+  sharedPoolUrl = url;
+  return sharedPool;
+}
+
+export function assertSafeIdent(ident: string): string {
+  const clean = String(ident || '').trim();
+  if (!IDENT_RE.test(clean)) {
+    throw new Error(`Invalid SQL identifier: ${clean}`);
+  }
+  return `"${clean}"`;
+}
+
+async function getTableColumnTypes(
+  pool: Pool,
+  tableName: string
+): Promise<Map<string, { dataType: string; udtName: string }>> {
+  const cached = columnTypeCache.get(tableName);
+  if (cached) return cached;
+  const res = await pool.query(
+    `SELECT column_name, data_type, udt_name
+       FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = $1`,
+    [tableName]
+  );
+  const map = new Map<string, { dataType: string; udtName: string }>();
+  for (const row of res.rows) {
+    map.set(String(row.column_name), {
+      dataType: String(row.data_type || '').toLowerCase(),
+      udtName: String(row.udt_name || '').toLowerCase(),
+    });
+  }
+  if (map.size > 0) {
+    columnTypeCache.set(tableName, map);
+  }
+  return map;
+}
+
+function normalizeWriteValue(
+  val: unknown,
+  colInfo?: { dataType: string; udtName: string }
+): unknown {
+  if (val === undefined) return null;
+  if (val === null) return null;
+  const dt = colInfo?.dataType || '';
+  const udt = colInfo?.udtName || '';
+  if (dt === 'jsonb' || dt === 'json' || udt === 'jsonb' || udt === 'json') {
+    return typeof val === 'string' ? val : JSON.stringify(val);
+  }
+  if (udt.startsWith('_')) {
+    return Array.isArray(val) ? val : [val];
+  }
+  if (typeof val === 'object' && !(val instanceof Date) && !Buffer.isBuffer(val)) {
+    return JSON.stringify(val);
+  }
+  return val;
+}
+
+function splitTopLevelCommas(raw: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let depth = 0;
+  let inQuotes = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '"' && raw[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+      cur += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '(') depth++;
+      else if (ch === ')' && depth > 0) depth--;
+      else if (ch === ',' && depth === 0) {
+        if (cur.trim()) out.push(cur.trim());
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+function parseInList(rawInner: string): string[] {
+  const parts = splitTopLevelCommas(rawInner);
+  return parts.map((p) => {
+    const trimmed = p.trim();
+    if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+      return trimmed.slice(1, -1).replace(/\\"/g, '"');
+    }
+    return trimmed;
+  });
+}
+
+function coerceScalarParam(rawVal: string): unknown {
+  if (rawVal === 'true') return true;
+  if (rawVal === 'false') return false;
+  return rawVal;
+}
+
+export function buildFilterClause(
+  colName: string,
+  expr: string,
+  params: unknown[]
+): string {
+  const colSql = assertSafeIdent(colName);
+  let negated = false;
+  let rest = expr;
+  if (rest.startsWith('not.')) {
+    negated = true;
+    rest = rest.slice(4);
+  }
+
+  const dotIdx = rest.indexOf('.');
+  if (dotIdx === -1) {
+    throw new Error(`Invalid PostgREST filter expression for ${colName}`);
+  }
+  const op = rest.slice(0, dotIdx).toLowerCase();
+  const val = rest.slice(dotIdx + 1);
+
+  let clause = '';
+  switch (op) {
+    case 'eq': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} = $${params.length}`;
+      break;
+    }
+    case 'neq': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} <> $${params.length}`;
+      break;
+    }
+    case 'gt': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} > $${params.length}`;
+      break;
+    }
+    case 'gte': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} >= $${params.length}`;
+      break;
+    }
+    case 'lt': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} < $${params.length}`;
+      break;
+    }
+    case 'lte': {
+      params.push(coerceScalarParam(val));
+      clause = `${colSql} <= $${params.length}`;
+      break;
+    }
+    case 'ilike': {
+      params.push(val.replace(/\*/g, '%'));
+      clause = `${colSql}::text ILIKE $${params.length}`;
+      break;
+    }
+    case 'like': {
+      params.push(val.replace(/\*/g, '%'));
+      clause = `${colSql}::text LIKE $${params.length}`;
+      break;
+    }
+    case 'is': {
+      const low = val.toLowerCase();
+      if (low === 'null') clause = `${colSql} IS NULL`;
+      else if (low === 'true') clause = `${colSql} IS TRUE`;
+      else if (low === 'false') clause = `${colSql} IS FALSE`;
+      else throw new Error(`Unsupported IS value: ${val}`);
+      break;
+    }
+    case 'in': {
+      const inner = val.startsWith('(') && val.endsWith(')') ? val.slice(1, -1) : val;
+      const items = parseInList(inner);
+      if (items.length === 0) {
+        clause = 'FALSE';
+      } else {
+        const placeholders = items.map((item) => {
+          params.push(item);
+          return `$${params.length}`;
+        });
+        clause = `${colSql} IN (${placeholders.join(', ')})`;
+      }
+      break;
+    }
+    case 'cs': {
+      const inner = val.startsWith('{') && val.endsWith('}') ? val.slice(1, -1) : val;
+      const items = inner ? parseInList(inner) : [];
+      params.push(items);
+      clause = `${colSql} @> $${params.length}`;
+      break;
+    }
+    default:
+      throw new Error(`Unsupported PostgREST operator: ${op}`);
+  }
+
+  return negated ? `NOT (${clause})` : clause;
+}
+
+function buildOrGroupClause(rawOr: string, params: unknown[]): string {
+  const inner = rawOr.startsWith('(') && rawOr.endsWith(')') ? rawOr.slice(1, -1) : rawOr;
+  const parts = splitTopLevelCommas(inner);
+  const subClauses: string[] = [];
+  for (const part of parts) {
+    if (part.startsWith('and(') && part.endsWith(')')) {
+      const andInner = part.slice(4, -1);
+      const andParts = splitTopLevelCommas(andInner);
+      const andClauses = andParts.map((ap) => {
+        const dot = ap.indexOf('.');
+        if (dot === -1) throw new Error(`Invalid nested AND filter: ${ap}`);
+        return buildFilterClause(ap.slice(0, dot), ap.slice(dot + 1), params);
+      });
+      if (andClauses.length > 0) subClauses.push(`(${andClauses.join(' AND ')})`);
+      continue;
+    }
+    const dot = part.indexOf('.');
+    if (dot === -1) throw new Error(`Invalid OR filter: ${part}`);
+    subClauses.push(buildFilterClause(part.slice(0, dot), part.slice(dot + 1), params));
+  }
+  return subClauses.length > 0 ? `(${subClauses.join(' OR ')})` : 'TRUE';
+}
+
+export function buildSelectColumns(selectRaw: string | null): string {
+  const clean = String(selectRaw || '*').trim();
+  if (!clean || clean === '*') return '*';
+  const parts = splitTopLevelCommas(clean);
+  const cols: string[] = [];
+  for (const part of parts) {
+    if (part === '*') return '*';
+    // Skip embedded foreign-key subselects gracefully (not used in direct fallback, or fall back to *)
+    if (part.includes('(') || part.includes('!')) return '*';
+    const aliasIdx = part.indexOf(':');
+    if (aliasIdx !== -1) {
+      const alias = assertSafeIdent(part.slice(0, aliasIdx));
+      const col = assertSafeIdent(part.slice(aliasIdx + 1));
+      cols.push(`${col} AS ${alias}`);
+    } else {
+      cols.push(assertSafeIdent(part));
+    }
+  }
+  return cols.length > 0 ? cols.join(', ') : '*';
+}
+
+export function buildOrderClause(orderRaw: string | null): string {
+  const clean = String(orderRaw || '').trim();
+  if (!clean) return '';
+  const parts = clean.split(',').map((s) => s.trim()).filter(Boolean);
+  const clauses: string[] = [];
+  for (const part of parts) {
+    const tokens = part.split('.');
+    const col = assertSafeIdent(tokens[0]);
+    let dir = 'ASC';
+    let nulls = '';
+    for (let i = 1; i < tokens.length; i++) {
+      const t = tokens[i].toLowerCase();
+      if (t === 'desc') dir = 'DESC';
+      else if (t === 'asc') dir = 'ASC';
+      else if (t === 'nullsfirst') nulls = ' NULLS FIRST';
+      else if (t === 'nullslast') nulls = ' NULLS LAST';
+    }
+    clauses.push(`${col} ${dir}${nulls}`);
+  }
+  return clauses.length > 0 ? ` ORDER BY ${clauses.join(', ')}` : '';
+}
+
+function mapPgErrorToHttpStatus(pgCode: string): number {
+  switch (pgCode) {
+    case '23505':
+      return 409;
+    case '23503':
+    case '23502':
+    case '22P02':
+    case '23514':
+      return 400;
+    case '42501':
+      return 403;
+    case '42P01':
+      return 404;
+    case '42703':
+      return 400;
+    default:
+      return 500;
+  }
+}
+
+export async function executePgRest<T = any>(
+  method: string,
+  relPath: string,
+  body?: unknown,
+  prefer?: string
+): Promise<PgRestResult<T>> {
+  const pool = getPool();
+  if (!pool) {
+    return { ok: false, status: 503, data: null, errorText: 'DATABASE_URL sozlanmagan' };
+  }
+
+  const upperMethod = String(method || 'GET').toUpperCase();
+  const [rawTarget, rawQuery = ''] = String(relPath || '').split('?');
+  const target = rawTarget.replace(/^\/+/, '');
+  const searchParams = new URLSearchParams(rawQuery);
+  const preferLower = String(prefer || '').toLowerCase();
+  const wantsRepresentation = preferLower.includes('return=representation');
+  const wantsMergeDuplicates = preferLower.includes('resolution=merge-duplicates');
+  const wantsIgnoreDuplicates = preferLower.includes('resolution=ignore-duplicates');
+
+  try {
+    // RPC execution: rpc/<function_name>
+    if (target.startsWith('rpc/')) {
+      const fnName = target.slice(4);
+      const safeFn = assertSafeIdent(fnName);
+      const argsObj = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+      const entries = Object.entries(argsObj);
+      const params: unknown[] = [];
+      const argExprs = entries.map(([k, v]) => {
+        const safeArg = assertSafeIdent(k);
+        params.push(v);
+        return `${safeArg} => $${params.length}`;
+      });
+      const sql = `SELECT * FROM public.${safeFn}(${argExprs.join(', ')})`;
+      const result = await pool.query(sql, params);
+      return { ok: true, status: 200, data: result.rows as unknown as T, errorText: '' };
+    }
+
+    const safeTable = assertSafeIdent(target);
+    const params: unknown[] = [];
+    const whereClauses: string[] = [];
+
+    for (const [k, v] of searchParams.entries()) {
+      if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(k)) continue;
+      if (k === 'or') {
+        whereClauses.push(buildOrGroupClause(v, params));
+        continue;
+      }
+      whereClauses.push(buildFilterClause(k, v, params));
+    }
+
+    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(' AND ')}` : '';
+
+    if (upperMethod === 'GET' || upperMethod === 'HEAD') {
+      const colsSql = buildSelectColumns(searchParams.get('select'));
+      const orderSql = buildOrderClause(searchParams.get('order'));
+      let limitSql = '';
+      let offsetSql = '';
+      const rawLimit = searchParams.get('limit');
+      if (rawLimit !== null && rawLimit !== '') {
+        const n = Number.parseInt(rawLimit, 10);
+        if (Number.isFinite(n) && n >= 0) {
+          params.push(n);
+          limitSql = ` LIMIT $${params.length}`;
+        }
+      }
+      const rawOffset = searchParams.get('offset');
+      if (rawOffset !== null && rawOffset !== '') {
+        const n = Number.parseInt(rawOffset, 10);
+        if (Number.isFinite(n) && n >= 0) {
+          params.push(n);
+          offsetSql = ` OFFSET $${params.length}`;
+        }
+      }
+      const sql = `SELECT ${colsSql} FROM public.${safeTable}${whereSql}${orderSql}${limitSql}${offsetSql}`;
+      const result = await pool.query(sql, params);
+      return { ok: true, status: 200, data: result.rows as unknown as T, errorText: '' };
+    }
+
+    if (upperMethod === 'POST') {
+      const rowsInput = Array.isArray(body) ? body : body && typeof body === 'object' ? [body] : [];
+      if (rowsInput.length === 0) {
+        return { ok: false, status: 400, data: null, errorText: 'Empty insert payload' };
+      }
+      const colTypes = await getTableColumnTypes(pool, target);
+      const colSet = new Set<string>();
+      for (const row of rowsInput) {
+        if (row && typeof row === 'object') {
+          for (const key of Object.keys(row as Record<string, unknown>)) {
+            colSet.add(key);
+          }
+        }
+      }
+      const cols = Array.from(colSet);
+      if (cols.length === 0) {
+        return { ok: false, status: 400, data: null, errorText: 'No columns provided for insert' };
+      }
+      const safeCols = cols.map((c) => assertSafeIdent(c));
+      const insertParams: unknown[] = [];
+      const valueTuples: string[] = [];
+
+      for (const row of rowsInput) {
+        const rec = (row || {}) as Record<string, unknown>;
+        const tuplePlaceholders: string[] = [];
+        for (const col of cols) {
+          const val = normalizeWriteValue(rec[col], colTypes.get(col));
+          insertParams.push(val);
+          tuplePlaceholders.push(`$${insertParams.length}`);
+        }
+        valueTuples.push(`(${tuplePlaceholders.join(', ')})`);
+      }
+
+      let conflictSql = '';
+      const onConflictRaw = searchParams.get('on_conflict');
+      if (wantsMergeDuplicates || wantsIgnoreDuplicates) {
+        const conflictCols = onConflictRaw
+          ? onConflictRaw.split(',').map((c) => assertSafeIdent(c.trim()))
+          : [];
+        const targetExpr = conflictCols.length > 0 ? `(${conflictCols.join(', ')})` : '';
+        if (wantsIgnoreDuplicates) {
+          conflictSql = ` ON CONFLICT ${targetExpr} DO NOTHING`;
+        } else if (conflictCols.length > 0) {
+          const conflictNames = new Set(onConflictRaw!.split(',').map((c) => c.trim()));
+          const updatableCols = cols.filter((c) => !conflictNames.has(c));
+          if (updatableCols.length > 0) {
+            const setPairs = updatableCols.map((c) => {
+              const sc = assertSafeIdent(c);
+              return `${sc} = EXCLUDED.${sc}`;
+            });
+            conflictSql = ` ON CONFLICT ${targetExpr} DO UPDATE SET ${setPairs.join(', ')}`;
+          } else {
+            conflictSql = ` ON CONFLICT ${targetExpr} DO NOTHING`;
+          }
+        }
+      }
+
+      const returningSql = wantsRepresentation ? ' RETURNING *' : '';
+      const sql = `INSERT INTO public.${safeTable} (${safeCols.join(', ')}) VALUES ${valueTuples.join(', ')}${conflictSql}${returningSql}`;
+      const result = await pool.query(sql, insertParams);
+      return {
+        ok: true,
+        status: 201,
+        data: (wantsRepresentation ? result.rows : null) as unknown as T,
+        errorText: '',
+      };
+    }
+
+    if (upperMethod === 'PATCH') {
+      if (whereClauses.length === 0) {
+        return { ok: false, status: 400, data: null, errorText: 'PATCH requires filter criteria' };
+      }
+      const rec = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+      const entries = Object.entries(rec).filter(([, v]) => v !== undefined);
+      if (entries.length === 0) {
+        return { ok: true, status: 204, data: null, errorText: '' };
+      }
+      const colTypes = await getTableColumnTypes(pool, target);
+      const setParams: unknown[] = [];
+      const setClauses: string[] = [];
+      for (const [k, v] of entries) {
+        const sc = assertSafeIdent(k);
+        setParams.push(normalizeWriteValue(v, colTypes.get(k)));
+        setClauses.push(`${sc} = $${setParams.length}`);
+      }
+      // Re-index WHERE clauses after SET params
+      const finalParams: unknown[] = [...setParams];
+      const finalWhereClauses: string[] = [];
+      for (const [k, v] of searchParams.entries()) {
+        if (['select', 'order', 'limit', 'offset', 'on_conflict'].includes(k)) continue;
+        if (k === 'or') {
+          finalWhereClauses.push(buildOrGroupClause(v, finalParams));
+          continue;
+        }
+        finalWhereClauses.push(buildFilterClause(k, v, finalParams));
+      }
+      const returningSql = wantsRepresentation ? ' RETURNING *' : '';
+      const sql = `UPDATE public.${safeTable} SET ${setClauses.join(', ')} WHERE ${finalWhereClauses.join(' AND ')}${returningSql}`;
+      const result = await pool.query(sql, finalParams);
+      return {
+        ok: true,
+        status: wantsRepresentation ? 200 : 204,
+        data: (wantsRepresentation ? result.rows : null) as unknown as T,
+        errorText: '',
+      };
+    }
+
+    if (upperMethod === 'DELETE') {
+      if (whereClauses.length === 0) {
+        return { ok: false, status: 400, data: null, errorText: 'DELETE requires filter criteria' };
+      }
+      const returningSql = wantsRepresentation ? ' RETURNING *' : '';
+      const sql = `DELETE FROM public.${safeTable}${whereSql}${returningSql}`;
+      const result = await pool.query(sql, params);
+      return {
+        ok: true,
+        status: wantsRepresentation ? 200 : 204,
+        data: (wantsRepresentation ? result.rows : null) as unknown as T,
+        errorText: '',
+      };
+    }
+
+    return { ok: false, status: 405, data: null, errorText: `Unsupported method: ${upperMethod}` };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const message = String(err?.message || err || 'PostgreSQL error');
+    const detail = String(err?.detail || '');
+    const httpStatus = code ? mapPgErrorToHttpStatus(code) : 503;
+    return {
+      ok: false,
+      status: httpStatus,
+      data: null,
+      errorText: JSON.stringify({ code, message, details: detail }),
+    };
+  }
+}
+
+let auxTablesEnsuredPromise: Promise<boolean> | null = null;
+
+/**
+ * Idempotently ensures BIS auxiliary tables exist in PostgreSQL when direct PG mode is available.
+ * Safe to call on startup — never drops or alters existing columns destructively.
+ */
+export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
+  if (auxTablesEnsuredPromise) return auxTablesEnsuredPromise;
+  auxTablesEnsuredPromise = (async () => {
+    const pool = getPool();
+    if (!pool) return false;
+    const statements = [
+      `CREATE TABLE IF NOT EXISTS public.ai_conversations (
+        conversation_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        title VARCHAR(160) NOT NULL DEFAULT 'Yangi suhbat',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.ai_messages (
+        message_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        conversation_id UUID NOT NULL REFERENCES public.ai_conversations(conversation_id) ON DELETE CASCADE,
+        role VARCHAR(32) NOT NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_chat_sessions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        title VARCHAR(160) NOT NULL DEFAULT 'Yangi suhbat',
+        group_id VARCHAR(120) NOT NULL DEFAULT '',
+        book_id VARCHAR(120) NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_chat_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        session_id UUID NOT NULL,
+        teacher_id UUID NOT NULL,
+        role VARCHAR(32) NOT NULL,
+        content TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_memory_facts (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        category VARCHAR(48) NOT NULL DEFAULT 'preference',
+        fact_text TEXT NOT NULL,
+        confidence NUMERIC(4,2) NOT NULL DEFAULT 0.85,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.group_unit_progress (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        group_id VARCHAR(120) NOT NULL,
+        book_id VARCHAR(120) NOT NULL DEFAULT '',
+        book_title VARCHAR(240) NOT NULL DEFAULT '',
+        current_unit INT NOT NULL DEFAULT 1,
+        total_units INT NOT NULL DEFAULT 12,
+        completed_units JSONB NOT NULL DEFAULT '[]'::jsonb,
+        extra_units JSONB NOT NULL DEFAULT '[]'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.ai_message_feedback (
+        feedback_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL,
+        user_role VARCHAR(64) NOT NULL DEFAULT 'teacher',
+        model_used VARCHAR(160) NOT NULL DEFAULT 'bis-ai',
+        user_prompt TEXT NOT NULL DEFAULT '',
+        ai_response TEXT NOT NULL DEFAULT '',
+        rating VARCHAR(32) NOT NULL,
+        issue_category VARCHAR(120),
+        comment TEXT,
+        message_key VARCHAR(160),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.library_books (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        group_id VARCHAR(120) NOT NULL DEFAULT '',
+        is_center_book BOOLEAN NOT NULL DEFAULT FALSE,
+        title VARCHAR(240) NOT NULL,
+        file_path TEXT NOT NULL DEFAULT '',
+        total_units INT NOT NULL DEFAULT 12,
+        total_lessons INT NOT NULL DEFAULT 12,
+        status VARCHAR(32) NOT NULL DEFAULT 'ready',
+        analysis_json JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.library_books ADD COLUMN IF NOT EXISTS analysis_json JSONB`,
+      `CREATE TABLE IF NOT EXISTS public.library_chunks (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        book_id UUID NOT NULL,
+        teacher_id UUID NOT NULL,
+        group_id VARCHAR(120) NOT NULL DEFAULT '',
+        unit_number INT NOT NULL DEFAULT 1,
+        page_number INT NOT NULL DEFAULT 1,
+        content TEXT NOT NULL,
+        metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.lesson_unit_schedule (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        book_id UUID NOT NULL,
+        group_id VARCHAR(120) NOT NULL DEFAULT '',
+        teacher_id UUID NOT NULL,
+        lesson_index INT NOT NULL DEFAULT 1,
+        lesson_date VARCHAR(32) NOT NULL DEFAULT '',
+        unit_title VARCHAR(240) NOT NULL DEFAULT '',
+        page_range VARCHAR(64) NOT NULL DEFAULT '',
+        status VARCHAR(32) NOT NULL DEFAULT 'planned',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.library_material_comments (
+        comment_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        material_id VARCHAR(120) NOT NULL,
+        author_id UUID NOT NULL,
+        author_name VARCHAR(160) NOT NULL DEFAULT 'Ustoz',
+        author_role VARCHAR(64) NOT NULL DEFAULT 'O''qituvchi',
+        body_text TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+    ];
+    for (const stmt of statements) {
+      try {
+        await pool.query(stmt);
+      } catch (err: any) {
+        // Non-fatal: e.g. extension or privilege constraint on a single table
+        console.warn('[PG Ensure Table Warning]:', String(err?.message || err).slice(0, 140));
+      }
+    }
+    columnTypeCache.clear();
+    return true;
+  })();
+  return auxTablesEnsuredPromise;
+}
+

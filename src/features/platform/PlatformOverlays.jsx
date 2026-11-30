@@ -3671,19 +3671,36 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'notifications') {
-      const allNotifs = Array.isArray(notifications) ? notifications : [];
+      const resolveCategory = (n) => {
+        const raw = `${n?.category || ''} ${n?.tag || ''} ${n?.name || ''}`.toLowerCase();
+        if (raw.includes('davomat') || raw.includes('attendance') || raw.includes('kelmagan')) return 'attendance';
+        if (raw.includes('vazifa') || raw.includes('homework') || raw.includes('topshiriq')) return 'homework';
+        if (raw.includes('tolov') || raw.includes("to'lov") || raw.includes('qarz') || raw.includes('finance') || raw.includes('payment')) return 'finance';
+        if (raw.includes('qabul') || raw.includes('reception') || raw.includes('eshik') || raw.includes('gate')) return 'reception';
+        if (raw.includes('dars') || raw.includes('lesson') || raw.includes('jonli') || raw.includes('avto')) return 'lesson';
+        return n?.category || 'lesson';
+      };
+
+      const allNotifs = (Array.isArray(notifications) ? notifications : []).map((n) => ({
+        ...n,
+        resolvedCategory: resolveCategory(n),
+      }));
       const unreadCount = allNotifs.filter((n) => !n.read).length;
       const readCount = allNotifs.length - unreadCount;
-      const lessonNotifsCount = allNotifs.filter((n) => n.category === 'lesson').length;
+      const lessonNotifsCount = allNotifs.filter((n) => n.resolvedCategory === 'lesson').length;
+      const attendanceNotifsCount = allNotifs.filter((n) => n.resolvedCategory === 'attendance').length;
+      const homeworkNotifsCount = allNotifs.filter((n) => n.resolvedCategory === 'homework').length;
       const financeNotifsCount = allNotifs.filter(
-        (n) => n.category === 'finance' || n.category === 'reception' || n.category === 'attendance'
+        (n) => n.resolvedCategory === 'finance' || n.resolvedCategory === 'reception'
       ).length;
 
       const filteredNotifs = allNotifs.filter((n) => {
         if (notifFilter === 'unread') return !n.read;
-        if (notifFilter === 'lesson') return n.category === 'lesson';
+        if (notifFilter === 'lesson') return n.resolvedCategory === 'lesson';
+        if (notifFilter === 'attendance') return n.resolvedCategory === 'attendance';
+        if (notifFilter === 'homework') return n.resolvedCategory === 'homework';
         if (notifFilter === 'finance') {
-          return n.category === 'finance' || n.category === 'reception' || n.category === 'attendance';
+          return n.resolvedCategory === 'finance' || n.resolvedCategory === 'reception';
         }
         return true;
       });
@@ -3842,6 +3859,8 @@ export default function PlatformOverlays() {
               { id: 'all', label: 'Barchasi', cnt: allNotifs.length },
               { id: 'unread', label: "O'qilmagan", cnt: unreadCount },
               { id: 'lesson', label: 'Darslar', cnt: lessonNotifsCount },
+              { id: 'attendance', label: 'Davomat', cnt: attendanceNotifsCount },
+              { id: 'homework', label: 'Uyga vazifa', cnt: homeworkNotifsCount },
               { id: 'finance', label: "Qabulxona / To'lov", cnt: financeNotifsCount },
             ].map((tab) => {
               const active = notifFilter === tab.id;
@@ -3856,7 +3875,7 @@ export default function PlatformOverlays() {
                     alignItems: 'center',
                     gap: 5,
                     padding: '6px 11px',
-                    borderRadius: 8,
+                    borderRadius: 9,
                     border: active ? '1px solid #4F46E5' : '1px solid var(--border)',
                     background: active ? '#4F46E5' : 'var(--bg-card)',
                     color: active ? '#FFFFFF' : 'var(--text-secondary)',
@@ -3995,7 +4014,11 @@ export default function PlatformOverlays() {
                             <button
                               type="button"
                               className="act-svg-btn"
-                              onClick={() => markNotificationRead(n.id)}
+                              aria-label="O'qildi deb belgilash"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                markNotificationRead(n.id);
+                              }}
                               title="O'qildi deb belgilash"
                             >
                               <Check size={14} />
@@ -4004,7 +4027,11 @@ export default function PlatformOverlays() {
                           <button
                             type="button"
                             className="act-svg-btn"
-                            onClick={() => deleteNotification(n.id)}
+                            aria-label="Bildirishnomani o'chirish"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteNotification(n.id);
+                            }}
                             title="Bildirishnomani o'chirish"
                           >
                             <Trash2 size={14} />

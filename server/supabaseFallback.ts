@@ -22,6 +22,7 @@ import {
   formatFullDisplayDateUz,
   formatParentDisplayName,
   formatTimeRangeDisplay,
+  getSupabaseTransportMode,
   getTashkentTimeMeta,
   isMissingColumnErr,
   isUUID,
@@ -42,6 +43,10 @@ import {
   type TashkentTimeMeta,
 } from './supabaseFallbackHelpers.ts';
 import { handleFallbackDomainRoutes, resolveGroupScoped } from './supabaseFallbackMutations.ts';
+import {
+  classifyNotificationCategory,
+  getNotifTagColor,
+} from './notificationScheduler.ts';
 import { broadcastWsEvent, getWsClientCount } from './wsHub.ts';
 
 export {
@@ -143,6 +148,13 @@ export function mapUserRowToProfile(
   };
 }
 
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 export async function verifyPasswordHash(storedHash: string, candidate: string): Promise<boolean> {
   const hash = strVal(storedHash);
   const pwd = strVal(candidate);
@@ -155,7 +167,10 @@ export async function verifyPasswordHash(storedHash: string, candidate: string):
       return false;
     }
   }
-  return hash === pwd;
+  if (/^[a-f0-9]{64}$/i.test(hash)) {
+    return timingSafeStringEqual(sha256Hex(pwd), hash.toLowerCase());
+  }
+  return timingSafeStringEqual(hash, pwd);
 }
 
 export async function hashPasswordBcrypt(password: string): Promise<string> {
@@ -963,20 +978,23 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     .filter((n) => !n.teacher_id || strVal(n.teacher_id) === currentTeacherUUID || isCenterWide)
     .map((n) => {
       const title = firstNonEmpty(n.title_text, n.title, 'Bildirishnoma');
-      const category = firstNonEmpty(n.category_tag, n.category, 'info');
+      const bodyText = firstNonEmpty(n.body_text, n.message, '');
+      const rawTag = firstNonEmpty(n.category_tag, n.category, 'Xabarnoma');
+      const normalizedCategory = classifyNotificationCategory(rawTag, title, bodyText);
       const grpRef = groupByUUID.get(strVal(n.group_id));
-      const isLessonAlert = /dars/i.test(category) || /boshlandi/i.test(title);
+      const isRead = boolVal(n.is_read, false);
       return {
         id: strVal(n.notification_id || n.id),
         name: title,
         title,
-        text: firstNonEmpty(n.body_text, n.message, ''),
-        tag: category,
-        tagColor: isLessonAlert ? '#16A34A' : '#DC2626',
-        category,
-        type: firstNonEmpty(n.category_tag, n.notif_type, 'info'),
+        text: bodyText,
+        tag: rawTag,
+        tagColor: getNotifTagColor(normalizedCategory),
+        category: normalizedCategory,
+        type: normalizedCategory,
         groupCode: grpRef?.id || '',
-        read: boolVal(n.is_read, false),
+        read: isRead,
+        unread: !isRead,
         time: extractHHMM(n.created_at),
         createdAt: strVal(n.created_at),
       };
@@ -1301,12 +1319,25 @@ async function handleLoginDirect(req: Request, res: Response) {
   if (!password) {
     return res.status(400).json({ ok: false, error: 'Parolni kiriting' });
   }
+  if (isStudentDisplayCode(identifier)) {
+    return res.status(400).json({
+      ok: false,
+      error: "Bu o'quvchi ID raqami. Ustozlar paneliga faqat o'qituvchi ID raqami bilan kiriladi.",
+    });
+  }
 
   const usersRes = await sbRest<any[]>('GET', 'users?select=*&order=created_at.asc');
   if (!usersRes.ok || !Array.isArray(usersRes.data)) {
     return res.status(503).json({
       ok: false,
       error: "Ma'lumotlar bazasi bilan aloqa o'rnatilmadi. Birozdan so'ng qayta urinib ko'ring.",
+    });
+  }
+
+  if (usersRes.data.length === 0 && getSupabaseTransportMode() === 'anon_rest') {
+    return res.status(503).json({
+      ok: false,
+      error: "Serverda ma'lumotlar bazasi kaliti noto'g'ri sozlangan. Administrator bilan bog'laning.",
     });
   }
 
@@ -1319,23 +1350,28 @@ async function handleLoginDirect(req: Request, res: Response) {
   for (const u of usersRes.data) {
     if (u.is_active === false) continue;
     const role = strVal(u.role).toLowerCase();
-    let code = strVal(u.display_code);
+    if (role === 'student' || role === 'parent') continue;
+    const rawDisplay = strVal(u.display_code);
+    let autoCode = '';
     if (role === 'main_teacher') {
       mainTeacherIdx++;
-      if (!code) code = `2026${String(mainTeacherIdx).padStart(2, '0')}`;
+      autoCode = `2026${String(mainTeacherIdx).padStart(2, '0')}`;
     }
+    const effectiveCode = rawDisplay || autoCode;
     const uPhoneDigits = digitsOnly(u.phone);
-    const matchCode = code && code.toLowerCase() === cleanIdLower;
-    const matchEmail = strVal(u.email).toLowerCase() === cleanIdLower;
+    const matchCode = Boolean(effectiveCode && effectiveCode.toLowerCase() === cleanIdLower);
+    const matchLegacyTCode = Boolean(!rawDisplay && autoCode && cleanIdLower === `t${mainTeacherIdx}`);
+    const matchEmail = Boolean(strVal(u.email) && strVal(u.email).toLowerCase() === cleanIdLower);
     const matchUuid = strVal(u.user_id).toLowerCase() === cleanIdLower;
+    const matchAuthUid = Boolean(strVal(u.auth_uid) && strVal(u.auth_uid).toLowerCase() === cleanIdLower);
     const matchPhone =
       idDigits.length >= 7 &&
       uPhoneDigits.length >= 7 &&
       (uPhoneDigits === idDigits || uPhoneDigits.endsWith(idDigits) || idDigits.endsWith(uPhoneDigits));
 
-    if (matchCode || matchEmail || matchUuid || matchPhone) {
+    if (matchCode || matchLegacyTCode || matchEmail || matchUuid || matchAuthUid || matchPhone) {
       matched = u;
-      fallbackCode = code;
+      fallbackCode = effectiveCode;
       break;
     }
   }
@@ -1349,8 +1385,12 @@ async function handleLoginDirect(req: Request, res: Response) {
 
   const storedHash = strVal(matched.password_hash);
   let passwordOk = false;
+  let needsHashUpgrade = false;
   if (storedHash) {
     passwordOk = await verifyPasswordHash(storedHash, password);
+    if (passwordOk && !storedHash.startsWith('$2a$') && !storedHash.startsWith('$2b$') && !storedHash.startsWith('$2y$')) {
+      needsHashUpgrade = true;
+    }
   }
   if (!passwordOk && strVal(matched.email)) {
     passwordOk = await verifyViaSupabaseAuth(strVal(matched.email), password);
@@ -1359,14 +1399,15 @@ async function handleLoginDirect(req: Request, res: Response) {
     const initialPwd = strVal(process.env.INITIAL_TEACHER_PASSWORD);
     const uPhoneDigits = digitsOnly(matched.phone);
     if (
-      (initialPwd && password === initialPwd) ||
-      password === 'bis2026' ||
+      (initialPwd && timingSafeStringEqual(password, initialPwd)) ||
+      timingSafeStringEqual(password, 'bis2026') ||
       (uPhoneDigits.length >= 7 &&
         (password === uPhoneDigits ||
           digitsOnly(password) === uPhoneDigits ||
           (digitsOnly(password).length >= 7 && uPhoneDigits.endsWith(digitsOnly(password)))))
     ) {
       passwordOk = true;
+      needsHashUpgrade = true;
     }
   }
 
@@ -1401,20 +1442,32 @@ async function handleLoginDirect(req: Request, res: Response) {
     'return=minimal'
   );
   if (!sessRes.ok) {
+    console.error(`[Auth Session Save Error] status=${sessRes.status}: ${sessRes.errorText.slice(0, 200)}`);
     return res.status(503).json({
       ok: false,
       error: "Sessiyani saqlab bo'lmadi. Qayta urinib ko'ring.",
     });
   }
 
+  const userPatch: Record<string, any> = { updated_at: nowIso };
   if (!strVal(matched.display_code) && fallbackCode && !isStudentDisplayCode(fallbackCode)) {
+    userPatch.display_code = fallbackCode;
+    matched.display_code = fallbackCode;
+  }
+  if (needsHashUpgrade) {
+    try {
+      userPatch.password_hash = await hashPasswordBcrypt(password);
+    } catch {
+      // ignore bcrypt upgrade error
+    }
+  }
+  if (Object.keys(userPatch).length > 1) {
     sbRest(
       'PATCH',
       `users?user_id=eq.${encodeURIComponent(userUUID)}`,
-      { display_code: fallbackCode },
+      userPatch,
       'return=minimal'
     ).catch(() => {});
-    matched.display_code = fallbackCode;
   }
 
   const profile = mapUserRowToProfile(matched, fallbackCode);
@@ -1645,7 +1698,6 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       ok: ping.ok,
       service: 'bis-node-direct-supabase',
       supabaseConnected: ping.ok,
-      ...(ping.ok ? {} : { supabaseError: ping.errorText.slice(0, 180) }),
       r2Configured: isR2Configured(),
       wsClients: getWsClientCount(),
       ...getTashkentTimeMeta(),
@@ -2079,12 +2131,20 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   // Notifications actions
   if (method === 'POST' && pathname === '/api/notifications/mark-all-read') {
-    const updRes = await sbRest(
+    let updRes = await sbRest(
       'PATCH',
       `teacher_notifications?teacher_id=eq.${encodeURIComponent(teacherUUID)}`,
       { is_read: true, read_at: new Date().toISOString() },
       'return=minimal'
     );
+    if (!updRes.ok && isMissingColumnErr(updRes.errorText)) {
+      updRes = await sbRest(
+        'PATCH',
+        `teacher_notifications?teacher_id=eq.${encodeURIComponent(teacherUUID)}`,
+        { is_read: true },
+        'return=minimal'
+      );
+    }
     if (!sbWriteOrFail(res, updRes, 'POST /api/notifications/mark-all-read', "Bildirishnomalarni yangilab bo'lmadi")) {
       return true;
     }
@@ -2094,16 +2154,24 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
   const notifReadMatch = pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
   if (method === 'POST' && notifReadMatch) {
     const nid = decodeURIComponent(notifReadMatch[1]);
-    const updRes = await sbRest(
+    if (!isUUID(nid)) {
+      res.json({ ok: true, notificationId: nid, read: true });
+      return true;
+    }
+    const scopedFilter = `teacher_notifications?notification_id=eq.${encodeURIComponent(nid)}&teacher_id=eq.${encodeURIComponent(teacherUUID)}`;
+    let updRes = await sbRest(
       'PATCH',
-      `teacher_notifications?notification_id=eq.${encodeURIComponent(nid)}`,
+      scopedFilter,
       { is_read: true, read_at: new Date().toISOString() },
       'return=minimal'
     );
+    if (!updRes.ok && isMissingColumnErr(updRes.errorText)) {
+      updRes = await sbRest('PATCH', scopedFilter, { is_read: true }, 'return=minimal');
+    }
     if (!sbWriteOrFail(res, updRes, 'POST /api/notifications/read', "Bildirishnomani belgilab bo'lmadi")) {
       return true;
     }
-    await respondFreshState(res, teacherUUID);
+    await respondFreshState(res, teacherUUID, { notificationId: nid, read: true });
     return true;
   }
   const notifDelMatch = pathname.match(/^\/api\/notifications\/([^/]+)$/);

@@ -208,9 +208,9 @@ export default function FullscreenClassroomReader({
     const loadPdf = async () => {
       try {
         let arrayBuffer = null;
-        if (storagePath) {
+        if (storagePath || material?.id) {
           try {
-            arrayBuffer = await fetchMediaStreamBuffer(storagePath);
+            arrayBuffer = await fetchMediaStreamBuffer(storagePath, material?.id || '');
           } catch {
             arrayBuffer = null;
           }

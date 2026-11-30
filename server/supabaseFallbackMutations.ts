@@ -32,6 +32,7 @@ import {
   type UnmarkedAttendanceSummary,
 } from './supabaseFallbackHelpers.ts';
 import { broadcastWsEvent } from './wsHub.ts';
+import { upsertGroupUnitProgress } from './teacherMemory.ts';
 
 export interface FallbackRouteContext {
   method: string;
@@ -343,38 +344,21 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
 
     if (nextLive) {
       await ensureTodaySchedule(groupUUID);
-      const startText = isAutoStart
-        ? `${groupCode} guruhining darsi jadval bo'yicha avtomatik boshlandi (${room}). Davomatni belgilashingiz mumkin.`
-        : `${groupCode} guruhining darsi boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`;
       const chatText = isAutoStart
         ? `${groupCode} guruhining darsi jadval bo'yicha avtomatik boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`
-        : startText;
-      await Promise.all([
-        sbRest(
-          'POST',
-          'group_contextual_messages',
-          {
-            group_id: groupUUID,
-            sender_user_id: teacherUUID,
-            message_text: chatText,
-            message_type: 'system',
-          },
-          'return=minimal'
-        ),
-        sbRest(
-          'POST',
-          'teacher_notifications',
-          {
-            teacher_id: teacherUUID,
-            group_id: groupUUID,
-            category_tag: isAutoStart ? 'Avto-dars' : 'Jonli dars',
-            title_text: `${groupCode} darsi boshlandi`,
-            body_text: startText,
-            is_read: false,
-          },
-          'return=minimal'
-        ),
-      ]);
+        : `${groupCode} guruhining darsi boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`;
+      // Manual "Darsni boshlash" NEVER writes a teacher notification — notifications come only from scheduled DB alerts or unmarked attendance reminders.
+      await sbRest(
+        'POST',
+        'group_contextual_messages',
+        {
+          group_id: groupUUID,
+          sender_user_id: teacherUUID,
+          message_text: chatText,
+          message_type: 'system',
+        },
+        'return=minimal'
+      );
     } else if (unmarked.unmarkedCount > 0) {
       await sbRest(
         'POST',
@@ -516,6 +500,22 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       if (Object.keys(schPatch).length > 0) {
         await sbRest('PATCH', `group_lesson_schedule?schedule_id=eq.${encodeURIComponent(schedID)}`, schPatch, 'return=minimal');
       }
+    }
+
+    // Sync Journal curriculum / Biriktirish directly into group_unit_progress so Darslarim reflects it immediately
+    const unitSourceText = `${unitCode} ${unitTitle} ${mergedCodes.join(' ')}`;
+    const unitNumMatch = unitSourceText.match(/(\d{1,2})/);
+    if (unitNumMatch) {
+      const parsedUnitNum = Math.max(1, Math.min(60, Number(unitNumMatch[1]) || 1));
+      const groupCodeForProgress = firstNonEmpty(grpRow.group_code, groupRef);
+      await upsertGroupUnitProgress(
+        { url: process.env.SUPABASE_URL || '', serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || 'pg' },
+        teacherUUID,
+        {
+          groupId: groupCodeForProgress,
+          currentUnit: parsedUnitNum,
+        }
+      ).catch(() => {});
     }
 
     await respondFreshState(res, teacherUUID, { message: "Dars jadvali va mavzu saqlandi" });

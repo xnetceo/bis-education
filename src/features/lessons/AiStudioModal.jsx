@@ -95,9 +95,22 @@ export default function AiStudioModal({
   activeGroup,
   defaultUnitNumber = 1,
   initialMode = 'homework',
+  allowedModes = null,
+  compatibleTestTypes = null,
   onClose,
   onHomeworkAssigned,
 }) {
+  const visibleModes = useMemo(() => {
+    if (Array.isArray(allowedModes) && allowedModes.length > 0) {
+      const filtered = STUDIO_MODES.filter((m) => allowedModes.includes(m.id));
+      if (filtered.length > 0) return filtered;
+    }
+    return STUDIO_MODES;
+  }, [allowedModes]);
+
+  const isLessonPlanOnly =
+    visibleModes.length === 1 && visibleModes[0].id === 'lesson_plan';
+
   const availableBooks = useMemo(() => {
     const map = new Map();
     if (book?.id) map.set(book.id, book);
@@ -121,7 +134,9 @@ export default function AiStudioModal({
   );
   const [pageStart, setPageStart] = useState(1);
   const [pageEnd, setPageEnd] = useState(10);
-  const [studioMode, setStudioMode] = useState(initialMode || 'homework');
+  const [studioMode, setStudioMode] = useState(() =>
+    visibleModes.some((m) => m.id === initialMode) ? initialMode : visibleModes[0].id
+  );
   const [difficulty, setDifficulty] = useState('intermediate');
   const [extraNote, setExtraNote] = useState('');
 
@@ -141,15 +156,18 @@ export default function AiStudioModal({
     if (open) {
       setSelectedBookId(book?.id || availableBooks[0]?.id || '');
       setSelectedUnit(Math.max(1, Number(defaultUnitNumber) || 1));
-      if (initialMode) setStudioMode(initialMode);
+      const nextMode = visibleModes.some((m) => m.id === initialMode)
+        ? initialMode
+        : visibleModes[0].id;
+      setStudioMode(nextMode);
       setHwAssignedSuccess(false);
       setErrorMsg('');
     }
-  }, [open, book?.id, defaultUnitNumber, initialMode, availableBooks]);
+  }, [open, book?.id, defaultUnitNumber, initialMode, availableBooks, visibleModes]);
 
   const activeModeMeta = useMemo(
-    () => STUDIO_MODES.find((m) => m.id === studioMode) || STUDIO_MODES[0],
-    [studioMode]
+    () => visibleModes.find((m) => m.id === studioMode) || visibleModes[0] || STUDIO_MODES[0],
+    [visibleModes, studioMode]
   );
 
   if (!open) return null;
@@ -369,7 +387,7 @@ export default function AiStudioModal({
       className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Dars, Test va Dictation studiyasi"
+      aria-label={isLessonPlanOnly ? 'Sinf dars rejasi' : 'Test, Uyga vazifa va Dictation studiyasi'}
       data-testid="material-studio-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
@@ -387,7 +405,7 @@ export default function AiStudioModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-[17px] font-bold text-slate-900 dark:text-white truncate">
-                Dars, Test va Dictation studiyasi
+                {isLessonPlanOnly ? 'Sinf dars rejasi' : 'Test, Uyga vazifa va Dictation studiyasi'}
               </h2>
               <div className="flex items-center gap-2 text-[13px] text-slate-500 dark:text-slate-400 truncate">
                 <BookOpen size={12} />
@@ -416,46 +434,60 @@ export default function AiStudioModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
-          {/* 4 Studio Modes */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {STUDIO_MODES.map((m) => {
-              const Icon = m.icon;
-              const active = studioMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setStudioMode(m.id);
-                    setHwAssignedSuccess(false);
-                  }}
-                  className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
-                    active
-                      ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15 shadow-sm'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 hover:border-indigo-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
-                        active
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      <Icon size={14} />
-                    </span>
-                    <span className="text-[13px] font-bold text-slate-900 dark:text-white leading-tight">
-                      {m.title}
-                    </span>
-                  </div>
-                  <p className="mt-2 text-[12px] leading-snug text-slate-500 dark:text-slate-400">
-                    {m.subtitle}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
+          {Array.isArray(compatibleTestTypes) && compatibleTestTypes.length > 0 && !isLessonPlanOnly && (
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-500/10 px-4 py-2.5 text-[12.5px] text-emerald-800 dark:text-emerald-200 flex items-center gap-2 flex-wrap">
+              <CheckCircle2 size={14} className="shrink-0" />
+              <span className="font-semibold">Ushbu kitobga mos test formatlari:</span>
+              <span>{compatibleTestTypes.join(' · ')}</span>
+            </div>
+          )}
+
+          {/* Studio Modes (hidden when focused on single mode such as Sinf dars rejasi) */}
+          {visibleModes.length > 1 && (
+            <div
+              className={`grid grid-cols-1 sm:grid-cols-2 ${
+                visibleModes.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-4'
+              } gap-2.5`}
+            >
+              {visibleModes.map((m) => {
+                const Icon = m.icon;
+                const active = studioMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setStudioMode(m.id);
+                      setHwAssignedSuccess(false);
+                    }}
+                    className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
+                      active
+                        ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 hover:border-indigo-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex h-7 w-7 items-center justify-center rounded-lg ${
+                          active
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        <Icon size={14} />
+                      </span>
+                      <span className="text-[13px] font-bold text-slate-900 dark:text-white leading-tight">
+                        {m.title}
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[12px] leading-snug text-slate-500 dark:text-slate-400">
+                      {m.subtitle}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Book + Scope (Unit vs Page Range) + Difficulty Controls */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-4">
@@ -565,7 +597,7 @@ export default function AiStudioModal({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div>
                 <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Murakkablik darajasi (3 bosqich)
+                  {isLessonPlanOnly ? 'Dars murakkabligi' : 'Murakkablik darajasi (3 bosqich)'}
                 </label>
                 <div className="grid grid-cols-3 gap-2">
                   {DIFFICULTY_TIERS.map((tier) => {
@@ -598,7 +630,11 @@ export default function AiStudioModal({
                   type="text"
                   value={extraNote}
                   onChange={(e) => setExtraNote(e.target.value)}
-                  placeholder="Masalan: 12 ta savol, Past Continuous va lug'atga urg'u"
+                  placeholder={
+                    isLessonPlanOnly
+                      ? "Masalan: 90 daqiqalik dars, juftlikda speaking mashqi bilan"
+                      : "Masalan: 12 ta savol, Past Continuous va lug'atga urg'u"
+                  }
                   className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13px] text-slate-900 dark:text-white placeholder:text-slate-400 outline-none focus:border-indigo-500"
                 />
               </div>
@@ -618,7 +654,15 @@ export default function AiStudioModal({
                   ) : (
                     <SlidersHorizontal size={15} />
                   )}
-                  <span>{isGenerating ? 'Material tayyorlanmoqda...' : 'Material tuzish'}</span>
+                  <span>
+                    {isGenerating
+                      ? isLessonPlanOnly
+                        ? 'Dars rejasi tuzilmoqda...'
+                        : 'Material tayyorlanmoqda...'
+                      : isLessonPlanOnly
+                        ? 'Dars rejasini tuzish'
+                        : 'Material tuzish'}
+                  </span>
                 </button>
 
                 {generatedData && (
@@ -693,26 +737,28 @@ export default function AiStudioModal({
                     </button>
                   )}
 
-                  {hwAssignedSuccess ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 px-3.5 py-2 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-300">
-                      <CheckCircle2 size={15} />
-                      <span>Guruhga uyga vazifa sifatida yuborildi</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      id="btnAssignGeneratedHomework"
-                      disabled={assigningHw}
-                      onClick={handleAssignAsHomework}
-                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-semibold text-white disabled:opacity-50 transition cursor-pointer"
-                    >
-                      {assigningHw ? (
-                        <Loader2 size={14} className="animate-spin" />
-                      ) : (
-                        <ClipboardCheck size={14} />
-                      )}
-                      <span>Tanlangan guruhga uyga vazifa sifatida yuborish</span>
-                    </button>
+                  {!isLessonPlanOnly && (
+                    hwAssignedSuccess ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 px-3.5 py-2 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <CheckCircle2 size={15} />
+                        <span>Guruhga uyga vazifa sifatida yuborildi</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        id="btnAssignGeneratedHomework"
+                        disabled={assigningHw}
+                        onClick={handleAssignAsHomework}
+                        className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-[12.5px] font-semibold text-white disabled:opacity-50 transition cursor-pointer"
+                      >
+                        {assigningHw ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <ClipboardCheck size={14} />
+                        )}
+                        <span>Tanlangan guruhga uyga vazifa sifatida yuborish</span>
+                      </button>
+                    )
                   )}
                 </div>
               </div>

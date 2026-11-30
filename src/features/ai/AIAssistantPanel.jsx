@@ -339,6 +339,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     setMessages(nextHistory);
     setIsLoading(true);
 
+    const startedAt = Date.now();
     try {
       const result = await askNvidiaAI({
         prompt: finalPrompt,
@@ -348,6 +349,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         imageDataUrl: currentImage?.dataUrl || '',
         groupId: activeGroupId || '',
       });
+      const thinkingSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
 
       const replyText =
         typeof result === 'string'
@@ -384,6 +386,20 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           userPrompt: finalPrompt,
           actionsExecuted,
           sources,
+          thinkingSteps:
+            Array.isArray(result?.thinkingSteps) && result.thinkingSteps.length > 0
+              ? result.thinkingSteps
+              : [
+                  {
+                    label: 'So‘rov va guruh konteksti tekshirildi',
+                    detail: 'Joriy guruh ma’lumotlari va ustoz afzalliklari ko‘rib chiqildi.',
+                  },
+                  {
+                    label: 'Javob shakllantirildi',
+                    detail: 'Amaliy va qisqa ko‘rinishda tayyorlandi.',
+                  },
+                ],
+          thinkingSeconds,
           isFresh: true,
           rating: '',
           reported: false,

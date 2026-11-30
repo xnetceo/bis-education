@@ -18,6 +18,9 @@ import {
   resolveDirectSupabaseConfig,
   verifyBearerDirectSupabase,
 } from './server/supabaseFallback.ts';
+import { sbRest as sbUnifiedRest } from './server/supabaseFallbackHelpers.ts';
+import { ensureAuxiliaryTablesOnce } from './server/pgFallback.ts';
+import { startNotificationScheduler } from './server/notificationScheduler.ts';
 import { closeNodeWsHub, handleNodeWsUpgrade } from './server/wsHub.ts';
 import {
   getR2PresignedUrl,
@@ -58,7 +61,7 @@ import {
 const PORT = 3000;
 const GO_API_BASE = 'http://127.0.0.1:4080';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
-const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -71,6 +74,8 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/gif': '.gif',
   'image/webp': '.webp',
   'image/svg+xml': '.svg',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
   'video/mp4': '.mp4',
   'video/webm': '.webm',
   'video/quicktime': '.mov',
@@ -86,12 +91,34 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': '.xlsx',
   'application/vnd.ms-powerpoint': '.ppt',
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+  'application/vnd.oasis.opendocument.text': '.odt',
+  'application/vnd.oasis.opendocument.spreadsheet': '.ods',
+  'application/vnd.oasis.opendocument.presentation': '.odp',
+  'application/rtf': '.rtf',
+  'text/rtf': '.rtf',
   'application/epub+zip': '.epub',
+  'image/vnd.djvu': '.djvu',
+  'application/x-mobipocket-ebook': '.mobi',
   'application/zip': '.zip',
+  'application/x-rar-compressed': '.rar',
+  'application/x-7z-compressed': '.7z',
   'text/plain': '.txt',
+  'text/markdown': '.md',
+  'text/csv': '.csv',
+  'application/json': '.json',
 };
 
-const SAFE_EXTENSIONS = new Set(Object.values(MIME_TO_EXT));
+const BLOCKED_EXECUTABLE_EXTS = new Set([
+  '.exe', '.bat', '.cmd', '.com', '.msi', '.dll', '.scr', '.pif',
+  '.sh', '.bash', '.zsh', '.ps1', '.vbs', '.vbe', '.wsf', '.hta',
+  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php', '.py', '.rb', '.pl', '.jar',
+]);
+
+const SAFE_EXTENSIONS = new Set([
+  ...Object.values(MIME_TO_EXT),
+  '.fb2', '.azw', '.azw3', '.djvu', '.mobi', '.pages', '.key', '.numbers',
+  '.wps', '.xps', '.oxps', '.tex', '.yaml', '.yml', '.xml',
+]);
 
 const ALLOWED_STORAGE_BUCKETS = new Set([
   'chat-media',
@@ -187,15 +214,22 @@ async function uploadBufferToSupabaseStorage(params: {
 }
 
 function sanitizeExt(fileName: string, mimeType: string): string {
+  const rawExt = path.extname(String(fileName || '')).toLowerCase();
+  if (rawExt && BLOCKED_EXECUTABLE_EXTS.has(rawExt)) {
+    return '';
+  }
+  if (rawExt && SAFE_EXTENSIONS.has(rawExt)) {
+    return rawExt;
+  }
   const baseMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
   if (MIME_TO_EXT[baseMime]) {
     return MIME_TO_EXT[baseMime];
   }
-  const rawExt = path.extname(String(fileName || '')).toLowerCase();
-  if (SAFE_EXTENSIONS.has(rawExt)) {
+  // Allow any non-executable alphanumeric document extension (e.g. .cbr, .cbz, .lit, .lrf)
+  if (rawExt && /^\.[a-z0-9]{2,8}$/.test(rawExt)) {
     return rawExt;
   }
-  return '';
+  return baseMime ? '.bin' : '';
 }
 
 async function verifyBearerWithGo(authHeader: string): Promise<any | null> {
@@ -257,27 +291,8 @@ function sanitizeAiReplyText(raw: string): string {
 }
 
 async function querySupabaseRest(tableQuery: string): Promise<{ ok: boolean; rows: any[] }> {
-  const { url, serviceKey } = resolveSupabaseStorageConfig();
-  const key =
-    serviceKey ||
-    String(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
-  if (!url || !key) return { ok: false, rows: [] };
-  try {
-    const resp = await fetch(`${url}/rest/v1/${tableQuery}`, {
-      method: 'GET',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        Accept: 'application/json',
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!resp.ok) return { ok: false, rows: [] };
-    const data = await resp.json().catch(() => []);
-    return { ok: true, rows: Array.isArray(data) ? data : [] };
-  } catch {
-    return { ok: false, rows: [] };
-  }
+  const res = await sbUnifiedRest<any[]>('GET', tableQuery);
+  return { ok: res.ok, rows: res.ok && Array.isArray(res.data) ? res.data : [] };
 }
 
 async function fetchRealSupabaseAiContext(user: any, liveState: any): Promise<{
@@ -535,6 +550,9 @@ async function startServer() {
     ]).catch(() => {});
   }
   refreshNvidiaCatalog().catch(() => {});
+  ensureAuxiliaryTablesOnce().catch((err) => {
+    console.warn('[pgFallback] Auxiliary tables ensure warning:', err?.message || err);
+  });
 
   // Authenticated Storage Buckets status endpoint (never exposes secrets)
   app.get('/api/storage/buckets', async (req, res) => {
@@ -544,9 +562,10 @@ async function startServer() {
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
+    const r2Active = isR2Configured();
     const cfg = resolveSupabaseStorageConfig();
     if (!cfg.url || !cfg.serviceKey) {
-      res.json({ ok: true, provider: 'local', buckets: [] });
+      res.json({ ok: true, provider: r2Active ? 'r2' : 'local', r2Configured: r2Active, buckets: [] });
       return;
     }
     try {
@@ -562,9 +581,21 @@ async function startServer() {
             fileSizeLimit: b.file_size_limit ?? null,
           }))
         : [];
-      res.json({ ok: true, provider: 'supabase_storage', buckets: safeBuckets });
+      res.json({
+        ok: true,
+        provider: r2Active ? 'r2' : 'supabase_storage',
+        r2Configured: r2Active,
+        supabaseStorageReachable: r.ok,
+        buckets: safeBuckets,
+      });
     } catch {
-      res.status(502).json({ ok: false, error: 'Storage holatini tekshirib bo‘lmadi' });
+      res.json({
+        ok: true,
+        provider: r2Active ? 'r2' : 'local',
+        r2Configured: r2Active,
+        supabaseStorageReachable: false,
+        buckets: [],
+      });
     }
   });
 
@@ -606,14 +637,14 @@ async function startServer() {
           return;
         }
         if (buf.length > MAX_UPLOAD_BYTES) {
-          res.status(413).json({ ok: false, error: 'Fayl hajmi 25 MB dan oshmasligi kerak' });
+          res.status(413).json({ ok: false, error: 'Fayl hajmi 100 MB dan oshmasligi kerak' });
           return;
         }
 
         const targetBucket = ALLOWED_STORAGE_BUCKETS.has(String(requestedBucket || '').trim())
           ? String(requestedBucket).trim()
           : 'bis-chat-media';
-        const ownerFolder = String(user.id || user.uuid || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
+        const ownerFolder = String(user.uuid || user.user_id || user.id || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
         const storedName = `${Date.now()}-${crypto.randomUUID()}${ext}`;
         const objectPath = `${ownerFolder}/${storedName}`;
 
@@ -707,7 +738,7 @@ async function startServer() {
   // Ultra-fast Direct Binary Upload (eliminates Base64 +33% payload bloat)
   app.post(
     '/api/uploads/binary',
-    express.raw({ type: '*/*', limit: '50mb' }),
+    express.raw({ type: '*/*', limit: '100mb' }),
     async (req, res) => {
       const authHeader = String(req.headers.authorization || '');
       const user = await verifyBearerWithGo(authHeader);
@@ -723,7 +754,7 @@ async function startServer() {
           return;
         }
         if (buf.length > MAX_UPLOAD_BYTES) {
-          res.status(413).json({ ok: false, error: 'Fayl hajmi 50 MB dan oshmasligi kerak' });
+          res.status(413).json({ ok: false, error: 'Fayl hajmi 100 MB dan oshmasligi kerak' });
           return;
         }
 
@@ -742,7 +773,7 @@ async function startServer() {
           .toLowerCase();
         const ext = sanitizeExt(decodedName, detectedMime);
         if (!ext) {
-          res.status(400).json({ ok: false, error: 'Bu turdagi faylni yuklab bo‘lmaydi' });
+          res.status(400).json({ ok: false, error: 'Xavfsizlik sababli bu turdagi ijro faylini yuklab bo‘lmaydi' });
           return;
         }
 
@@ -750,7 +781,7 @@ async function startServer() {
         const targetBucket = ALLOWED_STORAGE_BUCKETS.has(requestedBucket)
           ? requestedBucket
           : 'bis-chat-media';
-        const ownerFolder = String(user.id || user.uuid || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
+        const ownerFolder = String(user.uuid || user.user_id || user.id || 'shared').replace(/[^a-zA-Z0-9_-]/g, '');
         const storedName = `${Date.now()}-${crypto.randomUUID()}${ext}`;
         const objectPath = `${ownerFolder}/${storedName}`;
 
@@ -974,10 +1005,76 @@ async function startServer() {
         const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
         const sbCfg = resolveSupabaseStorageConfig();
         const adaptiveMode = detectAdaptiveReplyMode(effectivePrompt, Boolean(bookId));
-        const memCtx = await loadTeacherMemoryContext(sbCfg, teacherUuid, conversationId).catch(() => ({
-          facts: [],
-          recentMessages: [],
-        }));
+        const encUid = encodeURIComponent(teacherUuid);
+        const [memCtx, feedbackRowsRes, unitProgressRes] = await Promise.all([
+          loadTeacherMemoryContext(sbCfg, teacherUuid, conversationId).catch(() => ({
+            facts: [],
+            recentMessages: [],
+          })),
+          teacherUuid
+            ? querySupabaseRest(
+                `ai_message_feedback?user_id=eq.${encUid}&rating=in.(dislike,report)&select=issue_category,comment,user_prompt&order=created_at.desc&limit=5`
+              ).catch(() => ({ ok: false, rows: [] }))
+            : Promise.resolve({ ok: false, rows: [] }),
+          teacherUuid
+            ? querySupabaseRest(
+                `group_unit_progress?teacher_id=eq.${encUid}&select=group_id,book_title,current_unit,total_units,completed_units&limit=25`
+              ).catch(() => ({ ok: false, rows: [] }))
+            : Promise.resolve({ ok: false, rows: [] }),
+        ]);
+
+        const feedbackLessons = (feedbackRowsRes.rows || [])
+          .map((f: any) => {
+            const cat = String(f?.issue_category || '').trim();
+            const note = String(f?.comment || '').trim();
+            return [cat, note].filter(Boolean).join(': ');
+          })
+          .filter(Boolean)
+          .slice(0, 4);
+
+        const groupBookSummaryFacts = (unitProgressRes.rows || [])
+          .filter((p: any) => p?.book_title)
+          .map((p: any) => `Guruh darsligi: ${p.book_title}, joriy bosqich Unit ${Number(p.current_unit || 1)}/${Number(p.total_units || 12)}`)
+          .slice(0, 8);
+
+        const enrichedMemoryFacts = [
+          ...memCtx.facts,
+          ...groupBookSummaryFacts,
+          ...feedbackLessons.map((l) => `Ustoz avvalgi tuzatishi (albatta e'tiborga ol): ${l}`),
+        ].slice(0, 18);
+
+        const thinkingSteps: Array<{ label: string; detail: string; status: 'done' }> = [
+          {
+            label: 'So‘rov mazmuni aniqlandi',
+            detail: bookId
+              ? 'Darslik va joriy mavzu konteksti tayyorlandi'
+              : groupId
+                ? 'Tanlangan guruh bo‘yicha ma’lumotlar ochildi'
+                : 'Ustoz ish maydoni konteksti tekshirildi',
+            status: 'done',
+          },
+        ];
+        if (groupBookSummaryFacts.length > 0 || activeUnit != null) {
+          thinkingSteps.push({
+            label: 'Darslik va joriy Unit ko‘rib chiqildi',
+            detail:
+              activeUnit != null
+                ? `Joriy bosqich: Unit ${activeUnit}`
+                : `${groupBookSummaryFacts.length} ta faol darslik jarayoni hisobga olindi`,
+            status: 'done',
+          });
+        }
+        if (memCtx.facts.length > 0 || feedbackLessons.length > 0) {
+          thinkingSteps.push({
+            label: 'Ustoz xotirasi va avvalgi fikrlar tekshirildi',
+            detail:
+              feedbackLessons.length > 0
+                ? 'Avvalgi tuzatish va uslub talablari inobatga olindi'
+                : 'Ustoz uslubi va avvalgi eslatmalar hisobga olindi',
+            status: 'done',
+          });
+        }
+
         const mergedHistory =
           incomingHistory.length > 0 ? incomingHistory.slice(-10) : memCtx.recentMessages.slice(-8);
 
@@ -991,7 +1088,7 @@ async function startServer() {
             activeUnit,
             mode,
             adaptiveMode,
-            memoryFacts: memCtx.facts,
+            memoryFacts: enrichedMemoryFacts,
             imageDataUrl: visionSource,
             messages: mergedHistory,
             user: {
@@ -1018,10 +1115,13 @@ async function startServer() {
         // 2) Resilient In-Process Fallback (strictly teacher-scoped live Supabase context + adaptive persona + XML/native tool calls)
         if (!replyText) {
           const realDb = await fetchRealSupabaseAiContext(user, null);
+          if (groupBookSummaryFacts.length > 0) {
+            realDb.dbSnapshot.my_books_and_units = groupBookSummaryFacts;
+          }
           const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
             role: canonicalRole,
             adaptiveMode,
-            memoryFacts: memCtx.facts,
+            memoryFacts: enrichedMemoryFacts,
           });
 
           if (nvidiaKey) {
@@ -1145,12 +1245,24 @@ async function startServer() {
           assistantText: replyText,
         });
 
+        thinkingSteps.push({
+          label: 'Javob yakunlandi',
+          detail:
+            citations.length > 0
+              ? `Darslik manbalariga tayangan holda (${citations.length} ta parcha)`
+              : actionsExecuted.length > 0
+                ? 'Amaliy ma’lumotlar tekshirilib tartiblandi'
+                : 'Qisqa va aniq adabiy o‘zbek tilida tayyorlandi',
+          status: 'done',
+        });
+
         // Strict public contract: ZERO model names, ZERO internal engine/debug fields, ZERO raw tool tags
         res.json({
           ok: true,
           reply: replyText,
           actionsExecuted,
           citations,
+          thinkingSteps,
           conversationId: savedConvId || undefined,
         });
       } catch (err: any) {
@@ -1318,13 +1430,17 @@ async function startServer() {
     }
   });
 
+  const stopScheduler = startNotificationScheduler();
+
   process.on('SIGTERM', () => {
+    stopScheduler();
     closeNodeWsHub();
     stopGoServer();
     stopAiEngineServer();
     process.exit(0);
   });
   process.on('SIGINT', () => {
+    stopScheduler();
     closeNodeWsHub();
     stopGoServer();
     stopAiEngineServer();

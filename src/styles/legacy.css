@@ -2189,6 +2189,30 @@ body.in-chat-mode .workspace-wrap {
   border-color: #4338CA;
   color: #4338CA;
 }
+body.theme-dark .notif-time-pill {
+  background: rgba(148, 163, 184, 0.14);
+  color: #CBD5E1;
+}
+body.theme-dark .notif-btn-mini.primary {
+  background: rgba(99, 102, 241, 0.22);
+  color: #C7D2FE;
+  border: 1px solid rgba(99, 102, 241, 0.38);
+}
+body.theme-dark .notif-btn-mini.primary:hover {
+  background: #4F46E5;
+  color: #FFFFFF;
+  border-color: #6366F1;
+}
+body.theme-dark .notif-btn-mini.ghost {
+  background: rgba(30, 41, 59, 0.85);
+  color: #E2E8F0;
+  border: 1px solid #334155;
+}
+body.theme-dark .notif-btn-mini.ghost:hover {
+  background: rgba(51, 65, 85, 0.9);
+  border-color: #6366F1;
+  color: #FFFFFF;
+}
 
 /* LUCIDE IKONKALAR VA MATNLAR BIR CHIZIQDA TEKIS TURISHI + SOZLAMALAR AYLANISH ANIMATSIYASI */
 .btn, .chat-header-action-btn, .chat-dots-item, .notif-btn-mini, .day-pill-btn {
