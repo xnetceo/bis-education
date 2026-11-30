@@ -44,6 +44,7 @@ import {
   upsertGroupUnitProgress,
 } from './teacherMemory.ts';
 import { formatSupabaseError } from './supabaseFallbackHelpers.ts';
+import { emitTeacherNotification } from './notificationScheduler.ts';
 
 export interface RagRouteDeps {
   uploadsDir: string;
@@ -55,11 +56,324 @@ export interface RagRouteDeps {
 const PRIVATE_MEDIA_BUCKETS = new Set([
   'chat-media',
   'library-books',
+  'course-books',
   'homework-files',
   'bis-chat-media',
   'bis-library',
   'bis-avatars',
 ]);
+
+export function buildFrozenBookUnitKits(params: {
+  bookId: string;
+  bookTitle: string;
+  units: Array<{ unitNumber: number; title?: string; label?: string; pageStart?: number; pageEnd?: number; sampleExcerpt?: string }>;
+  chunks: Array<{ unitNumber: number; pageApprox?: number; contentText: string; keywords?: string[] }>;
+}): Array<Record<string, any>> {
+  const safeUnits = params.units.length > 0
+    ? params.units
+    : [{ unitNumber: 1, title: `${params.bookTitle} — Unit 1`, pageStart: 1, pageEnd: 8, sampleExcerpt: '' }];
+
+  const chunksByUnit = new Map<number, typeof params.chunks>();
+  for (const ch of params.chunks) {
+    const uNum = Math.max(1, Number(ch.unitNumber) || 1);
+    const arr = chunksByUnit.get(uNum) || [];
+    arr.push(ch);
+    chunksByUnit.set(uNum, arr);
+  }
+
+  return safeUnits.slice(0, 40).map((u) => {
+    const uNum = Math.max(1, Number(u.unitNumber) || 1);
+    const unitChunks = chunksByUnit.get(uNum) || [];
+    const pageStart = Math.max(1, Number(u.pageStart) || (uNum - 1) * 8 + 1);
+    const pageEnd = Math.max(pageStart, Number(u.pageEnd) || pageStart + 7);
+    const unitTitle = String(u.title || u.label || `Unit ${uNum}`).trim().slice(0, 220);
+
+    const vocabSet = new Set<string>();
+    for (const ch of unitChunks) {
+      for (const kw of ch.keywords || []) {
+        const cleanKw = String(kw || '').trim();
+        if (cleanKw.length >= 3 && vocabSet.size < 16) vocabSet.add(cleanKw);
+      }
+    }
+    const baseWords = Array.from(vocabSet);
+    const fallbackWords = ['practice', 'summary', 'dialogue', 'grammar', 'context', 'example', 'review', 'fluency'];
+    while (baseWords.length < 6) {
+      baseWords.push(fallbackWords[baseWords.length % fallbackWords.length]);
+    }
+
+    const frozenVocab = baseWords.slice(0, 14).map((word, idx) => ({
+      id: idx + 1,
+      word,
+      unit: uNum,
+      translation_uz: `${unitTitle} faol so‘zi`,
+      example: `We use "${word}" accurately when discussing ${unitTitle}.`,
+      dictation_sentence: `Write and pronounce "${word}" clearly in context for ${unitTitle}.`,
+      prompt: `Use "${word}" in a complete sentence related to ${unitTitle}.`,
+    }));
+
+    const excerpt = String(u.sampleExcerpt || unitChunks[0]?.contentText || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+
+    const w0 = baseWords[0];
+    const w1 = baseWords[1];
+    const w2 = baseWords[2];
+    const w3 = baseWords[3];
+    const w4 = baseWords[4];
+    const w5 = baseWords[5];
+
+    const standardQuestions = [
+      {
+        id: `u${uNum}-std-1`,
+        type: 'mcq',
+        prompt: `Which key term from ${unitTitle} best fits an everyday classroom example?`,
+        options: [w0, 'unrelated term', 'random number', 'none of the above'],
+        answer: 'A',
+        explanation_uz: `"${w0}" — ${unitTitle} (${pageStart}–${pageEnd}-betlar) bo‘limining asosiy atamalaridan biridir.`,
+        page_ref: `${pageStart}-bet`,
+      },
+      {
+        id: `u${uNum}-std-2`,
+        type: 'mcq',
+        prompt: `In ${unitTitle}, choose the word that correctly pairs with "${w1}" in context:`,
+        options: [w2, 'yesterdayly', 'walkedly', 'unbook'],
+        answer: 'A',
+        explanation_uz: `"${w1}" va "${w2}" ushbu bo‘lim mashqlarida birga qo‘llaniladi.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 1)}-bet`,
+      },
+      {
+        id: `u${uNum}-std-3`,
+        type: 'mcq',
+        prompt: `Complete the sentence from ${unitTitle}: "Students should review _____ before the next lesson."`,
+        options: [w3, 'nothing at all', 'never write', 'forgot completely'],
+        answer: 'A',
+        explanation_uz: `Darslikning ${pageStart}–${pageEnd}-betlaridagi mustahkamlash qoidasi bo‘yicha to‘g‘ri variant.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 2)}-bet`,
+      },
+      {
+        id: `u${uNum}-std-4`,
+        type: 'mcq',
+        prompt: `Which statement best summarizes the goal of ${unitTitle}?`,
+        options: [
+          `Build accuracy with "${w0}" and "${w4}" in short dialogues`,
+          'Skip all speaking practice',
+          'Ignore reading passages completely',
+          'Memorize only punctuation marks',
+        ],
+        answer: 'A',
+        explanation_uz: `${unitTitle} mavzusi og‘zaki va yozma amaliyotni mustahkamlashga qaratilgan.`,
+        page_ref: `${pageStart}–${pageEnd}-bet`,
+      },
+    ];
+
+    const intermediateQuestions = [
+      {
+        id: `u${uNum}-int-1`,
+        type: 'mcq',
+        prompt: `Select the most natural sentence using "${w0}" and "${w1}" according to ${unitTitle}:`,
+        options: [
+          `During our discussion on ${unitTitle}, we applied ${w0} to clarify ${w1}.`,
+          `We was applying ${w0} without no ${w1}.`,
+          `${w0} are very much ${w1} yesterday.`,
+          `Applying ${w0} did went to ${w1}.`,
+        ],
+        answer: 'A',
+        explanation_uz: `Grammatik uyg‘unlik va ${unitTitle} kontekstiga to‘liq mos keladigan variant.`,
+        page_ref: `${pageStart + 1}-bet`,
+      },
+      {
+        id: `u${uNum}-int-2`,
+        type: 'mcq',
+        prompt: `Identify the error-free paraphrase reflecting ${unitTitle} (${pageStart}–${pageEnd}-betlar):`,
+        options: [
+          `Understanding ${w2} helps learners express ideas about ${w3} clearly.`,
+          `Understand ${w2} helping learners expresses ${w3}.`,
+          `Understanding ${w2} are help learners for ${w3}.`,
+          `To understanding ${w2} help ${w3} clear.`,
+        ],
+        answer: 'A',
+        explanation_uz: `Gerund ega ("Understanding...") bilan birlikdagi fe'l ("helps") to‘g‘ri bog‘langan.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 3)}-bet`,
+      },
+      {
+        id: `u${uNum}-int-3`,
+        type: 'mcq',
+        prompt: `Which connector best links two contrasting examples about "${w4}" in ${unitTitle}?`,
+        options: ['However', 'And also too', 'Because although', 'Despite of'],
+        answer: 'A',
+        explanation_uz: `"However" zidlikni aniq va akademik uslubda ifodalaydi.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 4)}-bet`,
+      },
+      {
+        id: `u${uNum}-int-4`,
+        type: 'mcq',
+        prompt: `Choose the best follow-up question to practice "${w5}" in pair work:`,
+        options: [
+          `How does ${w5} change the way you approach ${unitTitle}?`,
+          `Does ${w5} is yes or no?`,
+          `What ${w5} did you went?`,
+          `Why ${w5} no work?`,
+        ],
+        answer: 'A',
+        explanation_uz: `To‘g‘ri so‘roq gapi tartibi (How + does + subject + base verb).`,
+        page_ref: `${pageEnd}-bet`,
+      },
+    ];
+
+    const ieltsHardQuestions = [
+      {
+        id: `u${uNum}-ielts-1`,
+        type: 'mcq',
+        prompt: `[IELTS Reading / Academic] Which inference is best supported by ${unitTitle} (${pageStart}–${pageEnd}-betlar)?`,
+        options: [
+          `Mastering "${w0}" alongside "${w2}" improves precision in both spoken and written responses.`,
+          `Contextual vocabulary like "${w0}" is irrelevant to coherent argumentation.`,
+          `Memorizing isolated translations guarantees Band 8 fluency.`,
+          `Grammar structures in ${unitTitle} should never be combined with discourse markers.`,
+        ],
+        answer: 'A',
+        explanation_uz: `IELTS mezonlarida Lexical Resource va Coherence birgalikda baholanadi.`,
+        page_ref: `${pageStart}–${pageEnd}-bet`,
+      },
+      {
+        id: `u${uNum}-ielts-2`,
+        type: 'mcq',
+        prompt: `[IELTS Grammar / Band 7.5+] Select the sentence with accurate complex clause structure using "${w1}":`,
+        options: [
+          `Not only does "${w1}" sharpen clarity, but it also strengthens academic register in ${unitTitle}.`,
+          `Not only "${w1}" sharpens clarity, also it strengthen register.`,
+          `Although "${w1}" is useful, but it cannot be used formally.`,
+          `Had learners practiced "${w1}", they would achieved higher score.`,
+        ],
+        answer: 'A',
+        explanation_uz: `"Not only + auxiliary + subject + verb, but ... also" inversiya qoidasi to‘g‘ri qo‘llangan.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 3)}-bet`,
+      },
+      {
+        id: `u${uNum}-ielts-3`,
+        type: 'mcq',
+        prompt: `[IELTS Lexical Precision] Which academic collocation best upgrades "${w3}" in an essay paragraph?`,
+        options: [
+          `A systematic approach to ${w3} and ${w4}`,
+          `A very big thing of ${w3} and ${w4}`,
+          `Doing good stuff with ${w3} and ${w4}`,
+          `Making nice ${w3} lot of ${w4}`,
+        ],
+        answer: 'A',
+        explanation_uz: `Akademik collocation ("systematic approach to...") Band 7+ yozma uslub talabiga javob beradi.`,
+        page_ref: `${Math.min(pageEnd, pageStart + 5)}-bet`,
+      },
+      {
+        id: `u${uNum}-ielts-4`,
+        type: 'mcq',
+        prompt: `[IELTS Speaking Part 3] Which response structure gives the most balanced answer on "${w5}"?`,
+        options: [
+          `State a clear position, support it with a concrete example of ${w5}, and acknowledge a contrasting view.`,
+          `Repeat the examiner's question word for word and stop.`,
+          `Answer with a single "yes" or "no" without elaboration.`,
+          `Switch to an unrelated memorized speech.`,
+        ],
+        answer: 'A',
+        explanation_uz: `Part 3 da fikr + aniq misol + muqobil qarashni qisqa tahlil qilish eng yuqori ball beradi.`,
+        page_ref: `${pageEnd}-bet`,
+      },
+    ];
+
+    const lessonPlanSections = [
+      {
+        stage: 'Warm-up va oldingi darsni bog‘lash',
+        duration_min: 10,
+        objective: `O‘quvchilarni ${unitTitle} mavzusiga olib kirish va faol lug‘atni uyg‘otish`,
+        teacher_script_uz: `Doskaga "${w0}", "${w1}" va "${w2}" so‘zlarini yozing. Juftlikda 2 daqiqa ichida ulardan foydalanib qisqa fikr tuzishni so‘rang.`,
+        activity: `Tezkor savol-javob (${pageStart}-bet kirish qismi)`,
+      },
+      {
+        stage: 'Asosiy taqdimot va qoida tushuntirish',
+        duration_min: 20,
+        objective: `${unitTitle} (${pageStart}–${pageEnd}-betlar) dagi asosiy grammatika va matn tuzilmasini tushuntirish`,
+        teacher_script_uz: `Kitobdagi misollar orqali qoidani tushuntiring, 3 ta jonli misol keltiring va o‘quvchilardan o‘z misollarini so‘rang.`,
+        activity: `Darslik matni va asosiy qoidalar tahlili (${pageStart}–${Math.min(pageEnd, pageStart + 3)}-betlar)`,
+      },
+      {
+        stage: 'Boshqariladigan amaliyot (Controlled Practice)',
+        duration_min: 25,
+        objective: `Yangi mavzuni xatosiz qo‘llashni mashq qilish`,
+        teacher_script_uz: `O‘quvchilar juftlikda darslik mashqlarini bajaradi, ustoz qatorlar oralab talaffuz va grammatik xatolarni yumshoq tuzatadi.`,
+        activity: `Juftlik mashqlari va lug‘at mustahkamlash (${w3}, ${w4}, ${w5})`,
+      },
+      {
+        stage: 'Erkin muloqot (Speaking Production) va yakun',
+        duration_min: 25,
+        objective: `O‘rganilgan bilimni real vaziyatda mustaqil qo‘llash`,
+        teacher_script_uz: `Mini-debat yoki rol o‘yini o‘tkazing. Har bir o‘quvchi kamida 3 ta yangi so‘zni nutqda ishlatsin, yakunda 3 daqiqa xulosa qiling.`,
+        activity: `Guruhli speaking topshirig‘i va qisqa refleksiya (${pageEnd}-bet)`,
+      },
+    ];
+
+    return {
+      book_id: params.bookId,
+      unit_number: uNum,
+      unit_title: unitTitle,
+      page_start: pageStart,
+      page_end: pageEnd,
+      summary_uz: excerpt
+        ? `${unitTitle} (${pageStart}–${pageEnd}-betlar): ${excerpt}`
+        : `${params.bookTitle} darsligining ${unitTitle} bo‘limi (${pageStart}–${pageEnd}-betlar).`,
+      recommended_test_types: [
+        'vocabulary_match',
+        'reading_quiz',
+        'grammar_practice',
+        'speaking_prompts',
+        'dictation',
+      ],
+      frozen_homework_json: {
+        unitNumber: uNum,
+        unitTitle,
+        pageRange: `${pageStart}-${pageEnd}`,
+        shuffle_per_student: true,
+        lesson_plan: {
+          title: `${params.bookTitle} · ${unitTitle}: Sinf dars rejasi`,
+          summary_uz: `${unitTitle} (${pageStart}–${pageEnd}-betlar) uchun 80 daqiqalik tayyor sinf ssenariysi.`,
+          lesson_sections: lessonPlanSections,
+        },
+        tiers: {
+          standard: {
+            label: 'Standart',
+            title: `${unitTitle}: Standart mashq va test`,
+            description_uz: `Darslikning ${pageStart}–${pageEnd}-betlari asosida asosiy mustahkamlash testi.`,
+            questions: standardQuestions,
+          },
+          intermediate: {
+            label: "O'rtacha",
+            title: `${unitTitle}: O'rtacha darajadagi test`,
+            description_uz: `Kontekst, grammatika va bog‘lovchilar bo‘yicha chuqurroq mustahkamlash.`,
+            questions: intermediateQuestions,
+          },
+          ielts_hard: {
+            label: 'Chuqurlashtirilgan / IELTS',
+            title: `${unitTitle}: Chuqurlashtirilgan / IELTS testi`,
+            description_uz: `Akademik lug‘at, murakkab grammatika va IELTS Reading/Speaking savollari.`,
+            questions: ieltsHardQuestions,
+          },
+        },
+        tasks: [
+          {
+            type: 'vocabulary',
+            title: `${unitTitle} lug‘at mashqi`,
+            targetWords: baseWords.slice(0, 10),
+          },
+          {
+            type: 'practice',
+            title: `${unitTitle} (${pageStart}–${pageEnd}-betlar) mustahkamlash savollari`,
+            instructionsUz: `Darslikning ${pageStart}–${pageEnd}-betlaridagi asosiy qoida va matn asosida 5 ta qisqa javob yozing.`,
+          },
+        ],
+      },
+      frozen_vocab_json: frozenVocab,
+    };
+  });
+}
 
 const BLOCKED_EXECUTABLE_EXTS = new Set([
   '.exe', '.bat', '.cmd', '.com', '.msi', '.dll', '.scr', '.pif',
@@ -739,8 +1053,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     res.json({ ok: true, deleted, storagePath: canonicalPath });
   });
 
-  // Authenticated raw media/PDF byte stream proxy for PDF.js <canvas> rendering (supports both path & materialId, zero SSRF)
-  app.get('/api/media/stream', async (req: Request, res: Response) => {
+  // Authenticated raw media/PDF byte stream proxy for PDF.js <canvas> rendering (supports both path, materialId & :bookId, zero SSRF)
+  const handleMediaStream = async (req: Request, res: Response) => {
     const authHeader =
       String(req.headers.authorization || '').trim() ||
       (req.query.token ? `Bearer ${String(req.query.token).trim()}` : '');
@@ -751,7 +1065,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
 
     const cfg = deps.resolveSupabaseConfig();
-    const materialId = String(req.query.materialId || '').trim();
+    const materialId = String(req.params.bookId || req.query.materialId || '').trim();
     let rawPath = String(req.query.path || '').trim();
     let directRemoteUrl = '';
     let localUploadRelative = '';
@@ -832,7 +1146,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const loginId = String(user?.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const role = String(user.dbRole || user.role || 'teacher').toLowerCase();
     const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
-    const isLibraryBucket = check.bucket === 'library-books' || check.bucket === 'bis-library';
+    const isLibraryBucket =
+      check.bucket === 'library-books' ||
+      check.bucket === 'course-books' ||
+      check.bucket === 'bis-library';
     const isChatShared = check.bucket === 'chat-media' || check.bucket === 'bis-chat-media';
     const isOwner = check.ownerPrefix === teacherId || (Boolean(loginId) && check.ownerPrefix === loginId);
 
@@ -841,11 +1158,56 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       return;
     }
 
+    const sendBufferWithRange = (buf: Buffer, contentType: string) => {
+      const total = buf.length;
+      const rangeHeader = String(req.headers.range || '').trim();
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=1800');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');
+        const start = rawStart ? Number.parseInt(rawStart, 10) : 0;
+        const end = rawEnd ? Number.parseInt(rawEnd, 10) : total - 1;
+        if (
+          Number.isFinite(start) &&
+          Number.isFinite(end) &&
+          start >= 0 &&
+          end >= start &&
+          start < total
+        ) {
+          const safeEnd = Math.min(total - 1, end);
+          const slice = buf.subarray(start, safeEnd + 1);
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${safeEnd}/${total}`);
+          res.setHeader('Content-Length', String(slice.length));
+          res.send(slice);
+          return;
+        }
+      }
+
+      res.setHeader('Content-Length', String(total));
+      res.send(buf);
+    };
+
     const canonicalPath = `${check.bucket}/${check.objectPath}`;
     const ext = path.extname(check.objectPath).toLowerCase();
     const fallbackMime =
       ext === '.pdf'
         ? 'application/pdf'
+        : ext === '.docx'
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : ext === '.doc'
+        ? 'application/msword'
+        : ext === '.pptx'
+        ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+        : ext === '.epub'
+        ? 'application/epub+zip'
+        : ext === '.txt' || ext === '.md'
+        ? 'text/plain; charset=utf-8'
         : ext === '.png'
         ? 'image/png'
         : ext === '.jpg' || ext === '.jpeg'
@@ -860,11 +1222,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     if (isR2Configured()) {
       const obj = await getObjectBufferFromR2(canonicalPath);
       if (obj && obj.buffer.length > 0) {
-        res.setHeader('Content-Type', obj.contentType || fallbackMime);
-        res.setHeader('Content-Disposition', 'inline');
-        res.setHeader('Cache-Control', 'private, max-age=1800');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.send(obj.buffer);
+        sendBufferWithRange(obj.buffer, obj.contentType || fallbackMime);
         return;
       }
     }
@@ -884,14 +1242,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         });
         if (resp.ok) {
           const buf = Buffer.from(await resp.arrayBuffer());
-          res.setHeader(
-            'Content-Type',
-            String(resp.headers.get('content-type') || fallbackMime).split(';')[0]
-          );
-          res.setHeader('Content-Disposition', 'inline');
-          res.setHeader('Cache-Control', 'private, max-age=1800');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.send(buf);
+          sendBufferWithRange(buf, String(resp.headers.get('content-type') || fallbackMime).split(';')[0]);
           return;
         }
       } catch {
@@ -903,16 +1254,16 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const safeLocalName = path.basename(check.objectPath);
     const localFullPath = path.resolve(deps.uploadsDir, safeLocalName);
     if (localFullPath.startsWith(path.resolve(deps.uploadsDir)) && fs.existsSync(localFullPath)) {
-      res.setHeader('Content-Type', fallbackMime);
-      res.setHeader('Content-Disposition', 'inline');
-      res.setHeader('Cache-Control', 'private, max-age=1800');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.sendFile(localFullPath);
+      const buf = fs.readFileSync(localFullPath);
+      sendBufferWithRange(buf, fallbackMime);
       return;
     }
 
     res.status(404).json({ ok: false, error: 'Fayl topilmadi' });
-  });
+  };
+
+  app.get('/api/media/stream', handleMediaStream);
+  app.get('/api/media/stream/:bookId', handleMediaStream);
 
   // ==========================================================================
   // 1A. STRICT YOUTUBE LINK VALIDATOR (oEmbed verification)
@@ -1149,15 +1500,30 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let unitTitles: string[] = [];
+    let kitPageRanges: Record<number, string> = {};
     if (isUuid(bookId)) {
-      const bRes = await sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`);
+      const [bRes, kitsRes] = await Promise.all([
+        sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`),
+        sbRest(cfg, 'GET', `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}&order=unit_number.asc&limit=60`),
+      ]);
       const bk = bRes.ok && Array.isArray(bRes.data) ? bRes.data[0] : null;
-      if (Array.isArray(bk?.analysis_json?.unitTitles)) {
+      const kits = kitsRes.ok && Array.isArray(kitsRes.data) ? kitsRes.data : [];
+      if (kits.length > 0) {
+        unitTitles = kits.map((k: any) => String(k.unit_title || `Unit ${k.unit_number}`).trim());
+        kits.forEach((k: any) => {
+          const uNum = Number(k.unit_number) || 1;
+          kitPageRanges[uNum] = `${k.page_start || (uNum - 1) * 8 + 1}-${k.page_end || uNum * 8}`;
+        });
+      } else if (Array.isArray(bk?.analysis_json?.unitTitles)) {
         unitTitles = bk.analysis_json.unitTitles;
+      } else if (Array.isArray(bk?.analysis_json?.units)) {
+        unitTitles = bk.analysis_json.units.map((u: any, idx: number) =>
+          String(u?.title || `Unit ${u?.unit_number || idx + 1}`).trim()
+        );
       }
     }
 
-    const safeTotal = Math.max(1, Math.min(30, Number(totalUnits) || unitTitles.length || 12));
+    const safeTotal = Math.max(1, Math.min(60, unitTitles.length || Number(totalUnits) || 12));
     const safeCurrent = Math.max(1, Math.min(safeTotal, Number(currentUnit) || 1));
     const safePerUnit = Math.max(1, Math.min(4, Number(lessonsPerUnit) || 1));
     const remainingUnits = safeTotal - safeCurrent + 1;
@@ -1187,8 +1553,25 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       startDateIso: String(startDate || getTashkentNow().date),
     });
 
-    const weeksEstimate = Math.max(1, Math.ceil(totalLessonsNeeded / 3));
+    const daysPerWeek = String(scheduleDays || '').toLowerCase().includes('har') ? 5 : 3;
+    const weeksEstimate = Math.max(1, Math.ceil(totalLessonsNeeded / daysPerWeek));
     const finishDate = pacing[pacing.length - 1]?.dateIso || startDate;
+
+    const unifiedSlots = pacing.map((item, idx) => {
+      const uNum = safeCurrent + Math.min(remainingUnits - 1, Math.floor(idx / safePerUnit));
+      const realTitle = unitTitles[uNum - 1] || item.topicTitle || `Unit ${uNum}`;
+      const pageRange = kitPageRanges[uNum] || `${(uNum - 1) * 8 + 1}-${uNum * 8}`;
+      return {
+        lessonIndex: idx + 1,
+        lessonNumber: idx + 1,
+        unitNumber: uNum,
+        dateIso: item.dateIso,
+        unitRange: item.unitRange || `Unit ${uNum}`,
+        unitTitle: realTitle,
+        topicTitle: realTitle,
+        pageRange,
+      };
+    });
 
     res.json({
       ok: true,
@@ -1198,15 +1581,12 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       currentUnit: safeCurrent,
       totalUnits: safeTotal,
       totalLessons: totalLessonsNeeded,
+      totalRemainingLessons: totalLessonsNeeded,
+      lessonsPerMonth: daysPerWeek * 4,
       finishDate,
-      schedule: pacing.map((item, idx) => ({
-        lessonIndex: idx + 1,
-        unitNumber: safeCurrent + Math.min(remainingUnits - 1, Math.floor(idx / safePerUnit)),
-        dateIso: item.dateIso,
-        unitRange: item.unitRange,
-        topicTitle: item.topicTitle,
-        pageRange: `${(safeCurrent + Math.floor(idx / safePerUnit) - 1) * 8 + 1}-${(safeCurrent + Math.floor(idx / safePerUnit)) * 8}`,
-      })),
+      estimatedFinishDate: finishDate,
+      slots: unifiedSlots,
+      schedule: unifiedSlots,
     });
   });
 
@@ -1494,7 +1874,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       file_path: storagePath || signedUrl,
       total_units: detectedUnits,
       total_lessons: totalLessons,
-      status: 'ready',
+      status: 'indexing',
       created_at: nowIso,
     };
 
@@ -1534,7 +1914,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       writeLocalStore(store);
     }
 
-    // Respond IMMEDIATELY to UI (zero 1-hour spinner!)
+    // Respond IMMEDIATELY to UI (1-3s, zero 1-hour spinner!)
     res.status(201).json({
       ok: true,
       storage: storageProvider,
@@ -1542,13 +1922,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         ...bookRecord,
         storagePath: storagePath || undefined,
         signedUrl: signedUrl || undefined,
+        streamUrl: `/api/media/stream/${encodeURIComponent(bookId)}`,
       },
       chunksIndexed: initialParsed.chunks.length,
       unitsDetected: detectedUnits,
       schedule: scheduleRows,
     });
 
-    // Background async RAG parsing + NVIDIA embeddings (never blocks book upload response)
+    // Background async RAG parsing + NVIDIA embeddings + frozen book_unit_kits + book_indexed notification
     void (async () => {
       try {
         let extractedText = quickText;
@@ -1568,8 +1949,50 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         if (!extractedText || extractedText.trim().length < 20) {
           extractedText = `${safeTitle}\nUnit 1: Asosiy mavzu va mashqlar.`;
         }
-        const { chunks } = detectUnitsAndChunkText(extractedText, safeTitle);
-        const limitedChunks = chunks.slice(0, 100);
+        const parsedFull = detectUnitsAndChunkText(extractedText, safeTitle);
+        const limitedChunks = parsedFull.chunks.slice(0, 100);
+        let detectedUnitsList = parsedFull.units;
+
+        // If regex found fewer than 2 units, try AI TOC extraction ONCE from the opening pages/title
+        if (detectedUnitsList.length < 2) {
+          try {
+            const tocSample = extractedText.slice(0, 4500);
+            const aiToc = await callNvidiaChat({
+              tier: 'fast',
+              maxTokens: 900,
+              temperature: 0.2,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You extract the real Table of Contents / Units list of a textbook. Return STRICT JSON ONLY: {"total_units": number, "units": [{"unit_number": 1, "title": "Real Unit Title", "page_start": 1, "page_end": 10}]}. Use actual unit titles from the text or standard syllabus for this named book. Maximum 24 units.',
+                },
+                {
+                  role: 'user',
+                  content: `Book title: "${safeTitle}"\nExcerpt:\n${tocSample}`,
+                },
+              ],
+            }).catch(() => null);
+            const parsedToc = parseJsonSafely(aiToc?.text || '');
+            if (Array.isArray(parsedToc?.units) && parsedToc.units.length >= 2) {
+              detectedUnitsList = parsedToc.units.slice(0, 30).map((u: any, idx: number) => ({
+                unitNumber: Number(u.unit_number) || idx + 1,
+                label: `Unit ${Number(u.unit_number) || idx + 1}`,
+                title: String(u.title || `Unit ${idx + 1}`).trim(),
+                startChunkIndex: 0,
+                endChunkIndex: 0,
+                pageStart: Math.max(1, Number(u.page_start) || idx * 8 + 1),
+                pageEnd: Math.max(1, Number(u.page_end) || (idx + 1) * 8),
+                sampleExcerpt: '',
+              }));
+            }
+          } catch {
+            // fallback cleanly to regex units
+          }
+        }
+
+        const finalUnitsCount = Math.max(1, detectedUnitsList.length || detectedUnits);
+
         const embeddings: Array<number[] | null> = new Array(limitedChunks.length).fill(null);
         const batchSize = 16;
         for (let i = 0; i < limitedChunks.length; i += batchSize) {
@@ -1599,19 +2022,158 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
             keywords: c.keywords,
           },
         }));
-        if (persistedToSupabase && chunkRows.length > 0) {
-          for (let i = 0; i < chunkRows.length; i += 25) {
-            await sbRest(cfg, 'POST', 'library_chunks', chunkRows.slice(i, i + 25), 'return=minimal').catch(() => {});
+
+        const frozenKits = buildFrozenBookUnitKits({
+          bookId,
+          bookTitle: safeTitle,
+          units: detectedUnitsList,
+          chunks: limitedChunks,
+        });
+
+        const frozenAnalysis = {
+          level: 'Pre-Intermediate',
+          cefr_level: 'Pre-Intermediate',
+          summaryUz: `${safeTitle} darsligi ${finalUnitsCount} ta Unit bo‘yicha indekslangan va dars/uyga vazifa uchun tayyor.`,
+          summary_uz: `${safeTitle} darsligi ${finalUnitsCount} ta Unit bo‘yicha indekslangan va dars/uyga vazifa uchun tayyor.`,
+          totalUnits: finalUnitsCount,
+          total_units: finalUnitsCount,
+          unitTitles: frozenKits.map((k) => String(k.unit_title)),
+          units: frozenKits.map((k) => ({
+            unit_number: k.unit_number,
+            title: k.unit_title,
+            page_start: k.page_start,
+            page_end: k.page_end,
+            focus: k.summary_uz,
+          })),
+          compatibleTestTypes: ['vocabulary_match', 'reading_quiz', 'grammar_practice', 'speaking_prompts', 'dictation'],
+          compatible_test_types: [
+            "Lug'at va Dictation",
+            'Reading va tushunish testi',
+            'Grammatika mashqlari',
+            'Speaking savollari',
+          ],
+          analyzedAt: getTashkentNow().iso,
+        };
+
+        if (persistedToSupabase) {
+          if (chunkRows.length > 0) {
+            for (let i = 0; i < chunkRows.length; i += 25) {
+              await sbRest(cfg, 'POST', 'library_chunks', chunkRows.slice(i, i + 25), 'return=minimal').catch(() => {});
+            }
           }
-        } else if (!persistedToSupabase && chunkRows.length > 0) {
+          if (frozenKits.length > 0) {
+            await sbRest(
+              cfg,
+              'POST',
+              'book_unit_kits?on_conflict=book_id,unit_number',
+              frozenKits,
+              'resolution=merge-duplicates,return=minimal'
+            ).catch(() => {});
+          }
+          await sbRest(
+            cfg,
+            'PATCH',
+            `library_books?id=eq.${encodeURIComponent(bookId)}`,
+            {
+              status: 'ready',
+              total_units: finalUnitsCount,
+              analysis_json: frozenAnalysis,
+            },
+            'return=minimal'
+          ).catch(() => {});
+        } else {
           const store = readLocalStore();
-          store.chunks.push(...chunkRows.map((c) => ({ ...c, embedding: null })));
+          if (chunkRows.length > 0) {
+            store.chunks.push(...chunkRows.map((c) => ({ ...c, embedding: null })));
+          }
+          const idx = store.books.findIndex((b) => b.id === bookId);
+          if (idx >= 0) {
+            store.books[idx].status = 'ready';
+            store.books[idx].total_units = finalUnitsCount;
+          }
           writeLocalStore(store);
         }
+
+        // Notify teacher that background indexing + unit freezing completed
+        await emitTeacherNotification({
+          teacherId,
+          groupId: groupId || undefined,
+          type: 'book_indexed',
+          categoryTag: 'Kutubxona',
+          title: `"${safeTitle}" kitobi tayyor (${finalUnitsCount} ta Unit)`,
+          body: `"${safeTitle}" darsligi to‘liq tahlil qilindi: ${finalUnitsCount} ta Unit va ${chunkRows.length} ta bo‘lim bazaga saqlandi.`,
+          actionUrl: '/app/my-lessons',
+        }).catch(() => {});
       } catch (bgErr: any) {
         console.warn('[ragRoutes] Background book chunk indexing warning:', bgErr?.message || bgErr);
+        if (persistedToSupabase) {
+          await sbRest(
+            cfg,
+            'PATCH',
+            `library_books?id=eq.${encodeURIComponent(bookId)}`,
+            { status: 'ready' },
+            'return=minimal'
+          ).catch(() => {});
+        }
       }
     })();
+  });
+
+  // Delete book + R2 object + DB rows (supports cancel/cleanup and library removal)
+  app.delete('/api/library/books/:bookId', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const role = String(user.dbRole || user.role || 'teacher').toLowerCase();
+    const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
+    const bookId = String(req.params.bookId || '').trim();
+    if (!bookId) {
+      res.status(400).json({ ok: false, error: 'Kitob identifikatori kerak' });
+      return;
+    }
+
+    const cfg = deps.resolveSupabaseConfig();
+    let filePath = '';
+
+    if (cfg.url && cfg.serviceKey && isUuid(bookId)) {
+      const existing = await sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`);
+      const row = existing.ok && Array.isArray(existing.data) ? existing.data[0] : null;
+      if (row) {
+        if (!isAdmin && String(row.teacher_id || '') !== teacherId) {
+          res.status(403).json({ ok: false, error: "Ushbu kitobni o'chirish huquqi yo'q" });
+          return;
+        }
+        filePath = String(row.file_path || '').trim();
+        await Promise.all([
+          sbRest(cfg, 'DELETE', `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {}),
+          sbRest(cfg, 'DELETE', `library_chunks?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {}),
+          sbRest(cfg, 'DELETE', `lesson_unit_schedule?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {}),
+        ]);
+        await sbRest(cfg, 'DELETE', `library_books?id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal');
+      }
+    }
+
+    const store = readLocalStore();
+    const localBook = store.books.find((b) => b.id === bookId);
+    if (localBook && (isAdmin || localBook.teacher_id === teacherId)) {
+      if (!filePath) filePath = String(localBook.file_path || '').trim();
+      store.books = store.books.filter((b) => b.id !== bookId);
+      store.chunks = store.chunks.filter((c) => c.book_id !== bookId);
+      store.schedules = store.schedules.filter((s) => s.book_id !== bookId);
+      writeLocalStore(store);
+    }
+
+    let r2Deleted = false;
+    if (filePath && !filePath.startsWith('http://') && !filePath.startsWith('https://')) {
+      if (isR2Configured()) {
+        r2Deleted = await deleteObjectFromR2(filePath);
+      }
+    }
+
+    res.json({ ok: true, id: bookId, r2Deleted });
   });
 
   app.get('/api/library/books', async (req: Request, res: Response) => {
@@ -1642,7 +2204,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
             (b) => String(b.group_id || '') === groupId && b.is_center_book !== true
           );
         } else if (scope === 'center') {
-          books = books.filter((b) => b.is_center_book === true || !b.group_id);
+          books = books.filter((b) => b.is_center_book === true && !b.group_id);
         } else if (groupId) {
           books = books.filter(
             (b) => !b.group_id || b.group_id === groupId || b.is_center_book === true
@@ -1664,7 +2226,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           return b.teacher_id === teacherId && b.group_id === groupId && b.is_center_book !== true;
         }
         if (scope === 'center') {
-          return b.is_center_book === true || !b.group_id;
+          return b.is_center_book === true && !b.group_id;
         }
         return (
           (b.teacher_id === teacherId || b.is_center_book === true) &&
@@ -1687,8 +2249,257 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       ok: true,
       books: books.map((b) => ({
         ...b,
+        unitTitles:
+          Array.isArray(b.analysis_json?.unitTitles) && b.analysis_json.unitTitles.length > 0
+            ? b.analysis_json.unitTitles
+            : Array.isArray(b.analysis_json?.units)
+              ? b.analysis_json.units.map((u: any) => String(u?.title || '').trim()).filter(Boolean)
+              : undefined,
         schedule: scheduleByBook.get(b.id) || [],
       })),
+    });
+  });
+
+  // ==========================================================================
+  // 2B. FROZEN BOOK UNIT KITS BANK (Zero-token instant read + auto-seed once)
+  //     GET /api/library/books/:bookId/kits
+  //     GET /api/library/books/:bookId
+  // ==========================================================================
+  async function loadOrSeedFrozenUnitKits(
+    cfg: { url: string; serviceKey: string },
+    bookId: string,
+    bookTitleFallback = 'Darslik',
+    totalUnitsFallback = 12,
+    knownUnitTitles: string[] = []
+  ): Promise<any[]> {
+    if (isUuid(bookId)) {
+      const existingRes = await sbRest(
+        cfg,
+        'GET',
+        `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}&order=unit_number.asc&limit=60`
+      );
+      if (existingRes.ok && Array.isArray(existingRes.data) && existingRes.data.length > 0) {
+        // Ensure every kit has 3-tier structure (upgrade older Phase 1 kits on the fly without AI tokens)
+        const needsTierUpgrade = existingRes.data.some(
+          (k: any) => !k?.frozen_homework_json?.tiers?.standard?.questions?.length
+        );
+        if (!needsTierUpgrade) {
+          return existingRes.data;
+        }
+        const upgraded = buildFrozenBookUnitKits({
+          bookId,
+          bookTitle: bookTitleFallback,
+          units: existingRes.data.map((k: any) => ({
+            unitNumber: Number(k.unit_number) || 1,
+            title: String(k.unit_title || `Unit ${k.unit_number}`),
+            pageStart: Number(k.page_start) || 1,
+            pageEnd: Number(k.page_end) || 8,
+            sampleExcerpt: String(k.summary_uz || ''),
+          })),
+          chunks: existingRes.data.map((k: any) => ({
+            unitNumber: Number(k.unit_number) || 1,
+            pageApprox: Number(k.page_start) || 1,
+            contentText: String(k.summary_uz || ''),
+            keywords: Array.isArray(k.frozen_vocab_json)
+              ? k.frozen_vocab_json.map((v: any) => String(v?.word || v || '')).filter(Boolean)
+              : [],
+          })),
+        });
+        await sbRest(
+          cfg,
+          'POST',
+          'book_unit_kits?on_conflict=book_id,unit_number',
+          upgraded,
+          'resolution=merge-duplicates,return=minimal'
+        ).catch(() => {});
+        return upgraded;
+      }
+
+      // Seed once from existing chunks or book metadata
+      const chunksRes = await sbRest(
+        cfg,
+        'GET',
+        `library_chunks?book_id=eq.${encodeURIComponent(bookId)}&select=unit_number,page_number,content,metadata&order=page_number.asc&limit=80`
+      );
+      const dbChunks = chunksRes.ok && Array.isArray(chunksRes.data) ? chunksRes.data : [];
+      const unitCount = Math.max(
+        1,
+        Math.min(40, knownUnitTitles.length || Number(totalUnitsFallback) || 12)
+      );
+      const unitsToBuild = Array.from({ length: unitCount }, (_, idx) => {
+        const uNum = idx + 1;
+        const unitCh = dbChunks.find((c: any) => Number(c.unit_number) === uNum);
+        return {
+          unitNumber: uNum,
+          title:
+            knownUnitTitles[idx] ||
+            String(unitCh?.metadata?.unitLabel || `Unit ${uNum}`),
+          pageStart: Number(unitCh?.page_number) || idx * 8 + 1,
+          pageEnd: (Number(unitCh?.page_number) || idx * 8 + 1) + 7,
+          sampleExcerpt: String(unitCh?.content || '').slice(0, 240),
+        };
+      });
+      const seeded = buildFrozenBookUnitKits({
+        bookId,
+        bookTitle: bookTitleFallback,
+        units: unitsToBuild,
+        chunks: dbChunks.map((c: any) => ({
+          unitNumber: Number(c.unit_number) || 1,
+          pageApprox: Number(c.page_number) || 1,
+          contentText: String(c.content || ''),
+          keywords: Array.isArray(c.metadata?.keywords) ? c.metadata.keywords : [],
+        })),
+      });
+      await sbRest(
+        cfg,
+        'POST',
+        'book_unit_kits?on_conflict=book_id,unit_number',
+        seeded,
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
+      return seeded;
+    }
+
+    // Non-UUID library material fallback (deterministic, 0 AI tokens)
+    const safeCount = Math.max(1, Math.min(24, knownUnitTitles.length || Number(totalUnitsFallback) || 12));
+    return buildFrozenBookUnitKits({
+      bookId,
+      bookTitle: bookTitleFallback,
+      units: Array.from({ length: safeCount }, (_, idx) => ({
+        unitNumber: idx + 1,
+        title: knownUnitTitles[idx] || `Unit ${idx + 1}`,
+        pageStart: idx * 8 + 1,
+        pageEnd: (idx + 1) * 8,
+      })),
+      chunks: [],
+    });
+  }
+
+  app.get('/api/library/books/:bookId/kits', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const bookId = String(req.params.bookId || '').trim();
+    if (!bookId) {
+      res.status(400).json({ ok: false, error: 'Kitob identifikatori kerak' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    let bookTitle = 'Darslik';
+    let totalUnits = 12;
+    let knownTitles: string[] = [];
+
+    if (isUuid(bookId)) {
+      const [bRes, mRes] = await Promise.all([
+        sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`),
+        sbRest(cfg, 'GET', `library_materials?material_id=eq.${encodeURIComponent(bookId)}&limit=1`),
+      ]);
+      const bk = bRes.ok && Array.isArray(bRes.data) ? bRes.data[0] : null;
+      const mat = mRes.ok && Array.isArray(mRes.data) ? mRes.data[0] : null;
+      if (bk && bk.is_center_book !== true && bk.teacher_id && bk.teacher_id !== teacherId) {
+        res.status(403).json({ ok: false, error: 'Ushbu kitobga ruxsat yo‘q' });
+        return;
+      }
+      bookTitle = String(bk?.title || mat?.title || bookTitle);
+      totalUnits = Number(bk?.total_units || bk?.analysis_json?.total_units || bk?.analysis_json?.totalUnits || 12);
+      if (Array.isArray(bk?.analysis_json?.unitTitles)) {
+        knownTitles = bk.analysis_json.unitTitles;
+      } else if (Array.isArray(bk?.analysis_json?.units)) {
+        knownTitles = bk.analysis_json.units.map((u: any) => String(u?.title || '').trim()).filter(Boolean);
+      } else if (Array.isArray(mat?.analysis_json?.units)) {
+        knownTitles = mat.analysis_json.units.map((u: any) => String(u?.title || '').trim()).filter(Boolean);
+      }
+    }
+
+    const kits = await loadOrSeedFrozenUnitKits(cfg, bookId, bookTitle, totalUnits, knownTitles);
+    res.json({
+      ok: true,
+      bookId,
+      bookTitle,
+      totalUnits: kits.length || totalUnits,
+      kits,
+    });
+  });
+
+  app.get('/api/library/books/:bookId', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const bookId = String(req.params.bookId || '').trim();
+    if (!bookId) {
+      res.status(400).json({ ok: false, error: 'Kitob identifikatori kerak' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    let bookRow: any = null;
+    let matRow: any = null;
+    let scheduleRows: any[] = [];
+
+    if (isUuid(bookId)) {
+      const [bRes, mRes, sRes] = await Promise.all([
+        sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`),
+        sbRest(cfg, 'GET', `library_materials?material_id=eq.${encodeURIComponent(bookId)}&limit=1`),
+        sbRest(cfg, 'GET', `lesson_unit_schedule?book_id=eq.${encodeURIComponent(bookId)}&order=lesson_index.asc&limit=100`),
+      ]);
+      bookRow = bRes.ok && Array.isArray(bRes.data) ? bRes.data[0] : null;
+      matRow = mRes.ok && Array.isArray(mRes.data) ? mRes.data[0] : null;
+      scheduleRows = sRes.ok && Array.isArray(sRes.data) ? sRes.data : [];
+    }
+
+    if (bookRow && bookRow.is_center_book !== true && bookRow.teacher_id && bookRow.teacher_id !== teacherId) {
+      res.status(403).json({ ok: false, error: 'Ushbu kitobga ruxsat yo‘q' });
+      return;
+    }
+
+    if (!bookRow && !matRow) {
+      const store = readLocalStore();
+      bookRow = store.books.find((b) => b.id === bookId && (b.teacher_id === teacherId || b.is_center_book === true)) || null;
+      if (!bookRow) {
+        res.status(404).json({ ok: false, error: 'Kitob topilmadi' });
+        return;
+      }
+    }
+
+    const title = String(bookRow?.title || matRow?.title || 'Darslik');
+    const analysis = bookRow?.analysis_json || matRow?.analysis_json || null;
+    const knownTitles = Array.isArray(analysis?.unitTitles)
+      ? analysis.unitTitles
+      : Array.isArray(analysis?.units)
+        ? analysis.units.map((u: any) => String(u?.title || '').trim()).filter(Boolean)
+        : [];
+    const totalUnits = Number(bookRow?.total_units || analysis?.total_units || analysis?.totalUnits || knownTitles.length || 12);
+    const kits = await loadOrSeedFrozenUnitKits(cfg, bookId, title, totalUnits, knownTitles);
+
+    res.json({
+      ok: true,
+      book: {
+        id: bookId,
+        title,
+        level: String(matRow?.level || analysis?.cefr_level || analysis?.level || 'Pre-Intermediate'),
+        subject: String(matRow?.subject || 'Ingliz tili'),
+        desc: String(matRow?.description || analysis?.summary_uz || analysis?.summaryUz || ''),
+        cover: String(matRow?.cover_url || ''),
+        fileUrl: String(matRow?.file_url || bookRow?.file_path || ''),
+        storagePath: String(bookRow?.file_path || ''),
+        fileName: String(matRow?.file_name || ''),
+        fileSize: String(matRow?.file_size || ''),
+        author: String(matRow?.author_name || "O'qituvchi"),
+        isCenterBook: Boolean(bookRow?.is_center_book ?? !bookRow?.group_id),
+        groupId: String(bookRow?.group_id || ''),
+        status: String(bookRow?.status || 'ready'),
+        totalUnits: kits.length || totalUnits,
+        unitTitles: kits.map((k: any) => String(k.unit_title)),
+        streamUrl: `/api/media/stream/${encodeURIComponent(bookId)}`,
+        analysis,
+        schedule: scheduleRows,
+      },
+      kits,
     });
   });
 
@@ -1703,20 +2514,33 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       return;
     }
     const teacherId = resolveTeacherUuid(user);
-    const { bookId, groupId, totalLessons, unitCount, startDate } = req.body || {};
+    const { bookId, groupId, totalLessons, unitCount, totalUnits, startDate, startDateIso, slots } = req.body || {};
     if (!bookId) {
       res.status(400).json({ ok: false, error: 'Kitob tanlanishi shart' });
       return;
     }
 
-    const scheduleRows = buildLessonUnitScheduleRows({
-      bookId: String(bookId),
-      groupId: String(groupId || ''),
-      teacherId,
-      totalLessons: Number(totalLessons) || 12,
-      unitCount: Number(unitCount) || 12,
-      startDate: String(startDate || getTashkentNow().date),
-    });
+    const scheduleRows =
+      Array.isArray(slots) && slots.length > 0
+        ? slots.slice(0, 120).map((slot: any, idx: number) => ({
+            id: crypto.randomUUID(),
+            book_id: String(bookId),
+            group_id: String(groupId || ''),
+            teacher_id: teacherId,
+            lesson_index: Number(slot.lessonIndex || slot.lessonNumber) || idx + 1,
+            lesson_date: String(slot.dateIso || slot.lesson_date || startDateIso || startDate || getTashkentNow().date).slice(0, 10),
+            unit_title: String(slot.unitTitle || slot.topicTitle || `Unit ${slot.unitNumber || idx + 1}`).slice(0, 180),
+            page_range: String(slot.pageRange || `${idx * 4 + 1}-${idx * 4 + 4}`).slice(0, 40),
+            status: 'planned' as const,
+          }))
+        : buildLessonUnitScheduleRows({
+            bookId: String(bookId),
+            groupId: String(groupId || ''),
+            teacherId,
+            totalLessons: Number(totalLessons) || 12,
+            unitCount: Number(unitCount || totalUnits) || 12,
+            startDate: String(startDate || startDateIso || getTashkentNow().date),
+          });
 
     const cfg = deps.resolveSupabaseConfig();
     let savedToSupabase = false;
@@ -2579,6 +3403,41 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       store.submissions.unshift(record);
       writeLocalStore(store);
     }
+
+    // Notify assignment owner teacher that a student submitted homework
+    void (async () => {
+      try {
+        let targetTeacherId = '';
+        let assignTitle = 'Uyga vazifa';
+        let assignGroupId = '';
+        if (cfg.url && cfg.serviceKey && isUuid(targetAssignmentId)) {
+          const aRes = await sbRest(
+            cfg,
+            'GET',
+            `homework_assignments?id=eq.${encodeURIComponent(targetAssignmentId)}&select=teacher_id,title,group_id&limit=1`
+          );
+          if (aRes.ok && Array.isArray(aRes.data) && aRes.data[0]) {
+            targetTeacherId = String(aRes.data[0].teacher_id || '');
+            assignTitle = String(aRes.data[0].title || assignTitle);
+            assignGroupId = String(aRes.data[0].group_id || '');
+          }
+        }
+        if (targetTeacherId) {
+          const submitterName = String(user.name || user.fullName || "O'quvchi");
+          await emitTeacherNotification({
+            teacherId: targetTeacherId,
+            groupId: assignGroupId || undefined,
+            type: 'homework_submitted',
+            categoryTag: 'Uyga vazifa',
+            title: `${submitterName} uyga vazifani topshirdi`,
+            body: `"${assignTitle}" topshirig‘i bo‘yicha yangi javob kelib tushdi. AI tekshiruvga yuborishingiz mumkin.`,
+            actionUrl: '/app/homework',
+          });
+        }
+      } catch {
+        // non-fatal notification
+      }
+    })();
 
     res.status(201).json({ ok: true, submission: record });
   });

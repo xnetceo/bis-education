@@ -10,6 +10,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 export const R2_ALLOWED_PREFIXES = [
   'chat-media',
   'library-books',
+  'course-books',
   'homework-files',
 ] as const;
 
@@ -36,12 +37,40 @@ export interface R2UploadResult {
 let cachedClientKey = '';
 let cachedClient: S3Client | null = null;
 
+function cleanEnvVal(v: unknown): string {
+  return String(v || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+}
+
 export function getR2Config(env: NodeJS.ProcessEnv = process.env): R2Config {
-  const accountId = String(env.R2_ACCOUNT_ID || '').trim();
-  const accessKeyId = String(env.R2_ACCESS_KEY_ID || '').trim();
-  const secretAccessKey = String(env.R2_SECRET_ACCESS_KEY || '').trim();
-  const bucketName = String(env.R2_BUCKET_NAME || '').trim();
-  let endpoint = String(env.R2_ENDPOINT || '').trim().replace(/\/+$/, '');
+  const accountId = cleanEnvVal(
+    env.R2_ACCOUNT_ID || env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID || env.CLOUDFLARE_R2_ACCOUNT_ID
+  );
+  const accessKeyId = cleanEnvVal(
+    env.R2_ACCESS_KEY_ID ||
+      env.R2_ACCESS_KEY ||
+      env.CLOUDFLARE_R2_ACCESS_KEY_ID ||
+      env.CLOUDFLARE_R2_ACCESS_KEY ||
+      env.CF_R2_ACCESS_KEY_ID ||
+      env.R2_KEY_ID ||
+      env.S3_ACCESS_KEY_ID
+  );
+  const secretAccessKey = cleanEnvVal(
+    env.R2_SECRET_ACCESS_KEY ||
+      env.R2_SECRET_KEY ||
+      env.CLOUDFLARE_R2_SECRET_ACCESS_KEY ||
+      env.CLOUDFLARE_R2_SECRET_KEY ||
+      env.CF_R2_SECRET_ACCESS_KEY ||
+      env.S3_SECRET_ACCESS_KEY
+  );
+  const bucketName = cleanEnvVal(
+    env.R2_BUCKET_NAME || env.R2_BUCKET || env.CLOUDFLARE_R2_BUCKET_NAME || env.CLOUDFLARE_R2_BUCKET || env.CF_R2_BUCKET
+  );
+  let endpoint = cleanEnvVal(
+    env.R2_ENDPOINT || env.R2_ENDPOINT_URL || env.R2_S3_ENDPOINT || env.CLOUDFLARE_R2_ENDPOINT || env.CF_R2_ENDPOINT
+  ).replace(/\/+$/, '');
   if (!endpoint && accountId) {
     endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
   }
@@ -84,6 +113,9 @@ export function normalizeR2Prefix(bucketOrPrefix?: string): R2MediaPrefix {
   const raw = String(bucketOrPrefix || '')
     .trim()
     .toLowerCase();
+  if (raw === 'course-books') {
+    return 'course-books';
+  }
   if (
     raw === 'library-books' ||
     raw === 'bis-library' ||
@@ -163,6 +195,7 @@ export function validateR2StoragePath(rawPath: string): {
     'bis-chat-media': 'chat-media',
     'bis-avatars': 'chat-media',
     'library-books': 'library-books',
+    'course-books': 'course-books',
     'bis-library': 'library-books',
     'homework-files': 'homework-files',
     'bis-homework': 'homework-files',
@@ -308,5 +341,109 @@ export async function deleteObjectFromR2(storagePath: string): Promise<boolean> 
     return true;
   } catch {
     return false;
+  }
+}
+
+export interface R2RoundtripResult {
+  configured: boolean;
+  connected: boolean;
+  bucket: string;
+  latencyMs: number;
+  writeOk: boolean;
+  readOk: boolean;
+  deleteOk: boolean;
+  missingFields?: string[];
+  error?: string;
+}
+
+/**
+ * Performs a real Cloudflare R2 write -> read -> verify -> delete roundtrip test.
+ * Never exposes credentials or secrets.
+ */
+export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    const missingFields: string[] = [];
+    if (!cfg.endpoint) missingFields.push('R2_ENDPOINT (yoki R2_ACCOUNT_ID)');
+    if (!cfg.accessKeyId) missingFields.push('R2_ACCESS_KEY_ID');
+    if (!cfg.secretAccessKey) missingFields.push('R2_SECRET_ACCESS_KEY');
+    if (!cfg.bucketName) missingFields.push('R2_BUCKET_NAME');
+    return {
+      configured: false,
+      connected: false,
+      bucket: cfg.bucketName || '',
+      latencyMs: 0,
+      writeOk: false,
+      readOk: false,
+      deleteOk: false,
+      missingFields,
+      error: `Cloudflare R2 uchun yetishmayotgan o‘zgaruvchilar: ${missingFields.join(', ')}`,
+    };
+  }
+
+  const startedAt = Date.now();
+  const probeKey = `library-books/health-check/bis-probe-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`;
+  const payload = `bis-r2-ok-${Date.now()}`;
+  let writeOk = false;
+  let readOk = false;
+  let deleteOk = false;
+
+  try {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: probeKey,
+        Body: Buffer.from(payload, 'utf8'),
+        ContentType: 'text/plain',
+      })
+    );
+    writeOk = true;
+
+    const out = await client.send(
+      new GetObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: probeKey,
+      })
+    );
+    if (out.Body) {
+      const bytes = await out.Body.transformToByteArray();
+      readOk = Buffer.from(bytes).toString('utf8') === payload;
+    }
+
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: probeKey,
+      })
+    );
+    deleteOk = true;
+
+    return {
+      configured: true,
+      connected: writeOk && readOk && deleteOk,
+      bucket: cfg.bucketName,
+      latencyMs: Date.now() - startedAt,
+      writeOk,
+      readOk,
+      deleteOk,
+      error: writeOk && readOk && deleteOk ? undefined : 'R2 roundtrip verification incomplete',
+    };
+  } catch (err: any) {
+    if (writeOk && !deleteOk) {
+      await client
+        .send(new DeleteObjectCommand({ Bucket: cfg.bucketName, Key: probeKey }))
+        .catch(() => {});
+    }
+    return {
+      configured: true,
+      connected: false,
+      bucket: cfg.bucketName,
+      latencyMs: Date.now() - startedAt,
+      writeOk,
+      readOk,
+      deleteOk,
+      error: String(err?.message || err || 'R2 connection failed').slice(0, 200),
+    };
   }
 }

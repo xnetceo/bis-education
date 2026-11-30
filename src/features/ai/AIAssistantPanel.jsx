@@ -37,6 +37,24 @@ import {
 
 const PINNED_STORAGE_KEY = 'bis_ai_pinned_convs_v1';
 const UNREAD_STORAGE_KEY = 'bis_ai_unread_convs_v1';
+const LAST_CONV_STORAGE_KEY = 'bis_ai_last_conv_v1';
+
+function loadLastConvId() {
+  try {
+    return localStorage.getItem(LAST_CONV_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function saveLastConvId(id) {
+  try {
+    if (id) localStorage.setItem(LAST_CONV_STORAGE_KEY, id);
+    else localStorage.removeItem(LAST_CONV_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadIdSet(key) {
   try {
@@ -101,15 +119,71 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     activeConvIdRef.current = conversationId;
   }, [conversationId]);
 
+  const hasAutoRestoredRef = useRef(false);
+  const userInteractedRef = useRef(false);
+  const isLoadingRef = useRef(false);
+  const messagesLenRef = useRef(0);
+
+  useEffect(() => {
+    isLoadingRef.current = isLoading;
+  }, [isLoading]);
+
+  useEffect(() => {
+    messagesLenRef.current = messages.length;
+  }, [messages.length]);
+
+  const mapConversationMessages = useCallback((conv) => {
+    if (!conv || !Array.isArray(conv.messages)) return [];
+    return conv.messages.map((m, idx) => ({
+      id: m.id || `${conv.id || 'conv'}-${idx}`,
+      role: m.role === 'user' ? 'user' : 'assistant',
+      content: m.content || m.text || '',
+      userPrompt:
+        idx > 0 && conv.messages[idx - 1]?.role === 'user'
+          ? conv.messages[idx - 1].content || conv.messages[idx - 1].text || ''
+          : '',
+      sources: Array.isArray(m.sources) ? m.sources : Array.isArray(m.citations) ? m.citations : [],
+      actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
+      thinkingSteps: Array.isArray(m.thinkingSteps) ? m.thinkingSteps : [],
+      durationSec: typeof m.durationSec === 'number' ? m.durationSec : undefined,
+      isFresh: false,
+    }));
+  }, []);
+
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
     try {
       const list = await fetchAIConversations();
-      setConversations(Array.isArray(list) ? list : []);
+      const safeList = (Array.isArray(list) ? [...list] : []).sort((a, b) =>
+        String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''))
+      );
+      setConversations(safeList);
+
+      // Auto-restore the teacher's last active conversation after page reload,
+      // ONLY if the user has not already started a new message or selected a chat.
+      if (
+        !hasAutoRestoredRef.current &&
+        !userInteractedRef.current &&
+        !isLoadingRef.current &&
+        !activeConvIdRef.current &&
+        messagesLenRef.current === 0 &&
+        safeList.length > 0
+      ) {
+        hasAutoRestoredRef.current = true;
+        const savedId = loadLastConvId();
+        const target =
+          (savedId ? safeList.find((c) => c.id === savedId) : null) || safeList[0];
+        if (target && Array.isArray(target.messages) && target.messages.length > 0) {
+          activeConvIdRef.current = target.id;
+          setConversationId(target.id);
+          saveLastConvId(target.id);
+          setMessages(mapConversationMessages(target));
+        }
+      }
     } finally {
       setHistoryLoading(false);
     }
-  }, []);
+  }, [mapConversationMessages]);
 
   const loadFeedback = useCallback(async (ratingFilter = 'issues') => {
     setFeedbackData((prev) => ({ ...prev, loading: true, filter: ratingFilter }));
@@ -191,8 +265,11 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
   const handleStartNewChat = () => {
     sessionTokenRef.current += 1;
+    hasAutoRestoredRef.current = true;
+    userInteractedRef.current = true;
     activeConvIdRef.current = '';
     setConversationId('');
+    saveLastConvId('');
     setMessages([]);
     setInput('');
     setAttachedImage(null);
@@ -214,22 +291,13 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       return;
     }
     sessionTokenRef.current += 1;
+    hasAutoRestoredRef.current = true;
     activeConvIdRef.current = conv.id || '';
     setConversationId(conv.id || '');
+    saveLastConvId(conv.id || '');
     setIsLoading(false);
     setSendingHasImage(false);
-    const loadedMsgs = Array.isArray(conv.messages)
-      ? conv.messages.map((m, idx) => ({
-          id: m.id || `${conv.id || 'conv'}-${idx}`,
-          role: m.role === 'user' ? 'user' : 'assistant',
-          content: m.content || '',
-          userPrompt: idx > 0 && conv.messages[idx - 1]?.role === 'user' ? conv.messages[idx - 1].content : '',
-          sources: Array.isArray(m.sources) ? m.sources : Array.isArray(m.citations) ? m.citations : [],
-          actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
-          isFresh: false,
-        }))
-      : [];
-    setMessages(loadedMsgs);
+    setMessages(mapConversationMessages(conv));
     setErrorBanner('');
     setActiveView('chat');
     setMenuConvId(null);
@@ -285,7 +353,9 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     if (ok) {
       setConversations((prev) => prev.filter((c) => c.id !== id));
       if (conversationId === id) {
+        activeConvIdRef.current = '';
         setConversationId('');
+        saveLastConvId('');
         setMessages([]);
       }
     }
@@ -334,6 +404,8 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     };
 
     const requestToken = sessionTokenRef.current;
+    userInteractedRef.current = true;
+    hasAutoRestoredRef.current = true;
     const requestConvId = activeConvIdRef.current || conversationId;
     const nextHistory = [...messages, userMsg];
     setMessages(nextHistory);
@@ -348,8 +420,13 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         mode: customMode,
         imageDataUrl: currentImage?.dataUrl || '',
         groupId: activeGroupId || '',
+        unit: activeGroup?.unit || activeGroup?.unitCode || '',
       });
-      const thinkingSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const elapsedFallbackSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const durationSec =
+        typeof result?.durationSec === 'number' && result.durationSec > 0
+          ? result.durationSec
+          : elapsedFallbackSec;
 
       const replyText =
         typeof result === 'string'
@@ -377,6 +454,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         if (result && typeof result === 'object' && result.conversationId) {
           activeConvIdRef.current = result.conversationId;
           setConversationId(result.conversationId);
+          saveLastConvId(result.conversationId);
         }
 
         const aiMsg = {
@@ -386,20 +464,9 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           userPrompt: finalPrompt,
           actionsExecuted,
           sources,
-          thinkingSteps:
-            Array.isArray(result?.thinkingSteps) && result.thinkingSteps.length > 0
-              ? result.thinkingSteps
-              : [
-                  {
-                    label: 'So‘rov va guruh konteksti tekshirildi',
-                    detail: 'Joriy guruh ma’lumotlari va ustoz afzalliklari ko‘rib chiqildi.',
-                  },
-                  {
-                    label: 'Javob shakllantirildi',
-                    detail: 'Amaliy va qisqa ko‘rinishda tayyorlandi.',
-                  },
-                ],
-          thinkingSeconds,
+          thinkingSteps: Array.isArray(result?.thinkingSteps) ? result.thinkingSteps : [],
+          durationSec,
+          thinkingSeconds: durationSec,
           isFresh: true,
           rating: '',
           reported: false,
@@ -496,33 +563,32 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
         >
           <div
             id="aiAssistantWindow"
-            className="relative w-full h-full md:w-[560px] lg:w-[620px] md:max-w-[94vw] border-l border-slate-200/85 dark:border-slate-800 bg-white dark:bg-[#0D111C] shadow-[-16px_0_50px_rgba(15,23,42,0.22)] flex flex-col overflow-hidden"
+            className="relative w-full h-full md:w-[560px] lg:w-[620px] md:max-w-[94vw] border-l border-slate-200/85 dark:border-white/[0.08] bg-white dark:bg-[#0E1116] shadow-[-16px_0_50px_rgba(15,23,42,0.22)] flex flex-col overflow-hidden"
           >
             {/* Top Header Bar */}
-            <div className="relative z-20 flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-slate-800/90 bg-white dark:bg-[#0D111C]">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="relative z-20 flex items-center justify-between gap-2 px-3 sm:px-4 py-3 border-b border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0E1116]">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
                 <button
                   type="button"
                   id="btnAiMobileBack"
                   onClick={() => (activeView !== 'chat' ? setActiveView('chat') : setAiModalOpen(false))}
-                  className="md:hidden inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[13px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]"
                   aria-label="Orqaga"
                 >
                   <ArrowLeft size={18} />
-                  <span>Orqaga</span>
                 </button>
 
-                <div className="flex items-center gap-2.5">
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
                     <AssistantBadgeIcon className="w-5 h-5" />
                   </span>
-                  <span className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white">
+                  <span className="text-[14px] sm:text-[15px] font-bold tracking-tight text-slate-900 dark:text-white truncate whitespace-nowrap">
                     Ustoz yordamchisi
                   </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   id="btnAiNewChat"
@@ -583,8 +649,8 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
             {/* Body: History | Feedback Review | Active Chat Canvas */}
             <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
               {activeView === 'history' ? (
-                <div id="aiHistoryDrawer" className="flex-1 flex flex-col min-h-0 bg-slate-50/60 dark:bg-[#111521]">
-                  <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/70 dark:border-slate-800">
+                <div id="aiHistoryDrawer" className="flex-1 flex flex-col min-h-0 bg-slate-50/60 dark:bg-[#0E1116]">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200/70 dark:border-white/[0.08]">
                     <div className="flex items-center gap-1.5">
                       {(['all', 'pinned', 'unread']).map((fkey) => (
                         <button
@@ -893,14 +959,21 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                         )
                       )}
 
-                      {isLoading && <AiThinkingIndicator hasImage={sendingHasImage} />}
+                      {isLoading && (
+                        <AiThinkingIndicator
+                          hasImage={sendingHasImage}
+                          groupName={activeGroup?.name || ''}
+                          bookTitle={activeGroup?.bookTitle || ''}
+                          unitLabel={activeGroup?.unit || activeGroup?.unitCode || ''}
+                        />
+                      )}
 
                       <div ref={messagesEndRef} />
                     </div>
                   )}
 
                   {/* Bottom Composer Area */}
-                  <div className="px-4 pb-4 pt-3 border-t border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-[#0D111C]">
+                  <div className="px-4 pb-4 pt-3 border-t border-slate-200/70 dark:border-white/[0.08] bg-white dark:bg-[#0E1116]">
                     {errorBanner && (
                       <div className="mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[12.5px] font-semibold text-rose-600 dark:text-rose-400">
                         {errorBanner}
@@ -908,7 +981,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                     )}
 
                     {attachedImage && (
-                      <div className="mb-2 inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-1.5 pr-2.5">
+                      <div className="mb-2 inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#151922] p-1.5 pr-2.5">
                         <img
                           src={attachedImage.dataUrl}
                           alt={attachedImage.name}
@@ -934,7 +1007,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
                         e.preventDefault();
                         handleSend();
                       }}
-                      className="flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#131A2A] px-2.5 py-2 focus-within:border-blue-600 transition-colors"
+                      className="flex items-center gap-2 rounded-2xl border border-slate-300/90 dark:border-white/[0.1] bg-white dark:bg-[#151922] px-2.5 py-2 focus-within:border-blue-600 dark:focus-within:border-indigo-400/60 transition-colors"
                     >
                       <input
                         ref={imageInputRef}

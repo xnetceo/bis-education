@@ -699,6 +699,41 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         body_text TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.notifications (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL,
+        group_id VARCHAR(120),
+        type VARCHAR(64) NOT NULL DEFAULT 'general',
+        title VARCHAR(240) NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        action_url VARCHAR(320) NOT NULL DEFAULT '',
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        scheduled_for TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.book_unit_kits (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        book_id UUID NOT NULL,
+        unit_number INT NOT NULL,
+        unit_title VARCHAR(240) NOT NULL DEFAULT '',
+        page_start INT NOT NULL DEFAULT 1,
+        page_end INT NOT NULL DEFAULT 1,
+        summary_uz TEXT NOT NULL DEFAULT '',
+        recommended_test_types JSONB NOT NULL DEFAULT '[]'::jsonb,
+        frozen_homework_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        frozen_vocab_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (book_id, unit_number)
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.ai_feedback_lessons (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        message_id VARCHAR(160) NOT NULL DEFAULT '',
+        rating VARCHAR(24) NOT NULL DEFAULT 'up',
+        comment TEXT NOT NULL DEFAULT '',
+        learned_rule TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
     ];
     for (const stmt of statements) {
       try {

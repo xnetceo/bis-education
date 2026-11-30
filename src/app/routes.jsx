@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AuthProvider, useAuth } from '../features/auth/AuthContext';
 import { ThemeProvider } from '../shared/hooks/useTheme';
 import { ToastProvider } from '../shared/hooks/useToast';
@@ -14,11 +14,17 @@ import JournalScreen from '../features/journal/JournalScreen';
 import FinanceScreen from '../features/finance/FinanceScreen';
 import MyLessonsScreen from '../features/lessons/MyLessonsScreen';
 import LessonsScreen from '../features/lessons/LessonsScreen';
+import BookDetailPage from '../features/lessons/BookDetailPage';
 import HomeworkScreen from '../features/homework/HomeworkScreen';
 import TimetableScreen from '../features/timetable/TimetableScreen';
 import MessengerScreen from '../features/messenger/MessengerScreen';
 import RankingScreen from '../features/ranking/RankingScreen';
 import CabinetScreen from '../features/cabinet/CabinetScreen';
+
+function LibraryBookRedirect() {
+  const { bookId } = useParams();
+  return <Navigate to={`/app/library/${encodeURIComponent(bookId || '')}`} replace />;
+}
 
 function ProtectedRoute({ children, allowedRoles }) {
   const { isAuthenticated, isLoading, role } = useAuth();
@@ -65,6 +71,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<PublicRoute><LoginPage /></PublicRoute>} />
       <Route path="/profile-select" element={<PublicRoute><ProfileSelectPage /></PublicRoute>} />
+      <Route path="/library/:bookId" element={<ProtectedRoute><LibraryBookRedirect /></ProtectedRoute>} />
 
       <Route
         path="/app"
@@ -84,6 +91,7 @@ function AppRoutes() {
         <Route path="students/:sectionKey" element={<FinanceScreen />} />
         <Route path="my-lessons" element={<MyLessonsScreen />} />
         <Route path="lessons" element={<LessonsScreen />} />
+        <Route path="library/:bookId" element={<BookDetailPage />} />
         <Route path="homework" element={<HomeworkScreen />} />
         <Route path="timetable" element={<TimetableScreen />} />
         <Route path="messages" element={<MessengerScreen />} />

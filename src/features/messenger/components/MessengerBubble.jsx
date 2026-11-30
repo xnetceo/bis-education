@@ -171,6 +171,17 @@ function MessageDeliveryTick({ status }) {
       </span>
     );
   }
+  if (st === 'failed') {
+    return (
+      <span
+        className="inline-flex items-center text-rose-400"
+        title="Yuborilmadi — qayta urinish"
+        data-msg-status="failed"
+      >
+        <RotateCw size={12.5} strokeWidth={2.5} />
+      </span>
+    );
+  }
   if (st === 'read') {
     return (
       <span
@@ -554,6 +565,7 @@ export default function MessengerBubble({
   onDeleteMessage,
   onCancelUpload,
   onRetryUpload,
+  onRetryMessage,
 }) {
   const isMine = Boolean(msg.mine ?? msg.me);
   const storagePath = extractStoragePath(msg);
@@ -1191,6 +1203,23 @@ export default function MessengerBubble({
                   <MessageDeliveryTick status={msg.isUploading ? 'uploading' : msg.status} />
                 )}
               </span>
+            </div>
+          )}
+
+          {isMine && msg.status === 'failed' && onRetryMessage && (
+            <div className="mt-1.5 flex items-center justify-end gap-2 text-[11.5px] text-rose-300">
+              <span>Yuborilmadi</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRetryMessage(msg.id);
+                }}
+                className="inline-flex items-center gap-1 rounded-md bg-rose-500/20 hover:bg-rose-500/35 px-2 py-0.5 font-semibold text-rose-200 transition cursor-pointer"
+              >
+                <RotateCw size={11} />
+                <span>Qayta yuborish</span>
+              </button>
             </div>
           )}
         </div>

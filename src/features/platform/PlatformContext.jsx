@@ -493,7 +493,13 @@ export function PlatformProvider({ children }) {
         const serverTheme = stateObj.teacher.uiThemeMode;
         if (serverTheme && !themeSyncedOnceRef.current) {
           themeSyncedOnceRef.current = true;
-          setTheme(serverTheme);
+          const localStoredTheme =
+            typeof window !== 'undefined'
+              ? localStorage.getItem('bis_theme_mode') || localStorage.getItem('theme')
+              : null;
+          if (!localStoredTheme) {
+            setTheme(serverTheme);
+          }
         }
         if (stateObj.teacher.uiLanguage) {
           setAppLanguage(stateObj.teacher.uiLanguage);
@@ -1021,6 +1027,11 @@ export function PlatformProvider({ children }) {
           return { ok: false, error: d?.error || d?.message };
         }
         if (d?.state) applyBackendState(d.state);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('bis:curriculum-synced', { detail: { groupId, payload } })
+          );
+        }
         showToast(d?.message || 'Dars jadvali va mavzu saqlandi', 'success');
         return { ok: true, state: d?.state };
       } catch {
@@ -2602,7 +2613,19 @@ export function PlatformProvider({ children }) {
         if (!res.ok || d?.ok === false) {
           setChatHistory((prev) => ({
             ...prev,
-            [chatId]: (prev[chatId] || []).filter((m) => m.id !== tempId),
+            [chatId]: (prev[chatId] || []).map((m) =>
+              m.id === tempId
+                ? {
+                    ...m,
+                    status: 'failed',
+                    _retryPayload: msgPartial,
+                    _errorText: humanizeApiError(
+                      d?.error || d?.message,
+                      "Yuborilmadi, qayta urinib ko'ring"
+                    ),
+                  }
+                : m
+            ),
           }));
           showToast(
             humanizeApiError(d?.error || d?.message, "Xabar yuborilmadi, qayta urinib ko'ring"),
@@ -2635,12 +2658,39 @@ export function PlatformProvider({ children }) {
       } catch {
         setChatHistory((prev) => ({
           ...prev,
-          [chatId]: (prev[chatId] || []).filter((m) => m.id !== tempId),
+          [chatId]: (prev[chatId] || []).map((m) =>
+            m.id === tempId
+              ? {
+                  ...m,
+                  status: 'failed',
+                  _retryPayload: msgPartial,
+                  _errorText: "Internet uzildi — qayta yuborish uchun bosing",
+                }
+              : m
+          ),
         }));
         showToast("Xabar yuborilmadi, internetni tekshirib qayta urinib ko'ring", 'error');
       }
     },
     [teacher, serverTimeMeta?.tashkentDateIso, teacherFetch, applyBackendState, showToast]
+  );
+
+  const retryChatMessage = useCallback(
+    async (chatId, failedMsgId) => {
+      const list = chatHistory[chatId] || [];
+      const target = list.find((m) => m.id === failedMsgId);
+      if (!target) return;
+      const payload = target._retryPayload || {
+        text: target.text || '',
+        replyTo: target.replyTo,
+      };
+      setChatHistory((prev) => ({
+        ...prev,
+        [chatId]: (prev[chatId] || []).filter((m) => m.id !== failedMsgId),
+      }));
+      await sendMessageToChat(chatId, payload);
+    },
+    [chatHistory, sendMessageToChat]
   );
 
   const sendResourceToGroupChat = useCallback(
@@ -2962,7 +3012,7 @@ export function PlatformProvider({ children }) {
       );
       try {
         const res = await teacherFetch(`/api/notifications/${encodeURIComponent(notifId)}/read`, {
-          method: 'POST',
+          method: 'PATCH',
         });
         const d = await res.json().catch(() => ({}));
         if (d?.state) applyBackendState(d.state);
@@ -3267,6 +3317,7 @@ export function PlatformProvider({ children }) {
     groupPhotosMap,
     setGroupPhotosMap,
     sendMessageToChat,
+    retryChatMessage,
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,

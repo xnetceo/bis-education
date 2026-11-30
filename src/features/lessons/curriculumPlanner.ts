@@ -39,12 +39,22 @@ export interface NormalizedGroupBook {
   fileSize: string;
   cover: string;
   groupId: string;
-  sourceType: 'personal' | 'center';
+  isCenterBook: boolean;
+  sourceType: 'personal' | 'group_course' | 'center';
+  status: string;
   totalUnits: number;
   lessonsPerMonth: number;
   startDateIso: string;
   currentUnit: number;
   unitTitles: string[];
+  unitPlan: Array<{
+    unitNumber?: number;
+    unitTitle?: string;
+    dateIso?: string;
+    pageRange?: string;
+    lessonIndex?: number;
+  }>;
+  analysis?: Record<string, unknown> | null;
   isPrimary: boolean;
   kind: 'book' | 'video' | 'test';
   uploadedBy: string;
@@ -177,6 +187,25 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
     kindRaw === 'video' ? 'video' : kindRaw === 'test' || kindRaw === 'quiz' ? 'test' : 'book';
 
   const plan = (raw.plan && typeof raw.plan === 'object' ? raw.plan : {}) as Record<string, unknown>;
+  const analysisObj =
+    raw.analysis_json && typeof raw.analysis_json === 'object'
+      ? (raw.analysis_json as Record<string, unknown>)
+      : raw.analysis && typeof raw.analysis === 'object'
+        ? (raw.analysis as Record<string, unknown>)
+        : null;
+
+  const rawTitles = Array.isArray(raw.unitTitles)
+    ? raw.unitTitles
+    : Array.isArray(raw.unit_titles)
+      ? raw.unit_titles
+      : Array.isArray(plan.unitTitles)
+        ? plan.unitTitles
+        : Array.isArray(analysisObj?.unitTitles)
+          ? (analysisObj.unitTitles as unknown[])
+          : Array.isArray(analysisObj?.units)
+            ? (analysisObj.units as Array<Record<string, unknown>>).map((u) => u?.title || '')
+            : [];
+
   const totalUnits = Math.max(
     1,
     Number(
@@ -184,7 +213,9 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
         raw.total_units ??
         plan.totalUnits ??
         plan.total_units ??
-        (Array.isArray(raw.units) ? raw.units.length : 12)
+        analysisObj?.total_units ??
+        analysisObj?.totalUnits ??
+        (rawTitles.length > 0 ? rawTitles.length : Array.isArray(raw.units) ? raw.units.length : 12)
     ) || 12
   );
   const lessonsPerMonth = Math.max(
@@ -204,38 +235,62 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
       Number(raw.currentUnit ?? raw.current_unit ?? plan.currentUnit ?? plan.current_unit ?? 1) || 1
     )
   );
-  const rawTitles = Array.isArray(raw.unitTitles)
-    ? raw.unitTitles
-    : Array.isArray(raw.unit_titles)
-      ? raw.unit_titles
-      : Array.isArray(plan.unitTitles)
-        ? plan.unitTitles
-        : [];
 
+  const groupId = String(raw.groupId || raw.group_id || '').trim();
   const sourceRaw = String(raw.sourceType || raw.source_type || raw.scope || '').toLowerCase();
-  const sourceType: 'personal' | 'center' =
+  const isCenterBook =
+    typeof raw.isCenterBook === 'boolean'
+      ? raw.isCenterBook
+      : typeof raw.is_center_book === 'boolean'
+        ? raw.is_center_book
+        : sourceRaw !== 'group_course' && sourceRaw !== 'personal' && !groupId;
+
+  const sourceType: 'personal' | 'group_course' | 'center' =
     sourceRaw === 'personal' || sourceRaw === 'teacher' || Boolean(raw.isPersonal)
       ? 'personal'
-      : 'center';
+      : sourceRaw === 'group_course' || (!isCenterBook && Boolean(groupId))
+        ? 'group_course'
+        : 'center';
+
+  const rawSchedule = Array.isArray(raw.unitPlan)
+    ? raw.unitPlan
+    : Array.isArray(raw.schedule)
+      ? raw.schedule
+      : [];
+  const unitPlan = rawSchedule.map((s: any, idx: number) => {
+    const titleStr = String(s?.unitTitle || s?.unit_title || s?.topicTitle || '').trim();
+    const numMatch = titleStr.match(/unit\s*(\d+)/i);
+    return {
+      unitNumber: Number(s?.unitNumber || s?.unit_number) || (numMatch ? Number(numMatch[1]) : idx + 1),
+      unitTitle: titleStr,
+      dateIso: String(s?.dateIso || s?.lesson_date || '').slice(0, 10),
+      pageRange: String(s?.pageRange || s?.page_range || ''),
+      lessonIndex: Number(s?.lessonIndex || s?.lesson_index) || idx + 1,
+    };
+  });
 
   return {
     id: String(raw.id || raw.book_id || `book-${Date.now()}`),
     title: String(raw.title || raw.name || "Nomsiz qo'llanma").trim(),
-    level: String(raw.level || 'Elementary').trim(),
+    level: String(raw.level || analysisObj?.cefr_level || 'Elementary').trim(),
     subject: String(raw.subject || 'Ingliz tili').trim(),
-    desc: String(raw.desc || raw.description || '').trim(),
+    desc: String(raw.desc || raw.description || analysisObj?.summary_uz || analysisObj?.summaryUz || '').trim(),
     fileUrl: String(raw.fileUrl || raw.file_url || raw.signedUrl || raw.url || '').trim(),
-    storagePath: String(raw.storagePath || raw.storage_path || '').trim(),
+    storagePath: String(raw.storagePath || raw.storage_path || raw.file_path || '').trim(),
     fileName: String(raw.fileName || raw.file_name || '').trim(),
     fileSize: String(raw.fileSize || raw.file_size || '').trim(),
     cover: String(raw.cover || raw.coverUrl || raw.cover_url || '').trim(),
-    groupId: String(raw.groupId || raw.group_id || '').trim(),
+    groupId,
+    isCenterBook,
     sourceType,
+    status: String(raw.status || 'ready').trim(),
     totalUnits,
     lessonsPerMonth,
     startDateIso: String(raw.startDateIso || raw.start_date || plan.startDate || '').trim(),
     currentUnit,
     unitTitles: rawTitles.map((t) => String(t || '').trim()).filter(Boolean),
+    unitPlan,
+    analysis: analysisObj,
     isPrimary: Boolean(raw.isPrimary ?? raw.is_primary),
     kind,
     uploadedBy: String(raw.uploadedBy || raw.uploaded_by || raw.author || 'Ustoz').trim(),

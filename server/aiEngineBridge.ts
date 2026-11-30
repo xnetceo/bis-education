@@ -163,7 +163,7 @@ export async function forwardToAiEngine(
         Accept: 'application/json',
       },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(26000),
+      signal: AbortSignal.timeout(12000),
     });
     const data = await resp.json().catch(() => ({}));
     return { status: resp.status, data };

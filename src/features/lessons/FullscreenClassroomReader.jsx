@@ -42,6 +42,9 @@ import {
 } from '../../services/nvidiaAiService';
 import { extractStoragePath } from '../../services/chatMediaCache';
 import { getYouTubeEmbedUrl } from './libraryUtils';
+import { extractReaderArtifact } from '../ai/aiUxUtils';
+import { AiThinkingIndicator } from '../ai/AiMessageBlock';
+import { ReaderArtifactCard, ReaderArtifactViewer } from './ReaderArtifactViewer';
 
 if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -135,6 +138,9 @@ export default function FullscreenClassroomReader({
   const [aiInput, setAiInput] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMessages, setAiMessages] = useState([]);
+  // Expandable Artifact Viewer for long explanations, examples, games & exercises
+  const [activeArtifact, setActiveArtifact] = useState(null);
+  const [artifactMode, setArtifactMode] = useState('split'); // 'split' | 'presentation'
 
   const rawUrl = signedUrl || material?.fileUrl || material?.url || material?.videoUrl || '';
   const storagePath = useMemo(
@@ -332,7 +338,7 @@ export default function FullscreenClassroomReader({
     const onResize = () => renderPdfPages();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [renderPdfPages, aiPanelOpen]);
+  }, [renderPdfPages, aiPanelOpen, activeArtifact, artifactMode]);
 
   // Redraw vector strokes for current page whenever strokes or canvas size changes
   const redrawAnnotations = useCallback(() => {
@@ -407,7 +413,7 @@ export default function FullscreenClassroomReader({
       window.removeEventListener('resize', onResize);
       clearTimeout(t);
     };
-  }, [redrawAnnotations, aiPanelOpen, pageMode, page]);
+  }, [redrawAnnotations, aiPanelOpen, activeArtifact, artifactMode, pageMode, page]);
 
   // Laser pointer smooth fading loop
   useEffect(() => {
@@ -484,6 +490,7 @@ export default function FullscreenClassroomReader({
       if (tag === 'input' || tag === 'textarea') return;
       const step = pageMode === 'double' ? 2 : 1;
       if (e.key === 'Escape' && !document.fullscreenElement) {
+        if (activeArtifact) return;
         onClose?.();
       } else if (e.key === 'ArrowRight') {
         setPage((p) => Math.min(totalPages, p + step));
@@ -499,7 +506,7 @@ export default function FullscreenClassroomReader({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, pageMode, totalPages]);
+  }, [onClose, pageMode, totalPages, activeArtifact]);
 
   useEffect(() => {
     setPageInput(String(page));
@@ -622,16 +629,26 @@ export default function FullscreenClassroomReader({
 
     try {
       const unitContext = todaysUnit?.unitLabel || 'Unit 1';
+      const unitNumMatch = String(todaysUnit?.unitNumber || unitContext).match(/\d+/);
+      const numericUnit = unitNumMatch ? Number(unitNumMatch[0]) : undefined;
       const contextPrefix = `Kitob: "${material?.title || 'Darslik'}", Guruh: "${
         activeGroup?.name || 'Guruh'
       }", Mavzu: "${unitContext}", Sahifa: ${page}. Savol: ${q}`;
 
       const res = await askNvidiaAI({
         prompt: contextPrefix,
-        messages: nextList.map((m) => ({ role: m.role, content: m.content })),
+        messages: nextList.map((m) => ({ role: m.role, content: m.fullContent || m.content })),
         groupId: activeGroup?.id || '',
         bookId: material?.id || '',
         unit: unitContext,
+        activeUnit: numericUnit,
+      });
+
+      const rawReply = res?.reply || 'Javob tayyorlandi.';
+      const extracted = extractReaderArtifact(rawReply, q, {
+        bookTitle: material?.title || 'Darslik',
+        unitLabel: unitContext,
+        page,
       });
 
       setAiMessages((prev) => [
@@ -639,8 +656,12 @@ export default function FullscreenClassroomReader({
         {
           id: `a-${Date.now()}`,
           role: 'assistant',
-          content: res?.reply || 'Javob tayyorlandi.',
+          content: extracted.summaryText || rawReply,
+          fullContent: rawReply,
+          artifact: extracted.artifact || null,
           sources: Array.isArray(res?.sources) ? res.sources : [],
+          thinkingSteps: Array.isArray(res?.thinkingSteps) ? res.thinkingSteps : [],
+          durationSec: Number(res?.durationSec) || 0,
         },
       ]);
     } catch (err) {
@@ -1141,9 +1162,19 @@ export default function FullscreenClassroomReader({
           </div>
         </div>
 
+        {/* Expandable Split Reading Panel (or Fullscreen Classroom Presentation) */}
+        {activeArtifact && (
+          <ReaderArtifactViewer
+            artifact={activeArtifact}
+            mode={artifactMode}
+            onModeChange={setArtifactMode}
+            onClose={() => setActiveArtifact(null)}
+          />
+        )}
+
         {/* Collapsible Right Sidebar: Book Assistant (starts collapsed) */}
         {aiPanelOpen && (
-          <aside className="w-[330px] sm:w-[360px] shrink-0 border-l border-white/[0.08] bg-[#161B22] flex flex-col min-h-0">
+          <aside className="w-[330px] sm:w-[360px] shrink-0 border-l border-white/[0.08] bg-[#151922] flex flex-col min-h-0">
             <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <GraduationCap size={16} className="text-indigo-400 shrink-0" />
@@ -1171,7 +1202,7 @@ export default function FullscreenClassroomReader({
                 <div className="space-y-2.5 pt-2">
                   <p className="text-[12.5px] text-slate-400 leading-relaxed">
                     Dars jarayonida shu sahifa bo&apos;yicha tezkor tushuntirish, misol yoki
-                    sinf uchun savollar so&apos;rang.
+                    sinf uchun o&apos;yin/savollar so&apos;rang.
                   </p>
                   <div className="space-y-1.5">
                     {READER_PROMPTS.map((prompt, idx) => (
@@ -1193,13 +1224,29 @@ export default function FullscreenClassroomReader({
                     className={`rounded-xl px-3.5 py-2.5 text-[13px] leading-relaxed ${
                       msg.role === 'user'
                         ? 'bg-indigo-600 text-white ml-6'
-                        : 'bg-white/[0.05] border border-white/[0.07] text-slate-100 mr-2'
+                        : 'bg-white/[0.04] border border-white/[0.08] text-slate-100 mr-1'
                     }`}
                   >
                     {msg.role === 'assistant' ? (
-                      <div className="prose prose-invert prose-sm max-w-none">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
-                      </div>
+                      <>
+                        <div className="prose prose-invert prose-sm max-w-none">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                        </div>
+                        {msg.artifact && (
+                          <ReaderArtifactCard
+                            artifact={msg.artifact}
+                            isActive={activeArtifact?.id === msg.artifact.id}
+                            onOpenSplit={(art) => {
+                              setActiveArtifact(art);
+                              setArtifactMode('split');
+                            }}
+                            onOpenPresentation={(art) => {
+                              setActiveArtifact(art);
+                              setArtifactMode('presentation');
+                            }}
+                          />
+                        )}
+                      </>
                     ) : (
                       <span>{msg.content}</span>
                     )}
@@ -1208,9 +1255,12 @@ export default function FullscreenClassroomReader({
               )}
 
               {aiLoading && (
-                <div className="flex items-center gap-2 text-[12.5px] text-indigo-300 px-1">
-                  <Loader2 size={14} className="animate-spin" />
-                  <span>Kitob asosida javob tayyorlanmoqda...</span>
+                <div className="px-1">
+                  <AiThinkingIndicator
+                    groupName={activeGroup?.name || ''}
+                    bookTitle={material?.title || ''}
+                    unitLabel={todaysUnit?.unitLabel || ''}
+                  />
                 </div>
               )}
               <div ref={aiMessagesEndRef} />

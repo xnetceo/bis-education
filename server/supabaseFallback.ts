@@ -424,7 +424,6 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   const currentUserRow =
     userMap.get(teacherUUID) ||
     allUsers.find((u) => strVal(u.display_code) === teacherUUID) ||
-    allUsers.find((u) => strVal(u.role) === 'main_teacher') ||
     {};
   const currentTeacherUUID = strVal(currentUserRow.user_id) || teacherUUID;
   const currentRole = strVal(currentUserRow.role).toLowerCase();

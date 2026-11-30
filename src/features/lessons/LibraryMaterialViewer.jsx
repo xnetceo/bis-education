@@ -150,7 +150,7 @@ export default function LibraryMaterialViewer({
     return () => clearInterval(t);
   }, [item, checked, secondsLeft]);
 
-  if (!item) return null;
+  if (!item || item.kind === 'book') return null;
 
   const effectiveFileUrl = signedReadUrl || item.fileUrl || '';
   const callerRole = String(currentTeacher?.dbRole || currentTeacher?.role || '').toLowerCase();

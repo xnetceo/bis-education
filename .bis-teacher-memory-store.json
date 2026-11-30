@@ -1,0 +1,89 @@
+{
+  "sessions": [
+    {
+      "id": "a42d2b4f-39ca-4366-988c-a83ae2ad5995",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "title": "Salom, TestR2: mening guruhim va keyingi darsim haqida 2 gap ayt",
+      "group_id": "",
+      "book_id": "",
+      "created_at": "2026-11-30T11:16:08+05:00",
+      "updated_at": "2026-11-30T06:16:08.747Z"
+    },
+    {
+      "id": "4cddea61-3249-414b-b108-2c781af7bc72",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "title": "Mening guruhim va joriy unit holati haqida qisqa maʼlumot ber",
+      "group_id": "BIS 3:30 5:00",
+      "book_id": "",
+      "created_at": "2026-11-30T11:04:40+05:00",
+      "updated_at": "2026-11-30T06:04:40.880Z"
+    }
+  ],
+  "messages": [
+    {
+      "id": "bf3ab078-e6e1-4d5b-a148-679912bfb91b",
+      "session_id": "4cddea61-3249-414b-b108-2c781af7bc72",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "role": "user",
+      "content": "Mening guruhim va joriy unit holati haqida qisqa maʼlumot ber",
+      "created_at": "2026-11-30T11:04:40+05:00"
+    },
+    {
+      "id": "3b7e24e6-2f4e-443b-a56f-3a2832afb77c",
+      "session_id": "4cddea61-3249-414b-b108-2c781af7bc72",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "role": "assistant",
+      "content": "Sizda hozircha **1 ta guruh** bor:\n\n**Guruh:** BIS 3:30 5:00 \n**Daraja:** A2 (Elementary) \n**Dars jadvali:** Toq kunlar, 15:30 – 17:00 (1,5 soat) \n**Xona:** 1-xona \n**Darslik:** Joriy bosqich — **Unit 2 / 12**",
+      "thinking_steps": [
+        {
+          "label": "Ustoz ish maydoni konteksti tekshirildi",
+          "detail": "Faqat joriy ustozga tegishli guruh va ma’lumotlar ochildi",
+          "kind": "context",
+          "status": "done"
+        },
+        {
+          "label": "b · Unit 123 bo‘limi o‘qildi",
+          "detail": "Darslik mundarijasi va joriy mavzu bosqichi tahlil qilindi",
+          "kind": "book",
+          "status": "done"
+        }
+      ],
+      "duration_sec": 40,
+      "created_at": "2026-11-30T06:04:40.880Z"
+    },
+    {
+      "id": "a47138ec-530f-49bc-8523-20ecc1e17b12",
+      "session_id": "a42d2b4f-39ca-4366-988c-a83ae2ad5995",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "role": "user",
+      "content": "Salom, TestR2: mening guruhim va keyingi darsim haqida 2 gap aytib ber",
+      "created_at": "2026-11-30T11:16:08+05:00"
+    },
+    {
+      "id": "2b8bd4f5-fc70-43f4-9b32-244da8512903",
+      "session_id": "a42d2b4f-39ca-4366-988c-a83ae2ad5995",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "role": "assistant",
+      "content": "Sizda hozircha bitta guruh bor — **BIS 3:30 5:00** (A2 Elementary, 1-xona, toq kunlar 15:30). Keyingi darsingiz **1-desmabr, 15:30 da** bo'lib o'tadi.",
+      "thinking_steps": [
+        {
+          "label": "Ustoz ish maydoni konteksti tekshirildi",
+          "detail": "Faqat joriy ustozga tegishli guruh va ma’lumotlar ochildi",
+          "kind": "context",
+          "status": "done"
+        },
+        {
+          "label": "b bo‘limi o‘qildi",
+          "detail": "Darslik mundarijasi va joriy mavzu bosqichi tahlil qilindi",
+          "kind": "book",
+          "status": "done"
+        }
+      ],
+      "duration_sec": 26,
+      "created_at": "2026-11-30T06:16:08.747Z"
+    }
+  ],
+  "facts": [],
+  "progress": [],
+  "feedbackLessons": []
+}

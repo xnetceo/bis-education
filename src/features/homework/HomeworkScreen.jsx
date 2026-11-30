@@ -43,6 +43,7 @@ import {
 } from './homeworkUtils';
 import { normalizeGroupBook } from '../lessons/curriculumPlanner';
 import AiStudioModal from '../lessons/AiStudioModal';
+import FrozenUnitBankPanel from './FrozenUnitBankPanel';
 
 function ResilientSubmissionImage({ url, storagePath, alt }) {
   const [src, setSrc] = useState(url || '');
@@ -524,6 +525,21 @@ export default function HomeworkScreen() {
           </button>
         </div>
       </div>
+
+      {/* Instant Frozen 3-Tier Unit Bank (0 AI tokens, editable, per-student shuffle) */}
+      <FrozenUnitBankPanel
+        activeGroup={activeGroup}
+        books={allBooks}
+        groupStudents={groupStudents}
+        showToast={showToast}
+        onAssigned={(created) => {
+          if (created?.id) {
+            setAssignments((prev) => [created, ...prev]);
+          } else {
+            loadAssignments();
+          }
+        }}
+      />
 
       {/* Error State */}
       {errorMsg && (

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import LibraryUploadModal from './LibraryUploadModal';
 import LibraryMaterialViewer from './LibraryMaterialViewer';
@@ -208,6 +209,7 @@ export default function LessonsScreen() {
     showToast,
   } = usePlatform();
 
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('books'); // 'books' | 'videos' | 'tests' | 'primary'
   const [selectedLevel, setSelectedLevel] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -246,7 +248,9 @@ export default function LessonsScreen() {
     const merged = new Map();
     const isPrivateGroupBook = (item) =>
       item?.sourceType === 'group_course' ||
+      item?.sourceType === 'personal' ||
       item?.authorRole === 'Guruh darsligi' ||
+      item?.authorRole === 'Shaxsiy kitob' ||
       (item?.isCenterBook === false && Boolean(item?.groupId));
 
     base.forEach((m) => {
@@ -326,6 +330,13 @@ export default function LessonsScreen() {
     } finally {
       setPrimaryTogglingId('');
     }
+  };
+
+  const handleOpenBookDetail = (item) => {
+    if (!item?.id) return;
+    navigate(`/app/library/${encodeURIComponent(item.id)}`, {
+      state: { book: normalizeGroupBook(item) },
+    });
   };
 
   const handleOpenMaterial = (item, e) => {
@@ -550,7 +561,9 @@ export default function LessonsScreen() {
               <div
                 key={item.id}
                 className="card-box"
-                onClick={() => setViewerMaterialId(item.id)}
+                onClick={() =>
+                  item.kind === 'book' ? handleOpenBookDetail(item) : setViewerMaterialId(item.id)
+                }
                 style={{
                   padding: 14,
                   display: 'flex',

@@ -22,6 +22,11 @@ export async function askNvidiaAI({
   unit = '',
   signal,
 }) {
+  const numericUnit =
+    unit !== '' && unit != null && Number.isFinite(Number(String(unit).replace(/\D+/g, '')))
+      ? Number(String(unit).replace(/\D+/g, ''))
+      : undefined;
+
   const response = await fetch(resolveApiUrl('/api/ai/chat'), {
     method: 'POST',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
@@ -36,6 +41,7 @@ export async function askNvidiaAI({
       ...(groupId ? { groupId } : {}),
       ...(bookId ? { bookId } : {}),
       ...(unit ? { unit } : {}),
+      ...(numericUnit ? { activeUnit: numericUnit } : {}),
     }),
   });
 
@@ -65,6 +71,7 @@ export async function askNvidiaAI({
     sources: rawSources,
     citations: rawSources,
     thinkingSteps: Array.isArray(data?.thinkingSteps) ? data.thinkingSteps : [],
+    durationSec: typeof data?.durationSec === 'number' ? data.durationSec : undefined,
     routeTier: data?.routeTier || 'chat',
   };
 }
@@ -667,10 +674,10 @@ export async function fetchMediaStreamBuffer(storagePath, materialId = '') {
   const cleanPath = String(storagePath || '').trim();
   const cleanId = String(materialId || '').trim();
   if (!cleanPath && !cleanId) throw new Error("Fayl yo'li ko'rsatilmagan");
-  const qs = new URLSearchParams();
-  if (cleanPath) qs.set('path', cleanPath);
-  if (cleanId) qs.set('materialId', cleanId);
-  const response = await fetch(resolveApiUrl(`/api/media/stream?${qs.toString()}`), {
+  const endpoint = cleanId
+    ? `/api/media/stream/${encodeURIComponent(cleanId)}${cleanPath ? `?path=${encodeURIComponent(cleanPath)}` : ''}`
+    : `/api/media/stream?path=${encodeURIComponent(cleanPath)}`;
+  const response = await fetch(resolveApiUrl(endpoint), {
     method: 'GET',
     headers: getAuthHeaders({ Accept: '*/*' }),
   });
@@ -769,6 +776,65 @@ export async function deleteMediaObject(storagePath) {
     return false;
   }
 }
+
+export async function deleteLibraryBook(bookId) {
+  const clean = String(bookId || '').trim();
+  if (!clean) return false;
+  try {
+    const response = await fetch(
+      resolveApiUrl(`/api/library/books/${encodeURIComponent(clean)}`),
+      {
+        method: 'DELETE',
+        headers: getAuthHeaders(),
+      }
+    );
+    const data = await response.json().catch(() => ({}));
+    return Boolean(response.ok && data?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchBookDetail(bookId) {
+  const clean = String(bookId || '').trim();
+  if (!clean) return null;
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(clean)}`),
+    {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Kitob ma'lumotlarini yuklab bo'lmadi");
+  }
+  return data;
+}
+
+export async function fetchBookUnitKits(bookId) {
+  const clean = String(bookId || '').trim();
+  if (!clean) return { ok: true, bookId: '', totalUnits: 0, kits: [] };
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(clean)}/kits`),
+    {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Unit materiallarini yuklab bo'lmadi");
+  }
+  return {
+    ok: true,
+    bookId: clean,
+    bookTitle: data?.bookTitle || '',
+    totalUnits: Number(data?.totalUnits) || (Array.isArray(data?.kits) ? data.kits.length : 0),
+    kits: Array.isArray(data?.kits) ? data.kits : [],
+  };
+}
+
 
 
 

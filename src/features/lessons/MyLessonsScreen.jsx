@@ -21,6 +21,7 @@ import { usePlatform } from '../platform/PlatformContext';
 import {
   analyzeLibraryBook,
   deleteMediaObject,
+  fetchBookUnitKits,
   fetchGroupLibraryBooks,
   fetchGroupUnitProgress,
   generateBookPacingPlan,
@@ -31,6 +32,10 @@ import {
 } from '../../services/nvidiaAiService';
 import { getTodaysUnitForGroup, normalizeGroupBook } from './curriculumPlanner';
 import AiStudioModal from './AiStudioModal';
+
+// Module-level caches for 0ms unit and group switching
+const groupLessonsCache = new Map();
+const bookUnitKitsCache = new Map();
 
 function parseUnitNumberFromCode(unitCode) {
   const m = String(unitCode || '').match(/(\d+)/);
@@ -58,9 +63,16 @@ export default function MyLessonsScreen() {
   );
 
   const [groupSearch, setGroupSearch] = useState('');
-  const [groupBooksApi, setGroupBooksApi] = useState([]);
-  const [unitProgress, setUnitProgress] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [groupBooksApi, setGroupBooksApi] = useState(() => {
+    const cached = activeGroup?.id ? groupLessonsCache.get(activeGroup.id) : null;
+    return cached?.books || [];
+  });
+  const [unitProgress, setUnitProgress] = useState(() => {
+    const cached = activeGroup?.id ? groupLessonsCache.get(activeGroup.id) : null;
+    return cached?.progress || null;
+  });
+  const [unitKits, setUnitKits] = useState([]);
+  const [loading, setLoading] = useState(() => !(activeGroup?.id && groupLessonsCache.has(activeGroup.id)));
   const [saving, setSaving] = useState(false);
 
   // Extra unit modal state
@@ -72,7 +84,6 @@ export default function MyLessonsScreen() {
   // Upload group textbook modal state (strictly per-group, separated from Kutubxona)
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [bookTitle, setBookTitle] = useState('');
-  const [bookTotalUnits, setBookTotalUnits] = useState(12);
   const [bookFile, setBookFile] = useState(null);
   const [uploadingBook, setUploadingBook] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
@@ -110,20 +121,33 @@ export default function MyLessonsScreen() {
     ).length;
   }, [students, activeGroup?.id]);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async ({ force = false } = {}) => {
     if (!activeGroup?.id) {
       setGroupBooksApi([]);
       setUnitProgress(null);
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const cached = !force ? groupLessonsCache.get(activeGroup.id) : null;
+    if (cached) {
+      setGroupBooksApi(cached.books);
+      setUnitProgress(cached.progress);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const [booksRes, progressRes] = await Promise.all([
         fetchGroupLibraryBooks(activeGroup.id, 'group').catch(() => []),
         fetchGroupUnitProgress(activeGroup.id).catch(() => null),
       ]);
-      setGroupBooksApi(Array.isArray(booksRes) ? booksRes.map(normalizeGroupBook) : []);
+      const normalized = Array.isArray(booksRes) ? booksRes.map(normalizeGroupBook) : [];
+      groupLessonsCache.set(activeGroup.id, {
+        books: normalized,
+        progress: progressRes,
+        updatedAt: Date.now(),
+      });
+      setGroupBooksApi(normalized);
       setUnitProgress(progressRes);
     } finally {
       setLoading(false);
@@ -133,6 +157,20 @@ export default function MyLessonsScreen() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Listen for instant Jurnal <-> Darslarim curriculum updates
+  useEffect(() => {
+    const onCurriculumSynced = (ev) => {
+      const targetId = ev?.detail?.groupId;
+      if (targetId) groupLessonsCache.delete(targetId);
+      else groupLessonsCache.clear();
+      if (!targetId || targetId === activeGroup?.id) {
+        loadData({ force: true });
+      }
+    };
+    window.addEventListener('bis:curriculum-synced', onCurriculumSynced);
+    return () => window.removeEventListener('bis:curriculum-synced', onCurriculumSynced);
+  }, [activeGroup?.id, loadData]);
 
   // Strict separation: ONLY books explicitly uploaded for this group (never mix school-wide Kutubxona)
   const groupBooks = useMemo(() => {
@@ -160,9 +198,63 @@ export default function MyLessonsScreen() {
     return groupBooks.find((b) => b.isPrimary) || groupBooks[0] || null;
   }, [groupBooks, unitProgress?.book_id, activeGroup?.id, activeGroup?.sched]);
 
+  // Fetch frozen book_unit_kits ONCE per book and keep cached in memory (0ms unit switching!)
+  useEffect(() => {
+    const bid = primaryBook?.id;
+    if (!bid) {
+      setUnitKits([]);
+      return;
+    }
+    const cachedKits = bookUnitKitsCache.get(bid);
+    if (Array.isArray(cachedKits) && cachedKits.length > 0) {
+      setUnitKits(cachedKits);
+      return;
+    }
+    let cancelled = false;
+    fetchBookUnitKits(bid)
+      .then((res) => {
+        if (cancelled) return;
+        const list = Array.isArray(res?.kits) ? res.kits : [];
+        if (list.length > 0) {
+          bookUnitKitsCache.set(bid, list);
+          setUnitKits(list);
+        } else {
+          setUnitKits([]);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setUnitKits([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryBook?.id, primaryBook?.status]);
+
+  // Auto-poll while newly uploaded book is indexing real units in background
+  useEffect(() => {
+    if (!primaryBook?.id || primaryBook.status !== 'indexing') return;
+    const timer = setInterval(() => {
+      bookUnitKitsCache.delete(primaryBook.id);
+      loadData({ force: true });
+    }, 3500);
+    return () => clearInterval(timer);
+  }, [primaryBook?.id, primaryBook?.status, loadData]);
+
+  const kitsByNumber = useMemo(() => {
+    const map = {};
+    unitKits.forEach((k) => {
+      const n = Number(k?.unit_number);
+      if (n >= 1) map[n] = k;
+    });
+    return map;
+  }, [unitKits]);
+
   const totalUnits = Math.max(
     1,
-    Number(unitProgress?.total_units) || Number(primaryBook?.totalUnits) || 12
+    unitKits.length ||
+      Number(primaryBook?.totalUnits) ||
+      Number(unitProgress?.total_units) ||
+      12
   );
   const journalUnitNum = parseUnitNumberFromCode(activeGroup?.unitCode);
   const currentUnit = Math.min(
@@ -194,8 +286,10 @@ export default function MyLessonsScreen() {
     return map;
   }, [primaryBook?.unitPlan]);
 
+  const activeUnitKit = kitsByNumber[currentUnit] || null;
   const rawUnitTitle = String(
-    unitScheduleByNumber[currentUnit]?.unitTitle ||
+    activeUnitKit?.unit_title ||
+      unitScheduleByNumber[currentUnit]?.unitTitle ||
       primaryBook?.unitTitles?.[currentUnit - 1] ||
       ''
   ).trim();
@@ -209,7 +303,7 @@ export default function MyLessonsScreen() {
         : `Unit ${currentUnit} — ${rawUnitTitle}`;
   const completionPct = Math.round((completedUnits.length / totalUnits) * 100);
 
-  // Optimistic instant persistence (0ms perceived latency)
+  // Optimistic instant persistence (0ms perceived latency + cache sync)
   const persistProgress = async (nextState, successMsg = '') => {
     if (!activeGroup?.id) return;
     const prevSnapshot = unitProgress;
@@ -224,6 +318,10 @@ export default function MyLessonsScreen() {
       extra_units: nextState.extra_units ?? extraUnits,
     };
     setUnitProgress(mergedOptimistic);
+    const cached = groupLessonsCache.get(activeGroup.id);
+    if (cached) {
+      groupLessonsCache.set(activeGroup.id, { ...cached, progress: mergedOptimistic });
+    }
     if (successMsg) showToast(successMsg, 'success');
 
     setSaving(true);
@@ -236,7 +334,13 @@ export default function MyLessonsScreen() {
         completedUnits: mergedOptimistic.completed_units,
         extraUnits: mergedOptimistic.extra_units,
       });
-      if (saved) setUnitProgress(saved);
+      if (saved) {
+        setUnitProgress(saved);
+        const curCache = groupLessonsCache.get(activeGroup.id);
+        if (curCache) {
+          groupLessonsCache.set(activeGroup.id, { ...curCache, progress: saved });
+        }
+      }
     } catch (err) {
       setUnitProgress(prevSnapshot);
       showToast(err?.message || "Unit holatini saqlab bo'lmadi", 'error');
@@ -344,11 +448,10 @@ export default function MyLessonsScreen() {
   const closeAndResetUploadModal = () => {
     clearSelectedBookFile();
     setBookTitle('');
-    setBookTotalUnits(12);
     setUploadModalOpen(false);
   };
 
-  // Upload textbook strictly for this group (does NOT pollute Kutubxona)
+  // Upload textbook strictly for this group (does NOT pollute Kutubxona; AI extracts real unit count & titles)
   const handleUploadGroupBook = async (e) => {
     e.preventDefault();
     if (!activeGroup?.id || uploadingBook) return;
@@ -415,7 +518,6 @@ export default function MyLessonsScreen() {
         mimeType: bookFile.type || 'application/octet-stream',
         fileSize: sizeLabel,
         isPrimary: true,
-        totalUnits: Math.max(1, Math.min(60, Number(bookTotalUnits) || 12)),
         lessonsPerMonth: 12,
       });
 
@@ -427,10 +529,11 @@ export default function MyLessonsScreen() {
 
       const createdBook = bookRes?.book || bookRes?.data || bookRes;
       const newBookId = createdBook?.id || '';
-      const resolvedUnitsCount = Math.max(1, Number(bookTotalUnits) || 12);
+      const resolvedUnitsCount = Math.max(1, Number(createdBook?.total_units || createdBook?.totalUnits) || 12);
 
       // Freeze book structure ONCE in DB (non-blocking)
       if (newBookId) {
+        bookUnitKitsCache.delete(newBookId);
         analyzeLibraryBook(newBookId, {
           title: cleanTitle,
           level: activeGroup.level || 'Pre-Intermediate',
@@ -450,11 +553,11 @@ export default function MyLessonsScreen() {
       uploadAbortRef.current = null;
       setUploadModalOpen(false);
       setBookTitle('');
-      setBookTotalUnits(12);
       setBookFile(null);
       setUploadProgress(0);
-      await loadData();
-      showToast(`${activeGroup.name} guruhi uchun darslik yuklandi`, 'success');
+      groupLessonsCache.delete(activeGroup.id);
+      await loadData({ force: true });
+      showToast(`${activeGroup.name} guruhi uchun darslik yuklandi, Unitlar avtomatik ajratilmoqda`, 'success');
     } catch (err) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
         return;
@@ -506,7 +609,11 @@ export default function MyLessonsScreen() {
     if (!pacingPlan || !primaryBook?.id || !activeGroup?.id || pacingSaving) return;
     setPacingSaving(true);
     try {
-      const slots = Array.isArray(pacingPlan.slots) ? pacingPlan.slots : [];
+      const slots = Array.isArray(pacingPlan.slots)
+        ? pacingPlan.slots
+        : Array.isArray(pacingPlan.schedule)
+          ? pacingPlan.schedule
+          : [];
       await saveLibraryBookPlan({
         bookId: primaryBook.id,
         groupId: activeGroup.id,
@@ -529,7 +636,8 @@ export default function MyLessonsScreen() {
         ),
       });
       setPacingModalOpen(false);
-      await loadData();
+      groupLessonsCache.delete(activeGroup.id);
+      await loadData({ force: true });
       showToast('Kurs taqvimi tasdiqlandi va guruhga saqlandi', 'success');
     } catch (err) {
       showToast(err?.message || "Rejani saqlab bo'lmadi", 'error');
@@ -539,7 +647,7 @@ export default function MyLessonsScreen() {
   };
 
   return (
-    <section className="screen-view active" id="screen-my-lessons" data-testid="my-lessons-screen">
+    <section className="screen-view active pb-20" id="screen-my-lessons" data-testid="my-lessons-screen">
       {/* 10-12 Group Switcher Strip */}
       {Array.isArray(groups) && groups.length > 0 && (
         <div className="card-box p-4 mb-5 space-y-3" data-testid="my-lessons-group-switcher">
@@ -578,8 +686,8 @@ export default function MyLessonsScreen() {
                   onClick={() => setActiveGroupId(g.id)}
                   className={`shrink-0 min-w-[205px] max-w-[250px] text-left rounded-2xl border px-3.5 py-2.5 transition cursor-pointer ${
                     isSelected
-                      ? 'border-indigo-600 bg-indigo-50/90 dark:bg-indigo-500/18 shadow-sm'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 hover:border-indigo-400'
+                      ? 'border-indigo-600 dark:border-indigo-400/50 bg-indigo-50/90 dark:bg-indigo-500/20 shadow-sm'
+                      : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#1B2130] hover:border-indigo-400'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -842,13 +950,22 @@ export default function MyLessonsScreen() {
                 const isActive = uNum === currentUnit;
                 const isDone = completedUnits.includes(uNum);
                 const slot = unitScheduleByNumber[uNum];
+                const kit = kitsByNumber[uNum];
+                const rawCardTitle =
+                  kit?.unit_title ||
+                  slot?.unitTitle ||
+                  primaryBook?.unitTitles?.[idx] ||
+                  '';
                 const uTitle =
-                  slot?.unitTitle || primaryBook?.unitTitles?.[idx] || `Mavzu ${uNum}`;
+                  String(rawCardTitle)
+                    .replace(new RegExp(`^unit\\s*${uNum}\\s*[:—–-]?\\s*`, 'i'), '')
+                    .trim() || `Unit ${uNum}`;
                 return (
                   <div
                     key={uNum}
                     role="button"
                     tabIndex={0}
+                    data-testid={`unit-card-${uNum}`}
                     onClick={() => handleSelectUnit(uNum)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -895,14 +1012,72 @@ export default function MyLessonsScreen() {
                     </div>
                     <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       <span>{isActive ? 'Faol dars' : isDone ? 'Yakunlangan' : 'Rejada'}</span>
-                      {slot?.dateIso && (
-                        <span className="tabular-nums opacity-80">{slot.dateIso.slice(5)}</span>
+                      {(slot?.dateIso || kit?.page_range) && (
+                        <span className="tabular-nums opacity-80">
+                          {slot?.dateIso ? slot.dateIso.slice(5) : `${kit.page_range}-bet`}
+                        </span>
                       )}
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            {/* Instant 0ms Active Unit Preview Strip (from cached book_unit_kits) */}
+            {activeUnitKit && (
+              <div
+                data-testid="active-unit-kit-panel"
+                className="mt-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/[0.06] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    <span>Unit {currentUnit} tafsiloti</span>
+                    {activeUnitKit.page_range && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">{activeUnitKit.page_range}-betlar</span>
+                      </>
+                    )}
+                    {unitScheduleByNumber[currentUnit]?.dateIso && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          Reja sanasi: {unitScheduleByNumber[currentUnit].dateIso}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <div className="text-[14.5px] font-bold text-slate-900 dark:text-white">
+                    {activeUnitKit.unit_title || `Unit ${currentUnit}`}
+                  </div>
+                  {activeUnitKit.summary_uz && (
+                    <p className="text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {activeUnitKit.summary_uz}
+                    </p>
+                  )}
+                  {Array.isArray(activeUnitKit.frozen_vocab_json) &&
+                    activeUnitKit.frozen_vocab_json.length > 0 && (
+                      <div className="pt-1 text-[12px] text-slate-600 dark:text-slate-400">
+                        <strong className="text-slate-800 dark:text-slate-200">
+                          Faol lug&apos;at:
+                        </strong>{' '}
+                        {activeUnitKit.frozen_vocab_json
+                          .slice(0, 6)
+                          .map((v) => v.word || String(v))
+                          .join(' · ')}
+                      </div>
+                    )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen(true)}
+                  className="shrink-0 inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold transition cursor-pointer"
+                >
+                  <SlidersHorizontal size={14} />
+                  <span>Sinf dars rejasi</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Extra Units Section */}
@@ -1019,18 +1194,9 @@ export default function MyLessonsScreen() {
                 />
               </div>
 
-              <div>
-                <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                  Kitobda nechta Unit bor
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={bookTotalUnits}
-                  onChange={(e) => setBookTotalUnits(Math.max(1, Number(e.target.value) || 12))}
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                />
+              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.05] px-3.5 py-2.5 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Kitob yuklangach, uning <strong>haqiqiy Unitlar soni</strong> va har bir Unit
+                sarlavhasi avtomatik ajratib olinadi.
               </div>
 
               <div>
@@ -1174,11 +1340,22 @@ export default function MyLessonsScreen() {
                     onChange={(e) => setPacingCurrentUnit(Number(e.target.value) || 1)}
                     className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
                   >
-                    {Array.from({ length: totalUnits }).map((_, i) => (
-                      <option key={i + 1} value={i + 1}>
-                        Unit {i + 1}
-                      </option>
-                    ))}
+                    {Array.from({ length: totalUnits }).map((_, i) => {
+                      const n = i + 1;
+                      const labelTitle = String(
+                        kitsByNumber[n]?.unit_title || primaryBook?.unitTitles?.[i] || ''
+                      )
+                        .replace(new RegExp(`^unit\\s*${n}\\s*[:—–-]?\\s*`, 'i'), '')
+                        .trim();
+                      return (
+                        <option key={n} value={n}>
+                          Unit {n}
+                          {labelTitle && labelTitle.toLowerCase() !== `unit ${n}`
+                            ? `: ${labelTitle}`
+                            : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
@@ -1229,7 +1406,7 @@ export default function MyLessonsScreen() {
                   </div>
 
                   <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-200/70 dark:divide-slate-800">
-                    {(pacingPlan.slots || []).map((slot, idx) => (
+                    {(pacingPlan.slots || pacingPlan.schedule || []).map((slot, idx) => (
                       <div
                         key={idx}
                         className="flex items-center justify-between gap-3 px-4 py-2.5 text-[13px] bg-white dark:bg-[#0D1117]"
@@ -1240,7 +1417,14 @@ export default function MyLessonsScreen() {
                           </span>
                           <span className="mx-1.5 text-slate-400">·</span>
                           <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            {slot.unitTitle || `Mavzu ${slot.unitNumber}`}
+                            {String(
+                              slot.unitTitle ||
+                                slot.topicTitle ||
+                                kitsByNumber[slot.unitNumber]?.unit_title ||
+                                ''
+                            )
+                              .replace(new RegExp(`^unit\\s*${slot.unitNumber}\\s*[:—–-]?\\s*`, 'i'), '')
+                              .trim() || `Unit ${slot.unitNumber}`}
                           </span>
                         </div>
                         <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-500 dark:text-slate-400">
@@ -1377,10 +1561,23 @@ export default function MyLessonsScreen() {
       {/* Focused Lesson Plan Modal (ONLY Sinf dars rejasi — zero homework/IELTS clutter) */}
       <AiStudioModal
         open={studioOpen}
-        book={primaryBook}
+        book={
+          primaryBook
+            ? {
+                ...primaryBook,
+                totalUnits,
+                unitTitles:
+                  unitKits.length > 0
+                    ? unitKits.map((k) => k.unit_title)
+                    : primaryBook.unitTitles || [],
+              }
+            : null
+        }
         books={groupBooks}
         activeGroup={activeGroup}
         defaultUnitNumber={currentUnit}
+        frozenKit={activeUnitKit}
+        unitKits={unitKits}
         initialMode="lesson_plan"
         allowedModes={['lesson_plan']}
         onClose={() => setStudioOpen(false)}

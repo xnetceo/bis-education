@@ -26,6 +26,7 @@ import {
   getR2PresignedUrl,
   isR2Configured,
   normalizeR2Prefix,
+  testR2Roundtrip,
   uploadBufferToR2,
 } from './server/r2Storage.ts';
 import {
@@ -54,8 +55,10 @@ import {
 } from './server/nvidiaClient.ts';
 import {
   extractAndSaveTeacherMemoryAsync,
+  loadAiFeedbackLessons,
   loadTeacherMemoryContext,
   persistTeacherChatTurn,
+  type ThinkingStepItem,
 } from './server/teacherMemory.ts';
 
 const PORT = 3000;
@@ -899,6 +902,7 @@ async function startServer() {
         return;
       }
 
+      const requestStartedAt = Date.now();
       const body = req.body || {};
       const prompt = String(body.message || body.prompt || '').trim();
       const groupId = String(body.groupId || '').trim();
@@ -918,6 +922,8 @@ async function startServer() {
 
       const effectivePrompt = prompt || "Ushbu rasmni ko'rib chiqib qisqa izoh bering.";
       const canonicalRole = normalizeCanonicalRole(user.dbRole || user.role);
+      const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
+      const sbCfg = resolveSupabaseStorageConfig();
 
       const persistPairFast = async (userMsgText: string, assistantMsgText: string): Promise<string> => {
         if (isGoBackendHealthy()) {
@@ -956,16 +962,42 @@ async function startServer() {
         return conversationId;
       };
 
+      const persistUnifiedTurn = async (
+        userMsgText: string,
+        assistantMsgText: string,
+        steps?: ThinkingStepItem[],
+        durationSec?: number
+      ): Promise<string> => {
+        const legacyId = await persistPairFast(userMsgText, assistantMsgText).catch(() => conversationId);
+        const targetSid = legacyId || conversationId || undefined;
+        const sessionId = await persistTeacherChatTurn(sbCfg, {
+          teacherId: teacherUuid,
+          sessionId: targetSid,
+          title: effectivePrompt.slice(0, 64),
+          groupId,
+          bookId,
+          userText: userMsgText,
+          assistantText: assistantMsgText,
+          thinkingSteps: steps,
+          durationSec,
+        }).catch(() => targetSid || '');
+        return sessionId || legacyId || conversationId || '';
+      };
+
       // Instant fast-path for greetings & capability questions (<50ms) + persisted to DB
       if (!visionSource) {
         const fastReply = getFastLocalReply(effectivePrompt);
         if (fastReply) {
-          const savedConvId = await persistPairFast(effectivePrompt, fastReply);
+          const durationSec = Math.max(1, Math.round((Date.now() - requestStartedAt) / 1000));
+          const savedConvId = await persistUnifiedTurn(effectivePrompt, fastReply, [], durationSec);
           res.json({
             ok: true,
             reply: fastReply,
             actionsExecuted: [],
             citations: [],
+            sources: [],
+            thinkingSteps: [],
+            durationSec,
             conversationId: savedConvId || undefined,
           });
           return;
@@ -975,12 +1007,24 @@ async function startServer() {
       // Fast deterministic privacy & domain guardrail + persisted to DB
       const refusal = detectDeterministicRefusal(effectivePrompt, canonicalRole);
       if (refusal) {
-        const savedConvId = await persistPairFast(effectivePrompt, refusal);
+        const durationSec = Math.max(1, Math.round((Date.now() - requestStartedAt) / 1000));
+        const guardSteps: ThinkingStepItem[] = [
+          {
+            label: 'Xavfsizlik va rol chegarasi tekshirildi',
+            detail: 'Faqat joriy ustozning shaxsiy ish maydoni ma’lumotlariga ruxsat beriladi',
+            kind: 'context',
+            status: 'done',
+          },
+        ];
+        const savedConvId = await persistUnifiedTurn(effectivePrompt, refusal, guardSteps, durationSec);
         res.json({
           ok: true,
           reply: refusal,
           actionsExecuted: [],
           citations: [],
+          sources: [],
+          thinkingSteps: guardSteps,
+          durationSec,
           conversationId: savedConvId || undefined,
         });
         return;
@@ -1002,75 +1046,178 @@ async function startServer() {
         let actionsExecuted: any[] = [];
         let citations: any[] = [];
 
-        const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
-        const sbCfg = resolveSupabaseStorageConfig();
         const adaptiveMode = detectAdaptiveReplyMode(effectivePrompt, Boolean(bookId));
         const encUid = encodeURIComponent(teacherUuid);
-        const [memCtx, feedbackRowsRes, unitProgressRes] = await Promise.all([
-          loadTeacherMemoryContext(sbCfg, teacherUuid, conversationId).catch(() => ({
-            facts: [],
-            recentMessages: [],
-          })),
-          teacherUuid
-            ? querySupabaseRest(
-                `ai_message_feedback?user_id=eq.${encUid}&rating=in.(dislike,report)&select=issue_category,comment,user_prompt&order=created_at.desc&limit=5`
-              ).catch(() => ({ ok: false, rows: [] }))
-            : Promise.resolve({ ok: false, rows: [] }),
-          teacherUuid
-            ? querySupabaseRest(
-                `group_unit_progress?teacher_id=eq.${encUid}&select=group_id,book_title,current_unit,total_units,completed_units&limit=25`
-              ).catch(() => ({ ok: false, rows: [] }))
-            : Promise.resolve({ ok: false, rows: [] }),
-        ]);
+        const todayIso = getTashkentNow().date;
 
-        const feedbackLessons = (feedbackRowsRes.rows || [])
-          .map((f: any) => {
-            const cat = String(f?.issue_category || '').trim();
-            const note = String(f?.comment || '').trim();
-            return [cat, note].filter(Boolean).join(': ');
-          })
-          .filter(Boolean)
-          .slice(0, 4);
+        const [memCtx, learnedFeedbackRows, legacyFeedbackRes, groupsRes, unitProgressRes, scheduleRes] =
+          await Promise.all([
+            loadTeacherMemoryContext(sbCfg, teacherUuid, conversationId).catch(() => ({
+              facts: [],
+              recentMessages: [],
+            })),
+            loadAiFeedbackLessons(sbCfg, teacherUuid, 8).catch(() => []),
+            teacherUuid
+              ? querySupabaseRest(
+                  `ai_message_feedback?user_id=eq.${encUid}&rating=in.(dislike,report)&select=issue_category,comment,user_prompt&order=created_at.desc&limit=4`
+                ).catch(() => ({ ok: false, rows: [] }))
+              : Promise.resolve({ ok: false, rows: [] }),
+            teacherUuid
+              ? querySupabaseRest(
+                  `groups?teacher_id=eq.${encUid}&select=group_id,group_code,level,schedule_type,lesson_start_time,room,current_unit&limit=25`
+                ).catch(() => ({ ok: false, rows: [] }))
+              : Promise.resolve({ ok: false, rows: [] }),
+            teacherUuid
+              ? querySupabaseRest(
+                  `group_unit_progress?teacher_id=eq.${encUid}&select=group_id,book_title,current_unit,total_units,completed_units&limit=25`
+                ).catch(() => ({ ok: false, rows: [] }))
+              : Promise.resolve({ ok: false, rows: [] }),
+            teacherUuid
+              ? querySupabaseRest(
+                  `lesson_unit_schedule?teacher_id=eq.${encUid}&lesson_date=gte.${encodeURIComponent(todayIso)}&order=lesson_date.asc&limit=30`
+                ).catch(() => ({ ok: false, rows: [] }))
+              : Promise.resolve({ ok: false, rows: [] }),
+          ]);
 
+        // Combine ai_feedback_lessons (primary) + legacy ai_message_feedback (deduped)
+        const learnedRuleSet = new Set<string>();
+        const feedbackLessons: string[] = [];
+        for (const item of learnedFeedbackRows || []) {
+          const rule = String(item?.learned_rule || item?.comment || '').trim();
+          if (rule && !learnedRuleSet.has(rule.toLowerCase())) {
+            learnedRuleSet.add(rule.toLowerCase());
+            feedbackLessons.push(rule);
+          }
+        }
+        for (const f of legacyFeedbackRes.rows || []) {
+          const cat = String(f?.issue_category || '').trim();
+          const note = String(f?.comment || '').trim();
+          const joined = [cat, note].filter(Boolean).join(': ');
+          if (joined && !learnedRuleSet.has(joined.toLowerCase())) {
+            learnedRuleSet.add(joined.toLowerCase());
+            feedbackLessons.push(joined);
+          }
+        }
+        const topFeedbackLessons = feedbackLessons.slice(0, 6);
+
+        // Build complete teacher group + active book + current unit + today's lesson context
+        const progressByGroup = new Map<string, any>();
+        for (const p of unitProgressRes.rows || []) {
+          const gid = String(p?.group_id || '').trim();
+          if (gid) progressByGroup.set(gid, p);
+        }
+        const scheduleByGroup = new Map<string, any[]>();
+        for (const s of scheduleRes.rows || []) {
+          const gid = String(s?.group_id || '').trim();
+          if (!gid) continue;
+          const arr = scheduleByGroup.get(gid) || [];
+          arr.push(s);
+          scheduleByGroup.set(gid, arr);
+        }
+
+        const myGroupsSummary: string[] = [];
+        let activeGroupLabel = '';
+        let activeBookLabel = '';
+        let activeUnitResolved = activeUnit;
+
+        for (const g of groupsRes.rows || []) {
+          const gid = String(g?.group_id || '').trim();
+          const gCode = String(g?.group_code || gid).trim();
+          const level = String(g?.level || '').trim();
+          const startTime = String(g?.lesson_start_time || '').trim();
+          const room = String(g?.room || '').trim();
+          const prog = progressByGroup.get(gid) || progressByGroup.get(gCode);
+          const bookTitle = String(prog?.book_title || '').trim();
+          const currUnit = Number(prog?.current_unit || 0) || (g?.current_unit ? Number(String(g.current_unit).replace(/\D+/g, '')) : 0);
+          const totalUnits = Number(prog?.total_units || 12);
+          const schedList = scheduleByGroup.get(gid) || scheduleByGroup.get(gCode) || [];
+          const todaySched = schedList.find((s) => String(s?.lesson_date || '').slice(0, 10) === todayIso);
+          const nextSched = todaySched || schedList[0];
+
+          const parts = [
+            `${gCode}${level ? ` (${level})` : ''}`,
+            startTime ? `vaqti: ${startTime}` : '',
+            room ? `xona: ${room}` : '',
+            bookTitle ? `darslik: ${bookTitle}` : '',
+            currUnit > 0 ? `joriy bosqich: Unit ${currUnit}/${totalUnits}` : '',
+            todaySched
+              ? `bugungi reja (${todayIso}): Unit ${todaySched.unit_number || currUnit || 1}${todaySched.unit_title ? ` — ${todaySched.unit_title}` : ''}`
+              : nextSched
+                ? `yaqin dars (${String(nextSched.lesson_date || '').slice(0, 10)}): Unit ${nextSched.unit_number || currUnit || 1}`
+                : '',
+          ].filter(Boolean);
+          myGroupsSummary.push(parts.join(', '));
+
+          if (groupId && (gid === groupId || gCode === groupId)) {
+            activeGroupLabel = gCode;
+            if (bookTitle) activeBookLabel = bookTitle;
+            if (activeUnitResolved == null && currUnit > 0) activeUnitResolved = currUnit;
+          }
+        }
+
+        // Also include orphan unit progress records if groups query returned fewer rows
         const groupBookSummaryFacts = (unitProgressRes.rows || [])
           .filter((p: any) => p?.book_title)
-          .map((p: any) => `Guruh darsligi: ${p.book_title}, joriy bosqich Unit ${Number(p.current_unit || 1)}/${Number(p.total_units || 12)}`)
-          .slice(0, 8);
+          .map((p: any) => {
+            if (!activeBookLabel && (!groupId || String(p.group_id) === groupId)) {
+              activeBookLabel = String(p.book_title);
+            }
+            return `Guruh (${p.group_id}) darsligi: ${p.book_title}, joriy bosqich Unit ${Number(p.current_unit || 1)}/${Number(p.total_units || 12)}`;
+          })
+          .slice(0, 10);
 
         const enrichedMemoryFacts = [
-          ...memCtx.facts,
-          ...groupBookSummaryFacts,
-          ...feedbackLessons.map((l) => `Ustoz avvalgi tuzatishi (albatta e'tiborga ol): ${l}`),
-        ].slice(0, 18);
+          ...memCtx.facts.map((f: any) => (typeof f === 'string' ? f : String(f?.fact_text || ''))).filter(Boolean),
+          ...myGroupsSummary.map((line) => `Ustoz guruhi va dars rejasi: ${line}`),
+          ...(myGroupsSummary.length === 0 ? groupBookSummaryFacts : []),
+          ...topFeedbackLessons.map((l) => `Ustoz fikri asosidagi qoida (albatta amal qil): ${l}`),
+        ].slice(0, 22);
 
-        const thinkingSteps: Array<{ label: string; detail: string; status: 'done' }> = [
-          {
-            label: 'So‘rov mazmuni aniqlandi',
-            detail: bookId
-              ? 'Darslik va joriy mavzu konteksti tayyorlandi'
-              : groupId
-                ? 'Tanlangan guruh bo‘yicha ma’lumotlar ochildi'
-                : 'Ustoz ish maydoni konteksti tekshirildi',
-            status: 'done',
-          },
-        ];
-        if (groupBookSummaryFacts.length > 0 || activeUnit != null) {
+        const thinkingSteps: ThinkingStepItem[] = [];
+        if (activeGroupLabel || myGroupsSummary.length > 0) {
           thinkingSteps.push({
-            label: 'Darslik va joriy Unit ko‘rib chiqildi',
-            detail:
-              activeUnit != null
-                ? `Joriy bosqich: Unit ${activeUnit}`
-                : `${groupBookSummaryFacts.length} ta faol darslik jarayoni hisobga olindi`,
+            label: activeGroupLabel
+              ? `${activeGroupLabel} guruhi holati tekshirildi`
+              : `Ustozning ${myGroupsSummary.length} ta faol guruhi va bugungi jadvali ko‘rib chiqildi`,
+            detail: activeGroupLabel
+              ? `Guruh tarkibi, dars jadvali va joriy ko‘rsatkichlar yuklandi`
+              : `Bugungi sana (${todayIso}) bo‘yicha darslar va faol guruhlar kontekstga qo‘shildi`,
+            kind: 'context',
+            status: 'done',
+          });
+        } else {
+          thinkingSteps.push({
+            label: 'Ustoz ish maydoni konteksti tekshirildi',
+            detail: 'Faqat joriy ustozga tegishli guruh va ma’lumotlar ochildi',
+            kind: 'context',
             status: 'done',
           });
         }
-        if (memCtx.facts.length > 0 || feedbackLessons.length > 0) {
+
+        const meaningfulBookLabel =
+          activeBookLabel && activeBookLabel.trim().length >= 3 ? activeBookLabel.trim() : '';
+        if (meaningfulBookLabel || activeUnitResolved != null || bookId) {
+          const bookDesc = meaningfulBookLabel
+            ? `${meaningfulBookLabel}${activeUnitResolved != null ? ` · Unit ${activeUnitResolved}` : ''}`
+            : activeUnitResolved != null
+              ? `Unit ${activeUnitResolved}`
+              : 'Biriktirilgan darslik';
           thinkingSteps.push({
-            label: 'Ustoz xotirasi va avvalgi fikrlar tekshirildi',
+            label: `${bookDesc} bo‘limi o‘qildi`,
+            detail: 'Darslik mundarijasi va joriy mavzu bosqichi tahlil qilindi',
+            kind: 'book',
+            status: 'done',
+          });
+        }
+
+        if (memCtx.facts.length > 0 || topFeedbackLessons.length > 0) {
+          thinkingSteps.push({
+            label: 'Ustoz xotirasi va avvalgi fikrlari inobatga olindi',
             detail:
-              feedbackLessons.length > 0
-                ? 'Avvalgi tuzatish va uslub talablari inobatga olindi'
-                : 'Ustoz uslubi va avvalgi eslatmalar hisobga olindi',
+              topFeedbackLessons.length > 0
+                ? `${topFeedbackLessons.length} ta ustoz tavsiyasi va uslub qoidasi qo‘llandi`
+                : 'Ustozning afzal ko‘rgan dars uslubi hisobga olindi',
+            kind: 'memory',
             status: 'done',
           });
         }
@@ -1085,7 +1232,7 @@ async function startServer() {
             prompt: effectivePrompt,
             groupId,
             bookId,
-            activeUnit,
+            activeUnit: activeUnitResolved,
             mode,
             adaptiveMode,
             memoryFacts: enrichedMemoryFacts,
@@ -1098,7 +1245,11 @@ async function startServer() {
               role: user.dbRole || user.role || 'teacher',
               branch: user.branch || '',
             },
-            platformState: { teacher: user },
+            platformState: {
+              teacher: user,
+              todayDate: todayIso,
+              myGroupsSummary,
+            },
           });
 
           if (sidecarRes && sidecarRes.status >= 200 && sidecarRes.status < 300 && sidecarRes.data?.reply) {
@@ -1115,7 +1266,9 @@ async function startServer() {
         // 2) Resilient In-Process Fallback (strictly teacher-scoped live Supabase context + adaptive persona + XML/native tool calls)
         if (!replyText) {
           const realDb = await fetchRealSupabaseAiContext(user, null);
-          if (groupBookSummaryFacts.length > 0) {
+          if (myGroupsSummary.length > 0) {
+            realDb.dbSnapshot.my_groups_and_today_lessons = myGroupsSummary;
+          } else if (groupBookSummaryFacts.length > 0) {
             realDb.dbSnapshot.my_books_and_units = groupBookSummaryFacts;
           }
           const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
@@ -1223,37 +1376,56 @@ async function startServer() {
           return;
         }
 
+        if (actionsExecuted.length > 0) {
+          const actionLabels = actionsExecuted
+            .map((a) => {
+              const t = String(a?.tool || '');
+              if (t === 'mark_attendance') return `Davomat yangilandi (${a.studentName || "o'quvchi"})`;
+              if (t === 'search_book_rag') return `Darslikdan qidirildi (“${String(a.query || '').slice(0, 36)}”)`;
+              if (t === 'get_teacher_summary') return 'Ustoz statistikasi va guruhlari tekshirildi';
+              return 'Amal bajarildi';
+            })
+            .slice(0, 3);
+          thinkingSteps.push({
+            label: 'Platforma amallari bajarildi',
+            detail: actionLabels.join(' · '),
+            kind: 'tool',
+            status: 'done',
+          });
+        }
+
+        if (citations.length > 0) {
+          thinkingSteps.push({
+            label: `Darslikdan ${citations.length} ta manba parchasi o‘qildi`,
+            detail: citations
+              .slice(0, 2)
+              .map((c: any) =>
+                [c?.bookTitle || c?.title || 'Darslik', c?.page ? `${c.page}-bet` : ''].filter(Boolean).join(', ')
+              )
+              .join(' · '),
+            kind: 'book',
+            status: 'done',
+          });
+        }
+
+        const durationSec = Math.max(1, Math.round((Date.now() - requestStartedAt) / 1000));
+
         const persistedUserText = imageUrl
           ? `[[BIS_IMG:${imageUrl}]]\n${effectivePrompt}`
           : effectivePrompt;
 
-        const savedConvId = await persistPairFast(persistedUserText, replyText);
+        // Await unified persistence to teacher_chat_sessions + teacher_chat_messages + legacy ai_conversations
+        const savedConvId = await persistUnifiedTurn(
+          persistedUserText,
+          replyText,
+          thinkingSteps,
+          durationSec
+        );
 
-        // Persist to teacher_chat_sessions / teacher_chat_messages & extract durable Mem0 memory asynchronously
-        void persistTeacherChatTurn(sbCfg, {
-          teacherId: teacherUuid,
-          sessionId: savedConvId || conversationId,
-          title: effectivePrompt.slice(0, 64),
-          groupId,
-          bookId,
-          userText: effectivePrompt,
-          assistantText: replyText,
-        });
         extractAndSaveTeacherMemoryAsync(sbCfg, {
           teacherId: teacherUuid,
           userText: effectivePrompt,
           assistantText: replyText,
-        });
-
-        thinkingSteps.push({
-          label: 'Javob yakunlandi',
-          detail:
-            citations.length > 0
-              ? `Darslik manbalariga tayangan holda (${citations.length} ta parcha)`
-              : actionsExecuted.length > 0
-                ? 'Amaliy ma’lumotlar tekshirilib tartiblandi'
-                : 'Qisqa va aniq adabiy o‘zbek tilida tayyorlandi',
-          status: 'done',
         });
 
         // Strict public contract: ZERO model names, ZERO internal engine/debug fields, ZERO raw tool tags
@@ -1262,7 +1434,9 @@ async function startServer() {
           reply: replyText,
           actionsExecuted,
           citations,
+          sources: citations,
           thinkingSteps,
+          durationSec,
           conversationId: savedConvId || undefined,
         });
       } catch (err: any) {
@@ -1357,6 +1531,133 @@ async function startServer() {
       }
     }
   );
+
+  // =========================================================================
+  // SYSTEM HEALTH DIAGNOSTICS (Supabase DB + Cloudflare R2 roundtrip + NVIDIA)
+  // Never leaks API keys or secrets!
+  // =========================================================================
+  app.get('/api/health/system', async (_req, res) => {
+    const startedAt = Date.now();
+    const sbCfg = resolveDirectSupabaseConfig();
+    const anonKey = String(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+    const nvidiaKey = getNvidiaApiKey();
+    const nvidiaBase = String(process.env.NVIDIA_NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
+
+    // 1) Live Supabase DB check + Phase 1 tables check
+    const supabaseCheck = await (async () => {
+      const t0 = Date.now();
+      const keyInfo = {
+        urlConfigured: Boolean(sbCfg.url),
+        anonKeyConfigured: Boolean(anonKey),
+        anonKeyFormat: anonKey ? (anonKey.startsWith('eyJ') ? 'jwt' : anonKey.startsWith('sb_publishable_') ? 'sb_publishable' : 'custom') : 'missing',
+        serviceRoleConfigured: Boolean(sbCfg.serviceKey),
+        serviceRoleFormat: sbCfg.serviceKey ? (sbCfg.serviceKey.startsWith('eyJ') ? 'jwt' : sbCfg.serviceKey.startsWith('sb_secret_') ? 'sb_secret' : 'custom') : 'missing',
+      };
+      if (!sbCfg.url && !process.env.DATABASE_URL) {
+        return {
+          connected: false,
+          latencyMs: Date.now() - t0,
+          ...keyInfo,
+          tables: {},
+          error: 'SUPABASE_URL va DATABASE_URL sozlanmagan',
+        };
+      }
+      const coreTables = [
+        'users',
+        'groups',
+        'group_enrollments',
+        'library_books',
+        'teacher_notifications',
+        'notifications',
+        'book_unit_kits',
+        'ai_feedback_lessons',
+      ];
+      const tableResults: Record<string, { ok: boolean; status: number }> = {};
+      await Promise.all(
+        coreTables.map(async (tbl) => {
+          const r = await sbUnifiedRest<any[]>('GET', `${tbl}?select=*&limit=1`).catch(() => ({
+            ok: false,
+            status: 503,
+            data: null,
+            errorText: 'connection_error',
+          }));
+          tableResults[tbl] = { ok: r.ok, status: r.status };
+        })
+      );
+      const coreOk = Boolean(tableResults.users?.ok && tableResults.groups?.ok);
+      return {
+        connected: coreOk,
+        latencyMs: Date.now() - t0,
+        ...keyInfo,
+        tables: tableResults,
+        error: coreOk ? undefined : 'Supabase asosiy jadvallariga ulanib bo‘lmadi',
+      };
+    })();
+
+    // 2) Live Cloudflare R2 Put -> Get -> Delete roundtrip
+    const r2Check = await testR2Roundtrip();
+
+    // 3) Live NVIDIA API /models connectivity
+    const nvidiaCheck = await (async () => {
+      const t0 = Date.now();
+      if (!nvidiaKey) {
+        return {
+          configured: false,
+          connected: false,
+          latencyMs: 0,
+          modelsCount: 0,
+          error: 'NVIDIA_API_KEY sozlanmagan',
+        };
+      }
+      try {
+        const resp = await fetch(`${nvidiaBase}/models`, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${nvidiaKey}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!resp.ok) {
+          return {
+            configured: true,
+            connected: false,
+            latencyMs: Date.now() - t0,
+            modelsCount: 0,
+            status: resp.status,
+            error: `NVIDIA /models HTTP ${resp.status}`,
+          };
+        }
+        const json: any = await resp.json().catch(() => ({}));
+        const count = Array.isArray(json?.data) ? json.data.length : 0;
+        return {
+          configured: true,
+          connected: true,
+          latencyMs: Date.now() - t0,
+          modelsCount: count,
+        };
+      } catch (err: any) {
+        return {
+          configured: true,
+          connected: false,
+          latencyMs: Date.now() - t0,
+          modelsCount: 0,
+          error: String(err?.message || err || 'NVIDIA API timeout').slice(0, 180),
+        };
+      }
+    })();
+
+    const allOk = supabaseCheck.connected && r2Check.connected && nvidiaCheck.connected;
+    res.status(supabaseCheck.connected ? 200 : 503).json({
+      ok: allOk,
+      status: allOk ? 'healthy' : 'degraded',
+      checkedAt: new Date().toISOString(),
+      totalLatencyMs: Date.now() - startedAt,
+      supabase: supabaseCheck,
+      r2: r2Check,
+      nvidia: nvidiaCheck,
+    });
+  });
 
   // Register Unified Library RAG, Lesson Unit Scheduler, Homework AI Review & Supabase Storage Media routes
   registerRagAndHomeworkRoutes(app, {

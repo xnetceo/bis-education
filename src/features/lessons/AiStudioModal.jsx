@@ -94,6 +94,8 @@ export default function AiStudioModal({
   books = [],
   activeGroup,
   defaultUnitNumber = 1,
+  frozenKit = null,
+  unitKits = [],
   initialMode = 'homework',
   allowedModes = null,
   compatibleTestTypes = null,
@@ -152,6 +154,17 @@ export default function AiStudioModal({
   const [hwAssignedSuccess, setHwAssignedSuccess] = useState(false);
   const [copied, setCopied] = useState(false);
 
+  const resolvedUnitKit = useMemo(() => {
+    if (Array.isArray(unitKits) && unitKits.length > 0) {
+      const byUnit = unitKits.find((k) => Number(k?.unit_number) === Number(selectedUnit));
+      if (byUnit) return byUnit;
+    }
+    if (frozenKit && Number(frozenKit.unit_number) === Number(selectedUnit)) {
+      return frozenKit;
+    }
+    return frozenKit || null;
+  }, [unitKits, frozenKit, selectedUnit]);
+
   useEffect(() => {
     if (open) {
       setSelectedBookId(book?.id || availableBooks[0]?.id || '');
@@ -164,6 +177,34 @@ export default function AiStudioModal({
       setErrorMsg('');
     }
   }, [open, book?.id, defaultUnitNumber, initialMode, availableBooks, visibleModes]);
+
+  // 0ms instant frozen Sinf dars rejasi preview when cached kit exists
+  useEffect(() => {
+    if (!open || !isLessonPlanOnly || scopeMode !== 'unit') return;
+    const lp = resolvedUnitKit?.frozen_homework_json?.lesson_plan;
+    if (lp && Array.isArray(lp.lesson_sections) && lp.lesson_sections.length > 0) {
+      setGeneratedData({
+        title:
+          lp.title ||
+          `${selectedBook?.title || 'Darslik'} · Unit ${selectedUnit}: Sinf dars rejasi`,
+        summary_uz: lp.summary_uz || resolvedUnitKit?.summary_uz || '',
+        source_book: selectedBook?.title || '',
+        unit_or_pages: resolvedUnitKit?.page_range
+          ? `Unit ${selectedUnit} (${resolvedUnitKit.page_range}-bet)`
+          : `Unit ${selectedUnit}`,
+        shuffle_per_student: false,
+        lesson_sections: lp.lesson_sections,
+        vocab_items: Array.isArray(resolvedUnitKit?.frozen_vocab_json)
+          ? resolvedUnitKit.frozen_vocab_json
+          : [],
+        speaking_parts: [],
+        answer_key: [],
+        citations: resolvedUnitKit?.page_range ? [`${resolvedUnitKit.page_range}-bet`] : [],
+        content: '',
+      });
+      setEditedQuestions([]);
+    }
+  }, [open, isLessonPlanOnly, scopeMode, resolvedUnitKit, selectedBook?.title, selectedUnit]);
 
   const activeModeMeta = useMemo(
     () => visibleModes.find((m) => m.id === studioMode) || visibleModes[0] || STUDIO_MODES[0],
@@ -658,10 +699,12 @@ export default function AiStudioModal({
                     {isGenerating
                       ? isLessonPlanOnly
                         ? 'Dars rejasi tuzilmoqda...'
-                        : 'Material tayyorlanmoqda...'
+                        : 'Topshiriq tayyorlanmoqda...'
                       : isLessonPlanOnly
-                        ? 'Dars rejasini tuzish'
-                        : 'Material tuzish'}
+                        ? generatedData
+                          ? 'Dars rejasini qayta tuzish'
+                          : 'Dars rejasini tuzish'
+                        : 'Test va topshiriqni tayyorlash'}
                   </span>
                 </button>
 

@@ -252,6 +252,7 @@ export default function MessengerScreen() {
     groupPhotosMap,
     setGroupPhotosMap,
     sendMessageToChat,
+    retryChatMessage,
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,
@@ -2149,6 +2150,7 @@ export default function MessengerScreen() {
                           onOpenSenderProfile={handleOpenSenderProfile}
                           onCancelUpload={handleCancelPendingUpload}
                           onRetryUpload={handleRetryPendingUpload}
+                          onRetryMessage={(msgId) => retryChatMessage(activeChat.id, msgId)}
                           onDeleteMessage={(rowIdx) =>
                             setConfirmDialog({
                               type: 'deleteMsgs',

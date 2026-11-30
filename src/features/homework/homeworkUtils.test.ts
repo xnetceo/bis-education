@@ -5,6 +5,7 @@ import {
   formatHomeworkDueLabel,
   normalizeAiReview,
   normalizeAssignment,
+  shuffleQuestionsForStudent,
 } from './homeworkUtils.ts';
 
 test('normalizeAiReview extracts percentages, weak areas, mistakes, and recommendations', () => {
@@ -51,3 +52,58 @@ test('formatHomeworkDueLabel formats upcoming and overdue times in clean Uzbek',
   assert.equal(formatHomeworkDueLabel('2026-11-26T09:00:00Z', now), "Muddati o'tgan");
   assert.equal(formatHomeworkDueLabel('', now), 'Keyingi darsgacha');
 });
+
+test('shuffleQuestionsForStudent is deterministic per student, differs across students, and preserves correct answer mapping', () => {
+  const bank = [
+    {
+      id: 'q1',
+      prompt: 'Choose the past tense of go',
+      options: ['went', 'goed', 'going', 'goes'],
+      answer: 'A',
+    },
+    {
+      id: 'q2',
+      prompt: 'Choose the synonym of resilient',
+      options: ['fragile', 'adaptable', 'weak', 'rigid'],
+      answer: 'B',
+    },
+    {
+      id: 'q3',
+      prompt: 'Select the correct preposition: interested ___',
+      options: ['on', 'at', 'in', 'to'],
+      answer: 'C',
+    },
+    {
+      id: 'q4',
+      prompt: 'Which word means commute?',
+      options: ['sleep', 'eat', 'write', 'travel regularly'],
+      answer: 'D',
+    },
+  ];
+
+  const expectedCorrectText: Record<string, string> = {
+    q1: 'went',
+    q2: 'adaptable',
+    q3: 'in',
+    q4: 'travel regularly',
+  };
+
+  const s1a = shuffleQuestionsForStudent(bank, 'student-101', 'hw-unit4');
+  const s1b = shuffleQuestionsForStudent(bank, 'student-101', 'hw-unit4');
+  const s2 = shuffleQuestionsForStudent(bank, 'student-202', 'hw-unit4');
+
+  // Deterministic for same student + assignment
+  assert.deepEqual(s1a, s1b);
+  assert.equal(s1a.length, bank.length);
+
+  // Shuffled answer letter and correctIndex still map to the exact original correct option text
+  for (const item of [...s1a, ...s2]) {
+    const idx = item.answer.charCodeAt(0) - 65;
+    assert.equal(idx, item.correctIndex);
+    assert.equal(item.options[idx], expectedCorrectText[item.id]);
+  }
+
+  // Different students receive distinct orderings (question order or option order)
+  assert.notDeepEqual(s1a, s2);
+});
+

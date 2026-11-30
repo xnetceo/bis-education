@@ -184,6 +184,8 @@ export default function PlatformOverlays() {
     const [currEditUnitTitle, setCurrEditUnitTitle] = useState('');
     const [currEditUnitTopic, setCurrEditUnitTopic] = useState('');
     const [currEditMerged, setCurrEditMerged] = useState('');
+    const [currEditBookId, setCurrEditBookId] = useState('');
+    const [currEditBookTitle, setCurrEditBookTitle] = useState('');
     const [isSavingCurriculum, setIsSavingCurriculum] = useState(false);
 
     // Pre-planned / Extra lesson state
@@ -237,6 +239,8 @@ export default function PlatformOverlays() {
             ? g.mergedUnitCodes.filter((c) => c && c !== g.unitCode)
             : [];
           setCurrEditMerged(extraMerged.join(', '));
+          setCurrEditBookId(g.bookId || '');
+          setCurrEditBookTitle(g.bookTitle || '');
           const syl = GROUP_SYLLABUS_MAP[g.id];
           setPlanBookTitle(syl?.book || `English File ${g.level || 'Pre-Intermediate'}`);
           setPlanUnitCode('');
@@ -1985,6 +1989,9 @@ export default function PlatformOverlays() {
         const computedUnitTitle = mergedList.length > 0
           ? `${currEditLevel} • ${[cleanCode, ...mergedList].filter(Boolean).join(' + ')}`
           : `${currEditLevel} • ${cleanCode}`;
+        const selectedBookObj = (Array.isArray(libraryMaterials) ? libraryMaterials : []).find(
+          (m) => m?.id === currEditBookId
+        );
         const res = await saveGroupCurriculum(g.id, {
           level: currEditLevel,
           sched: currEditSched,
@@ -1997,6 +2004,10 @@ export default function PlatformOverlays() {
           unitTitle: computedUnitTitle,
           unitTopic: currEditUnitTopic.trim(),
           mergedUnitCodes: mergedList,
+          ...(currEditBookId ? { bookId: currEditBookId } : {}),
+          ...(selectedBookObj?.title || currEditBookTitle.trim()
+            ? { bookTitle: selectedBookObj?.title || currEditBookTitle.trim() }
+            : {}),
         });
         setIsSavingCurriculum(false);
         if (res?.ok) {
@@ -2240,6 +2251,32 @@ export default function PlatformOverlays() {
                     onChange={(e) => setCurrEditUnitTopic(e.target.value)}
                     placeholder="Masalan: Past Continuous vs Past Simple"
                   />
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="curr-book-select">Biriktirilgan darslik (Darslarim bilan sinxronlanadi)</label>
+                  <select
+                    id="curr-book-select"
+                    className="form-input"
+                    value={currEditBookId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setCurrEditBookId(nextId);
+                      const matched = (Array.isArray(libraryMaterials) ? libraryMaterials : []).find(
+                        (m) => m?.id === nextId
+                      );
+                      setCurrEditBookTitle(matched?.title || '');
+                    }}
+                  >
+                    <option value="">Darslikni o&apos;zgarishsiz qoldirish</option>
+                    {(Array.isArray(libraryMaterials) ? libraryMaterials : [])
+                      .filter((m) => m?.kind === 'book')
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.title}
+                        </option>
+                      ))}
+                  </select>
                 </div>
 
                 {Array.isArray(curriculumUnits) && curriculumUnits.length > 0 && (
@@ -3980,7 +4017,7 @@ export default function PlatformOverlays() {
                           {resolvedGroupCode && (
                             <button
                               type="button"
-                              className="notif-btn-mini primary"
+                              className="notif-btn-mini primary dark:bg-indigo-500/20 dark:text-indigo-200 dark:border dark:border-indigo-400/35 dark:hover:bg-indigo-600 dark:hover:text-white"
                               onClick={() => {
                                 if (!n.read) markNotificationRead(n.id);
                                 closeDrawer();
@@ -3993,7 +4030,7 @@ export default function PlatformOverlays() {
                           {(hasStudent || n.groupCode) && (
                             <button
                               type="button"
-                              className="notif-btn-mini ghost"
+                              className="notif-btn-mini ghost dark:bg-slate-800/90 dark:text-slate-200 dark:border dark:border-slate-700 dark:hover:bg-slate-700 dark:hover:text-white"
                               onClick={() => {
                                 if (!n.read) markNotificationRead(n.id);
                                 closeDrawer();

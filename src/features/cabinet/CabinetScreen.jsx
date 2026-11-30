@@ -1128,9 +1128,11 @@ export default function CabinetScreen() {
                     placeholder="+998 (90) 380-01-30"
                   />
                 </label>
-                <button type="submit" className="mob-sheet-primary-btn">
-                  Saqlash
-                </button>
+                {isPhoneDirty && (
+                  <button type="submit" className="mob-sheet-primary-btn" disabled={profileSaving}>
+                    {profileSaving ? 'Saqlanmoqda...' : 'Saqlash'}
+                  </button>
+                )}
               </form>
             )}
 
@@ -1145,9 +1147,11 @@ export default function CabinetScreen() {
                     placeholder="@username"
                   />
                 </label>
-                <button type="submit" className="mob-sheet-primary-btn">
-                  Saqlash
-                </button>
+                {isTelegramDirty && (
+                  <button type="submit" className="mob-sheet-primary-btn" disabled={profileSaving}>
+                    {profileSaving ? 'Saqlanmoqda...' : 'Saqlash'}
+                  </button>
+                )}
               </form>
             )}
 

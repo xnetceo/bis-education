@@ -19,7 +19,6 @@ import {
 import {
   uploadPlatformFile,
   uploadLibraryBook,
-  saveLibraryBookPlan,
   validateYouTubeUrl,
   deleteMediaObject,
 } from '../../services/nvidiaAiService';
@@ -28,7 +27,6 @@ import {
   parseTestTemplateCsv,
   buildDefaultAnswerKey,
 } from './libraryUtils';
-import { buildUnitPlan } from './curriculumPlanner';
 
 const LEVELS_ORDER = [
   'Beginner',
@@ -69,18 +67,15 @@ function createEmptyQuestion() {
   };
 }
 
-function createInitialDrafts(defaultLevel = 'Pre-Intermediate', defaultGroupId = '') {
-  const todayIso = new Date().toISOString().slice(0, 10);
+function createInitialDrafts(defaultLevel = 'Pre-Intermediate') {
   return {
     book: {
       title: '',
       level: defaultLevel,
       subject: 'Ingliz tili',
-      groupId: defaultGroupId || '',
+      groupId: '',
       sourceType: 'center',
-      totalUnits: 12,
-      lessonsPerMonth: 12,
-      startDateIso: todayIso,
+      isCenterBook: true,
       desc: '',
       fileUrl: '',
       storagePath: '',
@@ -238,7 +233,14 @@ export default function LibraryUploadModal({
 
   const resetAndClose = () => {
     cancelAllUploads();
-    [drafts.book?.storagePath, drafts.video?.storagePath, drafts.test?.storagePath]
+    [
+      drafts.book?.storagePath,
+      drafts.book?.coverStoragePath,
+      drafts.video?.storagePath,
+      drafts.video?.coverStoragePath,
+      drafts.test?.storagePath,
+      drafts.test?.coverStoragePath,
+    ]
       .filter(Boolean)
       .forEach((sp) => deleteMediaObject(sp).catch(() => {}));
     setDrafts(createInitialDrafts(defaultLevel));
@@ -283,7 +285,7 @@ export default function LibraryUploadModal({
       });
       updateDraft('video', (d) => ({
         ...d,
-        videoUrl: result.canonicalUrl || clean,
+        videoUrl: result.watchUrl || result.canonicalUrl || clean,
         title: d.title.trim() ? d.title : result.title || d.title,
         cover: d.cover || result.thumbnailUrl || '',
       }));
@@ -344,14 +346,21 @@ export default function LibraryUploadModal({
         },
       });
       setUploadProgressMap((prev) => ({ ...prev, [stateKey]: 100 }));
-      updateDraft(kind, (d) => ({
-        ...d,
-        fileUrl: uploaded.url,
-        ...(kind === 'video' ? { videoUrl: uploaded.url } : {}),
-        fileName: file.name,
-        fileSize: sizeLabel,
-        title: d.title || file.name.replace(/\.[^.]+$/, ''),
-      }));
+      const nextStoragePath = String(uploaded.storagePath || uploaded.storage_path || '').trim();
+      updateDraft(kind, (d) => {
+        if (d.storagePath && d.storagePath !== nextStoragePath) {
+          deleteMediaObject(d.storagePath).catch(() => {});
+        }
+        return {
+          ...d,
+          fileUrl: uploaded.url,
+          storagePath: nextStoragePath,
+          ...(kind === 'video' ? { videoUrl: uploaded.url } : {}),
+          fileName: file.name,
+          fileSize: sizeLabel,
+          title: d.title || file.name.replace(/\.[^.]+$/, ''),
+        };
+      });
     } catch (err) {
       if (err?.name !== 'AbortError') {
         setInlineError('Fayl yuklanmadi — qaytadan urining');
@@ -372,7 +381,17 @@ export default function LibraryUploadModal({
         mimeType: file.type,
         bucket: 'bis-library',
       });
-      updateDraft(activeKind, { cover: uploaded.url });
+      const nextCoverPath = String(uploaded.storagePath || uploaded.storage_path || '').trim();
+      updateDraft(activeKind, (d) => {
+        if (d.coverStoragePath && d.coverStoragePath !== nextCoverPath) {
+          deleteMediaObject(d.coverStoragePath).catch(() => {});
+        }
+        return {
+          ...d,
+          cover: uploaded.url,
+          coverStoragePath: nextCoverPath,
+        };
+      });
     } catch {
       setInlineError('Muqova yuklanmadi — qaytadan urining');
     } finally {
@@ -503,15 +522,12 @@ export default function LibraryUploadModal({
         level: d.level,
         levelBadge: LEVEL_TITLES[d.level] || d.level,
         subject: d.subject,
-        groupId: d.groupId || activeGroupId || '',
-        sourceType: d.sourceType || 'personal',
-        totalUnits: Math.max(1, Number(d.totalUnits) || 12),
-        lessonsPerMonth: Math.max(1, Number(d.lessonsPerMonth) || 12),
-        startDateIso: d.startDateIso || new Date().toISOString().slice(0, 10),
+        groupId: '',
+        sourceType: 'center',
+        isCenterBook: true,
         author: teacherName,
-        authorRole: d.sourceType === 'personal' ? 'Shaxsiy kitob' : 'Markaz kitobi',
-        duration: `${Math.max(1, Number(d.totalUnits) || 12)} unit`,
-        pagesCount: Math.max(1, Number(d.totalUnits) || 12),
+        authorRole: 'Markaz kutubxonasi',
+        duration: d.fileSize || 'PDF',
         cover: d.cover || '',
         fileUrl: d.fileUrl,
         storagePath: d.storagePath || '',
@@ -520,7 +536,7 @@ export default function LibraryUploadModal({
         isPrimary: Boolean(d.isPrimary),
         desc:
           d.desc.trim() ||
-          "Dars va mustaqil o'qish uchun o'quv qo'llanma.",
+          "Dars va mustaqil o'qish uchun maktab kutubxonasi qo'llanmasi.",
         isRecommended: true,
       };
     } else if (activeKind === 'video') {
@@ -608,8 +624,9 @@ export default function LibraryUploadModal({
             title: payload.title,
             level: payload.level,
             subject: payload.subject,
-            groupId: payload.groupId,
-            sourceType: payload.sourceType,
+            groupId: '',
+            sourceType: 'center',
+            isCenterBook: true,
             fileUrl: payload.fileUrl,
             storagePath: payload.storagePath,
             fileName: payload.fileName,
@@ -617,24 +634,8 @@ export default function LibraryUploadModal({
             cover: payload.cover,
             desc: payload.desc,
             isPrimary: payload.isPrimary,
-            totalUnits: payload.totalUnits,
-            lessonsPerMonth: payload.lessonsPerMonth,
           });
           savedBook = bookRes?.book || bookRes?.data || bookRes;
-          const bookId = savedBook?.id || savedBook?.book_id || '';
-          const planPreview = buildUnitPlan({
-            totalUnits: payload.totalUnits,
-            lessonsPerMonth: payload.lessonsPerMonth,
-            startDateIso: payload.startDateIso,
-          });
-          await saveLibraryBookPlan({
-            bookId,
-            groupId: payload.groupId,
-            totalUnits: payload.totalUnits,
-            lessonsPerMonth: payload.lessonsPerMonth,
-            startDateIso: payload.startDateIso,
-            slots: planPreview.slots,
-          }).catch(() => {});
           created = savedBook || payload;
           onBookSaved?.(created);
         } catch {
@@ -693,6 +694,7 @@ export default function LibraryUploadModal({
         <input
           ref={bookFileRef}
           type="file"
+          accept=".pdf,.docx,.doc,.pptx,.txt,.md,.epub,.png,.jpg,.jpeg,.webp"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
@@ -847,106 +849,13 @@ export default function LibraryUploadModal({
             </div>
           </div>
 
-          {/* BOOK PANEL */}
+          {/* BOOK PANEL (Strictly school-wide Kutubxona — automatic unit extraction) */}
           {activeKind === 'book' && (
             <div className="space-y-4">
-              {/* Book Scope + Target Group */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className={LABEL_CLS}>Kitob turi</label>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 dark:border-white/[0.08] bg-slate-100/70 dark:bg-white/[0.03] p-1">
-                    {[
-                      { id: 'personal', label: 'Shaxsiy kitobim' },
-                      { id: 'center', label: 'Markaz kitobi' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => updateDraft('book', { sourceType: opt.id })}
-                        className={`h-8 rounded-md text-[12.5px] font-semibold transition cursor-pointer ${
-                          (currentDraft.sourceType || 'personal') === opt.id
-                            ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-sm'
-                            : 'text-slate-600 dark:text-slate-400'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className={LABEL_CLS}>Qaysi guruh uchun</label>
-                  <select
-                    value={currentDraft.groupId || activeGroupId || ''}
-                    onChange={(e) => updateDraft('book', { groupId: e.target.value })}
-                    className={INPUT_CLS}
-                  >
-                    <option value="">Barcha guruhlarim</option>
-                    {(Array.isArray(groups) ? groups : []).map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {/* Monthly Lesson & Unit Allocation Planner */}
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-[13px] font-bold text-slate-900 dark:text-white">
-                    Dars va Unit taqsimoti
-                  </span>
-                  <span className="text-[12px] font-semibold text-indigo-600 dark:text-indigo-400">
-                    Har darsda ≈{' '}
-                    {Math.max(
-                      0.5,
-                      Number(
-                        (
-                          (Number(currentDraft.totalUnits) || 12) /
-                          Math.max(1, Number(currentDraft.lessonsPerMonth) || 12)
-                        ).toFixed(1)
-                      )
-                    )}{' '}
-                    unit
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className={LABEL_CLS}>1 oyda nechta dars</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={currentDraft.lessonsPerMonth ?? 12}
-                      onChange={(e) =>
-                        updateDraft('book', {
-                          lessonsPerMonth: Math.max(1, Math.min(31, Number(e.target.value) || 12)),
-                        })
-                      }
-                      className={INPUT_CLS}
-                    />
-                  </div>
-                  <div>
-                    <label className={LABEL_CLS}>Kitobda nechta unit bor</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={120}
-                      value={currentDraft.totalUnits ?? 12}
-                      onChange={(e) =>
-                        updateDraft('book', {
-                          totalUnits: Math.max(1, Math.min(120, Number(e.target.value) || 12)),
-                        })
-                      }
-                      className={INPUT_CLS}
-                    />
-                  </div>
-                </div>
-                <p className="text-[12px] text-slate-500 dark:text-slate-400">
-                  Har dars kuni ochilganda tanlangan guruh uchun bugungi Unit avtomatik birinchi bo&apos;lib ko&apos;rsatiladi.
-                </p>
+              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] px-4 py-3 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Bu yerga yuklangan kitob umumiy <strong>Maktab kutubxonasiga</strong> qo&apos;shiladi va uning
+                haqiqiy <strong>Unitlar mundarijasi</strong> avtomatik ajratib olinadi. Guruhning shaxsiy
+                darsligini esa <strong>Darslarim</strong> bo&apos;limidan yuklang.
               </div>
 
               {/* File Picker */}
@@ -964,12 +873,12 @@ export default function LibraryUploadModal({
                       <div className="truncate text-[13.5px] font-semibold text-slate-900 dark:text-slate-100">
                         {uploadingState.book
                           ? `Yuklanmoqda · ${uploadProgressMap.book}%`
-                          : currentDraft.fileName || 'PDF, DOCX yoki rasm fayl'}
+                          : currentDraft.fileName || 'PDF, DOCX, PPTX, EPUB, TXT yoki rasm'}
                       </div>
                       <div className="text-[12px] text-slate-500 dark:text-slate-400">
                         {currentDraft.fileUrl
                           ? `Yuklandi · ${currentDraft.fileSize}`
-                          : 'Maksimal hajm 25 MB'}
+                          : 'Maksimal hajm 100 MB'}
                       </div>
                     </div>
                   </div>

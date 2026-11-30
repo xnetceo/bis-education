@@ -34,6 +34,8 @@ import {
   CheckCircle2,
   AlertTriangle,
   Layers,
+  Search,
+  Check,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -109,6 +111,7 @@ export default function AppLayout() {
     jumpToJournalGroup,
     liveNotifBanner,
     dismissLiveNotifBanner,
+    updateUiThemeMode,
   } = usePlatform();
 
   const navigate = useNavigate();
@@ -120,6 +123,25 @@ export default function AppLayout() {
     finance: false,
   });
   const sidebarRef = useRef(null);
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [groupSearch, setGroupSearch] = useState('');
+  const groupMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!groupMenuOpen) return;
+    const handleOutside = (e) => {
+      if (groupMenuRef.current && !groupMenuRef.current.contains(e.target)) {
+        setGroupMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [groupMenuOpen]);
+
+  useEffect(() => {
+    setGroupMenuOpen(false);
+    setGroupSearch('');
+  }, [location.pathname]);
 
   useEffect(() => {
     const onScroll = () => setHeaderScrolled(window.scrollY > 8);
@@ -235,7 +257,11 @@ export default function AppLayout() {
   };
 
   const handleToggleTheme = () => {
-    toggleTheme();
+    if (typeof updateUiThemeMode === 'function') {
+      updateUiThemeMode(isDark ? 'light' : 'dark');
+    } else {
+      toggleTheme();
+    }
   };
 
   const handleTogglePrivacy = () => {
@@ -420,30 +446,102 @@ export default function AppLayout() {
 
             {Array.isArray(groups) &&
               groups.length > 0 &&
-              ['/app/journal', '/app/my-lessons', '/app/homework'].some((prefix) =>
+              ['/app/journal', '/app/my-lessons', '/app/homework', '/app/students'].some((prefix) =>
                 location.pathname.startsWith(prefix)
-              ) && (
-                <div
-                  className="header-group-select-wrap"
-                  data-testid="central-group-selector"
-                >
-                  <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
-                  <select
-                    id="centralActiveGroupSelect"
-                    aria-label="Faol guruhni tanlash"
-                    value={activeGroupId || groups[0]?.id || ''}
-                    onChange={(e) => setActiveGroupId(e.target.value)}
-                    className="truncate"
+              ) && (() => {
+                const selectedGroup =
+                  groups.find((g) => g.id === activeGroupId) || groups[0];
+                const q = groupSearch.trim().toLowerCase();
+                const filteredGroups = q
+                  ? groups.filter(
+                      (g) =>
+                        String(g.name || '').toLowerCase().includes(q) ||
+                        String(g.time || '').toLowerCase().includes(q) ||
+                        String(g.level || '').toLowerCase().includes(q)
+                    )
+                  : groups;
+                return (
+                  <div
+                    ref={groupMenuRef}
+                    className="relative"
+                    data-testid="central-group-selector"
                   >
-                    {groups.map((g) => (
-                      <option key={g.id} value={g.id} className="bg-white dark:bg-[#111722] text-slate-900 dark:text-white">
-                        {g.name}
-                        {g.time ? ` · ${g.time}` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                    <button
+                      type="button"
+                      id="centralActiveGroupSelect"
+                      aria-label="Faol guruhni tanlash"
+                      aria-expanded={groupMenuOpen}
+                      onClick={() => setGroupMenuOpen((prev) => !prev)}
+                      className="header-group-select-wrap flex items-center gap-2 cursor-pointer"
+                    >
+                      <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
+                      <span className="truncate max-w-[180px] sm:max-w-[220px] text-left font-semibold text-[13px]">
+                        {selectedGroup?.name}
+                        {selectedGroup?.time ? ` · ${selectedGroup.time}` : ''}
+                      </span>
+                      <ChevronDown
+                        size={14}
+                        className={`shrink-0 opacity-70 transition-transform ${groupMenuOpen ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+
+                    {groupMenuOpen && (
+                      <div className="absolute left-0 top-full mt-2 z-50 w-[290px] rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#111722] shadow-2xl p-2">
+                        <div className="flex items-center gap-2 px-2.5 py-1.5 mb-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60">
+                          <Search size={14} className="text-slate-400 shrink-0" />
+                          <input
+                            type="text"
+                            value={groupSearch}
+                            onChange={(e) => setGroupSearch(e.target.value)}
+                            placeholder="Guruh qidirish..."
+                            autoFocus
+                            className="w-full bg-transparent text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                          />
+                        </div>
+                        <div className="max-h-[260px] overflow-y-auto space-y-0.5">
+                          {filteredGroups.length === 0 ? (
+                            <div className="px-3 py-4 text-center text-[12.5px] text-slate-500 dark:text-slate-400">
+                              Mos guruh topilmadi
+                            </div>
+                          ) : (
+                            filteredGroups.map((g) => {
+                              const isSelected = g.id === (selectedGroup?.id || '');
+                              return (
+                                <button
+                                  key={g.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveGroupId(g.id);
+                                    setGroupMenuOpen(false);
+                                    setGroupSearch('');
+                                  }}
+                                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
+                                    isSelected
+                                      ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                                      : 'hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-200'
+                                  }`}
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate text-[13px] font-semibold">
+                                      {g.name}
+                                    </div>
+                                    <div className="truncate text-[11.5px] text-slate-500 dark:text-slate-400">
+                                      {[g.time, g.level, typeof g.students === 'number' ? `${g.students} o‘quvchi` : '']
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                  </div>
+                                  {isSelected && <Check size={15} className="shrink-0 text-indigo-500" />}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
             {activeLiveGroup && (
               <div className="header-live-status" id="liveClockBar" title="Hozirgi faol dars">

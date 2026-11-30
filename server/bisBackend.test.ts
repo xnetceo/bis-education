@@ -572,5 +572,60 @@ test('Universal book and document upload validator allows all books/docs and blo
   assert.equal(resolveSafeExt('shell.php', 'text/plain'), '');
 });
 
+test('Phase 1: course-books R2 prefix, frozen book_unit_kits builder, enriched lesson reminders, and scheduler cleanup', async () => {
+  const { buildFrozenBookUnitKits } = await import('./ragRoutes.ts');
+  const { buildLessonReminderCopy, startNotificationScheduler } = await import('./notificationScheduler.ts');
+
+  // 1) course-books R2 prefix & storage path validation
+  assert.equal(normalizeR2Prefix('course-books'), 'course-books');
+  assert.equal(validateR2StoragePath('course-books/teacher-1/english-file.pdf').valid, true);
+  assert.equal(validateStoragePath('course-books/teacher-1/english-file.pdf').valid, true);
+
+  // 2) Frozen book_unit_kits deterministic builder
+  const kits = buildFrozenBookUnitKits({
+    bookId: '00000000-0000-4000-8000-000000000001',
+    bookTitle: 'English File B1',
+    units: [
+      { unitNumber: 1, title: 'Unit 1: Food and Cooking', pageStart: 4, pageEnd: 13, sampleExcerpt: 'Present Simple and Continuous.' },
+      { unitNumber: 2, title: 'Unit 2: Spending Money', pageStart: 14, pageEnd: 23, sampleExcerpt: 'Present Perfect vs Past Simple.' },
+    ],
+    chunks: [
+      { unitNumber: 1, pageApprox: 5, contentText: 'Fresh ingredients and healthy habits', keywords: ['ingredients', 'nutrition'] },
+      { unitNumber: 2, pageApprox: 15, contentText: 'Budgeting and savings goals', keywords: ['budget', 'savings'] },
+    ],
+  });
+  assert.equal(kits.length, 2);
+  assert.equal(kits[0].unit_number, 1);
+  assert.equal(kits[0].page_start, 4);
+  assert.equal(kits[0].page_end, 13);
+  assert.ok(Array.isArray(kits[0].recommended_test_types) && kits[0].recommended_test_types.length > 0);
+  assert.ok(Array.isArray(kits[0].frozen_vocab_json) && kits[0].frozen_vocab_json.some((v: any) => v.word === 'ingredients'));
+  assert.ok(kits[1].summary_uz.includes('Spending Money'));
+  assert.equal(kits[0].frozen_homework_json?.shuffle_per_student, true);
+  assert.ok(Array.isArray(kits[0].frozen_homework_json?.tiers?.standard?.questions) && kits[0].frozen_homework_json.tiers.standard.questions.length > 0);
+  assert.ok(Array.isArray(kits[0].frozen_homework_json?.tiers?.intermediate?.questions) && kits[0].frozen_homework_json.tiers.intermediate.questions.length > 0);
+  assert.ok(Array.isArray(kits[0].frozen_homework_json?.tiers?.ielts_hard?.questions) && kits[0].frozen_homework_json.tiers.ielts_hard.questions.length > 0);
+  assert.ok(Array.isArray(kits[0].frozen_homework_json?.lesson_plan?.lesson_sections) && kits[0].frozen_homework_json.lesson_plan.lesson_sections.length > 0);
+
+  // 3) Lesson reminder includes book title and current Unit title
+  const reminder = buildLessonReminderCopy({
+    groupCode: 'BIS 3:30 5:00',
+    startHHMM: '15:30',
+    room: '1-xona',
+    leadMin: 10,
+    bookTitle: 'English File B1',
+    unitTitle: 'Unit 4: Travel',
+  });
+  assert.ok(reminder.title.includes('BIS 3:30 5:00'));
+  assert.ok(reminder.title.includes('10 daqiqadan'));
+  assert.ok(reminder.body.includes('English File B1'));
+  assert.ok(reminder.body.includes('Unit 4: Travel'));
+
+  // 4) Scheduler returns callable stop cleanup function (fixes server.ts shutdown call)
+  const stopFn = startNotificationScheduler();
+  assert.equal(typeof stopFn, 'function');
+  stopFn();
+});
+
 
 

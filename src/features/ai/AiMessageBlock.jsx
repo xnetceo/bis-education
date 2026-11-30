@@ -12,13 +12,15 @@ import {
   X,
   Send,
   Loader2,
-  CheckCircle2,
   BookOpen,
   GraduationCap,
   ChevronDown,
   Lightbulb,
   FileText,
+  Sparkles,
+  Wrench,
 } from 'lucide-react';
+import { buildLiveThinkingLines, formatThinkingDurationUz } from './aiUxUtils';
 
 export const REPORT_ISSUE_CATEGORIES = [
   "O'zbek tili xato / Tushunarsiz",
@@ -44,53 +46,21 @@ function normalizeDisplayText(raw) {
     .trim();
 }
 
-function formatDurationUz(seconds) {
-  const s = Math.max(1, Math.round(Number(seconds) || 1));
-  if (s < 60) return `${s} soniya`;
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return rem > 0 ? `${m} daq ${rem} soniya` : `${m} daqiqa`;
-}
-
-export function AiThinkingIndicator({ hasImage = false }) {
+export function AiThinkingIndicator({
+  hasImage = false,
+  groupName = '',
+  bookTitle = '',
+  unitLabel = '',
+}) {
   const [elapsedSec, setElapsedSec] = useState(1);
   const [expanded, setExpanded] = useState(false);
 
-  const phases = hasImage
-    ? [
-        {
-          headline: 'Rasm mazmunini tahlil qilmoqda...',
-          title: 'Rasm o‘qilmoqda',
-          detail: 'Yuklangan rasm va undagi matnlar ko‘rib chiqilmoqda.',
-        },
-        {
-          headline: 'Guruh va darslik kontekstini solishtirmoqda...',
-          title: 'Kontekst tekshirilmoqda',
-          detail: 'Tanlangan guruh, joriy Unit va ustoz xotirasi inobatga olinmoqda.',
-        },
-        {
-          headline: 'Aniq javobni shakllantirmoqda...',
-          title: 'Javob yozilmoqda',
-          detail: 'Qisqa, tushunarli va amaliy javob tayyorlanmoqda.',
-        },
-      ]
-    : [
-        {
-          headline: 'O‘ylamoqda...',
-          title: 'Savol tahlil qilinmoqda',
-          detail: 'So‘rov mazmuni va kerakli ma’lumotlar aniqlanmoqda.',
-        },
-        {
-          headline: 'Guruh va darslik ma’lumotlarini ko‘rmoqda...',
-          title: 'Manbalar tekshirilmoqda',
-          detail: 'Guruh holati, joriy darslik Unitlari va avvalgi izohlar ko‘rib chiqilmoqda.',
-        },
-        {
-          headline: 'Javobni shakllantirmoqda...',
-          title: 'Xulosa tayyorlanmoqda',
-          detail: 'Aniq va amaliy javob shakllantirilmoqda.',
-        },
-      ];
+  const liveLines = buildLiveThinkingLines({
+    hasImage,
+    groupName,
+    bookTitle,
+    unitLabel,
+  });
 
   useEffect(() => {
     setElapsedSec(1);
@@ -98,11 +68,11 @@ export function AiThinkingIndicator({ hasImage = false }) {
       setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, [hasImage]);
+  }, [hasImage, groupName, bookTitle, unitLabel]);
 
-  const activeIdx = elapsedSec >= 5 ? 2 : elapsedSec >= 2 ? 1 : 0;
-  const activePhase = phases[activeIdx];
-  const visibleHistory = phases.slice(0, activeIdx + 1);
+  const activeIdx = Math.min(liveLines.length - 1, Math.floor((elapsedSec - 1) / 2));
+  const currentLine = liveLines[activeIdx] || 'O‘ylamoqda...';
+  const visibleTrail = liveLines.slice(0, activeIdx + 1);
 
   return (
     <div
@@ -112,9 +82,9 @@ export function AiThinkingIndicator({ hasImage = false }) {
       data-testid="ai-thinking-indicator"
     >
       <div
-        className={`rounded-xl transition-colors ${
+        className={`rounded-xl transition-colors duration-200 ${
           expanded
-            ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141923]'
+            ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922]'
             : ''
         }`}
       >
@@ -125,19 +95,19 @@ export function AiThinkingIndicator({ hasImage = false }) {
           className="group/think flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
-            <Lightbulb
-              size={15}
-              className="shrink-0 text-indigo-500 dark:text-indigo-400 animate-pulse"
-            />
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-60" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-500 dark:bg-indigo-400" />
+            </span>
             <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-              {activePhase.headline}
+              {currentLine}
             </span>
             <span className="text-[12px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-              {formatDurationUz(elapsedSec)}
+              {elapsedSec}s
             </span>
           </span>
           <ChevronDown
-            size={15}
+            size={14}
             className={`shrink-0 text-slate-400 dark:text-slate-500 transition-all duration-200 ${
               expanded
                 ? 'rotate-180 opacity-100'
@@ -147,28 +117,33 @@ export function AiThinkingIndicator({ hasImage = false }) {
         </button>
 
         {expanded && (
-          <div className="border-t border-slate-200/70 dark:border-white/[0.06] px-3.5 py-3 space-y-3">
-            {visibleHistory.map((item, idx) => (
-              <div key={item.title} className="flex items-start gap-2.5">
-                {idx === 0 ? (
-                  <Lightbulb
-                    size={14}
-                    className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
+          <div className="border-t border-slate-200/70 dark:border-white/[0.08] px-3.5 py-2.5 space-y-2">
+            {visibleTrail.map((line, idx) => {
+              const isLatest = idx === visibleTrail.length - 1;
+              return (
+                <div
+                  key={`${idx}-${line}`}
+                  className="flex items-start gap-2.5 text-[12.5px] leading-relaxed"
+                >
+                  <span
+                    className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
+                      isLatest
+                        ? 'bg-indigo-500 dark:bg-indigo-400 animate-pulse'
+                        : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
                   />
-                ) : (
-                  <FileText
-                    size={14}
-                    className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
-                  />
-                )}
-                <div className="min-w-0 text-[12.5px] leading-relaxed">
-                  <div className="font-semibold text-slate-700 dark:text-slate-200">
-                    {item.title}
-                  </div>
-                  <div className="text-slate-500 dark:text-slate-400">{item.detail}</div>
+                  <span
+                    className={
+                      isLatest
+                        ? 'font-medium text-slate-800 dark:text-slate-100'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }
+                  >
+                    {line}
+                  </span>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -189,10 +164,10 @@ export function AiMessageBlock({
   const [copied, setCopied] = useState(false);
   const [sharedToast, setSharedToast] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [dislikeBoxOpen, setDislikeBoxOpen] = useState(false);
-  const [dislikeComment, setDislikeComment] = useState('');
-  const [dislikeSending, setDislikeSending] = useState(false);
-  const [dislikeSaved, setDislikeSaved] = useState(false);
+  const [feedbackBoxMode, setFeedbackBoxMode] = useState(null); // null | 'like' | 'dislike'
+  const [feedbackComment, setFeedbackComment] = useState('');
+  const [feedbackSending, setFeedbackSending] = useState(false);
+  const [feedbackSavedNote, setFeedbackSavedNote] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(false);
 
   const moreMenuRef = useRef(null);
@@ -277,52 +252,66 @@ export function AiMessageBlock({
   };
 
   const handleLikeClick = async () => {
-    setDislikeBoxOpen(false);
-    setDislikeSaved(false);
+    setFeedbackBoxMode('like');
+    setFeedbackSavedNote(false);
     await onFeedback(msg, 'like');
   };
 
   const handleDislikeClick = async () => {
-    setDislikeBoxOpen(true);
-    setDislikeSaved(false);
+    setFeedbackBoxMode('dislike');
+    setFeedbackSavedNote(false);
     await onFeedback(msg, 'dislike');
   };
 
-  const handleSubmitDislikeComment = async (e) => {
+  const handleSubmitFeedbackComment = async (e) => {
     e.preventDefault();
-    if (dislikeSending) return;
-    setDislikeSending(true);
+    if (feedbackSending || !feedbackBoxMode) return;
+    setFeedbackSending(true);
     try {
-      await onFeedback(msg, 'dislike', '', dislikeComment.trim());
-      setDislikeSaved(true);
+      await onFeedback(msg, feedbackBoxMode, '', feedbackComment.trim());
+      setFeedbackSavedNote(true);
+      setFeedbackComment('');
       setTimeout(() => {
-        setDislikeBoxOpen(false);
-      }, 900);
+        setFeedbackBoxMode(null);
+      }, 1400);
     } finally {
-      setDislikeSending(false);
+      setFeedbackSending(false);
     }
   };
 
   const activeRating = msg.rating || '';
+  const durationVal = msg.durationSec || msg.thinkingSeconds || 0;
+  const hasTrace = Array.isArray(msg.thinkingSteps) && msg.thinkingSteps.length > 0;
+  const traceSummaryLabel = durationVal
+    ? `${formatThinkingDurationUz(durationVal)} · Harakatlar tarixi`
+    : 'Harakatlar tarixi';
+
+  const renderStepIcon = (step) => {
+    const kind = step?.kind || '';
+    if (kind === 'book') return <BookOpen size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
+    if (kind === 'tool') return <Wrench size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
+    if (kind === 'memory') return <Sparkles size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
+    return <FileText size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
+  };
 
   return (
     <div className="w-full max-w-3xl" data-testid="ai-response-block">
       {/* Borderless, shadowless, flush AI prose on canvas */}
       <div className="flex items-start gap-2.5">
         <span
-          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300"
+          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-[#1B2130] text-indigo-700 dark:text-indigo-300 border border-indigo-100/80 dark:border-white/[0.08]"
           aria-hidden="true"
         >
           <AssistantBadgeIcon className="w-4 h-4" />
         </span>
 
         <div className="min-w-0 flex-1">
-          {Array.isArray(msg.thinkingSteps) && msg.thinkingSteps.length > 0 && (
+          {hasTrace && (
             <div className="mb-2.5" data-testid="ai-thinking-trace">
               <div
-                className={`rounded-xl transition-colors ${
+                className={`rounded-xl transition-all duration-200 ${
                   stepsExpanded
-                    ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/75 dark:bg-[#141923]'
+                    ? 'border border-slate-200/85 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922]'
                     : 'inline-block max-w-full'
                 }`}
               >
@@ -330,17 +319,13 @@ export function AiMessageBlock({
                   type="button"
                   onClick={() => setStepsExpanded((prev) => !prev)}
                   aria-expanded={stepsExpanded}
-                  className={`group/think flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100/90 dark:hover:bg-white/[0.05] hover:text-slate-700 dark:hover:text-slate-200 transition-colors cursor-pointer ${
+                  className={`group/think flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100/90 dark:hover:bg-white/[0.05] hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer ${
                     stepsExpanded ? 'w-full' : ''
                   }`}
                 >
                   <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <Lightbulb size={14} className="shrink-0 text-slate-400 dark:text-slate-500" />
-                    <span className="truncate">
-                      {msg.thinkingSeconds
-                        ? `O‘ylash jarayoni · ${formatDurationUz(msg.thinkingSeconds)}`
-                        : 'O‘ylash jarayoni'}
-                    </span>
+                    <Lightbulb size={13.5} className="shrink-0 text-slate-400 dark:text-slate-500" />
+                    <span className="truncate">{traceSummaryLabel}</span>
                   </span>
                   <ChevronDown
                     size={14}
@@ -353,26 +338,23 @@ export function AiMessageBlock({
                 </button>
 
                 {stepsExpanded && (
-                  <div className="border-t border-slate-200/70 dark:border-white/[0.06] px-3.5 py-3 space-y-2.5">
-                    {msg.thinkingSeconds && (
-                      <div className="flex items-start gap-2.5">
+                  <div className="border-t border-slate-200/75 dark:border-white/[0.08] px-3.5 py-3 space-y-2.5">
+                    {durationVal > 0 && (
+                      <div className="flex items-start gap-2.5 text-[12.5px]">
                         <Lightbulb
-                          size={14}
+                          size={13.5}
                           className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
                         />
-                        <div className="text-[12.5px] font-semibold text-slate-700 dark:text-slate-200">
-                          {formatDurationUz(msg.thinkingSeconds)} davomida tahlil qilindi
+                        <div className="font-medium text-slate-700 dark:text-slate-200">
+                          {formatThinkingDurationUz(durationVal)}
                         </div>
                       </div>
                     )}
                     {msg.thinkingSteps.map((step, idx) => (
                       <div key={idx} className="flex items-start gap-2.5 text-[12.5px] leading-relaxed">
-                        <FileText
-                          size={14}
-                          className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
-                        />
+                        {renderStepIcon(step)}
                         <div className="min-w-0">
-                          <div className="font-semibold text-slate-700 dark:text-slate-200">
+                          <div className="font-medium text-slate-700 dark:text-slate-200">
                             {step.label}
                           </div>
                           {step.detail && (
@@ -408,7 +390,7 @@ export function AiMessageBlock({
             </ReactMarkdown>
           </div>
 
-          {/* Agent Action Confirmation Cards (e.g., attendance marked, excuse recorded) */}
+          {/* Agent Action Confirmation Cards (clean subtle surface, no garish checkmark banners) */}
           {!isRevealing && Array.isArray(msg.actionsExecuted) && msg.actionsExecuted.length > 0 && (
             <div className="mt-3 space-y-2" data-testid="ai-actions-executed">
               {msg.actionsExecuted.map((act, idx) => {
@@ -430,20 +412,20 @@ export function AiMessageBlock({
                     key={act?.id || idx}
                     className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] ${
                       failed
-                        ? 'border-rose-500/30 bg-rose-500/[0.06] text-rose-700 dark:text-rose-300'
-                        : 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-800 dark:text-emerald-200'
+                        ? 'border-rose-500/25 bg-rose-500/[0.06] text-rose-700 dark:text-rose-300'
+                        : 'border-slate-200/85 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922] text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <CheckCircle2
-                      size={16}
+                    <Wrench
+                      size={14}
                       className={`mt-0.5 shrink-0 ${
-                        failed ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'
+                        failed ? 'text-rose-500' : 'text-indigo-600 dark:text-indigo-400'
                       }`}
                     />
                     <div className="min-w-0 flex-1">
                       <div className="font-semibold leading-snug">{title}</div>
                       {detail && (
-                        <div className="mt-0.5 text-[12px] opacity-85 leading-snug">{detail}</div>
+                        <div className="mt-0.5 text-[12px] text-slate-500 dark:text-slate-400 leading-snug">{detail}</div>
                       )}
                     </div>
                   </div>
@@ -598,37 +580,42 @@ export function AiMessageBlock({
             </div>
           )}
 
-          {/* Compact inline optional note after clicking ThumbsDown */}
-          {dislikeBoxOpen && (
+          {/* Compact inline optional note for both ThumbsUp and ThumbsDown -> saved to ai_feedback_lessons */}
+          {feedbackBoxMode && (
             <form
-              onSubmit={handleSubmitDislikeComment}
-              className="mt-2 flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#131A2A] px-2.5 py-1.5"
+              onSubmit={handleSubmitFeedbackComment}
+              data-testid="ai-feedback-comment-form"
+              className="mt-2 flex items-center gap-2 rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50 dark:bg-[#151922] px-2.5 py-1.5"
             >
               <input
                 type="text"
-                value={dislikeComment}
-                onChange={(e) => setDislikeComment(e.target.value)}
+                value={feedbackComment}
+                onChange={(e) => setFeedbackComment(e.target.value)}
                 data-transparent-input="true"
-                placeholder="Nima yoqmadi?"
-                className="flex-1 bg-transparent text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 !border-0 !outline-none !ring-0"
+                placeholder={
+                  feedbackBoxMode === 'like'
+                    ? 'Qaysi jihati foydali bo‘ldi? (ixtiyoriy)'
+                    : 'Nima noto‘g‘ri yoki qanday yaxshilash kerak?'
+                }
+                className="flex-1 bg-transparent text-[13px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 !border-0 !outline-none !ring-0"
               />
-              {dislikeSaved ? (
-                <span className="text-[12px] font-semibold text-emerald-600 dark:text-emerald-400 px-1">
-                  Saqlandi
+              {feedbackSavedNote ? (
+                <span className="text-[12px] font-medium text-emerald-600 dark:text-emerald-400 px-1 whitespace-nowrap">
+                  Fikr saqlandi — keyingi javoblarda inobatga olinadi
                 </span>
               ) : (
                 <>
                   <button
                     type="submit"
-                    disabled={dislikeSending}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-indigo-600 px-2.5 py-1 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                    disabled={feedbackSending}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-[#252B3B] border border-transparent dark:border-white/[0.1] px-2.5 py-1 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50"
                   >
-                    {dislikeSending ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
-                    <span>Yuborish</span>
+                    {feedbackSending ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                    <span>Saqlash</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setDislikeBoxOpen(false)}
+                    onClick={() => setFeedbackBoxMode(null)}
                     aria-label="Izohni yopish"
                     className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                   >

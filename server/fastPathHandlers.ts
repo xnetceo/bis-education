@@ -2,7 +2,26 @@ import type { Express, Request, Response } from 'express';
 import express from 'express';
 import { getR2PresignedUrl, isR2Configured, validateR2StoragePath } from './r2Storage.ts';
 import { broadcastWsEvent } from './wsHub.ts';
-import { sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
+import {
+  boolVal,
+  firstNonEmpty,
+  sbOptionalGet,
+  sbRest as sbDirectRest,
+  sbRest as sbUnifiedRest,
+  strVal,
+} from './supabaseFallbackHelpers.ts';
+import {
+  computeGroupUnmarkedAttendance,
+  resolveGroupScoped,
+} from './supabaseFallbackMutations.ts';
+import { emitTeacherNotification } from './notificationScheduler.ts';
+import { handleDirectSupabaseFallback } from './supabaseFallback.ts';
+import {
+  deleteTeacherChatSession,
+  listTeacherChatSessions,
+  renameTeacherChatSession,
+  saveAiFeedbackLesson,
+} from './teacherMemory.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -446,7 +465,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const formattedGroup = {
         id: row.group_code || code,
         uuid: row.group_id,
-        teacherId: user.id || '202601',
+        teacherId: user.id || teacherUUID,
         name: row.group_code || code,
         level: levelInfo.label,
         room: row.room_number || assignedRoom,
@@ -1117,10 +1136,26 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       storage = 'local';
     }
 
+    // Also persist a structured learned rule into Supabase ai_feedback_lessons so AI adapts on future turns
+    let learnedLesson: any = null;
+    try {
+      learnedLesson = await saveAiFeedbackLesson(cfg, {
+        teacherId: userId,
+        messageId: messageKey,
+        rating,
+        comment,
+        issueCategory,
+        userPrompt,
+      });
+    } catch {
+      // non-fatal
+    }
+
     res.json({
       ok: true,
       storage,
       feedback: savedRow,
+      learnedRule: learnedLesson?.learned_rule || undefined,
     });
   });
 
@@ -1193,5 +1228,428 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       summary,
       items: sanitizedItems,
     });
+  });
+
+  // =========================================================================
+  // 7. AUTHORITATIVE TOGGLE LIVE LESSON (Runs BEFORE legacy Go binary!)
+  //    CRITICAL: Manual "Darsni boshlash" NEVER creates a notification!
+  //    Reminders come strictly from DB-backed server/notificationScheduler.ts.
+  // =========================================================================
+  app.post('/api/groups/:id/toggle-live', express.json({ limit: '256kb' }), async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    const userRole = String(user.dbRole || user.role || 'teacher');
+    const groupRef = decodeURIComponent(String(req.params.id || '').trim());
+    const resolved = await resolveGroupScoped(groupRef, teacherUUID, userRole);
+    if (!resolved) {
+      res.status(404).json({ ok: false, error: 'Guruh topilmadi' });
+      return;
+    }
+    const { groupUUID, row } = resolved;
+    const groupCode = firstNonEmpty(row.group_code, groupRef);
+    const nextLive =
+      typeof req.body?.live === 'boolean'
+        ? req.body.live
+        : typeof req.body?.isLive === 'boolean'
+          ? req.body.isLive
+          : !boolVal(row.is_live_now, false);
+
+    const patchRes = await sbDirectRest(
+      'PATCH',
+      `groups?group_id=eq.${encodeURIComponent(groupUUID)}`,
+      { is_live_now: nextLive },
+      'return=minimal'
+    );
+    if (!patchRes.ok) {
+      res.status(502).json({ ok: false, error: "Jonli dars holatini yangilab bo'lmadi" });
+      return;
+    }
+
+    const room = firstNonEmpty(row.room_number, '1-xona');
+    const msgText = nextLive
+      ? `${groupCode} guruhida jonli dars boshlandi (${room}).`
+      : `${groupCode} guruhining jonli darsi yakunlandi.`;
+    await sbDirectRest(
+      'POST',
+      'group_contextual_messages',
+      {
+        group_id: groupUUID,
+        sender_user_id: teacherUUID,
+        message_type: 'text',
+        message_text: msgText,
+      },
+      'return=minimal'
+    ).catch(() => {});
+
+    let unmarkedSummary = null;
+    if (!nextLive) {
+      unmarkedSummary = await computeGroupUnmarkedAttendance(groupUUID).catch(() => null);
+      if (unmarkedSummary && unmarkedSummary.unmarkedCount > 0 && teacherUUID) {
+        await emitTeacherNotification({
+          teacherId: teacherUUID,
+          groupId: groupUUID,
+          groupCode,
+          type: 'attendance_alert',
+          categoryTag: 'Davomat',
+          title: `${groupCode}: ${unmarkedSummary.unmarkedCount} ta o‘quvchining davomati belgilanmagan`,
+          body: unmarkedSummary.reminderText || `${groupCode} guruhida davomat to‘liq belgilanmadi.`,
+          actionUrl: '/app/journal',
+        }).catch(() => {});
+      }
+    }
+
+    broadcastWsEvent(
+      'group:live_toggled',
+      { groupId: groupCode, groupUuid: groupUUID, live: nextLive },
+      teacherUUID
+    );
+
+    res.json({
+      ok: true,
+      live: nextLive,
+      isLive: nextLive,
+      groupId: groupCode,
+      unmarkedCount: unmarkedSummary?.unmarkedCount ?? 0,
+      attendanceReminder: unmarkedSummary?.reminderText ?? '',
+      message: nextLive ? `${groupCode} darsi boshlandi` : `${groupCode} darsi yakunlandi`,
+    });
+  });
+
+  // =========================================================================
+  // 8. AUTHORITATIVE NOTIFICATIONS API (1-click mark-as-read PATCH/POST, list, delete)
+  //    Runs BEFORE Go proxy so PATCH /api/notifications/:id/read ALWAYS works!
+  // =========================================================================
+  const markSingleNotificationRead = async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    const notifId = decodeURIComponent(String(req.params.id || '').trim());
+    if (!notifId || !isUUID(notifId)) {
+      res.status(400).json({ ok: false, error: "Bildirishnoma identifikatori noto'g'ri" });
+      return;
+    }
+
+    const scopeTeacher = isUUID(teacherUUID) ? `&teacher_id=eq.${encodeURIComponent(teacherUUID)}` : '';
+    const scopeUser = isUUID(teacherUUID) ? `&user_id=eq.${encodeURIComponent(teacherUUID)}` : '';
+
+    const [legacyRes, unifiedRes] = await Promise.all([
+      sbDirectRest(
+        'PATCH',
+        `teacher_notifications?notification_id=eq.${encodeURIComponent(notifId)}${scopeTeacher}`,
+        { is_read: true },
+        'return=representation'
+      ).catch(() => ({ ok: false, status: 500, data: null, errorText: 'failed' })),
+      sbDirectRest(
+        'PATCH',
+        `notifications?id=eq.${encodeURIComponent(notifId)}${scopeUser}`,
+        { is_read: true },
+        'return=representation'
+      ).catch(() => ({ ok: false, status: 500, data: null, errorText: 'failed' })),
+    ]);
+
+    if (!legacyRes.ok && !unifiedRes.ok) {
+      res.status(502).json({ ok: false, error: "Bildirishnomani o'qilgan deb belgilab bo'lmadi" });
+      return;
+    }
+
+    broadcastWsEvent('notification:read', { id: notifId, isRead: true }, teacherUUID);
+    res.json({ ok: true, id: notifId, isRead: true, unread: false });
+  };
+
+  app.patch('/api/notifications/:id/read', markSingleNotificationRead);
+  app.post('/api/notifications/:id/read', markSingleNotificationRead);
+
+  app.get('/api/notifications', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) {
+      res.json({ ok: true, notifications: [] });
+      return;
+    }
+
+    const [legacyRows, unifiedRows] = await Promise.all([
+      sbOptionalGet(
+        `teacher_notifications?teacher_id=eq.${encodeURIComponent(teacherUUID)}&order=created_at.desc&limit=100`
+      ),
+      sbOptionalGet(
+        `notifications?user_id=eq.${encodeURIComponent(teacherUUID)}&order=created_at.desc&limit=100`
+      ),
+    ]);
+
+    const byId = new Map<string, any>();
+    for (const n of legacyRows) {
+      const id = strVal(n.notification_id || n.id);
+      if (!id) continue;
+      const isRead = boolVal(n.is_read, false);
+      byId.set(id, {
+        id,
+        title: firstNonEmpty(n.title_text, n.title, 'Bildirishnoma'),
+        body: firstNonEmpty(n.body_text, n.body),
+        text: firstNonEmpty(n.body_text, n.body),
+        category: firstNonEmpty(n.category_tag, 'Bildirishnoma'),
+        groupId: strVal(n.group_id),
+        unread: !isRead,
+        isRead,
+        createdAt: strVal(n.created_at),
+      });
+    }
+    for (const u of unifiedRows) {
+      const id = strVal(u.id);
+      if (!id || byId.has(id)) continue;
+      const isRead = boolVal(u.is_read, false);
+      byId.set(id, {
+        id,
+        type: strVal(u.type),
+        title: firstNonEmpty(u.title, 'Bildirishnoma'),
+        body: strVal(u.body),
+        text: strVal(u.body),
+        category: firstNonEmpty(u.type, 'Bildirishnoma'),
+        groupId: strVal(u.group_id),
+        actionUrl: strVal(u.action_url),
+        unread: !isRead,
+        isRead,
+        createdAt: strVal(u.created_at),
+      });
+    }
+
+    const merged = Array.from(byId.values()).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+    res.json({ ok: true, notifications: merged });
+  });
+
+  app.post('/api/notifications/mark-all-read', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) {
+      res.json({ ok: true });
+      return;
+    }
+    await Promise.all([
+      sbDirectRest(
+        'PATCH',
+        `teacher_notifications?teacher_id=eq.${encodeURIComponent(teacherUUID)}&is_read=eq.false`,
+        { is_read: true },
+        'return=minimal'
+      ).catch(() => {}),
+      sbDirectRest(
+        'PATCH',
+        `notifications?user_id=eq.${encodeURIComponent(teacherUUID)}&is_read=eq.false`,
+        { is_read: true },
+        'return=minimal'
+      ).catch(() => {}),
+    ]);
+    broadcastWsEvent('notification:all_read', {}, teacherUUID);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/notifications/clear-read', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (!isUUID(teacherUUID)) {
+      res.json({ ok: true });
+      return;
+    }
+    await Promise.all([
+      sbDirectRest(
+        'DELETE',
+        `teacher_notifications?teacher_id=eq.${encodeURIComponent(teacherUUID)}&is_read=eq.true`,
+        undefined,
+        'return=minimal'
+      ).catch(() => {}),
+      sbDirectRest(
+        'DELETE',
+        `notifications?user_id=eq.${encodeURIComponent(teacherUUID)}&is_read=eq.true`,
+        undefined,
+        'return=minimal'
+      ).catch(() => {}),
+    ]);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/notifications/:id', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    const notifId = decodeURIComponent(String(req.params.id || '').trim());
+    if (!notifId || !isUUID(notifId)) {
+      res.status(400).json({ ok: false, error: "Bildirishnoma identifikatori noto'g'ri" });
+      return;
+    }
+    const scopeTeacher = isUUID(teacherUUID) ? `&teacher_id=eq.${encodeURIComponent(teacherUUID)}` : '';
+    const scopeUser = isUUID(teacherUUID) ? `&user_id=eq.${encodeURIComponent(teacherUUID)}` : '';
+    await Promise.all([
+      sbDirectRest(
+        'DELETE',
+        `teacher_notifications?notification_id=eq.${encodeURIComponent(notifId)}${scopeTeacher}`,
+        undefined,
+        'return=minimal'
+      ).catch(() => {}),
+      sbDirectRest(
+        'DELETE',
+        `notifications?id=eq.${encodeURIComponent(notifId)}${scopeUser}`,
+        undefined,
+        'return=minimal'
+      ).catch(() => {}),
+    ]);
+    res.json({ ok: true, id: notifId });
+  });
+
+  // =========================================================================
+  // 10. AUTHORITATIVE CURRICULUM & UNIT SYNC (runs before legacy Go proxy so
+  //     Jurnal "Tahrirlash" / "Biriktirish" ALWAYS syncs group_unit_progress)
+  // =========================================================================
+  const handleAuthoritativeCurriculum = async (req: Request, res: Response, next: any) => {
+    try {
+      const handled = await handleDirectSupabaseFallback(req, res);
+      if (handled || res.headersSent) return;
+    } catch (err) {
+      console.error('[FastPath Curriculum Sync Error]:', err);
+    }
+    return next();
+  };
+  app.put('/api/groups/:id/curriculum', express.json({ limit: '1mb' }), handleAuthoritativeCurriculum);
+  app.patch('/api/groups/:id/curriculum', express.json({ limit: '1mb' }), handleAuthoritativeCurriculum);
+
+  // =========================================================================
+  // 11. AUTHORITATIVE AI CHAT HISTORY (teacher_chat_sessions + teacher_chat_messages
+  //     with legacy ai_conversations merge — fixes history loss on reload)
+  // =========================================================================
+  app.get('/api/ai/conversations', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = String(user.uuid || user.user_id || user.id || '').trim();
+    const cfg = deps.resolveSupabaseConfig();
+
+    const primarySessions = await listTeacherChatSessions(cfg, teacherId, 40).catch(() => []);
+    const byId = new Map<string, any>();
+    for (const s of primarySessions) {
+      byId.set(s.id, s);
+    }
+
+    // Merge legacy ai_conversations rows if any exist and are not already in teacher_chat_sessions
+    if (cfg.url && cfg.serviceKey && isUUID(teacherId)) {
+      const legacyRes = await sbDirectRest(
+        'GET',
+        `ai_conversations?teacher_id=eq.${encodeURIComponent(teacherId)}&order=updated_at.desc&limit=30`
+      ).catch(() => ({ ok: false, data: [] }));
+      if (legacyRes.ok && Array.isArray(legacyRes.data)) {
+        for (const r of legacyRes.data) {
+          const cid = String(r.conversation_id || r.id || '').trim();
+          if (!cid || byId.has(cid)) continue;
+          const rawMsgs = Array.isArray(r.messages) ? r.messages : [];
+          const normalizedMsgs = rawMsgs
+            .map((m: any, idx: number) => {
+              const txt = String(m?.text || m?.content || '').trim();
+              if (!txt) return null;
+              return {
+                id: String(m?.id || `${cid}-${idx}`),
+                role: m?.role === 'assistant' || m?.role === 'model' ? 'assistant' : 'user',
+                text: txt,
+                content: txt,
+                thinkingSteps: Array.isArray(m?.thinkingSteps) ? m.thinkingSteps : undefined,
+                durationSec: typeof m?.durationSec === 'number' ? m.durationSec : undefined,
+                createdAt: String(m?.createdAt || m?.timestamp || r.updated_at || ''),
+              };
+            })
+            .filter(Boolean);
+          if (normalizedMsgs.length > 0) {
+            byId.set(cid, {
+              id: cid,
+              title: String(r.title || 'Yangi suhbat'),
+              createdAt: String(r.created_at || ''),
+              updatedAt: String(r.updated_at || r.created_at || ''),
+              messages: normalizedMsgs,
+            });
+          }
+        }
+      }
+    }
+
+    const conversations = Array.from(byId.values())
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .slice(0, 40);
+
+    res.json({ ok: true, conversations });
+  });
+
+  app.patch('/api/ai/conversations/:id', express.json({ limit: '256kb' }), async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = String(user.uuid || user.user_id || user.id || '').trim();
+    const convId = decodeURIComponent(String(req.params.id || '').trim());
+    const title = String(req.body?.title || '').trim().slice(0, 120);
+    if (!convId || !title) {
+      res.status(400).json({ ok: false, error: 'Suhbat nomi kiritilmagan' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    await Promise.all([
+      renameTeacherChatSession(cfg, teacherId, convId, title).catch(() => false),
+      isUUID(teacherId) && isUUID(convId)
+        ? sbDirectRest(
+            'PATCH',
+            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+            { title, updated_at: new Date().toISOString() },
+            'return=minimal'
+          ).catch(() => {})
+        : Promise.resolve(),
+    ]);
+    res.json({ ok: true, id: convId, title });
+  });
+
+  app.delete('/api/ai/conversations/:id', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = String(user.uuid || user.user_id || user.id || '').trim();
+    const convId = decodeURIComponent(String(req.params.id || '').trim());
+    if (!convId) {
+      res.status(400).json({ ok: false, error: 'Suhbat identifikatori topilmadi' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    await Promise.all([
+      deleteTeacherChatSession(cfg, teacherId, convId).catch(() => false),
+      isUUID(teacherId) && isUUID(convId)
+        ? sbDirectRest(
+            'DELETE',
+            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+            undefined,
+            'return=minimal'
+          ).catch(() => {})
+        : Promise.resolve(),
+    ]);
+    res.json({ ok: true, id: convId });
   });
 }

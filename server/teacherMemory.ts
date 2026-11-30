@@ -58,6 +58,41 @@ export interface GroupUnitProgress {
   updated_at: string;
 }
 
+export interface ThinkingStepItem {
+  label: string;
+  detail?: string;
+  kind?: 'context' | 'book' | 'memory' | 'tool' | 'result';
+  status?: 'done';
+}
+
+export interface AiFeedbackLesson {
+  id: string;
+  teacher_id: string;
+  message_id?: string | null;
+  rating: 'up' | 'down' | 'helpful' | 'needs_improvement';
+  comment: string;
+  learned_rule: string;
+  created_at: string;
+}
+
+export interface TeacherChatSessionDTO {
+  id: string;
+  title: string;
+  groupId?: string;
+  bookId?: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: Array<{
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    content: string;
+    thinkingSteps?: ThinkingStepItem[];
+    durationSec?: number;
+    createdAt: string;
+  }>;
+}
+
 interface LocalMemoryStore {
   sessions: Array<{
     id: string;
@@ -74,10 +109,13 @@ interface LocalMemoryStore {
     teacher_id: string;
     role: 'user' | 'assistant';
     content: string;
+    thinking_steps?: ThinkingStepItem[];
+    duration_sec?: number;
     created_at: string;
   }>;
   facts: TeacherMemoryFact[];
   progress: GroupUnitProgress[];
+  feedbackLessons: AiFeedbackLesson[];
 }
 
 const LOCAL_MEMORY_FILE = path.resolve(process.cwd(), '.bis-teacher-memory-store.json');
@@ -91,12 +129,13 @@ function readLocalMemoryStore(): LocalMemoryStore {
         messages: Array.isArray(parsed?.messages) ? parsed.messages : [],
         facts: Array.isArray(parsed?.facts) ? parsed.facts : [],
         progress: Array.isArray(parsed?.progress) ? parsed.progress : [],
+        feedbackLessons: Array.isArray(parsed?.feedbackLessons) ? parsed.feedbackLessons : [],
       };
     }
   } catch {
     // ignore corrupt local fallback
   }
-  return { sessions: [], messages: [], facts: [], progress: [] };
+  return { sessions: [], messages: [], facts: [], progress: [], feedbackLessons: [] };
 }
 
 function writeLocalMemoryStore(store: LocalMemoryStore): void {
@@ -203,12 +242,17 @@ export async function persistTeacherChatTurn(
     bookId?: string;
     userText: string;
     assistantText: string;
+    thinkingSteps?: ThinkingStepItem[];
+    durationSec?: number;
   }
 ): Promise<string> {
   const tid = String(params.teacherId || '').trim();
   if (!tid) return params.sessionId || '';
   const nowIso = getTashkentNow().iso;
-  let sid = params.sessionId && isUuid(params.sessionId) ? params.sessionId : crypto.randomUUID();
+  const assistantIso = new Date(Date.now() + 2).toISOString();
+  const sid = params.sessionId && isUuid(params.sessionId) ? params.sessionId : crypto.randomUUID();
+  const userMsgId = crypto.randomUUID();
+  const assistantMsgId = crypto.randomUUID();
   let persistedDb = false;
 
   if (cfg.url && cfg.serviceKey && isUuid(tid)) {
@@ -231,7 +275,7 @@ export async function persistTeacherChatTurn(
           group_id: String(params.groupId || ''),
           book_id: String(params.bookId || ''),
           created_at: nowIso,
-          updated_at: nowIso,
+          updated_at: assistantIso,
         },
         'return=minimal'
       );
@@ -241,7 +285,7 @@ export async function persistTeacherChatTurn(
         cfg,
         'PATCH',
         `teacher_chat_sessions?id=eq.${encodeURIComponent(sid)}&teacher_id=eq.${encodeURIComponent(tid)}`,
-        { updated_at: nowIso },
+        { updated_at: assistantIso },
         'return=minimal'
       );
     }
@@ -253,7 +297,7 @@ export async function persistTeacherChatTurn(
         'teacher_chat_messages',
         [
           {
-            id: crypto.randomUUID(),
+            id: userMsgId,
             session_id: sid,
             teacher_id: tid,
             role: 'user',
@@ -261,12 +305,12 @@ export async function persistTeacherChatTurn(
             created_at: nowIso,
           },
           {
-            id: crypto.randomUUID(),
+            id: assistantMsgId,
             session_id: sid,
             teacher_id: tid,
             role: 'assistant',
-            content: params.assistantText.slice(0, 8000),
-            created_at: nowIso,
+            content: params.assistantText.slice(0, 12000),
+            created_at: assistantIso,
           },
         ],
         'return=minimal'
@@ -275,47 +319,233 @@ export async function persistTeacherChatTurn(
     }
   }
 
-  if (!persistedDb) {
-    const store = readLocalMemoryStore();
-    const existing = store.sessions.find((s) => s.id === sid && s.teacher_id === tid);
-    if (!existing) {
-      store.sessions.unshift({
-        id: sid,
-        teacher_id: tid,
-        title: String(params.title || params.userText || 'Yangi suhbat').slice(0, 80),
-        group_id: String(params.groupId || ''),
-        book_id: String(params.bookId || ''),
-        created_at: nowIso,
-        updated_at: nowIso,
+  // Always cache thinking metadata locally (and full fallback when DB is unavailable)
+  const store = readLocalMemoryStore();
+  const existing = store.sessions.find((s) => s.id === sid && s.teacher_id === tid);
+  if (!existing) {
+    store.sessions.unshift({
+      id: sid,
+      teacher_id: tid,
+      title: String(params.title || params.userText || 'Yangi suhbat').slice(0, 80),
+      group_id: String(params.groupId || ''),
+      book_id: String(params.bookId || ''),
+      created_at: nowIso,
+      updated_at: assistantIso,
+    });
+  } else {
+    existing.updated_at = assistantIso;
+  }
+  store.messages.push(
+    {
+      id: userMsgId,
+      session_id: sid,
+      teacher_id: tid,
+      role: 'user',
+      content: params.userText.slice(0, 4000),
+      created_at: nowIso,
+    },
+    {
+      id: assistantMsgId,
+      session_id: sid,
+      teacher_id: tid,
+      role: 'assistant',
+      content: params.assistantText.slice(0, 12000),
+      thinking_steps: Array.isArray(params.thinkingSteps) ? params.thinkingSteps.slice(0, 8) : undefined,
+      duration_sec: typeof params.durationSec === 'number' ? params.durationSec : undefined,
+      created_at: assistantIso,
+    }
+  );
+  if (store.sessions.length > 80) {
+    store.sessions = store.sessions.slice(0, 80);
+  }
+  if (store.messages.length > 800) {
+    store.messages = store.messages.slice(-800);
+  }
+  writeLocalMemoryStore(store);
+
+  void persistedDb;
+  return sid;
+}
+
+export async function listTeacherChatSessions(
+  cfg: SupabaseCfg,
+  teacherId: string,
+  limit = 40
+): Promise<TeacherChatSessionDTO[]> {
+  const tid = String(teacherId || '').trim();
+  if (!tid) return [];
+
+  const localStore = readLocalMemoryStore();
+  // Map of local thinking metadata by session + content prefix so Supabase rows enrich seamlessly
+  const localMetaBySessionAndText = new Map<
+    string,
+    { thinkingSteps?: ThinkingStepItem[]; durationSec?: number }
+  >();
+  for (const lm of localStore.messages) {
+    if (lm.teacher_id !== tid || lm.role !== 'assistant') continue;
+    if (lm.thinking_steps || typeof lm.duration_sec === 'number') {
+      const key = `${lm.session_id}::${lm.content.slice(0, 120)}`;
+      localMetaBySessionAndText.set(key, {
+        thinkingSteps: lm.thinking_steps,
+        durationSec: lm.duration_sec,
       });
-    } else {
-      existing.updated_at = nowIso;
     }
-    store.messages.push(
-      {
-        id: crypto.randomUUID(),
-        session_id: sid,
-        teacher_id: tid,
-        role: 'user',
-        content: params.userText.slice(0, 4000),
-        created_at: nowIso,
-      },
-      {
-        id: crypto.randomUUID(),
-        session_id: sid,
-        teacher_id: tid,
-        role: 'assistant',
-        content: params.assistantText.slice(0, 8000),
-        created_at: nowIso,
-      }
-    );
-    if (store.messages.length > 500) {
-      store.messages = store.messages.slice(-500);
-    }
-    writeLocalMemoryStore(store);
   }
 
-  return sid;
+  const sessionsMap = new Map<string, TeacherChatSessionDTO>();
+
+  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+    const encTid = encodeURIComponent(tid);
+    const [sessRes, msgRes] = await Promise.all([
+      sbRest(
+        cfg,
+        'GET',
+        `teacher_chat_sessions?teacher_id=eq.${encTid}&order=updated_at.desc&limit=${Math.min(60, Math.max(5, limit))}`
+      ),
+      sbRest(
+        cfg,
+        'GET',
+        `teacher_chat_messages?teacher_id=eq.${encTid}&order=created_at.asc&limit=500`
+      ),
+    ]);
+
+    if (sessRes.ok && Array.isArray(sessRes.data)) {
+      for (const s of sessRes.data) {
+        const sid = String(s.id || '');
+        if (!sid) continue;
+        sessionsMap.set(sid, {
+          id: sid,
+          title: String(s.title || 'Yangi suhbat'),
+          groupId: String(s.group_id || ''),
+          bookId: String(s.book_id || ''),
+          createdAt: String(s.created_at || ''),
+          updatedAt: String(s.updated_at || s.created_at || ''),
+          messages: [],
+        });
+      }
+      if (msgRes.ok && Array.isArray(msgRes.data)) {
+        for (const m of msgRes.data) {
+          const sid = String(m.session_id || '');
+          const bucket = sessionsMap.get(sid);
+          if (!bucket) continue;
+          const content = String(m.content || '');
+          const meta =
+            m.role === 'assistant'
+              ? localMetaBySessionAndText.get(`${sid}::${content.slice(0, 120)}`)
+              : undefined;
+          bucket.messages.push({
+            id: String(m.id || crypto.randomUUID()),
+            role: m.role === 'assistant' ? 'assistant' : 'user',
+            text: content,
+            content,
+            thinkingSteps: meta?.thinkingSteps,
+            durationSec: meta?.durationSec,
+            createdAt: String(m.created_at || ''),
+          });
+        }
+      }
+    }
+  }
+
+  // Merge any local fallback sessions not yet present in Supabase
+  for (const s of localStore.sessions) {
+    if (s.teacher_id !== tid) continue;
+    if (!sessionsMap.has(s.id)) {
+      const msgs = localStore.messages
+        .filter((m) => m.session_id === s.id && m.teacher_id === tid)
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .map((m) => ({
+          id: m.id,
+          role: m.role,
+          text: m.content,
+          content: m.content,
+          thinkingSteps: m.thinking_steps,
+          durationSec: m.duration_sec,
+          createdAt: m.created_at,
+        }));
+      if (msgs.length > 0) {
+        sessionsMap.set(s.id, {
+          id: s.id,
+          title: s.title || 'Yangi suhbat',
+          groupId: s.group_id || '',
+          bookId: s.book_id || '',
+          createdAt: s.created_at,
+          updatedAt: s.updated_at || s.created_at,
+          messages: msgs,
+        });
+      }
+    }
+  }
+
+  return Array.from(sessionsMap.values())
+    .filter((s) => s.messages.length > 0)
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+    .slice(0, limit);
+}
+
+export async function renameTeacherChatSession(
+  cfg: SupabaseCfg,
+  teacherId: string,
+  sessionId: string,
+  title: string
+): Promise<boolean> {
+  const tid = String(teacherId || '').trim();
+  const sid = String(sessionId || '').trim();
+  const cleanTitle = String(title || '').trim().slice(0, 120);
+  if (!tid || !sid || !cleanTitle) return false;
+
+  const nowIso = getTashkentNow().iso;
+  if (cfg.url && cfg.serviceKey && isUuid(tid) && isUuid(sid)) {
+    await sbRest(
+      cfg,
+      'PATCH',
+      `teacher_chat_sessions?id=eq.${encodeURIComponent(sid)}&teacher_id=eq.${encodeURIComponent(tid)}`,
+      { title: cleanTitle, updated_at: nowIso },
+      'return=minimal'
+    ).catch(() => {});
+  }
+
+  const store = readLocalMemoryStore();
+  const found = store.sessions.find((s) => s.id === sid && s.teacher_id === tid);
+  if (found) {
+    found.title = cleanTitle;
+    found.updated_at = nowIso;
+    writeLocalMemoryStore(store);
+  }
+  return true;
+}
+
+export async function deleteTeacherChatSession(
+  cfg: SupabaseCfg,
+  teacherId: string,
+  sessionId: string
+): Promise<boolean> {
+  const tid = String(teacherId || '').trim();
+  const sid = String(sessionId || '').trim();
+  if (!tid || !sid) return false;
+
+  if (cfg.url && cfg.serviceKey && isUuid(tid) && isUuid(sid)) {
+    await sbRest(
+      cfg,
+      'DELETE',
+      `teacher_chat_messages?session_id=eq.${encodeURIComponent(sid)}&teacher_id=eq.${encodeURIComponent(tid)}`,
+      undefined,
+      'return=minimal'
+    ).catch(() => {});
+    await sbRest(
+      cfg,
+      'DELETE',
+      `teacher_chat_sessions?id=eq.${encodeURIComponent(sid)}&teacher_id=eq.${encodeURIComponent(tid)}`,
+      undefined,
+      'return=minimal'
+    ).catch(() => {});
+  }
+
+  const store = readLocalMemoryStore();
+  store.sessions = store.sessions.filter((s) => !(s.id === sid && s.teacher_id === tid));
+  store.messages = store.messages.filter((m) => !(m.session_id === sid && m.teacher_id === tid));
+  writeLocalMemoryStore(store);
+  return true;
 }
 
 const VALID_CATEGORIES = new Set<TeacherMemoryCategory>([
@@ -549,4 +779,154 @@ export async function upsertGroupUnitProgress(
   }
 
   return next;
+}
+
+/**
+ * Pure helper: derives a concise Uzbek behavioral learning rule from teacher feedback
+ * so the AI adapts future responses for this teacher and never repeats past mistakes.
+ */
+export function buildLearnedRuleFromFeedback(params: {
+  rating: string;
+  comment?: string | null;
+  issueCategory?: string | null;
+  userPrompt?: string | null;
+}): { normalizedRating: 'up' | 'down' | 'helpful' | 'needs_improvement'; learnedRule: string } {
+  const raw = String(params.rating || '').trim().toLowerCase();
+  const normalizedRating: 'up' | 'down' | 'helpful' | 'needs_improvement' =
+    raw === 'like' || raw === 'up'
+      ? 'up'
+      : raw === 'helpful'
+        ? 'helpful'
+        : raw === 'report' || raw === 'needs_improvement'
+          ? 'needs_improvement'
+          : 'down';
+
+  const cleanComment = String(params.comment || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+  const cleanCat = String(params.issueCategory || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const promptHint = String(params.userPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+
+  if (normalizedRating === 'up' || normalizedRating === 'helpful') {
+    if (cleanComment) {
+      return {
+        normalizedRating,
+        learnedRule: `Ustozga ma'qul kelgan uslub: ${cleanComment}`.slice(0, 300),
+      };
+    }
+    if (promptHint) {
+      return {
+        normalizedRating,
+        learnedRule: `"${promptHint}" kabi so'rovlardagi aniq va amaliy javob uslubini saqlab qol.`.slice(0, 300),
+      };
+    }
+    return {
+      normalizedRating,
+      learnedRule: "Qisqa, aniq va darsda darhol qo'llash mumkin bo'lgan javob uslubini saqlab qol.",
+    };
+  }
+
+  const parts: string[] = [];
+  if (cleanCat) parts.push(`[${cleanCat}]`);
+  if (cleanComment) parts.push(cleanComment);
+  else if (promptHint) parts.push(`"${promptHint}" bo'yicha javobni aniqroq va kontekstga mos yoz`);
+  else parts.push("Avvalgi javobdagi noaniqlikni takrorlama, aniq va foydali javob ber");
+
+  return {
+    normalizedRating,
+    learnedRule: `Tuzatish (qayta takrorlama): ${parts.join(' — ')}`.slice(0, 300),
+  };
+}
+
+export async function saveAiFeedbackLesson(
+  cfg: SupabaseCfg,
+  params: {
+    teacherId: string;
+    messageId?: string | null;
+    rating: string;
+    comment?: string | null;
+    issueCategory?: string | null;
+    userPrompt?: string | null;
+  }
+): Promise<AiFeedbackLesson> {
+  const tid = String(params.teacherId || '').trim();
+  const nowIso = getTashkentNow().iso;
+  const { normalizedRating, learnedRule } = buildLearnedRuleFromFeedback(params);
+
+  const row: AiFeedbackLesson = {
+    id: crypto.randomUUID(),
+    teacher_id: tid,
+    message_id: params.messageId && isUuid(params.messageId) ? params.messageId : null,
+    rating: normalizedRating,
+    comment: String(params.comment || '').trim().slice(0, 500),
+    learned_rule: learnedRule,
+    created_at: nowIso,
+  };
+
+  let savedDb = false;
+  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+    const ins = await sbRest(
+      cfg,
+      'POST',
+      'ai_feedback_lessons',
+      {
+        id: row.id,
+        teacher_id: row.teacher_id,
+        message_id: row.message_id,
+        rating: row.rating,
+        comment: row.comment,
+        learned_rule: row.learned_rule,
+        created_at: row.created_at,
+      },
+      'return=minimal'
+    );
+    savedDb = ins.ok;
+  }
+
+  // Keep in local mirror too so reloads/fallback always see the learned rule immediately
+  const store = readLocalMemoryStore();
+  store.feedbackLessons.unshift(row);
+  if (store.feedbackLessons.length > 120) {
+    store.feedbackLessons = store.feedbackLessons.slice(0, 120);
+  }
+  writeLocalMemoryStore(store);
+
+  void savedDb;
+  return row;
+}
+
+export async function loadAiFeedbackLessons(
+  cfg: SupabaseCfg,
+  teacherId: string,
+  limit = 8
+): Promise<AiFeedbackLesson[]> {
+  const tid = String(teacherId || '').trim();
+  if (!tid) return [];
+
+  let rows: AiFeedbackLesson[] = [];
+  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+    const res = await sbRest(
+      cfg,
+      'GET',
+      `ai_feedback_lessons?teacher_id=eq.${encodeURIComponent(tid)}&order=created_at.desc&limit=${Math.min(20, Math.max(1, limit))}`
+    );
+    if (res.ok && Array.isArray(res.data)) {
+      rows = res.data.map((r: any) => ({
+        id: String(r.id || ''),
+        teacher_id: tid,
+        message_id: r.message_id ? String(r.message_id) : null,
+        rating: r.rating || 'down',
+        comment: String(r.comment || ''),
+        learned_rule: String(r.learned_rule || ''),
+        created_at: String(r.created_at || ''),
+      }));
+    }
+  }
+
+  if (rows.length === 0) {
+    const store = readLocalMemoryStore();
+    rows = store.feedbackLessons
+      .filter((l) => l.teacher_id === tid)
+      .slice(0, limit);
+  }
+
+  return rows;
 }

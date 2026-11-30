@@ -365,3 +365,92 @@ export function homeworkTypeLabel(type: HomeworkAssignment['type']): string {
       return 'Kompleks vazifa';
   }
 }
+
+export interface ShufflableQuestion {
+  id?: string;
+  prompt?: string;
+  question?: string;
+  options?: string[];
+  answer?: string;
+  correctIndex?: number;
+  explanation_uz?: string;
+  page_ref?: string;
+  [key: string]: unknown;
+}
+
+function hashSeedString(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Deterministically shuffles question order AND multiple-choice options per student
+ * while preserving exact answer-key alignment (0 AI tokens needed per student).
+ */
+export function shuffleQuestionsForStudent<T extends ShufflableQuestion>(
+  questions: T[],
+  studentId: string,
+  assignmentId = 'hw'
+): T[] {
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+  const seed = hashSeedString(`${String(assignmentId || 'hw')}:${String(studentId || 'student')}`);
+  const rng = createSeededRng(seed);
+
+  const cloned = questions.map((q) => {
+    const copy = { ...q } as T;
+    if (Array.isArray(q.options) && q.options.length > 1) {
+      // Determine current correct option index before shuffling options
+      let correctIdx = typeof q.correctIndex === 'number' ? q.correctIndex : -1;
+      if (correctIdx < 0 && typeof q.answer === 'string' && q.answer.trim()) {
+        const cleanAns = q.answer.trim();
+        if (/^[A-Za-z]$/.test(cleanAns)) {
+          const letterIdx = cleanAns.toUpperCase().charCodeAt(0) - 65;
+          if (letterIdx >= 0 && letterIdx < q.options.length) correctIdx = letterIdx;
+        } else {
+          correctIdx = q.options.findIndex(
+            (opt) => String(opt || '').trim().toLowerCase() === cleanAns.toLowerCase()
+          );
+        }
+      }
+
+      const indexedOpts = q.options.map((text, origIdx) => ({ text, origIdx }));
+      for (let i = indexedOpts.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [indexedOpts[i], indexedOpts[j]] = [indexedOpts[j], indexedOpts[i]];
+      }
+
+      copy.options = indexedOpts.map((item) => item.text);
+      if (correctIdx >= 0) {
+        const nextCorrectIdx = indexedOpts.findIndex((item) => item.origIdx === correctIdx);
+        if (nextCorrectIdx >= 0) {
+          copy.correctIndex = nextCorrectIdx;
+          copy.answer = String.fromCharCode(65 + nextCorrectIdx);
+        }
+      }
+    }
+    return copy;
+  });
+
+  // Fisher-Yates shuffle question order
+  for (let i = cloned.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [cloned[i], cloned[j]] = [cloned[j], cloned[i]];
+  }
+
+  return cloned;
+}
+

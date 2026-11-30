@@ -33,6 +33,7 @@ import {
 } from './supabaseFallbackHelpers.ts';
 import { broadcastWsEvent } from './wsHub.ts';
 import { upsertGroupUnitProgress } from './teacherMemory.ts';
+import { emitTeacherNotification } from './notificationScheduler.ts';
 
 export interface FallbackRouteContext {
   method: string;
@@ -505,15 +506,21 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     // Sync Journal curriculum / Biriktirish directly into group_unit_progress so Darslarim reflects it immediately
     const unitSourceText = `${unitCode} ${unitTitle} ${mergedCodes.join(' ')}`;
     const unitNumMatch = unitSourceText.match(/(\d{1,2})/);
-    if (unitNumMatch) {
-      const parsedUnitNum = Math.max(1, Math.min(60, Number(unitNumMatch[1]) || 1));
+    const bookIdInput = strVal(body.bookId || body.book_id);
+    const bookTitleInput = strVal(body.bookTitle || body.book_title);
+    const totalUnitsInput = numVal(body.totalUnits || body.total_units, 0);
+    if (unitNumMatch || bookIdInput || bookTitleInput) {
+      const parsedUnitNum = unitNumMatch ? Math.max(1, Math.min(60, Number(unitNumMatch[1]) || 1)) : undefined;
       const groupCodeForProgress = firstNonEmpty(grpRow.group_code, groupRef);
       await upsertGroupUnitProgress(
         { url: process.env.SUPABASE_URL || '', serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || 'pg' },
         teacherUUID,
         {
           groupId: groupCodeForProgress,
-          currentUnit: parsedUnitNum,
+          ...(bookIdInput ? { bookId: bookIdInput } : {}),
+          ...(bookTitleInput ? { bookTitle: bookTitleInput } : {}),
+          ...(parsedUnitNum ? { currentUnit: parsedUnitNum } : {}),
+          ...(totalUnitsInput > 0 ? { totalUnits: totalUnitsInput } : {}),
         }
       ).catch(() => {});
     }
@@ -1024,6 +1031,20 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       await sbRest('DELETE', `users?user_id=eq.${encodeURIComponent(newUserID)}`, undefined, 'return=minimal');
       res.status(500).json({ ok: false, error: "O'quvchini guruhga yozib bo'lmadi" });
       return true;
+    }
+
+    const groupTeacherId = firstNonEmpty(grpRow.main_teacher_id, teacherUUID);
+    if (groupTeacherId) {
+      void emitTeacherNotification({
+        teacherId: groupTeacherId,
+        groupId: groupUUID,
+        groupCode: firstNonEmpty(grpRow.group_code, 'Guruh'),
+        type: 'student_enrolled',
+        categoryTag: "Yangi o'quvchi",
+        title: `${firstNonEmpty(grpRow.group_code, 'Guruh')} guruhiga yangi o‘quvchi qo‘shildi`,
+        body: `${fullName} (${studentCode}) ${firstNonEmpty(grpRow.group_code, 'guruh')} tarkibiga yozildi.`,
+        actionUrl: '/app/students/list',
+      }).catch(() => {});
     }
 
     await respondFreshState(res, teacherUUID, {
