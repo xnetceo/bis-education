@@ -47,7 +47,7 @@ import {
   classifyNotificationCategory,
   getNotifTagColor,
 } from './notificationScheduler.ts';
-import { broadcastWsEvent, getWsClientCount } from './wsHub.ts';
+import { broadcastWsEvent, getOnlineUserIds, getWsClientCount } from './wsHub.ts';
 
 export {
   buildUnmarkedSummary,
@@ -290,9 +290,15 @@ export async function verifyBearerDirectSupabase(
   return null;
 }
 
-function enrichChatMediaFields(msgObj: Record<string, any>, msgType: string, mediaUrl: string, mediaMeta: any) {
+function enrichChatMediaFields(
+  msgObj: Record<string, any>,
+  msgType: string,
+  mediaUrl: string,
+  mediaMeta: any,
+  rowStoragePath = ''
+) {
   const meta = mediaMeta && typeof mediaMeta === 'object' ? mediaMeta : {};
-  const storagePath = firstNonEmpty(meta.storage_path, meta.storagePath);
+  const storagePath = firstNonEmpty(rowStoragePath, meta.storage_path, meta.storagePath);
   if (storagePath) {
     msgObj.storagePath = storagePath;
     msgObj.storage_path = storagePath;
@@ -300,20 +306,33 @@ function enrichChatMediaFields(msgObj: Record<string, any>, msgType: string, med
   if (msgType === 'photo' || msgType === 'image') {
     msgObj.isPhoto = true;
     msgObj.photoUrl = mediaUrl || firstNonEmpty(meta.photoUrl, meta.url);
-    msgObj.fileName = firstNonEmpty(meta.fileName, 'rasm.jpg');
+    msgObj.photoRevealed = true;
+    msgObj.fileName = firstNonEmpty(meta.fileName, meta.photoTitle, 'rasm.jpg');
   } else if (msgType === 'video') {
     msgObj.isVideo = true;
     msgObj.videoUrl = mediaUrl || firstNonEmpty(meta.videoUrl, meta.url);
-    msgObj.fileName = firstNonEmpty(meta.fileName, 'video.mp4');
+    msgObj.fileName = firstNonEmpty(meta.fileName, meta.videoTitle, 'video.mp4');
   } else if (msgType === 'voice' || msgType === 'audio') {
+    const resolvedVoiceUrl = mediaUrl || firstNonEmpty(meta.voiceSrc, meta.audioUrl, meta.url);
+    const resolvedDur = firstNonEmpty(meta.voiceDur, meta.voiceDuration, meta.duration, '0:05');
     msgObj.isVoice = true;
-    msgObj.audioUrl = mediaUrl || firstNonEmpty(meta.audioUrl, meta.url);
-    msgObj.voiceDuration = firstNonEmpty(meta.voiceDuration, meta.duration, '0:05');
+    msgObj.voiceSrc = resolvedVoiceUrl;
+    msgObj.audioUrl = resolvedVoiceUrl;
+    msgObj.voiceDur = resolvedDur;
+    msgObj.voiceDuration = resolvedDur;
+    if (Number(meta.voiceSeconds) > 0) {
+      msgObj.voiceSeconds = Number(meta.voiceSeconds);
+    }
+    if (Array.isArray(meta.voicePeaks) && meta.voicePeaks.length > 0) {
+      msgObj.voicePeaks = meta.voicePeaks;
+    }
   } else if (msgType === 'document' || msgType === 'file') {
     msgObj.isDoc = true;
     msgObj.docUrl = mediaUrl || firstNonEmpty(meta.docUrl, meta.url);
     msgObj.docName = firstNonEmpty(meta.docName, meta.fileName, 'Hujjat');
     msgObj.docSize = firstNonEmpty(meta.docSize, meta.sizeLabel, '');
+  } else if (msgType === 'system') {
+    msgObj.isSystem = true;
   }
 }
 
@@ -400,15 +419,18 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   const allGroups = Array.isArray(allGroupsRes.data) ? allGroupsRes.data : [];
   const allEnrollments = Array.isArray(allEnrollRes.data) ? allEnrollRes.data : [];
 
+  const liveOnlineSet = new Set(getOnlineUserIds());
   const userMap = new Map<string, any>();
   const staffUsers: any[] = [];
   for (const u of allUsers) {
     const uid = strVal(u.user_id);
     if (uid) userMap.set(uid, u);
+    const displayCode = strVal(u.display_code);
     const role = strVal(u.role).toLowerCase();
+    const isOnlineNow = liveOnlineSet.has(uid) || (Boolean(displayCode) && liveOnlineSet.has(displayCode));
     if (role !== 'student' && role !== 'parent') {
       staffUsers.push({
-        id: firstNonEmpty(u.display_code, uid),
+        id: firstNonEmpty(displayCode, uid),
         uuid: uid,
         name: firstNonEmpty(u.full_name, 'Xodim'),
         role: mapRoleLabel(role),
@@ -416,7 +438,8 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
         phone: strVal(u.phone),
         avatar: strVal(u.avatar_gcs_url),
         branch: firstNonEmpty(u.branch_name, 'Asosiy filial'),
-        online: false,
+        online: isOnlineNow,
+        lastSeen: isOnlineNow ? 'Hozir onlayn' : 'yaqinda onlayn edi',
       });
     }
   }
@@ -710,6 +733,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       parentPhone,
       parentTg,
       parentTelegram: parentTg,
+      online: liveOnlineSet.has(sid) || (Boolean(strVal(uRow.display_code)) && liveOnlineSet.has(strVal(uRow.display_code))),
     };
     students.push(stuObj);
     studentByUUID.set(sid, stuObj);
@@ -810,6 +834,17 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   for (const c of allDirectConvs) convById.set(strVal(c.conversation_id), c);
 
   const chatMessages: Record<string, any[]> = {};
+  const extractDateIso = (isoStr: string): string => {
+    if (!isoStr) return timeMeta.tashkentDateIso;
+    const d = new Date(isoStr);
+    if (!Number.isNaN(d.getTime())) {
+      const shifted = new Date(d.getTime() + 5 * 60 * 60 * 1000);
+      return shifted.toISOString().slice(0, 10);
+    }
+    const m = isoStr.match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : timeMeta.tashkentDateIso;
+  };
+
   for (const msg of allGroupMsgs) {
     if (boolVal(msg.is_deleted, false)) continue;
     const gid = strVal(msg.group_id);
@@ -838,14 +873,16 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       mediaMeta: msg.media_meta || {},
       replyToId: strVal(msg.reply_to_message_id),
       clientMsgId: strVal(msg.client_msg_id),
+      date: extractDateIso(ts),
       time: extractHHMM(ts),
       sentAt: ts,
       createdAt: ts,
       status: 'sent',
       reactions: groupReactions(reactionsByGroupMsg.get(msgId)),
       edited: boolVal(msg.is_edited, false),
+      editedAt: strVal(msg.edited_at),
     };
-    enrichChatMediaFields(obj, msgType, mediaUrl, msg.media_meta);
+    enrichChatMediaFields(obj, msgType, mediaUrl, msg.media_meta, strVal(msg.storage_path));
     chatMessages[key] = chatMessages[key] || [];
     chatMessages[key].push(obj);
   }
@@ -865,12 +902,22 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
         key = 'saved';
       } else {
         const peerUUID = highId === currentTeacherUUID ? lowId : highId;
-        key = firstNonEmpty(studentByUUID.get(peerUUID)?.id, peerUUID);
+        const peerUser = userMap.get(peerUUID);
+        key = firstNonEmpty(studentByUUID.get(peerUUID)?.id, peerUser?.display_code, peerUUID);
       }
     } else {
-      const recipUUID = strVal(msg.recipient_id);
+      const recipUUID = firstNonEmpty(msg.recipient_user_id, msg.recipient_id);
       if (senderUUID !== currentTeacherUUID && recipUUID !== currentTeacherUUID && !isCenterWide) {
         continue;
+      }
+      if (!key) {
+        const peerUUID = senderUUID === currentTeacherUUID ? recipUUID : senderUUID;
+        if (peerUUID === currentTeacherUUID) {
+          key = 'saved';
+        } else {
+          const peerUser = userMap.get(peerUUID);
+          key = firstNonEmpty(studentByUUID.get(peerUUID)?.id, peerUser?.display_code, peerUUID);
+        }
       }
     }
     if (!key) continue;
@@ -895,14 +942,16 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       mediaMeta: msg.media_meta || {},
       replyToId: strVal(msg.reply_to_message_id),
       clientMsgId: strVal(msg.client_msg_id),
+      date: extractDateIso(ts),
       time: extractHHMM(ts),
       sentAt: ts,
       createdAt: ts,
       status: 'sent',
       reactions: groupReactions(reactionsByDirectMsg.get(msgId)),
       edited: boolVal(msg.is_edited, false),
+      editedAt: strVal(msg.edited_at),
     };
-    enrichChatMediaFields(obj, msgType, mediaUrl, msg.media_meta);
+    enrichChatMediaFields(obj, msgType, mediaUrl, msg.media_meta, strVal(msg.storage_path));
     chatMessages[key] = chatMessages[key] || [];
     chatMessages[key].push(obj);
   }
@@ -1990,56 +2039,296 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     }
   }
 
-  // Chat message edit / delete / reactions / read / settings
+  // Paginated Chat History GET (scales smoothly for hundreds/thousands of users)
+  const chatListMatch = pathname.match(/^\/api\/chat\/([^/]+)\/messages$/);
+  if (method === 'GET' && chatListMatch) {
+    const chatKey = decodeURIComponent(chatListMatch[1]).trim();
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 60));
+    const before = strVal(req.query.before);
+    const beforeFilter = before ? `&created_at=lt.${encodeURIComponent(before)}` : '';
+
+    const groupFilter = isUUID(chatKey)
+      ? `group_id=eq.${encodeURIComponent(chatKey)}`
+      : `group_code=eq.${encodeURIComponent(chatKey)}`;
+    const grpRows = await sbOptionalGet(`groups?${groupFilter}&select=group_id,group_code&limit=1`);
+    let rows: any[] = [];
+    let isGroupTable = false;
+
+    if (grpRows[0]?.group_id) {
+      isGroupTable = true;
+      rows = await sbOptionalGet(
+        `group_contextual_messages?group_id=eq.${encodeURIComponent(strVal(grpRows[0].group_id))}&is_deleted=neq.true${beforeFilter}&select=*&order=created_at.desc&limit=${limit}`
+      );
+    } else {
+      let peerUUID = teacherUUID;
+      if (chatKey && chatKey.toLowerCase() !== 'saved') {
+        if (isUUID(chatKey)) {
+          peerUUID = chatKey;
+        } else {
+          const peerRows = await sbOptionalGet(
+            `users?display_code=eq.${encodeURIComponent(chatKey)}&select=user_id&limit=1`
+          );
+          peerUUID = strVal(peerRows[0]?.user_id);
+        }
+      }
+      if (peerUUID) {
+        const [lowId, highId] =
+          teacherUUID <= peerUUID ? [teacherUUID, peerUUID] : [peerUUID, teacherUUID];
+        const convRows = await sbOptionalGet(
+          `direct_conversations?user_low_id=eq.${encodeURIComponent(lowId)}&user_high_id=eq.${encodeURIComponent(highId)}&select=conversation_id&limit=1`
+        );
+        if (convRows[0]?.conversation_id) {
+          rows = await sbOptionalGet(
+            `direct_messages?conversation_id=eq.${encodeURIComponent(strVal(convRows[0].conversation_id))}&is_deleted=neq.true${beforeFilter}&select=*&order=created_at.desc&limit=${limit}`
+          );
+        }
+      }
+    }
+
+    const ordered = rows.slice().reverse();
+    const senderIds = Array.from(
+      new Set(ordered.map((r) => firstNonEmpty(r.sender_user_id, r.sender_id)).filter(Boolean))
+    );
+    const senderMap = new Map<string, any>();
+    if (senderIds.length > 0) {
+      const usersRows = await sbOptionalGet(
+        `users?user_id=in.(${senderIds.map((id) => encodeURIComponent(id)).join(',')})&select=user_id,full_name,role,avatar_gcs_url`
+      );
+      for (const u of usersRows) senderMap.set(strVal(u.user_id), u);
+    }
+
+    const timeMeta = getTashkentTimeMeta();
+    const messages = ordered.map((msg) => {
+      const senderUUID = firstNonEmpty(msg.sender_user_id, msg.sender_id);
+      const sender = senderMap.get(senderUUID) || {};
+      const isMe = senderUUID === teacherUUID;
+      const ts = firstNonEmpty(msg.created_at, msg.sent_at);
+      const msgType = firstNonEmpty(msg.message_type, 'text');
+      const mediaUrl = strVal(msg.media_url);
+      const obj: Record<string, any> = {
+        id: strVal(msg.message_id),
+        dbTable: isGroupTable ? 'group_contextual_messages' : 'direct_messages',
+        sender: firstNonEmpty(sender.full_name, 'Foydalanuvchi'),
+        senderId: senderUUID,
+        role: mapRoleLabel(strVal(sender.role)),
+        avatar: strVal(sender.avatar_gcs_url),
+        me: isMe,
+        mine: isMe,
+        text: strVal(msg.message_text),
+        type: msgType,
+        mediaUrl,
+        mediaMeta: msg.media_meta || {},
+        replyToId: strVal(msg.reply_to_message_id),
+        date: ts ? ts.slice(0, 10) : timeMeta.tashkentDateIso,
+        time: extractHHMM(ts),
+        createdAt: ts,
+        status: 'sent',
+        edited: boolVal(msg.is_edited, false),
+        editedAt: strVal(msg.edited_at),
+      };
+      enrichChatMediaFields(obj, msgType, mediaUrl, msg.media_meta, strVal(msg.storage_path));
+      return obj;
+    });
+
+    res.json({
+      ok: true,
+      chatKey,
+      messages,
+      hasMore: rows.length === limit,
+      nextBefore: ordered[0]?.created_at || null,
+    });
+    return true;
+  }
+
+  // Chat message edit / delete (with archive!) / reactions / read / settings
   const chatMsgMatch = pathname.match(/^\/api\/chat\/([^/]+)\/messages\/([^/]+)$/);
   if (chatMsgMatch) {
     const chatKey = decodeURIComponent(chatMsgMatch[1]);
     const msgId = decodeURIComponent(chatMsgMatch[2]);
+
+    const adaptivePatch = async (
+      table: 'group_contextual_messages' | 'direct_messages',
+      payloadObj: Record<string, any>
+    ) => {
+      const patchBody: Record<string, any> = { ...payloadObj };
+      let resPatch = await sbRest<any[]>(
+        'PATCH',
+        `${table}?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
+        patchBody,
+        'return=representation'
+      );
+      for (let retry = 0; retry < 3 && !resPatch.ok && isMissingColumnErr(resPatch.errorText); retry++) {
+        const m =
+          resPatch.errorText.match(/Could not find the '([^']+)' column/i) ||
+          resPatch.errorText.match(/column "([^"]+)" of relation/i);
+        if (m && m[1] && m[1] in patchBody && m[1] !== 'message_text') {
+          delete patchBody[m[1]];
+          resPatch = await sbRest<any[]>(
+            'PATCH',
+            `${table}?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
+            patchBody,
+            'return=representation'
+          );
+        } else {
+          break;
+        }
+      }
+      return resPatch;
+    };
+
     if (method === 'PATCH') {
       const newText = strVal(body.text);
-      const [gRes, dRes] = await Promise.all([
-        sbRest(
-          'PATCH',
-          `group_contextual_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
-          { message_text: newText, is_edited: true },
-          'return=minimal'
-        ),
-        sbRest(
-          'PATCH',
-          `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
-          { message_text: newText, is_edited: true },
-          'return=minimal'
-        ),
-      ]);
-      if (!gRes.ok && !dRes.ok) {
-        sbWriteOrFail(res, gRes, 'PATCH /api/chat/messages', "Xabarni tahrirlab bo'lmadi");
+      if (!newText) {
+        res.status(400).json({ ok: false, error: "Xabar matni bo'sh bo'lishi mumkin emas" });
         return true;
       }
-      broadcastWsEvent('chat:message_updated', { chatKey, messageId: msgId, text: newText });
-      await respondFreshState(res, teacherUUID, { message: 'Xabar tahrirlandi' });
+      const nowIso = new Date().toISOString();
+      const [gRes, dRes] = await Promise.all([
+        adaptivePatch('group_contextual_messages', {
+          message_text: newText,
+          is_edited: true,
+          edited_at: nowIso,
+        }),
+        adaptivePatch('direct_messages', {
+          message_text: newText,
+          is_edited: true,
+          edited_at: nowIso,
+        }),
+      ]);
+
+      const updatedRow =
+        (gRes.ok && Array.isArray(gRes.data) && gRes.data[0]) ||
+        (dRes.ok && Array.isArray(dRes.data) && dRes.data[0]) ||
+        null;
+
+      if (!updatedRow) {
+        if (!gRes.ok && !dRes.ok) {
+          sbWriteOrFail(res, gRes, 'PATCH /api/chat/messages', "Xabarni tahrirlab bo'lmadi");
+          return true;
+        }
+        res.status(403).json({
+          ok: false,
+          error: "Faqat o'zingiz yuborgan mavjud xabarni tahrirlashingiz mumkin",
+        });
+        return true;
+      }
+
+      const senderCode = strVal(req.body?.senderCode) || '';
+      const editEventPayload = {
+        chatKey,
+        senderChatKey: senderCode,
+        messageId: msgId,
+        text: newText,
+        edited: true,
+        editedAt: nowIso,
+        senderId: teacherUUID,
+      };
+      // Broadcast canonical chat:edited event so the 2nd party sees "(tahrirlandi)" live!
+      broadcastWsEvent('chat:edited', editEventPayload);
+
+      res.json({
+        ok: true,
+        editedMessage: {
+          id: msgId,
+          chatKey,
+          text: newText,
+          edited: true,
+          editedAt: nowIso,
+          senderId: teacherUUID,
+          mine: true,
+          me: true,
+        },
+        message: 'Xabar tahrirlandi va saqlandi',
+      });
       return true;
     }
+
     if (method === 'DELETE') {
-      const [gRes, dRes] = await Promise.all([
-        sbRest(
-          'PATCH',
-          `group_contextual_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
-          { is_deleted: true },
-          'return=minimal'
+      const nowIso = new Date().toISOString();
+      // 1. Fetch existing row so we can archive it cleanly before hiding from active chat
+      const [existingGroupRows, existingDirectRows] = await Promise.all([
+        sbOptionalGet(
+          `group_contextual_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}&select=*&limit=1`
         ),
-        sbRest(
-          'PATCH',
-          `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}`,
-          { is_deleted: true },
-          'return=minimal'
+        sbOptionalGet(
+          `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}&select=*&limit=1`
         ),
       ]);
-      if (!gRes.ok && !dRes.ok) {
+
+      const existingRow = existingGroupRows[0] || existingDirectRows[0] || null;
+      const sourceTable: 'group_contextual_messages' | 'direct_messages' | null = existingGroupRows[0]
+        ? 'group_contextual_messages'
+        : existingDirectRows[0]
+          ? 'direct_messages'
+          : null;
+
+      let archived = false;
+      if (existingRow && sourceTable) {
+        const meta = existingRow.media_meta && typeof existingRow.media_meta === 'object' ? existingRow.media_meta : {};
+        const archiveRes = await sbRest(
+          'POST',
+          'chat_messages_archive',
+          {
+            source_table: sourceTable,
+            original_message_id: msgId,
+            chat_key: chatKey,
+            group_id: existingRow.group_id || null,
+            conversation_id: existingRow.conversation_id || null,
+            sender_user_id: existingRow.sender_user_id || teacherUUID,
+            recipient_user_id: existingRow.recipient_user_id || null,
+            message_type: firstNonEmpty(existingRow.message_type, 'text'),
+            message_text: strVal(existingRow.message_text),
+            media_url: existingRow.media_url || null,
+            storage_path: firstNonEmpty(existingRow.storage_path, meta.storage_path, meta.storagePath) || null,
+            media_meta: meta,
+            is_edited: boolVal(existingRow.is_edited, false),
+            edited_at: existingRow.edited_at || null,
+            original_created_at: existingRow.created_at || null,
+            deleted_by: teacherUUID,
+            deleted_at: nowIso,
+          },
+          'return=minimal'
+        );
+        archived = archiveRes.ok;
+      }
+
+      // 2. Soft-delete (marks is_deleted = true, deleted_at, deleted_by — always archived in DB!)
+      const [gRes, dRes] = await Promise.all([
+        adaptivePatch('group_contextual_messages', {
+          is_deleted: true,
+          deleted_at: nowIso,
+          deleted_by: teacherUUID,
+        }),
+        adaptivePatch('direct_messages', {
+          is_deleted: true,
+          deleted_at: nowIso,
+          deleted_by: teacherUUID,
+        }),
+      ]);
+
+      const deletedRow =
+        (gRes.ok && Array.isArray(gRes.data) && gRes.data[0]) ||
+        (dRes.ok && Array.isArray(dRes.data) && dRes.data[0]) ||
+        null;
+
+      if (!deletedRow && !gRes.ok && !dRes.ok) {
         sbWriteOrFail(res, gRes, 'DELETE /api/chat/messages', "Xabarni o'chirib bo'lmadi");
         return true;
       }
-      broadcastWsEvent('chat:message_deleted', { chatKey, messageId: msgId });
-      await respondFreshState(res, teacherUUID, { message: "Xabar o'chirildi" });
+
+      broadcastWsEvent('chat:deleted', {
+        chatKey,
+        messageId: msgId,
+        deletedAt: nowIso,
+        archived: archived || Boolean(deletedRow),
+      });
+
+      res.json({
+        ok: true,
+        deletedId: msgId,
+        archived: archived || Boolean(deletedRow),
+        message: "Xabar o'chirildi va arxivga saqlandi",
+      });
       return true;
     }
   }

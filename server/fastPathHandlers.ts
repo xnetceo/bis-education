@@ -539,6 +539,11 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       if (body.videoTitle) mediaMeta.videoTitle = String(body.videoTitle).trim();
       if (body.voiceDur) mediaMeta.voiceDur = String(body.voiceDur).trim();
       if (Number(body.voiceSeconds) > 0) mediaMeta.voiceSeconds = Number(body.voiceSeconds);
+      if (Array.isArray(body.voicePeaks) && body.voicePeaks.length > 0) {
+        mediaMeta.voicePeaks = body.voicePeaks
+          .slice(0, 64)
+          .map((n: any) => Math.max(3, Math.min(24, Math.round(Number(n) || 3))));
+      }
 
       const { dateIso, timeStr } = getTashkentTimeParts();
 
@@ -563,11 +568,11 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           mediaMeta.storage_path = storagePath;
         }
         if (isUUID(String(body.replyToId || ''))) insertPayload.reply_to_message_id = body.replyToId;
-        if (isUUID(String(body.clientMsgId || ''))) insertPayload.client_msg_id = body.clientMsgId;
+        if (body.clientMsgId) insertPayload.client_msg_id = String(body.clientMsgId).slice(0, 120);
         if (Object.keys(mediaMeta).length > 0) insertPayload.media_meta = mediaMeta;
 
         let ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
-        for (let attempt = 0; attempt < 3 && !ins.ok && extractMissingColumn(ins.errText); attempt++) {
+        for (let attempt = 0; attempt < 4 && !ins.ok && extractMissingColumn(ins.errText); attempt++) {
           const badCol = extractMissingColumn(ins.errText)!;
           delete insertPayload[badCol];
           ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
@@ -577,9 +582,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           return next();
         }
         const row = ins.data[0];
+        const canonicalGroupKey = matchedGroup.group_code || chatKey;
         const sentMessage: Record<string, any> = {
           id: row.message_id || row.id,
-          chatId: matchedGroup.group_code || chatKey,
+          chatId: canonicalGroupKey,
           sender: user.name || 'Ustoz',
           senderId: teacherUUID,
           role: 'Ustoz',
@@ -591,7 +597,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           text: row.message_text ?? text,
           type: msgType,
           mediaUrl,
-          ...(storagePath ? { storage_path: storagePath } : {}),
+          ...(storagePath ? { storagePath, storage_path: storagePath } : {}),
           date: dateIso,
           time: timeStr,
           createdAt: row.created_at || new Date().toISOString(),
@@ -601,16 +607,21 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
             ? { isDoc: true, docUrl: mediaUrl, docName: mediaMeta.docName || 'Hujjat', docSize: mediaMeta.docSize || '' }
             : {}),
           ...(msgType === 'voice'
-            ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
+            ? {
+                isVoice: true,
+                voiceSrc: mediaUrl,
+                audioUrl: mediaUrl,
+                voiceDur: mediaMeta.voiceDur || '0:03',
+                voiceDuration: mediaMeta.voiceDur || '0:03',
+                voiceSeconds: mediaMeta.voiceSeconds || 3,
+                ...(mediaMeta.voicePeaks ? { voicePeaks: mediaMeta.voicePeaks } : {}),
+              }
             : {}),
         };
-        broadcastWsEvent({
-          type: 'chat:message',
-          room: matchedGroup.group_code || chatKey,
-          payload: {
-            chatKey: matchedGroup.group_code || chatKey,
-            message: sentMessage,
-          },
+        broadcastWsEvent('chat:message', {
+          chatKey: canonicalGroupKey,
+          message: { ...sentMessage, mine: false, me: false },
+          senderUuid: teacherUUID,
         });
         res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
         return;
@@ -707,7 +718,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         text: dmRow.message_text ?? text,
         type: msgType,
         mediaUrl,
-        ...(dmStoragePath ? { storage_path: dmStoragePath } : {}),
+        ...(dmStoragePath ? { storagePath: dmStoragePath, storage_path: dmStoragePath } : {}),
         date: dateIso,
         time: timeStr,
         createdAt: dmRow.created_at || nowIso,
@@ -717,17 +728,28 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           ? { isDoc: true, docUrl: mediaUrl, docName: mediaMeta.docName || 'Hujjat', docSize: mediaMeta.docSize || '' }
           : {}),
         ...(msgType === 'voice'
-          ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: mediaMeta.voiceDur || '0:03', voiceSeconds: mediaMeta.voiceSeconds || 3 }
+          ? {
+              isVoice: true,
+              voiceSrc: mediaUrl,
+              audioUrl: mediaUrl,
+              voiceDur: mediaMeta.voiceDur || '0:03',
+              voiceDuration: mediaMeta.voiceDur || '0:03',
+              voiceSeconds: mediaMeta.voiceSeconds || 3,
+              ...(mediaMeta.voicePeaks ? { voicePeaks: mediaMeta.voicePeaks } : {}),
+            }
           : {}),
       };
-      broadcastWsEvent({
-        type: 'chat:message',
-        room: chatKey,
-        payload: {
-          chatKey,
-          message: sentMessage,
+      const senderChatKeyForPeer = String(user.id || user.display_code || teacherUUID);
+      broadcastWsEvent(
+        'chat:message',
+        {
+          chatKey: peerUUID === teacherUUID ? 'saved' : senderChatKeyForPeer,
+          peerChatKey: chatKey,
+          message: { ...sentMessage, mine: false, me: false },
+          senderUuid: teacherUUID,
         },
-      });
+        peerUUID === teacherUUID ? [teacherUUID] : [peerUUID, teacherUUID]
+      );
       res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
     } catch {
       return next();
@@ -1270,42 +1292,45 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     const room = firstNonEmpty(row.room_number, '1-xona');
-    const msgText = nextLive
-      ? `${groupCode} guruhida jonli dars boshlandi (${room}).`
-      : `${groupCode} guruhining jonli darsi yakunlandi.`;
-    await sbDirectRest(
-      'POST',
-      'group_contextual_messages',
-      {
-        group_id: groupUUID,
-        sender_user_id: teacherUUID,
-        message_type: 'text',
-        message_text: msgText,
-      },
-      'return=minimal'
-    ).catch(() => {});
-
-    let unmarkedSummary = null;
-    if (!nextLive) {
-      unmarkedSummary = await computeGroupUnmarkedAttendance(groupUUID).catch(() => null);
-      if (unmarkedSummary && unmarkedSummary.unmarkedCount > 0 && teacherUUID) {
-        await emitTeacherNotification({
-          teacherId: teacherUUID,
-          groupId: groupUUID,
-          groupCode,
-          type: 'attendance_alert',
-          categoryTag: 'Davomat',
-          title: `${groupCode}: ${unmarkedSummary.unmarkedCount} ta o‘quvchining davomati belgilanmagan`,
-          body: unmarkedSummary.reminderText || `${groupCode} guruhida davomat to‘liq belgilanmadi.`,
-          actionUrl: '/app/journal',
-        }).catch(() => {});
-      }
+    let unmarkedSummary = await computeGroupUnmarkedAttendance(groupUUID).catch(() => null);
+    if (nextLive) {
+      const absentNames: string[] = Array.isArray(unmarkedSummary?.unmarkedNames)
+        ? unmarkedSummary.unmarkedNames.filter(Boolean)
+        : [];
+      const baseText = `${groupCode} guruhida dars boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`;
+      const mentionLine =
+        absentNames.length > 0
+          ? `\nKelmaganlar: ${absentNames.slice(0, 12).map((n) => `@${n}`).join(', ')}${absentNames.length > 12 ? ` va yana ${absentNames.length - 12} nafar o'quvchi` : ''}`
+          : '';
+      const msgText = `${baseText}${mentionLine}`;
+      await sbDirectRest(
+        'POST',
+        'group_contextual_messages',
+        {
+          group_id: groupUUID,
+          sender_user_id: teacherUUID,
+          message_type: 'system',
+          message_text: msgText,
+        },
+        'return=minimal'
+      ).catch(() => {});
+    } else if (unmarkedSummary && unmarkedSummary.unmarkedCount > 0 && teacherUUID) {
+      await emitTeacherNotification({
+        teacherId: teacherUUID,
+        groupId: groupUUID,
+        groupCode,
+        type: 'attendance_alert',
+        categoryTag: 'Davomat',
+        title: `${groupCode}: ${unmarkedSummary.unmarkedCount} ta o‘quvchining davomati belgilanmagan`,
+        body: unmarkedSummary.reminderText || `${groupCode} guruhida davomat to‘liq belgilanmadi.`,
+        actionUrl: '/app/journal',
+      }).catch(() => {});
     }
 
     broadcastWsEvent(
       'group:live_toggled',
       { groupId: groupCode, groupUuid: groupUUID, live: nextLive },
-      teacherUUID
+      [teacherUUID]
     );
 
     res.json({

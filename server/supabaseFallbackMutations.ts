@@ -345,9 +345,15 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
 
     if (nextLive) {
       await ensureTodaySchedule(groupUUID);
-      const chatText = isAutoStart
-        ? `${groupCode} guruhining darsi jadval bo'yicha avtomatik boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`
-        : `${groupCode} guruhining darsi boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`;
+      const absentNames = Array.isArray(unmarked?.unmarkedNames)
+        ? unmarked.unmarkedNames.filter(Boolean)
+        : [];
+      const baseText = `${groupCode} guruhida dars boshlandi (${room}). Barcha o'quvchilar darsga kirishi mumkin.`;
+      const mentionLine =
+        absentNames.length > 0
+          ? `\nKelmaganlar: ${absentNames.slice(0, 12).map((n) => `@${n}`).join(', ')}${absentNames.length > 12 ? ` va yana ${absentNames.length - 12} nafar o'quvchi` : ''}`
+          : '';
+      const chatText = `${baseText}${mentionLine}`;
       // Manual "Darsni boshlash" NEVER writes a teacher notification — notifications come only from scheduled DB alerts or unmarked attendance reminders.
       await sbRest(
         'POST',

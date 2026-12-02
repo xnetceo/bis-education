@@ -786,26 +786,60 @@ export function PlatformProvider({ children }) {
         return;
       }
 
+      if (evt.type === 'connected' || evt.type === 'presence:sync') {
+        const onlineList = Array.isArray(evt.payload?.onlineUserIds) ? evt.payload.onlineUserIds : [];
+        if (onlineList.length > 0) {
+          const onlineSet = new Set(onlineList);
+          setStaffUsers((prev) =>
+            prev.map((u) => {
+              const isOn = onlineSet.has(u.uuid) || onlineSet.has(u.id);
+              return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+            })
+          );
+          setStudents((prev) =>
+            prev.map((s) => {
+              const isOn = onlineSet.has(s.uuid) || onlineSet.has(s.id);
+              return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+            })
+          );
+        }
+        return;
+      }
+
       if (evt.type === 'chat:message') {
         const rawMsg = evt.payload?.message || (evt.payload?.id ? evt.payload : null);
-        const chatKey = evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
+        const senderUuid = evt.payload?.senderUuid || rawMsg?.senderId || '';
+        const isMineMsg = Boolean(
+          (teacher.uuid && senderUuid && senderUuid === teacher.uuid) ||
+            (!senderUuid && (rawMsg?.mine ?? rawMsg?.me))
+        );
+        const chatKey = isMineMsg
+          ? evt.payload?.peerChatKey || evt.payload?.chatKey || evt.room || rawMsg?.chatKey
+          : evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
+
         if (evt.source === 'go_ws' && chatKey && rawMsg) {
           const incoming = {
             ...rawMsg,
-            mine: Boolean(rawMsg.mine ?? rawMsg.me ?? (rawMsg.senderId && rawMsg.senderId === teacher.uuid)),
+            mine: isMineMsg,
+            me: isMineMsg,
             status: rawMsg.status || 'sent',
           };
           setChatHistory((prev) => {
             const list = prev[chatKey] || [];
-            // Deduplicate by DB id OR optimistic clientMsgId
             const existingIdx = list.findIndex(
               (m) =>
                 (incoming.id && m.id === incoming.id) ||
-                (incoming.clientMsgId && (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+                (incoming.clientMsgId &&
+                  (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
             );
             if (existingIdx !== -1) {
               const updated = [...list];
-              updated[existingIdx] = { ...updated[existingIdx], ...incoming };
+              updated[existingIdx] = {
+                ...updated[existingIdx],
+                ...incoming,
+                mine: updated[existingIdx].mine ?? incoming.mine,
+                me: updated[existingIdx].me ?? incoming.me,
+              };
               return { ...prev, [chatKey]: updated };
             }
             return { ...prev, [chatKey]: [...list, incoming] };
@@ -815,7 +849,15 @@ export function PlatformProvider({ children }) {
             [chatKey]: {
               ...(prev[chatKey] || {}),
               lastMessageTime: Date.now(),
-              lastText: incoming.text || 'Yangi xabar',
+              lastText:
+                incoming.text ||
+                (incoming.isVoice
+                  ? 'Ovozli xabar'
+                  : incoming.isPhoto
+                  ? 'Rasm'
+                  : incoming.isVideo
+                  ? 'Video'
+                  : incoming.docName || 'Yangi xabar'),
               unreadCount:
                 chatKey === activeChatId || incoming.mine
                   ? 0
@@ -856,37 +898,68 @@ export function PlatformProvider({ children }) {
 
       if (evt.type === 'presence:update') {
         const uid = evt.payload?.userId;
-        if (uid) {
+        const userUuid = evt.payload?.userUuid;
+        const onlineList = Array.isArray(evt.payload?.onlineUserIds) ? evt.payload.onlineUserIds : null;
+        if (onlineList) {
+          const onlineSet = new Set(onlineList);
+          setStaffUsers((prev) =>
+            prev.map((u) => {
+              const isOn = onlineSet.has(u.uuid) || onlineSet.has(u.id);
+              return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+            })
+          );
+          setStudents((prev) =>
+            prev.map((s) => {
+              const isOn = onlineSet.has(s.uuid) || onlineSet.has(s.id);
+              return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+            })
+          );
+        } else if (uid || userUuid) {
           const isOnline = Boolean(evt.payload?.isOnline ?? evt.payload?.online);
-          const lastSeen = isOnline ? 'Hozir onlayn' : 'Oflayn';
+          const lastSeen = isOnline ? 'Hozir onlayn' : 'yaqinda onlayn edi';
           setStaffUsers((prev) =>
             prev.map((u) =>
-              u.id === uid || u.uuid === uid ? { ...u, online: isOnline, lastSeen } : u
+              u.id === uid || u.uuid === uid || (userUuid && u.uuid === userUuid)
+                ? { ...u, online: isOnline, lastSeen }
+                : u
             )
           );
           setStudents((prev) =>
             prev.map((s) =>
-              s.id === uid || s.uuid === uid ? { ...s, online: isOnline, lastSeen } : s
+              s.id === uid || s.uuid === uid || (userUuid && s.uuid === userUuid)
+                ? { ...s, online: isOnline, lastSeen }
+                : s
             )
           );
         }
         return;
       }
 
-      if (evt.type === 'chat:edited') {
-        const chatKey = evt.payload?.chatKey || evt.room;
+      if (evt.type === 'chat:edited' || evt.type === 'chat:message_updated') {
         const msgId = evt.payload?.messageId;
         const newText = evt.payload?.text;
-        if (evt.source === 'go_ws' && chatKey && msgId && typeof newText === 'string') {
+        const editedAt = evt.payload?.editedAt || new Date().toISOString();
+        if (evt.source === 'go_ws' && msgId && typeof newText === 'string') {
           setChatHistory((prev) => {
-            const list = prev[chatKey];
-            if (!Array.isArray(list)) return prev;
-            return {
-              ...prev,
-              [chatKey]: list.map((m) =>
-                m.id === msgId ? { ...m, text: newText, edited: true } : m
-              ),
-            };
+            let changed = false;
+            const nextState = { ...prev };
+            for (const [k, list] of Object.entries(prev)) {
+              if (!Array.isArray(list)) continue;
+              const hasTarget = list.some((m) => m.id === msgId);
+              if (!hasTarget) continue;
+              changed = true;
+              nextState[k] = list.map((m) =>
+                m.id === msgId
+                  ? {
+                      ...m,
+                      text: newText,
+                      edited: true,
+                      editedAt,
+                    }
+                  : m
+              );
+            }
+            return changed ? nextState : prev;
           });
         } else {
           scheduleSilentSync();
@@ -894,17 +967,21 @@ export function PlatformProvider({ children }) {
         return;
       }
 
-      if (evt.type === 'chat:deleted') {
-        const chatKey = evt.payload?.chatKey || evt.room;
+      if (evt.type === 'chat:deleted' || evt.type === 'chat:message_deleted') {
         const msgId = evt.payload?.messageId;
-        if (evt.source === 'go_ws' && chatKey && msgId) {
+        if (evt.source === 'go_ws' && msgId) {
           setChatHistory((prev) => {
-            const list = prev[chatKey];
-            if (!Array.isArray(list)) return prev;
-            return {
-              ...prev,
-              [chatKey]: list.filter((m) => m.id !== msgId),
-            };
+            let changed = false;
+            const nextState = { ...prev };
+            for (const [k, list] of Object.entries(prev)) {
+              if (!Array.isArray(list)) continue;
+              const filtered = list.filter((m) => m.id !== msgId);
+              if (filtered.length !== list.length) {
+                changed = true;
+                nextState[k] = filtered;
+              }
+            }
+            return changed ? nextState : prev;
           });
         } else {
           scheduleSilentSync();
@@ -2679,6 +2756,9 @@ export function PlatformProvider({ children }) {
             docSize: msg.docSize || '',
             voiceDur: msg.voiceDur || '',
             voiceSeconds: Number(msg.voiceSeconds) || 0,
+            ...(Array.isArray(msg.voicePeaks) && msg.voicePeaks.length > 0
+              ? { voicePeaks: msg.voicePeaks }
+              : {}),
             replyToId: msg.replyTo?.id || '',
             clientMsgId: tempId,
           }),
@@ -2778,24 +2858,50 @@ export function PlatformProvider({ children }) {
   );
 
   const editMessageInChat = useCallback(
-    async (chatId, idx, newText) => {
+    async (chatId, idx, newText, targetMsgId = '') => {
       const cleanText = String(newText || '').trim();
       if (!cleanText) return;
       const list = chatHistory[chatId] || [];
-      const target = list[idx];
+      const resolvedIdx =
+        targetMsgId
+          ? list.findIndex((m) => m?.id === targetMsgId)
+          : idx;
+      const safeIdx = resolvedIdx >= 0 ? resolvedIdx : idx;
+      const target = list[safeIdx];
       if (!target) return;
+
+      // Ownership guard: never edit someone else's message
+      if (!(target.mine ?? target.me)) {
+        showToast("Faqat o'zingiz yuborgan xabarni tahrirlashingiz mumkin", 'error');
+        return;
+      }
+
       const prevText = target.text;
       const prevEdited = Boolean(target.edited);
+      const prevEditedAt = target.editedAt || '';
+      const nowIso = new Date().toISOString();
 
       setChatHistory((prev) => {
         const nextList = [...(prev[chatId] || [])];
-        if (!nextList[idx]) return prev;
-        nextList[idx] = { ...nextList[idx], text: cleanText, edited: true };
+        const matchIdx = target.id ? nextList.findIndex((m) => m?.id === target.id) : safeIdx;
+        const pos = matchIdx >= 0 ? matchIdx : safeIdx;
+        if (!nextList[pos]) return prev;
+        nextList[pos] = {
+          ...nextList[pos],
+          text: cleanText,
+          edited: true,
+          editedAt: nowIso,
+          mine: true,
+          me: true,
+        };
         return { ...prev, [chatId]: nextList };
       });
       setChatMeta((prev) => ({
         ...prev,
-        [chatId]: { ...(prev[chatId] || {}), lastText: cleanText },
+        [chatId]: {
+          ...(prev[chatId] || {}),
+          ...(safeIdx === list.length - 1 ? { lastText: cleanText } : {}),
+        },
       }));
 
       if (target.id && !String(target.id).startsWith('tmp-')) {
@@ -2805,14 +2911,26 @@ export function PlatformProvider({ children }) {
             {
               method: 'PATCH',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text: cleanText }),
+              body: JSON.stringify({
+                text: cleanText,
+                senderCode: teacher.id || '',
+              }),
             }
           );
           const d = await res.json().catch(() => ({}));
           if (!res.ok || d?.ok === false) {
             setChatHistory((prev) => {
               const revert = [...(prev[chatId] || [])];
-              if (revert[idx]) revert[idx] = { ...revert[idx], text: prevText, edited: prevEdited };
+              const matchIdx = target.id ? revert.findIndex((m) => m?.id === target.id) : safeIdx;
+              const pos = matchIdx >= 0 ? matchIdx : safeIdx;
+              if (revert[pos]) {
+                revert[pos] = {
+                  ...revert[pos],
+                  text: prevText,
+                  edited: prevEdited,
+                  editedAt: prevEditedAt,
+                };
+              }
               return { ...prev, [chatId]: revert };
             });
             showToast(
@@ -2821,28 +2939,66 @@ export function PlatformProvider({ children }) {
             );
             return;
           }
-          if (d?.state) applyBackendState(d.state);
+          if (d?.editedMessage) {
+            setChatHistory((prev) => {
+              const cur = [...(prev[chatId] || [])];
+              const matchIdx = cur.findIndex((m) => m?.id === target.id);
+              const pos = matchIdx >= 0 ? matchIdx : safeIdx;
+              if (cur[pos]) {
+                cur[pos] = {
+                  ...cur[pos],
+                  text: d.editedMessage.text ?? cleanText,
+                  edited: true,
+                  editedAt: d.editedMessage.editedAt || nowIso,
+                  mine: true,
+                  me: true,
+                };
+              }
+              return { ...prev, [chatId]: cur };
+            });
+          }
           showToast('Xabar tahrirlandi va saqlandi', 'success');
         } catch {
           setChatHistory((prev) => {
             const revert = [...(prev[chatId] || [])];
-            if (revert[idx]) revert[idx] = { ...revert[idx], text: prevText, edited: prevEdited };
+            const matchIdx = target.id ? revert.findIndex((m) => m?.id === target.id) : safeIdx;
+            const pos = matchIdx >= 0 ? matchIdx : safeIdx;
+            if (revert[pos]) {
+              revert[pos] = {
+                ...revert[pos],
+                text: prevText,
+                edited: prevEdited,
+                editedAt: prevEditedAt,
+              };
+            }
             return { ...prev, [chatId]: revert };
           });
           showToast("Xabar tahrirlanmadi, qayta urinib ko'ring", 'error');
         }
       }
     },
-    [chatHistory, teacherFetch, applyBackendState, showToast]
+    [chatHistory, teacher.id, teacherFetch, showToast]
   );
 
   const deleteMessagesInChat = useCallback(
     async (chatId, indices) => {
       const prevList = chatHistory[chatId] || [];
       const toDelete = prevList.filter((_, i) => indices.includes(i));
+      const remaining = prevList.filter((_, i) => !indices.includes(i));
       setChatHistory((prev) => ({
         ...prev,
-        [chatId]: (prev[chatId] || []).filter((_, i) => !indices.includes(i)),
+        [chatId]: remaining,
+      }));
+      const lastRem = remaining[remaining.length - 1];
+      setChatMeta((prev) => ({
+        ...prev,
+        [chatId]: {
+          ...(prev[chatId] || {}),
+          lastText: lastRem
+            ? lastRem.text ||
+              (lastRem.isVoice ? 'Ovozli xabar' : lastRem.isPhoto ? 'Rasm' : lastRem.docName || '')
+            : '',
+        },
       }));
 
       let failed = false;
@@ -2864,7 +3020,9 @@ export function PlatformProvider({ children }) {
         showToast("Xabar o'chirilmadi, qayta urinib ko'ring", 'error');
       } else {
         showToast(
-          indices.length > 1 ? "Tanlangan xabarlar o'chirildi" : "Xabar o'chirildi",
+          indices.length > 1
+            ? "Tanlangan xabarlar o'chirildi va arxivlandi"
+            : "Xabar o'chirildi va arxivlandi",
           'success'
         );
       }

@@ -1,8 +1,7 @@
 /**
  * Real in-process Node WebSocket Hub for `/api/ws`.
- * Used when the optional Go sidecar (:4080) is not running so real-time chat,
- * typing indicators, live-lesson notifications, and presence work genuinely
- * instead of killing the socket or cutting off client reconnection.
+ * Provides real-time chat delivery, edit/delete/reaction/read sync,
+ * typing indicators, live-lesson notifications, and live online presence.
  */
 import type { IncomingMessage } from 'node:http';
 import type net from 'node:net';
@@ -21,6 +20,48 @@ const clients = new Map<WebSocket, WsClientMeta>();
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
+function safeSend(ws: WebSocket, payload: Record<string, any>) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(JSON.stringify(payload));
+  } catch {
+    // socket closing
+  }
+}
+
+export function getOnlineUserIds(): string[] {
+  const ids = new Set<string>();
+  for (const meta of clients.values()) {
+    if (meta.userUuid) ids.add(meta.userUuid);
+    if (meta.userCode) ids.add(meta.userCode);
+  }
+  return Array.from(ids);
+}
+
+function hasOtherSocketsForUser(userUuid: string, userCode: string, excludeWs?: WebSocket): boolean {
+  for (const [ws, meta] of clients.entries()) {
+    if (ws === excludeWs) continue;
+    if ((userUuid && meta.userUuid === userUuid) || (userCode && meta.userCode === userCode)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function broadcastPresenceChange(meta: WsClientMeta, isOnline: boolean) {
+  const payload = {
+    userId: meta.userCode || meta.userUuid,
+    userUuid: meta.userUuid,
+    userCode: meta.userCode,
+    userName: meta.userName,
+    isOnline,
+    online: isOnline,
+    onlineUserIds: getOnlineUserIds(),
+    lastSeenAt: new Date().toISOString(),
+  };
+  broadcastWsEvent('presence:update', payload);
+}
+
 function ensureHeartbeat() {
   if (heartbeatTimer) return;
   heartbeatTimer = setInterval(() => {
@@ -31,6 +72,9 @@ function ensureHeartbeat() {
           ws.terminate();
         } catch {
           // ignore
+        }
+        if (!hasOtherSocketsForUser(meta.userUuid, meta.userCode)) {
+          broadcastPresenceChange(meta, false);
         }
         continue;
       }
@@ -47,28 +91,32 @@ function ensureHeartbeat() {
   }
 }
 
-function safeSend(ws: WebSocket, payload: Record<string, any>) {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  try {
-    ws.send(JSON.stringify(payload));
-  } catch {
-    // socket closing
-  }
-}
-
 wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) => {
   ensureHeartbeat();
+  const wasAlreadyOnline = hasOtherSocketsForUser(meta.userUuid, meta.userCode);
   clients.set(ws, meta);
 
+  const onlineUserIds = getOnlineUserIds();
   safeSend(ws, {
     type: 'connected',
     payload: {
       userId: meta.userCode,
       userUuid: meta.userUuid,
+      onlineUserIds,
       serverTimeMs: Date.now(),
     },
     ts: Date.now(),
   });
+
+  safeSend(ws, {
+    type: 'presence:sync',
+    payload: { onlineUserIds },
+    ts: Date.now(),
+  });
+
+  if (!wasAlreadyOnline) {
+    broadcastPresenceChange(meta, true);
+  }
 
   ws.on('pong', () => {
     const cur = clients.get(ws);
@@ -85,6 +133,15 @@ wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) 
 
       if (type === 'ping') {
         safeSend(ws, { type: 'pong', ts: Date.now() });
+        return;
+      }
+
+      if (type === 'presence:request') {
+        safeSend(ws, {
+          type: 'presence:sync',
+          payload: { onlineUserIds: getOnlineUserIds() },
+          ts: Date.now(),
+        });
         return;
       }
 
@@ -125,13 +182,17 @@ wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) 
     }
   });
 
-  ws.on('close', () => {
+  const handleDisconnect = () => {
+    const cur = clients.get(ws);
+    if (!cur) return;
     clients.delete(ws);
-  });
+    if (!hasOtherSocketsForUser(cur.userUuid, cur.userCode)) {
+      broadcastPresenceChange(cur, false);
+    }
+  };
 
-  ws.on('error', () => {
-    clients.delete(ws);
-  });
+  ws.on('close', handleDisconnect);
+  ws.on('error', handleDisconnect);
 });
 
 function extractWsToken(req: IncomingMessage): string {
@@ -206,22 +267,25 @@ export function getWsClientCount(): number {
 export function broadcastWsEvent(
   type: string,
   payload: Record<string, any> = {},
-  targetUserUuids?: string[]
+  targetUserIds?: string[] | string
 ): void {
   if (clients.size === 0) return;
-  const targetSet =
-    Array.isArray(targetUserUuids) && targetUserUuids.length > 0
-      ? new Set(targetUserUuids.filter(Boolean))
-      : null;
+  const normalizedTargets = Array.isArray(targetUserIds)
+    ? targetUserIds.filter(Boolean)
+    : typeof targetUserIds === 'string' && targetUserIds.trim()
+      ? [targetUserIds.trim()]
+      : [];
+  const targetSet = normalizedTargets.length > 0 ? new Set(normalizedTargets) : null;
 
   const message = {
     type,
+    room: payload?.chatKey || payload?.room || undefined,
     payload,
     ts: Date.now(),
   };
 
   for (const [ws, meta] of clients.entries()) {
-    if (targetSet && !targetSet.has(meta.userUuid)) continue;
+    if (targetSet && !targetSet.has(meta.userUuid) && !targetSet.has(meta.userCode)) continue;
     safeSend(ws, message);
   }
 }
