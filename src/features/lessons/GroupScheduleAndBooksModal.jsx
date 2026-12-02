@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   BOOK_TYPES,
+  formatBytesCompact,
   getBookTypeMeta,
   normalizeEditableUnitPageRanges,
 } from './lessonUploadUtils';
@@ -51,6 +52,7 @@ function createEmptyBookRow(defaultType = 'main_textbook') {
 
 export default function GroupScheduleAndBooksModal({
   open,
+  initialTab = 'books', // 'books' | 'schedule' | 'unit_pages'
   onClose,
   activeGroup,
   currentUnit = 1,
@@ -61,7 +63,7 @@ export default function GroupScheduleAndBooksModal({
   onSaveBookUnitKits,
   onDeleteBook,
 }) {
-  const [activeTab, setActiveTab] = useState('schedule_books'); // 'schedule_books' | 'unit_pages'
+  const [activeTab, setActiveTab] = useState(initialTab || 'books');
 
   const parsedTimes = parseTimeRange(activeGroup?.time);
   const [level, setLevel] = useState(activeGroup?.level || 'Pre-Intermediate B1');
@@ -71,15 +73,19 @@ export default function GroupScheduleAndBooksModal({
   const [room, setRoom] = useState(activeGroup?.room || '1-xona');
   const [selectedUnitNum, setSelectedUnitNum] = useState(Number(currentUnit) || 1);
 
-  // Multi-book rows for simultaneous upload
   const [bookRows, setBookRows] = useState([createEmptyBookRow('main_textbook')]);
-  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [savingAction, setSavingAction] = useState(false);
 
   // Unit & Page Range editor state
   const [selectedBookIdForUnits, setSelectedBookIdForUnits] = useState('');
   const [editUnitCount, setEditUnitCount] = useState(12);
   const [editableUnits, setEditableUnits] = useState([]);
   const [savingUnits, setSavingUnits] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab || 'books');
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open || !activeGroup) return;
@@ -155,19 +161,37 @@ export default function GroupScheduleAndBooksModal({
     );
   };
 
-  const handleSaveScheduleAndBooks = async (e) => {
-    e.preventDefault();
-    if (savingSchedule) return;
-    setSavingSchedule(true);
-    try {
-      const validFilesToUpload = bookRows
-        .filter((r) => r.file instanceof File)
-        .map((r) => ({
-          file: r.file,
-          title: (r.title || r.file.name.replace(/\.[a-zA-Z0-9]+$/, '')).trim(),
-          bookType: r.bookType || 'main_textbook',
-        }));
+  const selectedFilesCount = bookRows.filter((r) => r.file instanceof File).length;
 
+  const handleUploadBooksSubmit = async (e) => {
+    e.preventDefault();
+    if (savingAction) return;
+    const validFilesToUpload = bookRows
+      .filter((r) => r.file instanceof File)
+      .map((r) => ({
+        file: r.file,
+        title: (r.title || r.file.name.replace(/\.[a-zA-Z0-9]+$/, '')).trim(),
+        bookType: r.bookType || 'main_textbook',
+      }));
+    if (validFilesToUpload.length === 0) return;
+
+    setSavingAction(true);
+    try {
+      await onSaveScheduleAndQueueBooks({
+        schedulePayload: null,
+        booksToUpload: validFilesToUpload,
+      });
+      onClose();
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleSaveScheduleSubmit = async (e) => {
+    e.preventDefault();
+    if (savingAction) return;
+    setSavingAction(true);
+    try {
       await onSaveScheduleAndQueueBooks({
         schedulePayload: {
           level,
@@ -178,11 +202,11 @@ export default function GroupScheduleAndBooksModal({
           currentUnit: Number(selectedUnitNum) || 1,
           unitCode: `Unit ${Number(selectedUnitNum) || 1}`,
         },
-        booksToUpload: validFilesToUpload,
+        booksToUpload: [],
       });
       onClose();
     } finally {
-      setSavingSchedule(false);
+      setSavingAction(false);
     }
   };
 
@@ -227,162 +251,219 @@ export default function GroupScheduleAndBooksModal({
   return (
     <div
       data-testid="group-schedule-books-modal"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9600,
-        background: 'rgba(9, 13, 24, 0.72)',
-        backdropFilter: 'blur(8px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: 16,
-      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Dars jadvali va kitoblar — ${activeGroup?.name || ''}`}
+      className="fixed inset-0 z-[9600] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[4px]"
       onClick={onClose}
     >
       <div
-        className="card-box"
-        style={{
-          width: '100%',
-          maxWidth: 740,
-          maxHeight: '90vh',
-          overflowY: 'auto',
-          padding: 22,
-          borderRadius: 18,
-          border: '1px solid var(--border-color)',
-          background: 'var(--bg-card)',
-        }}
+        className="w-full max-w-[660px] max-h-[88vh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-white/[0.09] bg-white dark:bg-[#111622] shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            marginBottom: 14,
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--text-main)' }}>
-              Dars jadvali va kitoblar — {activeGroup?.name}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
-              Guruh jadvali, bir nechta darslik kitoblar va har bir Unit betlar oralig&apos;i
-            </div>
+        {/* Clean Header */}
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200/80 dark:border-white/[0.07]">
+          <div className="min-w-0">
+            <h3 className="text-[16px] font-bold text-slate-900 dark:text-white truncate">
+              {activeGroup?.name || 'Guruh sozlamalari'}
+            </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Yopish"
-            style={{
-              width: 32,
-              height: 32,
-              borderRadius: 9,
-              border: '1px solid var(--border-color)',
-              background: 'var(--bg-input)',
-              color: 'var(--text-secondary)',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] transition cursor-pointer"
           >
-            <X size={16} />
+            <X size={17} />
           </button>
         </div>
 
-        {/* Mode Switcher Tabs */}
-        <div
-          style={{
-            display: 'flex',
-            gap: 8,
-            marginBottom: 16,
-            padding: 4,
-            borderRadius: 11,
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border-color)',
-          }}
-        >
-          <button
-            type="button"
-            data-testid="tab-schedule-and-books"
-            onClick={() => setActiveTab('schedule_books')}
-            style={{
-              flex: 1,
-              height: 34,
-              borderRadius: 8,
-              border: 'none',
-              background: activeTab === 'schedule_books' ? '#6366f1' : 'transparent',
-              color: activeTab === 'schedule_books' ? '#fff' : 'var(--text-secondary)',
-              fontSize: 12.5,
-              fontWeight: 800,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-            }}
-          >
-            <Calendar size={14} />
-            <span>Jadval va kitob qo&apos;shish</span>
-          </button>
-          <button
-            type="button"
-            data-testid="tab-unit-page-ranges"
-            onClick={() => setActiveTab('unit_pages')}
-            style={{
-              flex: 1,
-              height: 34,
-              borderRadius: 8,
-              border: 'none',
-              background: activeTab === 'unit_pages' ? '#6366f1' : 'transparent',
-              color: activeTab === 'unit_pages' ? '#fff' : 'var(--text-secondary)',
-              fontSize: 12.5,
-              fontWeight: 800,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-            }}
-          >
-            <Layers size={14} />
-            <span>Unitlar va betlar ({groupBooks.length} ta kitob)</span>
-          </button>
+        {/* Focused 3-Tab Segmented Switcher */}
+        <div className="px-6 pt-4">
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.03] p-1">
+            {[
+              { id: 'books', label: 'Kitob yuklash', icon: Upload, testId: 'tab-upload-books' },
+              { id: 'schedule', label: 'Dars jadvali', icon: Calendar, testId: 'tab-schedule-only' },
+              { id: 'unit_pages', label: `Unitlar (${groupBooks.length})`, icon: Layers, testId: 'tab-unit-page-ranges' },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={tab.testId}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 rounded-lg text-[12.5px] font-semibold transition cursor-pointer ${
+                    isActive
+                      ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon size={14} />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {activeTab === 'schedule_books' ? (
-          <form onSubmit={handleSaveScheduleAndBooks} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {/* Section 1: Group Schedule & Active Unit */}
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 13,
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border-color)',
-              }}
-            >
-              <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)', marginBottom: 10 }}>
-                1. Guruh darajasi, dars kunlari va joriy Unit
+        {/* Tab Body */}
+        <div className="flex-1 overflow-y-auto px-6 py-5">
+          {activeTab === 'books' && (
+            <form onSubmit={handleUploadBooksSubmit} className="space-y-4">
+              {/* Attached books summary (only when books exist) */}
+              {groupBooks.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[12px] font-semibold text-slate-500 dark:text-slate-400">
+                    Biriktirilgan kitoblar ({groupBooks.length} ta)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {groupBooks.map((b) => {
+                      const meta = getBookTypeMeta(b.bookType || b.book_type);
+                      return (
+                        <div
+                          key={b.id}
+                          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-white/[0.09] bg-slate-50 dark:bg-white/[0.03]"
+                        >
+                          <BookOpen size={13} style={{ color: meta.color }} />
+                          <span className="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100 max-w-[180px] truncate">
+                            {b.title}
+                          </span>
+                          <span
+                            className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-md"
+                            style={{ color: meta.color, background: meta.bg }}
+                          >
+                            {meta.shortLabel}
+                          </span>
+                          {typeof onDeleteBook === 'function' && (
+                            <button
+                              type="button"
+                              onClick={(ev) => onDeleteBook(b, ev)}
+                              aria-label={`${b.title} kitobini o'chirish`}
+                              className="text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Clean Book Upload Rows */}
+              <div className="space-y-2.5">
+                {bookRows.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    data-testid={`book-upload-row-${idx}`}
+                    className="rounded-xl border border-slate-200 dark:border-white/[0.09] bg-slate-50/70 dark:bg-white/[0.025] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex-1 min-w-0 flex items-center gap-2.5 h-10 px-3 rounded-lg border border-dashed border-indigo-400/50 bg-indigo-50/50 dark:bg-indigo-500/[0.07] hover:bg-indigo-50 dark:hover:bg-indigo-500/[0.12] transition cursor-pointer">
+                        <Upload size={14} className="shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <span className="text-[12.5px] font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {row.file ? row.file.name : 'PDF, DOCX, EPUB yoki rasm tanlang'}
+                        </span>
+                        {row.file && (
+                          <span className="ml-auto shrink-0 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                            {formatBytesCompact(row.file.size)}
+                          </span>
+                        )}
+                        <input
+                          type="file"
+                          accept=".pdf,.doc,.docx,.pptx,.epub,.txt,.md,.png,.jpg,.jpeg,.webp"
+                          onChange={(e) => handleRowFileChange(row.id, e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {bookRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveBookRow(row.id)}
+                          aria-label="Qatorni olib tashlash"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-white/[0.1] text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-[1.3fr_1fr] gap-2.5">
+                      <input
+                        type="text"
+                        value={row.title}
+                        onChange={(e) => handleRowFieldChange(row.id, 'title', e.target.value)}
+                        placeholder="Kitob nomi (masalan: Laser A2+)"
+                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 transition"
+                      />
+                      <select
+                        value={row.bookType}
+                        onChange={(e) => handleRowFieldChange(row.id, 'bookType', e.target.value)}
+                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition cursor-pointer"
+                      >
+                        {BOOK_TYPES.map((bt) => (
+                          <option key={bt.id} value={bt.id}>
+                            {bt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                  gap: 12,
-                }}
-              >
+
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200/80 dark:border-white/[0.07]">
+                <button
+                  type="button"
+                  data-testid="add-another-book-row-btn"
+                  onClick={handleAddBookRow}
+                  className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-indigo-400/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-semibold hover:bg-indigo-500/15 transition cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Yana kitob</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="btn btn-outline h-9 px-4 rounded-lg text-[13px]"
+                  >
+                    Bekor qilish
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="save-schedule-and-books-btn"
+                    disabled={savingAction || selectedFilesCount === 0}
+                    className="inline-flex items-center gap-1.5 h-9 px-5 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[13px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+                  >
+                    <Upload size={14} />
+                    <span>
+                      {selectedFilesCount > 1
+                        ? `${selectedFilesCount} ta kitobni yuklash`
+                        : 'Yuklash'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {activeTab === 'schedule' && (
+            <form onSubmit={handleSaveScheduleSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 5 }}>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Daraja (Level)
                   </label>
                   <select
                     value={level}
                     onChange={(e) => setLevel(e.target.value)}
-                    className="form-input"
-                    style={{ width: '100%', height: 40, padding: '0 10px', fontSize: 12.5, lineHeight: '38px' }}
+                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
                   >
                     {LEVEL_OPTIONS.map((lvl) => (
                       <option key={lvl} value={lvl}>
@@ -393,14 +474,13 @@ export default function GroupScheduleAndBooksModal({
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 5 }}>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Dars kunlari
                   </label>
                   <select
                     value={sched}
                     onChange={(e) => setSched(e.target.value)}
-                    className="form-input"
-                    style={{ width: '100%', height: 40, padding: '0 10px', fontSize: 12.5, lineHeight: '38px' }}
+                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
                   >
                     {SCHED_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -411,15 +491,14 @@ export default function GroupScheduleAndBooksModal({
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 5 }}>
-                    Joriy dars Unit (Jadval bo&apos;yicha)
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                    Joriy Unit (Bugungi dars)
                   </label>
                   <select
                     data-testid="modal-current-unit-select"
                     value={selectedUnitNum}
                     onChange={(e) => setSelectedUnitNum(Number(e.target.value) || 1)}
-                    className="form-input"
-                    style={{ width: '100%', height: 40, padding: '0 10px', fontSize: 12.5, fontWeight: 800, lineHeight: '38px' }}
+                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
                   >
                     {Array.from({ length: maxSelectableUnits }, (_, idx) => idx + 1).map((uNum) => (
                       <option key={uNum} value={uNum}>
@@ -429,31 +508,8 @@ export default function GroupScheduleAndBooksModal({
                   </select>
                 </div>
 
-                <div style={{ gridColumn: 'span 2', minWidth: 0 }}>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 5 }}>
-                    Boshlanish va tugash vaqti
-                  </label>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <input
-                      type="time"
-                      value={startTime}
-                      onChange={(e) => setStartTime(e.target.value)}
-                      className="form-input"
-                      style={{ flex: 1, minWidth: 0, height: 40, padding: '0 10px', fontSize: 12.5 }}
-                    />
-                    <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>–</span>
-                    <input
-                      type="time"
-                      value={endTime}
-                      onChange={(e) => setEndTime(e.target.value)}
-                      className="form-input"
-                      style={{ flex: 1, minWidth: 0, height: 40, padding: '0 10px', fontSize: 12.5 }}
-                    />
-                  </div>
-                </div>
-
                 <div>
-                  <label style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 5 }}>
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Xona
                   </label>
                   <input
@@ -461,428 +517,175 @@ export default function GroupScheduleAndBooksModal({
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
                     placeholder="Masalan: 1-xona"
-                    className="form-input"
-                    style={{ width: '100%', height: 40, padding: '0 12px', fontSize: 12.5 }}
+                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 transition"
                   />
                 </div>
-              </div>
-            </div>
 
-            {/* Existing attached books list */}
-            {groupBooks.length > 0 && (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 13,
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border-color)',
-                }}
-              >
-                <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                  Biriktirilgan guruh kitoblari ({groupBooks.length} ta)
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  {groupBooks.map((b) => {
-                    const meta = getBookTypeMeta(b.bookType || b.book_type);
-                    return (
-                      <div
-                        key={b.id}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          padding: '5px 10px',
-                          borderRadius: 9,
-                          background: 'var(--bg-card)',
-                          border: '1px solid var(--border-color)',
-                        }}
-                      >
-                        <BookOpen size={13} style={{ color: meta.color }} />
-                        <span style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)' }}>
-                          {b.title}
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 10,
-                            fontWeight: 800,
-                            padding: '1px 6px',
-                            borderRadius: 5,
-                            color: meta.color,
-                            background: meta.bg,
-                          }}
-                        >
-                          {meta.label}
-                        </span>
-                        {typeof onDeleteBook === 'function' && (
-                          <button
-                            type="button"
-                            onClick={(ev) => onDeleteBook(b, ev)}
-                            title="Kitobni o'chirish"
-                            style={{
-                              border: 'none',
-                              background: 'transparent',
-                              color: 'var(--text-secondary)',
-                              cursor: 'pointer',
-                              padding: 2,
-                              display: 'inline-flex',
-                            }}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+                <div className="sm:col-span-2">
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                    Boshlanish va tugash vaqti
+                  </label>
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="time"
+                      value={startTime}
+                      onChange={(e) => setStartTime(e.target.value)}
+                      className="flex-1 h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
+                    />
+                    <span className="text-slate-400 font-bold">–</span>
+                    <input
+                      type="time"
+                      value={endTime}
+                      onChange={(e) => setEndTime(e.target.value)}
+                      className="flex-1 h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
+                    />
+                  </div>
                 </div>
               </div>
-            )}
 
-            {/* Section 2: Multi-book upload rows (+ Kitob qo'shish) */}
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 13,
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border-color)',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  marginBottom: 10,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)' }}>
-                  2. Guruhga kitoblar qo&apos;shish (Asosiy darslik, So&apos;z yodlash, O&apos;qish, Mashqlar)
-                </div>
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200/80 dark:border-white/[0.07]">
                 <button
                   type="button"
-                  data-testid="add-another-book-row-btn"
-                  onClick={handleAddBookRow}
-                  style={{
-                    height: 30,
-                    padding: '0 11px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(99,102,241,0.35)',
-                    background: 'rgba(99,102,241,0.12)',
-                    color: '#6366f1',
-                    fontSize: 12,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 5,
-                  }}
+                  onClick={onClose}
+                  className="btn btn-outline h-9 px-4 rounded-lg text-[13px]"
                 >
-                  <Plus size={13} />
-                  <span>Yana kitob qo&apos;shish</span>
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  data-testid="save-schedule-only-btn"
+                  disabled={savingAction}
+                  className="inline-flex items-center gap-1.5 h-9 px-5 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[13px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                >
+                  <Check size={14} />
+                  <span>Saqlash</span>
                 </button>
               </div>
+            </form>
+          )}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {bookRows.map((row, idx) => (
-                  <div
-                    key={row.id}
-                    data-testid={`book-upload-row-${idx}`}
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: '1.2fr 1fr 0.95fr auto',
-                      gap: 8,
-                      alignItems: 'center',
-                      padding: 10,
-                      borderRadius: 10,
-                      background: 'var(--bg-card)',
-                      border: '1px solid var(--border-color)',
-                    }}
+          {activeTab === 'unit_pages' && (
+            <div className="space-y-4">
+              {groupBooks.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-white/[0.1] p-6 text-center text-[13px] text-slate-500 dark:text-slate-400 space-y-3">
+                  <p>
+                    Avval guruhga kitob yuklang, so&apos;ng har bir Unit sarlavhasi va betlar
+                    oralig&apos;ini tahrirlashingiz mumkin.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('books')}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-indigo-600 text-white text-[12.5px] font-semibold cursor-pointer"
                   >
+                    <Upload size={13} />
+                    <span>Kitob yuklashga o&apos;tish</span>
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-[1.4fr_0.7fr] gap-3">
                     <div>
-                      <label
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 7,
-                          height: 36,
-                          padding: '0 10px',
-                          borderRadius: 8,
-                          border: '1px dashed rgba(99,102,241,0.45)',
-                          background: 'rgba(99,102,241,0.06)',
-                          cursor: 'pointer',
-                          fontSize: 12,
-                          fontWeight: 700,
-                          color: row.file ? 'var(--text-main)' : '#6366f1',
-                          overflow: 'hidden',
-                        }}
-                      >
-                        <Upload size={13} style={{ flexShrink: 0 }} />
-                        <span
-                          style={{
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {row.file ? row.file.name : 'PDF / Hujjat / Rasm tanlash...'}
-                        </span>
-                        <input
-                          type="file"
-                          accept=".pdf,.doc,.docx,.txt,.md,.png,.jpg,.jpeg,.webp"
-                          onChange={(e) => handleRowFileChange(row.id, e.target.files?.[0] || null)}
-                          style={{ display: 'none' }}
-                        />
+                      <label className="block text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Kitob
                       </label>
+                      <select
+                        value={selectedBookIdForUnits}
+                        onChange={(e) => setSelectedBookIdForUnits(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
+                      >
+                        {groupBooks.map((b) => {
+                          const meta = getBookTypeMeta(b.bookType || b.book_type);
+                          return (
+                            <option key={b.id} value={b.id}>
+                              {b.title} ({meta.shortLabel})
+                            </option>
+                          );
+                        })}
+                      </select>
                     </div>
 
-                    <input
-                      type="text"
-                      value={row.title}
-                      onChange={(e) => handleRowFieldChange(row.id, 'title', e.target.value)}
-                      placeholder="Kitob nomi (masalan: Laser A2+)"
-                      className="form-input"
-                      style={{ height: 38, padding: '0 10px', fontSize: 12.5 }}
-                    />
-
-                    <select
-                      value={row.bookType}
-                      onChange={(e) => handleRowFieldChange(row.id, 'bookType', e.target.value)}
-                      className="form-input"
-                      style={{ height: 38, padding: '0 10px', fontSize: 12, lineHeight: '36px' }}
-                    >
-                      {BOOK_TYPES.map((bt) => (
-                        <option key={bt.id} value={bt.id}>
-                          {bt.label}
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveBookRow(row.id)}
-                      title="Qatorni olib tashlash"
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: 8,
-                        border: '1px solid var(--border-color)',
-                        background: 'transparent',
-                        color: 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Footer actions */}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-              <button
-                type="button"
-                onClick={onClose}
-                className="btn btn-outline"
-                style={{ height: 40, padding: '0 16px', borderRadius: 10 }}
-              >
-                Bekor qilish
-              </button>
-              <button
-                type="submit"
-                data-testid="save-schedule-and-books-btn"
-                disabled={savingSchedule}
-                style={{
-                  height: 40,
-                  padding: '0 20px',
-                  borderRadius: 10,
-                  border: 'none',
-                  background: '#4F46E5',
-                  color: '#ffffff',
-                  fontSize: 13.5,
-                  fontWeight: 800,
-                  cursor: savingSchedule ? 'not-allowed' : 'pointer',
-                  opacity: savingSchedule ? 0.6 : 1,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                <Check size={15} />
-                <span>Saqlash</span>
-              </button>
-            </div>
-          </form>
-        ) : (
-          /* Tab 2: Book Units & Exact Page Ranges Editor (page_start..page_end) */
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {groupBooks.length === 0 ? (
-              <div
-                style={{
-                  padding: 24,
-                  textAlign: 'center',
-                  borderRadius: 12,
-                  background: 'var(--bg-input)',
-                  color: 'var(--text-secondary)',
-                  fontSize: 13,
-                }}
-              >
-                Avval guruhga kamida bitta kitob yuklang, so&apos;ng har bir Unit uchun aniq betlar oralig&apos;ini belgilashingiz mumkin.
-              </div>
-            ) : (
-              <>
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1.4fr 0.8fr',
-                    gap: 10,
-                    padding: 12,
-                    borderRadius: 12,
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-color)',
-                  }}
-                >
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
-                      Qaysi kitob Unitlarini tahrirlash
-                    </label>
-                    <select
-                      value={selectedBookIdForUnits}
-                      onChange={(e) => setSelectedBookIdForUnits(e.target.value)}
-                      className="form-input"
-                      style={{ width: '100%', height: 40, padding: '0 10px', fontSize: 12.5, fontWeight: 700, lineHeight: '38px' }}
-                    >
-                      {groupBooks.map((b) => {
-                        const meta = getBookTypeMeta(b.bookType || b.book_type);
-                        return (
-                          <option key={b.id} value={b.id}>
-                            {b.title} ({meta.label})
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)', display: 'block', marginBottom: 4 }}>
-                      Kitobdagi jami Unitlar soni
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={40}
-                      data-testid="book-total-units-input"
-                      value={editUnitCount}
-                      onChange={(e) => handleApplyUnitCount(e.target.value)}
-                      className="form-input"
-                      style={{ width: '100%', height: 40, padding: '0 10px', fontSize: 13, fontWeight: 800 }}
-                    />
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    maxHeight: 330,
-                    overflowY: 'auto',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                    paddingRight: 4,
-                  }}
-                >
-                  {editableUnits.map((u) => (
-                    <div
-                      key={u.unit_number}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '76px 1fr 100px 100px',
-                        gap: 8,
-                        alignItems: 'center',
-                        padding: '8px 10px',
-                        borderRadius: 10,
-                        background: 'var(--bg-input)',
-                        border: '1px solid var(--border-color)',
-                      }}
-                    >
-                      <span style={{ fontSize: 12.5, fontWeight: 800, color: '#6366f1' }}>
-                        Unit {u.unit_number}
-                      </span>
+                    <div>
+                      <label className="block text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Jami Unitlar soni
+                      </label>
                       <input
-                        type="text"
-                        value={u.unit_title}
-                        onChange={(e) => handleUnitRowEdit(u.unit_number, 'unit_title', e.target.value)}
-                        placeholder={`Unit ${u.unit_number} mavzusi`}
-                        className="form-input"
-                        style={{ height: 34, padding: '0 10px', fontSize: 12.5 }}
+                        type="number"
+                        min={1}
+                        max={40}
+                        data-testid="book-total-units-input"
+                        value={editUnitCount}
+                        onChange={(e) => handleApplyUnitCount(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-bold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
                       />
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-secondary)', fontWeight: 700 }}>Dan:</span>
+                    </div>
+                  </div>
+
+                  <div className="max-h-[300px] overflow-y-auto space-y-2 pr-1">
+                    {editableUnits.map((u) => (
+                      <div
+                        key={u.unit_number}
+                        className="grid grid-cols-[64px_1fr_88px_88px] gap-2 items-center rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.025] px-3 py-2"
+                      >
+                        <span className="text-[12px] font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                          Unit {u.unit_number}
+                        </span>
+                        <input
+                          type="text"
+                          value={u.unit_title}
+                          onChange={(e) =>
+                            handleUnitRowEdit(u.unit_number, 'unit_title', e.target.value)
+                          }
+                          placeholder={`Unit ${u.unit_number}`}
+                          className="w-full h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2.5 py-0 text-[12.5px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
+                        />
                         <input
                           type="number"
                           min={1}
                           value={u.page_start}
-                          onChange={(e) => handleUnitRowEdit(u.unit_number, 'page_start', e.target.value)}
-                          className="form-input"
-                          style={{ width: '100%', height: 34, padding: '0 8px', fontSize: 12 }}
+                          aria-label={`Unit ${u.unit_number} boshlanish beti`}
+                          onChange={(e) =>
+                            handleUnitRowEdit(u.unit_number, 'page_start', e.target.value)
+                          }
+                          className="w-full h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2 py-0 text-[12px] text-slate-900 dark:text-slate-100 tabular-nums outline-none focus:border-indigo-500 transition"
                         />
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-secondary)', fontWeight: 700 }}>Gacha:</span>
                         <input
                           type="number"
                           min={u.page_start}
                           value={u.page_end}
-                          onChange={(e) => handleUnitRowEdit(u.unit_number, 'page_end', e.target.value)}
-                          className="form-input"
-                          style={{ width: '100%', height: 34, padding: '0 8px', fontSize: 12 }}
+                          aria-label={`Unit ${u.unit_number} tugash beti`}
+                          onChange={(e) =>
+                            handleUnitRowEdit(u.unit_number, 'page_end', e.target.value)
+                          }
+                          className="w-full h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2 py-0 text-[12px] text-slate-900 dark:text-slate-100 tabular-nums outline-none focus:border-indigo-500 transition"
                         />
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
 
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="btn btn-outline"
-                    style={{ height: 40, padding: '0 16px', borderRadius: 10 }}
-                  >
-                    Yopish
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="save-unit-page-ranges-btn"
-                    disabled={savingUnits}
-                    onClick={handleSaveUnitKitsSubmit}
-                    style={{
-                      height: 40,
-                      padding: '0 20px',
-                      borderRadius: 10,
-                      border: 'none',
-                      background: '#4F46E5',
-                      color: '#ffffff',
-                      fontSize: 13.5,
-                      fontWeight: 800,
-                      cursor: savingUnits ? 'not-allowed' : 'pointer',
-                      opacity: savingUnits ? 0.6 : 1,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                    }}
-                  >
-                    <Check size={15} />
-                    <span>{savingUnits ? 'Saqlanmoqda...' : 'Unitlar va betlarni saqlash'}</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
+                  <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200/80 dark:border-white/[0.07]">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="btn btn-outline h-9 px-4 rounded-lg text-[13px]"
+                    >
+                      Yopish
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="save-unit-page-ranges-btn"
+                      disabled={savingUnits}
+                      onClick={handleSaveUnitKitsSubmit}
+                      className="inline-flex items-center gap-1.5 h-9 px-5 rounded-lg bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[13px] font-semibold disabled:opacity-50 transition cursor-pointer"
+                    >
+                      <Check size={14} />
+                      <span>{savingUnits ? 'Saqlanmoqda...' : 'Unitlarni saqlash'}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -523,6 +523,20 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     weeklyPtsByGroup.set(gid, arr);
   }
 
+  // Hydrate Single Source of Truth from group_unit_progress so Home/Journal/Homework/Darslarim match on first paint
+  const unitProgressRows = isUUID(currentTeacherUUID)
+    ? await sbOptionalGet(
+        `group_unit_progress?teacher_id=eq.${encodeURIComponent(currentTeacherUUID)}&order=updated_at.desc&limit=100`
+      )
+    : [];
+  const unitProgressByGroup = new Map<string, any>();
+  for (const row of unitProgressRows) {
+    const key = strVal(row.group_id);
+    if (key && !unitProgressByGroup.has(key)) {
+      unitProgressByGroup.set(key, row);
+    }
+  }
+
   const groupByUUID = new Map<string, any>();
   const groups: any[] = scopedGroupsRaw.map((g, idx) => {
     const gid = strVal(g.group_id);
@@ -533,10 +547,21 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     const tInfo = formatTimeRangeDisplay(strVal(g.lesson_start_time), dur);
     const { displayLabel: levelLabel } = mapLevelInputToDB(strVal(g.level));
     const unitObj = unitById.get(strVal(g.current_unit_id));
-    const unitCode = firstNonEmpty(g.current_unit_code, unitObj?.unit_code);
-    const unitTitle = firstNonEmpty(g.current_unit_title, unitObj?.title);
+    const progRow = unitProgressByGroup.get(code) || unitProgressByGroup.get(gid) || null;
+    let unitCode = firstNonEmpty(g.current_unit_code, unitObj?.unit_code);
+    let mergedCodes = stringSliceVal(g.merged_unit_codes);
+    if (progRow) {
+      const pCurr = Math.max(1, numVal(progRow.current_unit, 1));
+      const pExtras = Array.isArray(progRow.extra_units) ? progRow.extra_units : [];
+      const pMeta = pExtras.find((e: any) => e?.id === '__merged_units__');
+      const pMerged = Array.isArray(pMeta?.mergedUnits)
+        ? pMeta.mergedUnits.map((n: any) => Number(n)).filter((n: number) => n >= pCurr)
+        : [];
+      unitCode = pMerged.length > 1 ? `Unit ${pMerged[0]}–${pMerged[pMerged.length - 1]}` : `Unit ${pCurr}`;
+      mergedCodes = pMerged.length > 1 ? pMerged.map((n: number) => `Unit ${n}`) : [unitCode];
+    }
+    const unitTitle = firstNonEmpty(progRow?.book_title ? '' : g.current_unit_title, unitObj?.title);
     const unitTopic = firstNonEmpty(g.current_unit_topic, unitObj?.ai_prompt_context, unitObj?.topic_description);
-    const mergedCodes = stringSliceVal(g.merged_unit_codes);
     const isLiveNow = boolVal(g.is_live_now, false);
     const isPinnedNow = boolVal(g.is_pinned, false);
     const monthlyPrice = numVal(g.monthly_price_som, 500000);

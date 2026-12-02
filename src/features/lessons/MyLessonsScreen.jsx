@@ -4,6 +4,7 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronRight,
   FileText,
   GitMerge,
   Layers,
@@ -89,6 +90,12 @@ export default function MyLessonsScreen() {
 
   // Unified Schedule & Multi-Book Upload Modal state
   const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
+  const [modalInitialTab, setModalInitialTab] = useState('books');
+
+  const openGroupModal = (tab = 'books') => {
+    setModalInitialTab(tab);
+    setScheduleBooksModalOpen(true);
+  };
 
   // Telegram-style non-blocking direct R2 upload queue
   const [uploadQueue, setUploadQueue] = useState([]);
@@ -440,6 +447,25 @@ export default function MyLessonsScreen() {
     );
   };
 
+  // Strictly sequential next lesson unit advance (e.g. Unit 1 -> Unit 2, or Unit 1–2 -> Unit 3)
+  const nextSequentialUnitTarget = Math.min(
+    totalUnits,
+    (isNextUnitMerged ? currentUnit + 1 : currentUnit) + 1
+  );
+  const canAdvanceNextUnit = currentUnit < totalUnits && nextSequentialUnitTarget > currentUnit;
+
+  const handleAdvanceSequentialUnit = async () => {
+    if (!canAdvanceNextUnit) return;
+    setPreviewUnit(null);
+    await persistProgress(
+      {
+        current_unit: nextSequentialUnitTarget,
+        merged_units: [],
+      },
+      `Keyingi darsga o'tildi: Unit ${nextSequentialUnitTarget}`
+    );
+  };
+
   // Direct 1-Hop Presigned PUT upload execution for a single queued book item
   const executeDirectBookUpload = useCallback(
     async (queueItem) => {
@@ -490,7 +516,7 @@ export default function MyLessonsScreen() {
           fileName: uploadFileName,
           contentType: uploadMime,
           fileSize: uploadBlob.size,
-          prefix: 'library',
+          prefix: 'course-books',
           groupId: targetGroupId,
           signal: controller.signal,
         });
@@ -899,7 +925,7 @@ export default function MyLessonsScreen() {
                 {groupBooks.length > 0 ? unitHeadingDisplay : `${canonicalUnitDisplay.unitCode} — Guruh kitoblari biriktirilmagan`}
               </h2>
 
-              {/* Sequential Next-Unit Merge Pill (strictly currentUnit + 1 only) */}
+              {/* Sequential Unit Controls (strictly sequential +1 advance & next-unit merge) */}
               {groupBooks.length > 0 && currentUnit < totalUnits && (
                 <div className="pt-0.5 flex items-center flex-wrap gap-2">
                   <button
@@ -916,15 +942,27 @@ export default function MyLessonsScreen() {
                     <span>
                       {isNextUnitMerged
                         ? `Unit ${currentUnit + 1} birlashmasini ajratish`
-                        : `+ Unit ${currentUnit + 1} ni bugungi darsga birlashtirish`}
+                        : `+ Unit ${currentUnit + 1} ni birlashtirish`}
                     </span>
                   </button>
+
+                  {canAdvanceNextUnit && (
+                    <button
+                      type="button"
+                      data-testid="btn-advance-next-sequential-unit"
+                      onClick={handleAdvanceSequentialUnit}
+                      className="inline-flex items-center gap-1 h-7 px-3 rounded-lg text-[12px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 hover:bg-emerald-500/20 transition cursor-pointer"
+                    >
+                      <span>Keyingi: Unit {nextSequentialUnitTarget}</span>
+                      <ChevronRight size={13} />
+                    </button>
+                  )}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Clean Primary Actions: ONLY "Bugungi darsni ochish" and "Dars jadvali va kitoblar" */}
+          {/* Clean Primary Actions */}
           <div className="flex items-center flex-wrap gap-2.5 shrink-0">
             {primaryBook && (
               <button
@@ -943,12 +981,12 @@ export default function MyLessonsScreen() {
               type="button"
               id="btnOpenScheduleAndBooksModal"
               data-testid="btn-open-schedule-and-books"
-              onClick={() => setScheduleBooksModalOpen(true)}
+              onClick={() => openGroupModal('schedule')}
               disabled={!activeGroup}
               className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
             >
               <Calendar size={15} />
-              <span>Dars jadvali va kitoblar</span>
+              <span>Dars jadvali</span>
             </button>
           </div>
         </div>
@@ -1010,7 +1048,7 @@ export default function MyLessonsScreen() {
               <button
                 type="button"
                 data-testid="btn-quick-add-group-book"
-                onClick={() => setScheduleBooksModalOpen(true)}
+                onClick={() => openGroupModal('books')}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-dashed border-indigo-400/50 text-indigo-600 dark:text-indigo-300 text-[12px] font-bold hover:bg-indigo-500/10 transition cursor-pointer"
               >
                 <Plus size={13} />
@@ -1024,7 +1062,7 @@ export default function MyLessonsScreen() {
               </span>
               <button
                 type="button"
-                onClick={() => setScheduleBooksModalOpen(true)}
+                onClick={() => openGroupModal('books')}
                 className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-bold hover:bg-indigo-600/25 transition cursor-pointer"
               >
                 <Upload size={13} />
@@ -1050,18 +1088,17 @@ export default function MyLessonsScreen() {
             {activeGroup?.name || 'Ushbu guruh'} uchun darslik kitoblar hali yuklanmagan
           </h3>
           <p className="mx-auto max-w-lg text-[14px] text-slate-500 dark:text-slate-400">
-            Guruhga bir vaqtning o&apos;zida Asosiy darslik, So&apos;z yodlash, O&apos;qish va
-            Qo&apos;shimcha mashq kitoblarini yuklashingiz hamda har bir Unit betlar oralig&apos;ini
-            belgilashingiz mumkin.
+            Guruhga Asosiy darslik, So&apos;z yodlash, O&apos;qish va Qo&apos;shimcha mashq
+            kitoblarini to&apos;g&apos;ridan-to&apos;g&apos;ri yuklang.
           </p>
           <div className="pt-1">
             <button
               type="button"
-              onClick={() => setScheduleBooksModalOpen(true)}
+              onClick={() => openGroupModal('books')}
               className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold transition cursor-pointer"
             >
               <Upload size={15} />
-              <span>Dars jadvali va kitoblarni sozlash</span>
+              <span>Kitob yuklash</span>
             </button>
           </div>
         </div>
@@ -1218,7 +1255,7 @@ export default function MyLessonsScreen() {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setScheduleBooksModalOpen(true)}
+                    onClick={() => openGroupModal('unit_pages')}
                     className="btn-outline inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-[12.5px] font-semibold cursor-pointer"
                   >
                     <span>Betlarni tahrirlash</span>
@@ -1293,9 +1330,10 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* Unified Dars jadvali va kitoblar Modal (Schedule + Multi-Book + Unit Page Ranges) */}
+      {/* Unified Dars jadvali va kitoblar Modal (Focused 3-tab modal) */}
       <GroupScheduleAndBooksModal
         open={scheduleBooksModalOpen}
+        initialTab={modalInitialTab}
         onClose={() => setScheduleBooksModalOpen(false)}
         activeGroup={activeGroup}
         currentUnit={currentUnit}

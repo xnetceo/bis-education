@@ -27,7 +27,7 @@ import {
   isR2Configured,
   normalizeR2Prefix,
   testR2Roundtrip,
-  uploadBufferToR2,
+  uploadBufferToR2Detailed,
 } from './server/r2Storage.ts';
 import {
   initAiEngineBridge,
@@ -656,10 +656,10 @@ async function startServer() {
             ? `${(buf.length / (1024 * 1024)).toFixed(1)} MB`
             : `${Math.max(1, Math.round(buf.length / 1024))} KB`;
 
-        // Primary: Cloudflare R2 Object Storage (zero bandwidth fees, permanent storage_path)
+        // Primary: Cloudflare R2 Object Storage (strict: never silently fall back when R2 is configured!)
         if (isR2Configured()) {
           const r2Prefix = normalizeR2Prefix(targetBucket);
-          const r2Uploaded = await uploadBufferToR2({
+          const r2Uploaded = await uploadBufferToR2Detailed({
             prefix: r2Prefix,
             ownerFolder,
             fileName: String(fileName || storedName),
@@ -667,28 +667,33 @@ async function startServer() {
             buffer: buf,
             expiresInSeconds: 7 * 24 * 3600,
           });
-          if (r2Uploaded?.storagePath) {
-            const signedUrl =
-              r2Uploaded.signedUrl ||
-              (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
-            if (signedUrl) {
-              res.json({
-                ok: true,
-                url: signedUrl,
-                signedUrl,
-                storage: 'r2',
-                storage_path: r2Uploaded.storagePath,
-                storagePath: r2Uploaded.storagePath,
-                bucket: r2Prefix,
-                objectPath: r2Uploaded.storagePath,
-                fileName: String(fileName || storedName),
-                mimeType: detectedMime,
-                sizeBytes: buf.length,
-                sizeLabel,
-              });
-              return;
-            }
+          if (!r2Uploaded.ok) {
+            res.status(r2Uploaded.httpStatus || 502).json({
+              ok: false,
+              code: r2Uploaded.code,
+              httpStatus: r2Uploaded.httpStatus || 502,
+              error: r2Uploaded.error,
+            });
+            return;
           }
+          const signedUrl =
+            r2Uploaded.signedUrl ||
+            (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
+          res.json({
+            ok: true,
+            url: signedUrl || '',
+            signedUrl: signedUrl || '',
+            storage: 'r2',
+            storage_path: r2Uploaded.storagePath,
+            storagePath: r2Uploaded.storagePath,
+            bucket: r2Prefix,
+            objectPath: r2Uploaded.storagePath,
+            fileName: String(fileName || storedName),
+            mimeType: detectedMime,
+            sizeBytes: buf.length,
+            sizeLabel,
+          });
+          return;
         }
 
         // Secondary Fallback: Supabase Storage Bucket

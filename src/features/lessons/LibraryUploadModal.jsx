@@ -19,6 +19,9 @@ import {
 import {
   uploadPlatformFile,
   uploadLibraryBook,
+  requestPresignedUpload,
+  uploadFileDirectToR2,
+  confirmLibraryBookUpload,
   validateYouTubeUrl,
   deleteMediaObject,
 } from '../../services/nvidiaAiService';
@@ -27,6 +30,7 @@ import {
   parseTestTemplateCsv,
   buildDefaultAnswerKey,
 } from './libraryUtils';
+import { compressImageToWebP } from './lessonUploadUtils';
 
 const LEVELS_ORDER = [
   'Beginner',
@@ -319,7 +323,6 @@ export default function LibraryUploadModal({
   const handleUploadAsset = async (kind, file) => {
     if (!file) return;
     setInlineError('');
-    const sizeLabel = formatSize(file.size);
     const stateKey = kind === 'test' ? 'testPdf' : kind;
 
     cancelUploadKey(stateKey);
@@ -330,9 +333,63 @@ export default function LibraryUploadModal({
     setUploadProgressMap((prev) => ({ ...prev, [stateKey]: 6 }));
 
     try {
-      const uploaded = await uploadPlatformFile(file, {
-        fileName: file.name,
-        mimeType: file.type,
+      let uploadBlob = file;
+      let uploadMime = file.type || 'application/octet-stream';
+      let uploadName = file.name;
+      if (uploadMime.startsWith('image/')) {
+        const comp = await compressImageToWebP(file, 0.78);
+        if (comp?.file instanceof File) {
+          uploadBlob = comp.file;
+          uploadMime = comp.file.type || 'image/webp';
+          uploadName = comp.file.name;
+        }
+      }
+      const sizeLabel = formatSize(uploadBlob.size);
+
+      // 1-hop direct browser -> Cloudflare R2 upload for Library books (zero double-hop!)
+      if (kind === 'book') {
+        const presign = await requestPresignedUpload({
+          fileName: uploadName,
+          contentType: uploadMime,
+          fileSize: uploadBlob.size,
+          prefix: 'library-books',
+          signal: controller.signal,
+        });
+
+        await uploadFileDirectToR2({
+          uploadUrl: presign.uploadUrl,
+          file: uploadBlob,
+          contentType: presign.contentType || uploadMime,
+          signal: controller.signal,
+          onProgress: ({ percent }) => {
+            const pct = Math.max(8, Math.min(99, Number(percent) || 10));
+            setUploadProgressMap((prev) => ({ ...prev, [stateKey]: pct }));
+          },
+        });
+
+        setUploadProgressMap((prev) => ({ ...prev, [stateKey]: 100 }));
+        const nextStoragePath = String(presign.storageKey || presign.key || '').trim();
+        updateDraft(kind, (d) => {
+          if (d.storagePath && d.storagePath !== nextStoragePath) {
+            deleteMediaObject(d.storagePath).catch(() => {});
+          }
+          return {
+            ...d,
+            fileUrl: nextStoragePath,
+            storagePath: nextStoragePath,
+            mimeType: uploadMime,
+            fileName: uploadName,
+            fileSize: sizeLabel,
+            directR2Uploaded: true,
+            title: d.title || uploadName.replace(/\.[^.]+$/, ''),
+          };
+        });
+        return;
+      }
+
+      const uploaded = await uploadPlatformFile(uploadBlob, {
+        fileName: uploadName,
+        mimeType: uploadMime,
         bucket: 'bis-library',
         signal: controller.signal,
         onProgress: ({ percent, loaded, total }) => {
@@ -356,14 +413,14 @@ export default function LibraryUploadModal({
           fileUrl: uploaded.url,
           storagePath: nextStoragePath,
           ...(kind === 'video' ? { videoUrl: uploaded.url } : {}),
-          fileName: file.name,
+          fileName: uploadName,
           fileSize: sizeLabel,
-          title: d.title || file.name.replace(/\.[^.]+$/, ''),
+          title: d.title || uploadName.replace(/\.[^.]+$/, ''),
         };
       });
     } catch (err) {
       if (err?.name !== 'AbortError') {
-        setInlineError('Fayl yuklanmadi — qaytadan urining');
+        setInlineError(err?.message || 'Fayl yuklanmadi — R2 ulanishini tekshiring');
       }
     } finally {
       delete abortControllersRef.current[stateKey];
@@ -376,9 +433,11 @@ export default function LibraryUploadModal({
     setInlineError('');
     setUploadingState((prev) => ({ ...prev, cover: true }));
     try {
-      const uploaded = await uploadPlatformFile(file, {
-        fileName: file.name,
-        mimeType: file.type,
+      const comp = await compressImageToWebP(file, 0.78);
+      const coverBlob = comp?.file instanceof File ? comp.file : file;
+      const uploaded = await uploadPlatformFile(coverBlob, {
+        fileName: coverBlob.name,
+        mimeType: coverBlob.type || file.type,
         bucket: 'bis-library',
       });
       const nextCoverPath = String(uploaded.storagePath || uploaded.storage_path || '').trim();
@@ -392,8 +451,8 @@ export default function LibraryUploadModal({
           coverStoragePath: nextCoverPath,
         };
       });
-    } catch {
-      setInlineError('Muqova yuklanmadi — qaytadan urining');
+    } catch (err) {
+      setInlineError(err?.message || 'Muqova yuklanmadi — qaytadan urining');
     } finally {
       setUploadingState((prev) => ({ ...prev, cover: false }));
     }
@@ -618,8 +677,27 @@ export default function LibraryUploadModal({
     try {
       let created = null;
       if (activeKind === 'book') {
-        let savedBook = null;
-        try {
+        if (d.directR2Uploaded && payload.storagePath) {
+          const confirmed = await confirmLibraryBookUpload({
+            storageKey: payload.storagePath,
+            title: payload.title,
+            level: payload.level,
+            subject: payload.subject,
+            groupId: '',
+            isCenterBook: true,
+            bookType: 'main_textbook',
+            fileName: payload.fileName,
+            mimeType: d.mimeType || 'application/pdf',
+            fileSize: payload.fileSize,
+            isPrimary: payload.isPrimary,
+          });
+          const savedBook = confirmed?.book || confirmed?.data || confirmed;
+          created = savedBook || payload;
+          onBookSaved?.(created);
+          if (savedBook?.signedUrl) {
+            payload.fileUrl = savedBook.signedUrl;
+          }
+        } else {
           const bookRes = await uploadLibraryBook({
             title: payload.title,
             level: payload.level,
@@ -635,11 +713,9 @@ export default function LibraryUploadModal({
             desc: payload.desc,
             isPrimary: payload.isPrimary,
           });
-          savedBook = bookRes?.book || bookRes?.data || bookRes;
+          const savedBook = bookRes?.book || bookRes?.data || bookRes;
           created = savedBook || payload;
           onBookSaved?.(created);
-        } catch {
-          // Graceful fallback to existing createLibraryMaterial route
         }
       }
 
@@ -652,10 +728,10 @@ export default function LibraryUploadModal({
       if (created) {
         resetAndClose();
       } else {
-        setInlineError('Qaytadan urining');
+        setInlineError("Kitobni saqlab bo'lmadi — qayta urinib ko'ring");
       }
-    } catch {
-      setInlineError('Qaytadan urining');
+    } catch (err) {
+      setInlineError(err?.message || "Saqlashda xatolik yuz berdi");
     } finally {
       setIsSubmitting(false);
     }
@@ -849,15 +925,9 @@ export default function LibraryUploadModal({
             </div>
           </div>
 
-          {/* BOOK PANEL (Strictly school-wide Kutubxona — automatic unit extraction) */}
+          {/* BOOK PANEL (Clean 1-hop direct R2 upload) */}
           {activeKind === 'book' && (
             <div className="space-y-4">
-              <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/[0.04] px-4 py-3 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Bu yerga yuklangan kitob umumiy <strong>Maktab kutubxonasiga</strong> qo&apos;shiladi va uning
-                haqiqiy <strong>Unitlar mundarijasi</strong> avtomatik ajratib olinadi. Guruhning shaxsiy
-                darsligini esa <strong>Darslarim</strong> bo&apos;limidan yuklang.
-              </div>
-
               {/* File Picker */}
               <div className="rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.02] p-4">
                 <div className="flex items-center justify-between gap-3 flex-wrap">

@@ -483,8 +483,8 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         hwPct: 0,
         isLive: Boolean(row.is_live_now),
         isPinned: Boolean(row.is_pinned),
-        unit: row.current_unit_title || row.current_unit_code || 'Unit 1.1',
-        unitCode: row.current_unit_code || 'Unit 1.1',
+        unit: row.current_unit_title || row.current_unit_code || 'Unit 1',
+        unitCode: row.current_unit_code || 'Unit 1',
         unitTitle: row.current_unit_title || '',
         unitTopic: row.current_unit_topic || '',
       };

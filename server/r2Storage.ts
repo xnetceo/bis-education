@@ -35,6 +35,21 @@ export interface R2UploadResult {
   bucket: string;
 }
 
+export interface R2UploadFailure {
+  ok: false;
+  code: string;
+  httpStatus: number;
+  error: string;
+}
+
+export type R2DetailedUploadResult = R2UploadResult | R2UploadFailure;
+
+export interface R2ClassifiedError {
+  code: string;
+  httpStatus: number;
+  message: string;
+}
+
 let cachedClientKey = '';
 let cachedClient: S3Client | null = null;
 
@@ -43,6 +58,116 @@ function cleanEnvVal(v: unknown): string {
     .trim()
     .replace(/^['"]+|['"]+$/g, '')
     .trim();
+}
+
+/**
+ * Normalizes a Cloudflare R2 S3 API endpoint so ONLY `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` remains.
+ * Automatically strips trailing `/` and trailing `/<bucket_name>` (a very common mistake when copying
+ * the Bucket S3 API URL from the Cloudflare dashboard, which breaks AWS SDK v3 path-style URLs).
+ */
+export function normalizeR2Endpoint(
+  rawEndpoint: string,
+  accountId = '',
+  bucketName = ''
+): string {
+  let clean = cleanEnvVal(rawEndpoint).replace(/\/+$/, '');
+  const cleanAccount = cleanEnvVal(accountId);
+  const cleanBucket = cleanEnvVal(bucketName);
+
+  if (!clean && cleanAccount) {
+    return `https://${cleanAccount}.r2.cloudflarestorage.com`;
+  }
+  if (!clean) return '';
+
+  if (!/^https?:\/\//i.test(clean)) {
+    clean = `https://${clean}`;
+  }
+
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.host.toLowerCase();
+    // For Cloudflare R2 hosts, strip any path (such as /<bucket_name>) so origin is exact
+    if (host.endsWith('.r2.cloudflarestorage.com')) {
+      return `${parsed.protocol}//${parsed.host}`;
+    }
+    // For custom S3-compatible endpoints, strip trailing /<bucketName> if duplicated
+    let pathname = parsed.pathname.replace(/\/+$/, '');
+    if (cleanBucket) {
+      const suffix = `/${cleanBucket.toLowerCase()}`;
+      if (pathname.toLowerCase().endsWith(suffix)) {
+        pathname = pathname.slice(0, pathname.length - suffix.length).replace(/\/+$/, '');
+      }
+    }
+    return `${parsed.protocol}//${parsed.host}${pathname}`;
+  } catch {
+    if (cleanBucket) {
+      const re = new RegExp(`/${cleanBucket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+      clean = clean.replace(re, '');
+    }
+    return clean.replace(/\/+$/, '');
+  }
+}
+
+export function classifyR2Error(err: any, fallbackContext = 'R2 xatosi'): R2ClassifiedError {
+  const httpStatus = Number(err?.$metadata?.httpStatusCode || err?.statusCode || err?.status || 0);
+  const rawName = String(err?.Code || err?.code || err?.name || '').trim();
+  const rawMsg = String(err?.message || err || '').trim();
+  const combined = `${rawName} ${rawMsg}`.toLowerCase();
+
+  if (combined.includes('signaturedoesnotmatch') || rawName === 'SignatureDoesNotMatch') {
+    return {
+      code: 'SignatureDoesNotMatch',
+      httpStatus: httpStatus || 403,
+      message: `R2 SignatureDoesNotMatch (HTTP ${httpStatus || 403}): R2_SECRET_ACCESS_KEY yoki R2_ENDPOINT noto'g'ri, yoxud checksum sarlavhasi mos kelmadi.`,
+    };
+  }
+  if (combined.includes('invalidaccesskeyid') || rawName === 'InvalidAccessKeyId') {
+    return {
+      code: 'InvalidAccessKeyId',
+      httpStatus: httpStatus || 403,
+      message: `R2 InvalidAccessKeyId (HTTP ${httpStatus || 403}): R2_ACCESS_KEY_ID noto'g'ri yoki muddati tugagan.`,
+    };
+  }
+  if (combined.includes('nosuchbucket') || rawName === 'NoSuchBucket') {
+    return {
+      code: 'NoSuchBucket',
+      httpStatus: httpStatus || 404,
+      message: `R2 NoSuchBucket (HTTP ${httpStatus || 404}): R2_BUCKET_NAME topilmadi yoki R2_ENDPOINT ichida bucket nomi takrorlangan.`,
+    };
+  }
+  if (combined.includes('accessdenied') || rawName === 'AccessDenied' || httpStatus === 403) {
+    return {
+      code: rawName || 'AccessDenied',
+      httpStatus: httpStatus || 403,
+      message: `R2 AccessDenied (HTTP ${httpStatus || 403}): R2 API tokenida Object Read & Write ruxsati yo'q yoki bucket nomi mos emas.`,
+    };
+  }
+  if (
+    combined.includes('enotfound') ||
+    combined.includes('econnrefused') ||
+    combined.includes('etimedout') ||
+    combined.includes('fetch failed') ||
+    combined.includes('network')
+  ) {
+    return {
+      code: 'R2_NETWORK_ERROR',
+      httpStatus: httpStatus || 502,
+      message: `R2 tarmoq/CORS xatosi (HTTP ${httpStatus || 502}): ${rawMsg.slice(0, 140) || 'Cloudflare R2 serveriga ulanib bo‘lmadi.'}`,
+    };
+  }
+  if (combined.includes('notfound') || combined.includes('nosuchkey') || httpStatus === 404) {
+    return {
+      code: rawName && rawName !== 'Error' ? rawName : 'NotFound',
+      httpStatus: 404,
+      message: `R2 NotFound (HTTP 404): Fayl Cloudflare R2 bucketida topilmadi.`,
+    };
+  }
+
+  return {
+    code: rawName || 'R2_OPERATION_FAILED',
+    httpStatus: httpStatus || 502,
+    message: `${fallbackContext}${httpStatus ? ` (HTTP ${httpStatus})` : ''}: ${rawMsg.slice(0, 160) || 'Noma’lum R2 xatosi'}`,
+  };
 }
 
 export function getR2Config(env: NodeJS.ProcessEnv = process.env): R2Config {
@@ -69,12 +194,10 @@ export function getR2Config(env: NodeJS.ProcessEnv = process.env): R2Config {
   const bucketName = cleanEnvVal(
     env.R2_BUCKET_NAME || env.R2_BUCKET || env.CLOUDFLARE_R2_BUCKET_NAME || env.CLOUDFLARE_R2_BUCKET || env.CF_R2_BUCKET
   );
-  let endpoint = cleanEnvVal(
+  const rawEndpoint = cleanEnvVal(
     env.R2_ENDPOINT || env.R2_ENDPOINT_URL || env.R2_S3_ENDPOINT || env.CLOUDFLARE_R2_ENDPOINT || env.CF_R2_ENDPOINT
-  ).replace(/\/+$/, '');
-  if (!endpoint && accountId) {
-    endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
-  }
+  );
+  const endpoint = normalizeR2Endpoint(rawEndpoint, accountId, bucketName);
 
   const configured = Boolean(endpoint && accessKeyId && secretAccessKey && bucketName);
   return {
@@ -91,21 +214,29 @@ export function isR2Configured(env: NodeJS.ProcessEnv = process.env): boolean {
   return getR2Config(env).configured;
 }
 
-function getR2Client(cfg: R2Config): S3Client | null {
-  if (!cfg.configured) return null;
-  const key = `${cfg.endpoint}|${cfg.accessKeyId}|${cfg.bucketName}`;
-  if (cachedClient && cachedClientKey === key) {
-    return cachedClient;
-  }
-  cachedClient = new S3Client({
-    region: 'auto',
+export function buildR2ClientOptions(cfg: R2Config) {
+  return {
+    region: 'auto' as const,
     endpoint: cfg.endpoint,
     credentials: {
       accessKeyId: cfg.accessKeyId,
       secretAccessKey: cfg.secretAccessKey,
     },
     forcePathStyle: true,
-  });
+    // CRITICAL for Cloudflare R2 + AWS SDK v3:
+    // Prevents SDK v3 from injecting x-amz-checksum-crc32 into presigned PUT URLs (which breaks browser PUT with HTTP 403).
+    requestChecksumCalculation: 'WHEN_REQUIRED' as const,
+    responseChecksumValidation: 'WHEN_REQUIRED' as const,
+  };
+}
+
+function getR2Client(cfg: R2Config): S3Client | null {
+  if (!cfg.configured) return null;
+  const key = `${cfg.endpoint}|${cfg.accessKeyId}|${cfg.bucketName}`;
+  if (cachedClient && cachedClientKey === key) {
+    return cachedClient;
+  }
+  cachedClient = new S3Client(buildR2ClientOptions(cfg));
   cachedClientKey = key;
   return cachedClient;
 }
@@ -166,6 +297,7 @@ export function validateR2StoragePath(rawPath: string): {
   valid: boolean;
   prefix?: R2MediaPrefix;
   normalizedPath?: string;
+  key?: string;
   error?: string;
 } {
   const trimmed = String(rawPath || '').trim().replace(/^\/+/, '');
@@ -204,17 +336,22 @@ export function validateR2StoragePath(rawPath: string): {
 
   const mapped = prefixMap[head];
   if (!mapped) {
-    return { valid: false, error: 'Ruxsat etilmagan saqlash bo\'limi' };
+    return { valid: false, error: "Ruxsat etilmagan saqlash bo'limi" };
   }
 
+  const normalizedPath = `${mapped}/${tail}`;
   return {
     valid: true,
     prefix: mapped,
-    normalizedPath: `${mapped}/${tail}`,
+    normalizedPath,
+    key: normalizedPath,
   };
 }
 
-export async function uploadBufferToR2(opts: {
+/**
+ * Uploads a buffer directly to R2 and returns a structured detailed result (never swallows R2 errors).
+ */
+export async function uploadBufferToR2Detailed(opts: {
   prefix?: string;
   bucket?: string;
   ownerFolder: string;
@@ -222,10 +359,17 @@ export async function uploadBufferToR2(opts: {
   buffer: Buffer;
   contentType: string;
   expiresInSeconds?: number;
-}): Promise<R2UploadResult | null> {
+}): Promise<R2DetailedUploadResult> {
   const cfg = getR2Config();
   const client = getR2Client(cfg);
-  if (!client) return null;
+  if (!cfg.configured || !client) {
+    return {
+      ok: false,
+      code: 'R2_NOT_CONFIGURED',
+      httpStatus: 503,
+      error: 'Cloudflare R2 sozlanmagan (R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME kerak).',
+    };
+  }
 
   const prefix = normalizeR2Prefix(opts.prefix || opts.bucket);
   const owner = sanitizeR2Segment(opts.ownerFolder, 'teacher');
@@ -263,9 +407,28 @@ export async function uploadBufferToR2(opts: {
       bucket: cfg.bucketName,
     };
   } catch (err: any) {
-    console.warn('[BIS-R2] Upload failed, will fall back to Supabase Storage:', err?.message || err);
-    return null;
+    const classified = classifyR2Error(err, 'Cloudflare R2 yuklash xatosi');
+    console.error('[BIS-R2] PutObject failed:', classified.code, classified.httpStatus, classified.message);
+    return {
+      ok: false,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      error: classified.message,
+    };
   }
+}
+
+export async function uploadBufferToR2(opts: {
+  prefix?: string;
+  bucket?: string;
+  ownerFolder: string;
+  fileName: string;
+  buffer: Buffer;
+  contentType: string;
+  expiresInSeconds?: number;
+}): Promise<R2UploadResult | null> {
+  const res = await uploadBufferToR2Detailed(opts);
+  return res.ok ? res : null;
 }
 
 export async function getR2PresignedUrl(
@@ -290,7 +453,7 @@ export async function getR2PresignedUrl(
       { expiresIn }
     );
   } catch (err: any) {
-    console.warn('[BIS-R2] Presigned URL generation failed:', err?.message || err);
+    console.warn('[BIS-R2] Presigned GET URL generation failed:', err?.message || err);
     return null;
   }
 }
@@ -349,21 +512,35 @@ export interface R2RoundtripResult {
   configured: boolean;
   connected: boolean;
   bucket: string;
+  endpointHost: string;
+  forcePathStyle: boolean;
+  checksumSafe: boolean;
   latencyMs: number;
   writeOk: boolean;
+  headOk: boolean;
   readOk: boolean;
   deleteOk: boolean;
+  presignOk: boolean;
+  httpStatus?: number;
+  errorCode?: string;
   missingFields?: string[];
   error?: string;
 }
 
 /**
- * Performs a real Cloudflare R2 write -> read -> verify -> delete roundtrip test.
+ * Performs a real Cloudflare R2 Put -> Head -> Get -> PresignPut -> Delete roundtrip test.
  * Never exposes credentials or secrets.
  */
 export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
   const cfg = getR2Config();
   const client = getR2Client(cfg);
+  let endpointHost = '';
+  try {
+    endpointHost = cfg.endpoint ? new URL(cfg.endpoint).host : '';
+  } catch {
+    endpointHost = '';
+  }
+
   if (!cfg.configured || !client) {
     const missingFields: string[] = [];
     if (!cfg.endpoint) missingFields.push('R2_ENDPOINT (yoki R2_ACCOUNT_ID)');
@@ -374,10 +551,16 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
       configured: false,
       connected: false,
       bucket: cfg.bucketName || '',
+      endpointHost,
+      forcePathStyle: true,
+      checksumSafe: true,
       latencyMs: 0,
       writeOk: false,
+      headOk: false,
       readOk: false,
       deleteOk: false,
+      presignOk: false,
+      errorCode: 'R2_NOT_CONFIGURED',
       missingFields,
       error: `Cloudflare R2 uchun yetishmayotgan o‘zgaruvchilar: ${missingFields.join(', ')}`,
     };
@@ -387,10 +570,26 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
   const probeKey = `library-books/health-check/bis-probe-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.txt`;
   const payload = `bis-r2-ok-${Date.now()}`;
   let writeOk = false;
+  let headOk = false;
   let readOk = false;
   let deleteOk = false;
+  let presignOk = false;
 
   try {
+    // Verify presigned PUT URL generation does NOT inject unsupported CRC32 checksum headers
+    const presignedCheckUrl = await getSignedUrl(
+      client,
+      new PutObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: probeKey,
+        ContentType: 'text/plain',
+      }),
+      { expiresIn: 120 }
+    );
+    presignOk =
+      Boolean(presignedCheckUrl) &&
+      !presignedCheckUrl.toLowerCase().includes('x-amz-checksum-crc32');
+
     await client.send(
       new PutObjectCommand({
         Bucket: cfg.bucketName,
@@ -400,6 +599,14 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
       })
     );
     writeOk = true;
+
+    const headOut = await client.send(
+      new HeadObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: probeKey,
+      })
+    );
+    headOk = Number(headOut.ContentLength || 0) === Buffer.byteLength(payload, 'utf8');
 
     const out = await client.send(
       new GetObjectCommand({
@@ -420,15 +627,22 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
     );
     deleteOk = true;
 
+    const allOk = writeOk && headOk && readOk && deleteOk && presignOk;
     return {
       configured: true,
-      connected: writeOk && readOk && deleteOk,
+      connected: allOk,
       bucket: cfg.bucketName,
+      endpointHost,
+      forcePathStyle: true,
+      checksumSafe: true,
       latencyMs: Date.now() - startedAt,
       writeOk,
+      headOk,
       readOk,
       deleteOk,
-      error: writeOk && readOk && deleteOk ? undefined : 'R2 roundtrip verification incomplete',
+      presignOk,
+      httpStatus: 200,
+      error: allOk ? undefined : 'R2 roundtrip verification incomplete',
     };
   } catch (err: any) {
     if (writeOk && !deleteOk) {
@@ -436,15 +650,23 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
         .send(new DeleteObjectCommand({ Bucket: cfg.bucketName, Key: probeKey }))
         .catch(() => {});
     }
+    const classified = classifyR2Error(err, 'Cloudflare R2 diagnostika xatosi');
     return {
       configured: true,
       connected: false,
       bucket: cfg.bucketName,
+      endpointHost,
+      forcePathStyle: true,
+      checksumSafe: true,
       latencyMs: Date.now() - startedAt,
       writeOk,
+      headOk,
       readOk,
       deleteOk,
-      error: String(err?.message || err || 'R2 connection failed').slice(0, 200),
+      presignOk,
+      httpStatus: classified.httpStatus,
+      errorCode: classified.code,
+      error: classified.message,
     };
   }
 }
@@ -455,21 +677,23 @@ export async function testR2Roundtrip(): Promise<R2RoundtripResult> {
  */
 export function isR2KeyOwnedByTeacher(storageKey: string, teacherId: string): boolean {
   const checked = validateR2StoragePath(storageKey);
-  if (!checked.valid) return false;
+  if (!checked.valid || !checked.normalizedPath) return false;
   const owner = sanitizeR2Segment(teacherId, '');
   if (!owner) return false;
-  const parts = checked.key.split('/');
+  const parts = checked.normalizedPath.split('/');
   return parts.length >= 3 && parts[1] === owner;
 }
 
 export interface R2PresignedPutResult {
   ok: boolean;
   uploadUrl?: string;
+  key?: string;
   storageKey?: string;
   contentType?: string;
   expiresIn?: number;
   bucket?: string;
-  code?: 'R2_NOT_CONFIGURED' | 'R2_PRESIGN_FAILED' | 'INVALID_INPUT';
+  httpStatus?: number;
+  code?: string;
   error?: string;
 }
 
@@ -487,10 +711,16 @@ export async function createR2PresignedPutUrl(params: {
   const cfg = getR2Config();
   const client = getR2Client(cfg);
   if (!cfg.configured || !client) {
+    const missing: string[] = [];
+    if (!cfg.endpoint) missing.push('R2_ENDPOINT');
+    if (!cfg.accessKeyId) missing.push('R2_ACCESS_KEY_ID');
+    if (!cfg.secretAccessKey) missing.push('R2_SECRET_ACCESS_KEY');
+    if (!cfg.bucketName) missing.push('R2_BUCKET_NAME');
     return {
       ok: false,
+      httpStatus: 503,
       code: 'R2_NOT_CONFIGURED',
-      error: 'R2 ulanish/CORS xatosi: Cloudflare R2 kalitlari sozlanmagan.',
+      error: `Cloudflare R2 sozlanmagan (${missing.join(', ') || 'env kalitlari yetishmayapti'}).`,
     };
   }
 
@@ -512,17 +742,20 @@ export async function createR2PresignedPutUrl(params: {
     return {
       ok: true,
       uploadUrl,
+      key: storageKey,
       storageKey,
       contentType,
       expiresIn,
       bucket: cfg.bucketName,
     };
   } catch (err: any) {
-    console.warn('[r2Storage] createR2PresignedPutUrl failed:', err?.message || err);
+    const classified = classifyR2Error(err, 'Presigned PUT URL yaratib bo‘lmadi');
+    console.error('[r2Storage] createR2PresignedPutUrl failed:', classified.code, classified.message);
     return {
       ok: false,
-      code: 'R2_PRESIGN_FAILED',
-      error: `R2 ulanish/CORS xatosi: ${String(err?.message || 'Presigned PUT URL yaratib bo‘lmadi').slice(0, 140)}`,
+      httpStatus: classified.httpStatus,
+      code: classified.code,
+      error: classified.message,
     };
   }
 }
@@ -532,6 +765,8 @@ export interface R2HeadObjectResult {
   contentLength?: number;
   contentType?: string;
   etag?: string;
+  httpStatus?: number;
+  errorCode?: string;
   error?: string;
 }
 
@@ -542,30 +777,43 @@ export async function headObjectInR2(storagePath: string): Promise<R2HeadObjectR
   const cfg = getR2Config();
   const client = getR2Client(cfg);
   if (!cfg.configured || !client) {
-    return { exists: false, error: 'R2 kalitlari sozlanmagan' };
+    return {
+      exists: false,
+      httpStatus: 503,
+      errorCode: 'R2_NOT_CONFIGURED',
+      error: 'Cloudflare R2 kalitlari sozlanmagan',
+    };
   }
   const check = validateR2StoragePath(storagePath);
-  if (!check.valid) {
-    return { exists: false, error: "Noto'g'ri storage key" };
+  if (!check.valid || !check.normalizedPath) {
+    return {
+      exists: false,
+      httpStatus: 400,
+      errorCode: 'INVALID_STORAGE_KEY',
+      error: "Noto'g'ri storage key",
+    };
   }
   try {
     const out = await client.send(
       new HeadObjectCommand({
         Bucket: cfg.bucketName,
-        Key: check.key,
+        Key: check.normalizedPath,
       })
     );
     return {
       exists: true,
+      httpStatus: 200,
       contentLength: Number(out.ContentLength || 0),
       contentType: String(out.ContentType || ''),
       etag: String(out.ETag || ''),
     };
   } catch (err: any) {
+    const classified = classifyR2Error(err, 'HeadObject xatosi');
     return {
       exists: false,
-      error: String(err?.name || err?.message || 'Object not found in R2').slice(0, 160),
+      httpStatus: classified.httpStatus,
+      errorCode: classified.code,
+      error: classified.message,
     };
   }
 }
-

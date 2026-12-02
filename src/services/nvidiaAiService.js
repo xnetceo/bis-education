@@ -935,10 +935,15 @@ export function uploadFileDirectToR2({
           etag: xhr.getResponseHeader('ETag') || '',
         });
       } else {
+        const rawXml = String(xhr.responseText || '');
+        const xmlCodeMatch = rawXml.match(/<Code>([^<]+)<\/Code>/i);
+        const xmlMsgMatch = rawXml.match(/<Message>([^<]+)<\/Message>/i);
+        const r2Code = xmlCodeMatch ? xmlCodeMatch[1].trim() : 'R2_PUT_HTTP_ERROR';
+        const r2Detail = xmlMsgMatch ? ` — ${xmlMsgMatch[1].trim().slice(0, 120)}` : '';
         const err = new Error(
-          `R2 ulanish/CORS xatosi (HTTP ${xhr.status}): Fayl bulutli xotiraga qabul qilinmadi`
+          `R2 xatosi (HTTP ${xhr.status} · ${r2Code})${r2Detail}`
         );
-        err.code = 'R2_PUT_HTTP_ERROR';
+        err.code = r2Code;
         err.status = xhr.status;
         reject(err);
       }
@@ -1023,6 +1028,21 @@ export async function fetchAllGroupsUnitProgress() {
   } catch {
     return {};
   }
+}
+
+/**
+ * Runs a live Cloudflare R2 diagnostics check (Put -> Head -> Get -> PresignPut -> Delete).
+ */
+export async function fetchR2StorageDiagnostics() {
+  const response = await fetch(resolveApiUrl('/api/media/r2-status'), {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  const data = await response.json().catch(() => ({}));
+  return {
+    httpStatus: response.status,
+    ...data,
+  };
 }
 
 

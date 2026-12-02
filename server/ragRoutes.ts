@@ -35,7 +35,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
-  uploadBufferToR2,
+  uploadBufferToR2Detailed,
   getR2PresignedUrl,
   getObjectBufferFromR2,
   deleteObjectFromR2,
@@ -43,6 +43,7 @@ import {
   normalizeR2Prefix,
   createR2PresignedPutUrl,
   headObjectInR2,
+  testR2Roundtrip,
 } from './r2Storage.ts';
 import {
   getGroupUnitProgress,
@@ -723,24 +724,38 @@ async function uploadMediaR2First(
   buffer: Buffer,
   contentType: string,
   expiresIn = 3600
-): Promise<{ storage: 'r2' | 'supabase'; bucket: string; storagePath: string; signedUrl: string; expiresIn: number } | null> {
+): Promise<{
+  storage: 'r2' | 'supabase';
+  bucket: string;
+  storagePath: string;
+  signedUrl: string;
+  expiresIn: number;
+} | null> {
   const normalizedPrefix = normalizeR2Prefix(bucketOrPrefix);
-  const r2Result = await uploadBufferToR2({
-    prefix: normalizedPrefix,
-    ownerFolder,
-    fileName,
-    buffer,
-    contentType,
-    expiresInSeconds: expiresIn,
-  });
-  if (r2Result) {
-    return {
-      storage: 'r2',
-      bucket: normalizedPrefix,
-      storagePath: r2Result.storagePath,
-      signedUrl: r2Result.signedUrl,
-      expiresIn: r2Result.expiresIn,
-    };
+  // Strict policy: when Cloudflare R2 env vars ARE configured, NEVER silently fall back to Supabase or local disk.
+  if (isR2Configured()) {
+    const r2Result = await uploadBufferToR2Detailed({
+      prefix: normalizedPrefix,
+      ownerFolder,
+      fileName,
+      buffer,
+      contentType,
+      expiresInSeconds: expiresIn,
+    });
+    if (r2Result.ok) {
+      return {
+        storage: 'r2',
+        bucket: normalizedPrefix,
+        storagePath: r2Result.storagePath,
+        signedUrl: r2Result.signedUrl,
+        expiresIn: r2Result.expiresIn,
+      };
+    }
+    const err: any = new Error(r2Result.error);
+    err.code = r2Result.code;
+    err.httpStatus = r2Result.httpStatus;
+    err.isR2Error = true;
+    throw err;
   }
 
   const ext = resolveSafeExt(fileName, contentType) || '.bin';
@@ -938,10 +953,11 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     });
 
     if (!presigned.ok || !presigned.uploadUrl || !presigned.storageKey) {
-      console.error('[ragRoutes] R2 presign-upload failed:', presigned.code, presigned.error);
-      res.status(503).json({
+      console.error('[ragRoutes] R2 presign-upload failed:', presigned.code, presigned.httpStatus, presigned.error);
+      res.status(presigned.httpStatus || 503).json({
         ok: false,
         code: presigned.code || 'R2_CONFIG_ERROR',
+        httpStatus: presigned.httpStatus || 503,
         error: presigned.error || 'R2 ulanish/CORS xatosi: Presigned URL yaratib bo‘lmadi.',
       });
       return;
@@ -951,12 +967,26 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       ok: true,
       uploadUrl: presigned.uploadUrl,
       upload_url: presigned.uploadUrl,
+      key: presigned.storageKey,
       storageKey: presigned.storageKey,
       storage_key: presigned.storageKey,
       storagePath: presigned.storageKey,
       contentType: presigned.contentType,
       expiresIn: presigned.expiresIn,
       bucket: presigned.bucket,
+    });
+  });
+
+  app.get('/api/media/r2-status', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const diag = await testR2Roundtrip();
+    res.status(diag.connected || !diag.configured ? 200 : diag.httpStatus || 502).json({
+      ok: diag.connected,
+      ...diag,
     });
   });
 
@@ -1023,10 +1053,22 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const safeOrigName = sanitizeFileName(fileName);
     const finalName = safeOrigName.includes('.') ? safeOrigName : `${safeOrigName}${ext}`;
 
-    const uploaded = await uploadMediaR2First(deps, bucket, ownerFolder, finalName, buffer, mimeType, 3600);
+    let uploaded: Awaited<ReturnType<typeof uploadMediaR2First>> = null;
+    try {
+      uploaded = await uploadMediaR2First(deps, bucket, ownerFolder, finalName, buffer, mimeType, 3600);
+    } catch (r2Err: any) {
+      res.status(r2Err?.httpStatus || 502).json({
+        ok: false,
+        code: r2Err?.code || 'R2_UPLOAD_FAILED',
+        httpStatus: r2Err?.httpStatus || 502,
+        error: r2Err?.message || 'Cloudflare R2 ga yuklashda xatolik yuz berdi.',
+      });
+      return;
+    }
     if (!uploaded) {
       res.status(503).json({
         ok: false,
+        code: 'STORAGE_NOT_CONFIGURED',
         error: 'Bulutli xotira ulanmagan. Iltimos, R2 yoki Supabase Storage sozlamalarini tekshiring.',
       });
       return;
@@ -1817,7 +1859,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       extraUnits: body.extraUnits ?? body.extra_units,
     });
 
-    // Sync canonical unit string back to groups table in Supabase so Home/Journal/Darslarim match 100%
+    // Sync canonical unit string back to groups table in Supabase so Home/Journal/Homework/Darslarim match 100%
     if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
       const mergedArr = Array.isArray(progress.merged_units) ? progress.merged_units : [];
       const canonicalUnitCode =
@@ -1826,11 +1868,18 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           : `Unit ${progress.current_unit}`;
       const encGid = encodeURIComponent(groupId);
       const encTid = encodeURIComponent(teacherId);
+      const groupFilter = isUuid(groupId)
+        ? `group_id=eq.${encGid}&main_teacher_id=eq.${encTid}`
+        : `group_code=eq.${encGid}&main_teacher_id=eq.${encTid}`;
       void sbRest(
         cfg,
         'PATCH',
-        `groups?or=(group_id.eq.${encGid},group_code.eq.${encGid})&teacher_id=eq.${encTid}`,
-        { current_unit: canonicalUnitCode },
+        `groups?${groupFilter}`,
+        {
+          current_unit_code: canonicalUnitCode,
+          current_unit_title: canonicalUnitCode,
+          merged_unit_codes: mergedArr.length > 1 ? mergedArr.map((n) => `Unit ${n}`) : [canonicalUnitCode],
+        },
         'return=minimal'
       ).catch(() => {});
     }
@@ -1956,19 +2005,29 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       }
       const ext = resolveSafeExt(fileName, mimeType) || '.pdf';
       const bookFileName = `${bookId}-${sanitizeFileName(fileName).replace(/\.[^.]+$/, '')}${ext}`;
-      const uploaded = await uploadMediaR2First(
-        deps,
-        'library-books',
-        ownerFolder,
-        bookFileName,
-        fileBuffer,
-        mimeType,
-        3600
-      );
-      if (uploaded) {
-        storagePath = uploaded.storagePath;
-        signedUrl = uploaded.signedUrl;
-        storageProvider = uploaded.storage;
+      try {
+        const uploaded = await uploadMediaR2First(
+          deps,
+          'library-books',
+          ownerFolder,
+          bookFileName,
+          fileBuffer,
+          mimeType,
+          3600
+        );
+        if (uploaded) {
+          storagePath = uploaded.storagePath;
+          signedUrl = uploaded.signedUrl;
+          storageProvider = uploaded.storage;
+        }
+      } catch (r2Err: any) {
+        res.status(r2Err?.httpStatus || 502).json({
+          ok: false,
+          code: r2Err?.code || 'R2_UPLOAD_FAILED',
+          httpStatus: r2Err?.httpStatus || 502,
+          error: r2Err?.message || 'Kitobni Cloudflare R2 xotirasiga yuklab bo‘lmadi.',
+        });
+        return;
       }
     } else if (storagePath && !signedUrl && isR2Configured()) {
       signedUrl = (await getR2PresignedUrl(storagePath, 7 * 24 * 3600)) || '';
@@ -2343,11 +2402,12 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const canonicalStorageKey = `${pathCheck.bucket}/${pathCheck.objectPath}`;
     const headCheck = await headObjectInR2(canonicalStorageKey);
     if (!headCheck.exists || (headCheck.contentLength !== undefined && headCheck.contentLength <= 0)) {
-      console.error('[ragRoutes] R2 HeadObject verification failed:', canonicalStorageKey, headCheck.error);
-      res.status(422).json({
+      console.error('[ragRoutes] R2 HeadObject verification failed:', canonicalStorageKey, headCheck.errorCode, headCheck.error);
+      res.status(headCheck.httpStatus || 422).json({
         ok: false,
-        code: 'R2_OBJECT_NOT_FOUND',
-        error: `R2 ulanish/CORS xatosi: Fayl Cloudflare R2 xotirasida tasdiqlanmadi (${headCheck.error || 'HeadObject failed'}).`,
+        code: headCheck.errorCode || 'R2_OBJECT_NOT_FOUND',
+        httpStatus: headCheck.httpStatus || 422,
+        error: headCheck.error || `R2 ulanish/CORS xatosi: Fayl Cloudflare R2 xotirasida tasdiqlanmadi (HeadObject failed).`,
       });
       return;
     }
@@ -2470,9 +2530,62 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         if (!extractedText || extractedText.trim().length < 20) {
           extractedText = `${safeTitle}\nUnit 1: Asosiy mavzu va mashqlar.`;
         }
-        const parsedFull = detectUnitsAndChunkText(extractedText, safeTitle);
+        const parsedFull = detectUnitsAndChunkText(extractedText, safeTitle, totalUnits);
         const limitedChunks = parsedFull.chunks.slice(0, 100);
-        const detectedUnitsList = parsedFull.units;
+        let detectedUnitsList = parsedFull.units;
+
+        // If regex found fewer than 2 real headings, run fast AI Table-of-Contents extraction once
+        if (detectedUnitsList.length < 2) {
+          try {
+            const tocSample = extractedText.slice(0, 4500);
+            const aiToc = await callNvidiaChat({
+              tier: 'fast',
+              maxTokens: 900,
+              temperature: 0.2,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'You extract the real Table of Contents / Units list of a textbook. Return STRICT JSON ONLY: {"total_units": number, "units": [{"unit_number": 1, "title": "Real Unit Title", "page_start": 1, "page_end": 10}]}. Use actual unit titles from the text or standard syllabus for this named book. Maximum 24 units.',
+                },
+                {
+                  role: 'user',
+                  content: `Book title: "${safeTitle}"\nExcerpt:\n${tocSample}`,
+                },
+              ],
+            }).catch(() => null);
+            const parsedToc = parseJsonSafely(aiToc?.text || '');
+            if (Array.isArray(parsedToc?.units) && parsedToc.units.length >= 2) {
+              detectedUnitsList = parsedToc.units.slice(0, 30).map((u: any, idx: number) => ({
+                unitNumber: Number(u.unit_number) || idx + 1,
+                label: `Unit ${Number(u.unit_number) || idx + 1}`,
+                title: String(u.title || `Unit ${idx + 1}`).trim(),
+                startChunkIndex: 0,
+                endChunkIndex: 0,
+                pageStart: Math.max(1, Number(u.page_start) || idx * 8 + 1),
+                pageEnd: Math.max(1, Number(u.page_end) || (idx + 1) * 8),
+                sampleExcerpt: '',
+              }));
+            }
+          } catch {
+            // keep fallback cleanly
+          }
+        }
+
+        // Preserve requested totalUnits if scanned PDF yielded only 1 fallback section
+        if (detectedUnitsList.length < 2 && totalUnits > 1) {
+          detectedUnitsList = Array.from({ length: totalUnits }, (_, idx) => ({
+            unitNumber: idx + 1,
+            label: `Unit ${idx + 1}`,
+            title: `Unit ${idx + 1}`,
+            startChunkIndex: 0,
+            endChunkIndex: 0,
+            pageStart: idx * 8 + 1,
+            pageEnd: (idx + 1) * 8,
+            sampleExcerpt: '',
+          }));
+        }
+
         const finalUnitsCount = Math.max(1, detectedUnitsList.length || totalUnits);
 
         const chunkRows = limitedChunks.map((c) => ({
@@ -2500,8 +2613,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
         const frozenAnalysis = {
           ...initialAnalysis,
-          level: 'Pre-Intermediate',
-          cefr_level: 'Pre-Intermediate',
+          level: String(body.level || 'Pre-Intermediate'),
+          cefr_level: String(body.level || 'Pre-Intermediate'),
           summaryUz: `${safeTitle} (${bookTypeLabelMap[bookType] || 'Asosiy darslik'}) ${finalUnitsCount} ta Unit bo‘yicha indekslangan.`,
           summary_uz: `${safeTitle} (${bookTypeLabelMap[bookType] || 'Asosiy darslik'}) ${finalUnitsCount} ta Unit bo‘yicha indekslangan.`,
           totalUnits: finalUnitsCount,
@@ -2543,6 +2656,16 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
             },
             'return=minimal'
           ).catch(() => {});
+        }
+
+        // Automatically bind main_textbook total_units & book_id to group_unit_progress
+        if (groupId && bookType === 'main_textbook') {
+          await upsertGroupUnitProgress(cfg, teacherId, {
+            groupId,
+            bookId,
+            bookTitle: safeTitle,
+            totalUnits: finalUnitsCount,
+          }).catch(() => {});
         }
 
         const st = readLocalStore();
