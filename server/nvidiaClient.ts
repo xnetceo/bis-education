@@ -413,6 +413,12 @@ export function parseToolCallsFromMessage(msg: any): ParsedToolCall[] {
         args[pKey] = Number(rawVal);
       } else if (rawVal === 'true' || rawVal === 'false') {
         args[pKey] = rawVal === 'true';
+      } else if ((rawVal.startsWith('[') && rawVal.endsWith(']')) || (rawVal.startsWith('{') && rawVal.endsWith('}'))) {
+        try {
+          args[pKey] = JSON.parse(rawVal);
+        } catch {
+          args[pKey] = rawVal;
+        }
       } else {
         args[pKey] = rawVal;
       }
@@ -432,9 +438,81 @@ export function getBisToolDefinitions(): any[] {
     {
       type: 'function',
       function: {
+        name: 'mark_students_attendance',
+        description:
+          "Mark attendance for one or multiple students in the current teacher's group at once. Automatically alerts Reception when any student is marked excused (sababli) or absent (kelmadi).",
+        parameters: {
+          type: 'object',
+          properties: {
+            group_query: {
+              type: 'string',
+              description: 'Group name, code, or lesson time mentioned by the teacher (e.g. "BIS 3:30 5:00" or "IELTS-7")',
+            },
+            date: {
+              type: 'string',
+              description: 'Optional YYYY-MM-DD in Asia/Tashkent (defaults to today)',
+            },
+            records: {
+              type: 'array',
+              description: 'List of students and their attendance statuses',
+              items: {
+                type: 'object',
+                properties: {
+                  student_name: { type: 'string', description: 'Student full or partial name' },
+                  status: {
+                    type: 'string',
+                    enum: ['present', 'absent', 'excused'],
+                    description: 'present (keldi), absent (kelmadi), or excused (sababli)',
+                  },
+                  reason: {
+                    type: 'string',
+                    description: 'Optional reason in Uzbek (e.g. "Kasal", "Oilaviy sabab")',
+                  },
+                },
+                required: ['student_name', 'status'],
+              },
+            },
+          },
+          required: ['records'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_all_books_rag',
+        description:
+          "Search across ALL of the current teacher's textbooks AND ALL center Library books via semantic/lexical RAG to answer with exact [Kitob nomi, X-bet] citations.",
+        parameters: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Topic, grammar rule, vocabulary item, exercise, or question to search across all textbooks and library books',
+            },
+            bookTitle: {
+              type: 'string',
+              description: 'Optional book title filter if teacher named a specific textbook or library book',
+            },
+            pageRange: {
+              type: 'string',
+              description: 'Optional page or page range filter (e.g. "24" or "20-26")',
+            },
+            unit_number: {
+              type: 'integer',
+              description: 'Optional unit number filter',
+            },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'mark_attendance',
         description:
-          "Mark or update a student's attendance in one of the current teacher's groups and persist it immediately.",
+          "Mark or update a single student's attendance in one of the current teacher's groups and alert Reception if absent or excused.",
         parameters: {
           type: 'object',
           properties: {
@@ -471,7 +549,7 @@ export function getBisToolDefinitions(): any[] {
       function: {
         name: 'search_book_rag',
         description:
-          'Search uploaded textbook passages by unit or exact page range to answer with [X-bet] citations.',
+          'Search uploaded textbook passages by unit or exact page range to answer with [Kitob nomi, X-bet] citations.',
         parameters: {
           type: 'object',
           properties: {
@@ -554,7 +632,7 @@ export function buildAdaptiveSystemPrompt(
     isolationRule,
     `4. ZERO SPECULATION & MISSING DATA: Treat <WORKSPACE_CONTEXT> as live truth (Asia/Tashkent today: ${now.date}, ${now.time}). Never guess about "test/beta mode". If a requested personal metric is empty, reply calmly: "${EMPTY_DATA_UZ}"`,
     '5. ZERO TECHNICAL LEAKS: Never output raw <tool_call> tags, database table names, SQL/JSON field names, or AI model names.',
-    '6. TOOL CALLING: Use tools cleanly when marking attendance, reading personal summaries, or searching textbook pages.',
+    '6. GLOBAL TOOLS FIRST: When the teacher reports attendance for one or more students (e.g. "Bugun BIS 3:30 dan Ali, Vali keldi" or "Sarvar kasal, sababli qilib qo\'y"), call `mark_students_attendance` immediately (it automatically alerts Reception for absent/excused students). When the teacher asks about content from ANY of their textbooks or Library books, call `search_all_books_rag` and cite retrieved facts inline as [Kitob nomi, X-bet].',
     memoryBlock,
     '',
     '<WORKSPACE_CONTEXT>',
@@ -766,12 +844,107 @@ export async function callNvidiaChat(params: {
         if (clean) return { text: clean, message: msg, parsedToolCalls: [] };
       } else if (resp.status === 401 || resp.status === 403) {
         break;
+      } else if (resp.status === 429 || resp.status >= 500) {
+        // Explicit automatic failover to next NVIDIA model on 429 / 5xx
+        continue;
       }
     } catch {
       // Try next fallback model
     }
   }
   return null;
+}
+
+export interface NvidiaToolLoopResult {
+  reply: string;
+  toolRounds: number;
+}
+
+/**
+ * Multi-turn tool execution loop catching BOTH native OpenAI JSON `tool_calls`
+ * AND XML `<tool_call><function=...>...</function></tool_call>` emissions.
+ * Guarantees raw `<tool_call>` tags NEVER leak to the user.
+ */
+export async function runNvidiaToolLoop(params: {
+  task: 'chat' | 'reasoning' | 'fast_router' | 'omni_audio';
+  messages: Array<{
+    role: 'system' | 'user' | 'assistant' | 'tool';
+    content: any;
+    tool_call_id?: string;
+    tool_calls?: any[];
+  }>;
+  maxTokens?: number;
+  temperature?: number;
+  tools?: any[];
+  maxRounds?: number;
+  onExecuteTool: (tc: ParsedToolCall) => Promise<string>;
+}): Promise<NvidiaToolLoopResult> {
+  const maxRounds = Math.max(1, Math.min(4, Number(params.maxRounds) || 3));
+  const workingMessages = [...params.messages];
+  let toolRounds = 0;
+  let lastToolSummaries: string[] = [];
+
+  for (let round = 0; round < maxRounds; round++) {
+    const isFinalRound = round === maxRounds - 1;
+    const nimResp = await callNvidiaChat({
+      task: params.task,
+      messages: workingMessages,
+      maxTokens: params.maxTokens,
+      temperature: params.temperature,
+      tools: isFinalRound ? undefined : params.tools,
+    });
+
+    if (!nimResp) break;
+
+    const calls = nimResp.parsedToolCalls || parseToolCallsFromMessage(nimResp.message);
+    if (calls.length > 0 && !isFinalRound) {
+      toolRounds += 1;
+      const roundSummaries: string[] = [];
+      for (const tc of calls.slice(0, 4)) {
+        try {
+          const out = await params.onExecuteTool(tc);
+          if (out) roundSummaries.push(out);
+        } catch (err: any) {
+          roundSummaries.push(`${tc.name}: bajarishda xatolik (${String(err?.message || 'error').slice(0, 80)})`);
+        }
+      }
+      lastToolSummaries = roundSummaries;
+
+      workingMessages.push({
+        role: 'assistant',
+        content: 'Kerakli ma’lumotlar tekshirildi va amallar bajarildi.',
+      });
+      workingMessages.push({
+        role: 'user',
+        content: [
+          "Quyidagi bajarilgan amal va topilgan manba natijalari asosida ustozga toza adabiy o'zbek tilida, texnik teglarsiz va aniq javob yoz.",
+          "Agar kitob manbalari topilgan bo'lsa, har bir fakt yonida [Kitob nomi, X-bet] havolasini keltir.",
+          "Agar davomat belgilangan va Reception xabardor qilingan bo'lsa, buni qisqa va aniq tasdiqla.",
+          '',
+          roundSummaries.join('\n\n'),
+        ].join('\n'),
+      });
+      continue;
+    }
+
+    if (nimResp.text) {
+      const cleaned = sanitizeUzbekAiReply(nimResp.text);
+      if (cleaned) {
+        return { reply: cleaned, toolRounds };
+      }
+    }
+    break;
+  }
+
+  // Deterministic fallback if model returned only tool tags even on last round
+  if (lastToolSummaries.length > 0) {
+    const fallbackClean = sanitizeUzbekAiReply(lastToolSummaries.join('\n'));
+    if (fallbackClean) {
+      return { reply: fallbackClean, toolRounds };
+    }
+  }
+
+  return { reply: '', toolRounds };
 }
 
 export async function callNvidiaParseDocument(params: {

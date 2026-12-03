@@ -728,6 +728,71 @@ def get_bis_tool_definitions() -> List[Dict[str, Any]]:
     ]
 
 
+def get_global_agent_tool_definitions() -> List[Dict[str, Any]]:
+    """Extended Global Teacher AI tool schemas including multi-book/library RAG and batch attendance + Reception alerts."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "mark_students_attendance",
+                "description": (
+                    "Mark attendance for one or multiple students in the teacher's group at once. "
+                    "Automatically alerts Reception when any student is excused (sababli) or absent (kelmadi)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "group_query": {
+                            "type": "string",
+                            "description": "Group name, code, or lesson time (e.g. 'BIS 3:30 5:00')",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "Optional YYYY-MM-DD in Asia/Tashkent",
+                        },
+                        "records": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "student_name": {"type": "string"},
+                                    "status": {
+                                        "type": "string",
+                                        "enum": ["present", "absent", "excused"],
+                                    },
+                                    "reason": {"type": "string"},
+                                },
+                                "required": ["student_name", "status"],
+                            },
+                        },
+                    },
+                    "required": ["records"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_all_books_rag",
+                "description": (
+                    "Search across ALL of the teacher's textbooks and ALL Library books to answer with [Kitob nomi, X-bet] citations."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "bookTitle": {"type": "string"},
+                        "pageRange": {"type": "string"},
+                        "unit_number": {"type": "integer"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        *get_bis_tool_definitions(),
+    ]
+
+
 def parse_tool_calls_from_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Parse BOTH native OpenAI tool_calls AND XML/JSON <tool_call> tags emitted in content."""
     parsed: List[Dict[str, Any]] = []
@@ -787,6 +852,11 @@ def parse_tool_calls_from_message(msg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 args[k] = int(v)
             elif v in ("true", "false"):
                 args[k] = v == "true"
+            elif (v.startswith("[") and v.endswith("]")) or (v.startswith("{") and v.endswith("}")):
+                try:
+                    args[k] = json.loads(v)
+                except Exception:
+                    args[k] = v
             else:
                 args[k] = v
         parsed.append({"id": f"xml_{b_idx}_{fn_name}", "name": fn_name, "arguments": args})
@@ -947,7 +1017,7 @@ def build_system_prompt(
             isolation_rule,
             f'4. ZERO SPECULATION & EXACT MISSING DATA REPLY: Treat <WORKSPACE_CONTEXT> as live truth. NEVER guess about "test/beta mode", "future dates", or "admins have not entered data". If requested personal data (salary, KPI, students, schedule) is empty or absent, reply calmly with: "{EMPTY_DATA_UZ}"',
             "5. ZERO TECHNICAL OR MODEL LEAKS: Never output raw <tool_call> tags, database table names, SQL/JSON field names, internal identifiers, or AI model names.",
-            "6. TOOL CALLING FIRST: When the user asks to mark attendance (e.g., 'Aziz bugun kelmadi', 'Malika sababli qoldi'), invoke `mark_attendance`. When asked about textbook content or pages, invoke `search_book_rag`. When asked for fresh personal summary, invoke `get_teacher_summary`.",
+            "6. TOOL CALLING FIRST: When the teacher marks attendance for one or more students (e.g., 'Bugun BIS 3:30 dan Ali, Vali keldi', 'Sarvar kasal, sababli qilib qo\\'y'), invoke `mark_students_attendance` (or `mark_attendance`) so Reception is automatically notified for absent/excused students. When asked about ANY textbook or Library book content or pages, invoke `search_all_books_rag` (or `search_book_rag`) and cite [Kitob nomi, X-bet]. When asked for fresh personal summary, invoke `get_teacher_summary`.",
             memory_block,
             "",
             "<WORKSPACE_CONTEXT>",

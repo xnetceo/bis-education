@@ -5,6 +5,7 @@ import { usePlatform } from '../../features/platform/PlatformContext';
 import PlatformOverlays from '../../features/platform/PlatformOverlays';
 import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
+import LiveLessonBanner from '../../components/LiveLessonBanner';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -685,6 +686,8 @@ export default function AppLayout() {
             )}
           </div>
         </header>
+
+        <LiveLessonBanner />
 
         {!teacher.notificationsEnabled && location.pathname !== '/app/messages' && (
           <div

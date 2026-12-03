@@ -1,0 +1,15 @@
+[
+  {
+    "id": "f3296c2e-d964-4dc6-ae90-3158058a66e1",
+    "teacherId": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+    "groupId": "1cdffb34-3476-4bec-ac91-76195213aea5",
+    "groupName": "BIS 3:30 5:00",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-02T05:32:07.299Z",
+    "endsAt": "2026-12-02T07:02:07.299Z",
+    "endedAt": "2026-12-02T05:33:52.967Z",
+    "status": "completed",
+    "endNotified": true
+  }
+]

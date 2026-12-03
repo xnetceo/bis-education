@@ -49,10 +49,18 @@ import {
   getTashkentNow,
   OFF_TOPIC_REFUSAL_UZ,
   OTHER_TEACHER_REFUSAL_UZ,
-  parseToolCallsFromMessage,
   refreshNvidiaCatalog,
+  runNvidiaToolLoop,
   sanitizeUzbekAiReply,
 } from './server/nvidiaClient.ts';
+import {
+  executeGlobalChatTool,
+  searchAllBooksRag,
+} from './server/chatActionTools.ts';
+import {
+  registerLiveLessonRoutes,
+  syncLiveSessionFromGroupToggle,
+} from './server/liveLessonRoutes.ts';
 import {
   extractAndSaveTeacherMemoryAsync,
   loadAiFeedbackLessons,
@@ -801,7 +809,7 @@ async function startServer() {
         // Primary: Cloudflare R2 Object Storage
         if (isR2Configured()) {
           const r2Prefix = normalizeR2Prefix(targetBucket);
-          const r2Uploaded = await uploadBufferToR2({
+          const r2Uploaded = await uploadBufferToR2Detailed({
             prefix: r2Prefix,
             ownerFolder,
             fileName: decodedName || storedName,
@@ -809,7 +817,7 @@ async function startServer() {
             buffer: buf,
             expiresInSeconds: 7 * 24 * 3600,
           });
-          if (r2Uploaded?.storagePath) {
+          if (r2Uploaded?.ok && r2Uploaded?.storagePath) {
             const signedUrl =
               r2Uploaded.signedUrl ||
               (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
@@ -971,7 +979,9 @@ async function startServer() {
         userMsgText: string,
         assistantMsgText: string,
         steps?: ThinkingStepItem[],
-        durationSec?: number
+        durationSec?: number,
+        savedActions?: any[],
+        savedSources?: any[]
       ): Promise<string> => {
         const legacyId = await persistPairFast(userMsgText, assistantMsgText).catch(() => conversationId);
         const targetSid = legacyId || conversationId || undefined;
@@ -985,6 +995,8 @@ async function startServer() {
           assistantText: assistantMsgText,
           thinkingSteps: steps,
           durationSec,
+          actionsExecuted: savedActions,
+          sources: savedSources,
         }).catch(() => targetSid || '');
         return sessionId || legacyId || conversationId || '';
       };
@@ -1230,8 +1242,15 @@ async function startServer() {
         const mergedHistory =
           incomingHistory.length > 0 ? incomingHistory.slice(-10) : memCtx.recentMessages.slice(-8);
 
-        // 1) Primary: Python AI Router microservice (queries teacher-scoped Supabase directly with parallel cache)
-        if (nvidiaKey) {
+        // Detect when prompt clearly needs Global Teacher Agent tools (batch attendance + Reception alerts, or cross-book/library RAG)
+        const needsGlobalAgentTools =
+          canonicalRole === 'teacher' &&
+          /\b(davomat|attendance|keldi|kelmadi|sababli|kasal|reception|qabulxona|kutubxona|library|kitob|darslik|bet|sahifa|unit|mashq|grammar|vocab|lug['’`]?at|ielts|reading|listening|dictation|diktant)\b/i.test(
+            effectivePrompt
+          );
+
+        // 1) Fast sidecar path for general queries (skip straight to Global Tool Loop when attendance or multi-book RAG is requested)
+        if (nvidiaKey && !needsGlobalAgentTools) {
           const sidecarRes = await forwardToAiEngine('/v1/ai/chat', {
             message: effectivePrompt,
             prompt: effectivePrompt,
@@ -1268,7 +1287,7 @@ async function startServer() {
           }
         }
 
-        // 2) Resilient In-Process Fallback (strictly teacher-scoped live Supabase context + adaptive persona + XML/native tool calls)
+        // 2) Global Teacher AI Tool Loop (strictly teacher-scoped live DB + multi-book/library RAG + batch attendance & Reception alerts)
         if (!replyText) {
           const realDb = await fetchRealSupabaseAiContext(user, null);
           if (myGroupsSummary.length > 0) {
@@ -1278,7 +1297,6 @@ async function startServer() {
           }
 
           // Strict Unit page_start..page_end RAG binding when bookId / activeUnitResolved is provided
-          let unitScopedChunksSummary = '';
           if (bookId && isUuid(String(bookId))) {
             try {
               const unitNumToQuery = Number(activeUnitResolved) || 1;
@@ -1294,10 +1312,10 @@ async function startServer() {
                   : `library_chunks?book_id=eq.${encodeURIComponent(String(bookId))}&unit_number=eq.${unitNumToQuery}&select=unit_number,page_number,content&order=page_number.asc&limit=8`;
               const chRes = await querySupabaseRest(chunkQuery);
               if (Array.isArray(chRes.rows) && chRes.rows.length > 0) {
-                unitScopedChunksSummary = chRes.rows
+                const unitScopedChunksSummary = chRes.rows
                   .map(
                     (c: any) =>
-                      `[Unit ${c.unit_number}, ${c.page_number}-bet] ${String(c.content || '').slice(0, 420)}`
+                      `[${activeBookLabel || 'Darslik'}, Unit ${c.unit_number}, ${c.page_number}-bet] ${String(c.content || '').slice(0, 420)}`
                   )
                   .join('\n');
                 realDb.dbSnapshot.active_unit_book_excerpts = {
@@ -1312,16 +1330,52 @@ async function startServer() {
             }
           }
 
+          // Pre-enrich with multi-book + library RAG context if teacher explicitly asks about library/books without specifying a single bookId
+          const asksBooksOrLibrary =
+            !bookId &&
+            /\b(kutubxona|library|kitob|darslik|bet|sahifa|unit|mashq|grammar|vocab|lug['’`]?at|ielts|reading|listening|dictation|diktant)\b/i.test(
+              effectivePrompt
+            );
+          if (asksBooksOrLibrary && teacherUuid) {
+            try {
+              const preRag = await searchAllBooksRag({
+                teacherId: teacherUuid,
+                query: effectivePrompt,
+                limit: 4,
+              });
+              if (preRag.citations.length > 0) {
+                realDb.dbSnapshot.relevant_books_and_library_excerpts = preRag.citations.map((c) => ({
+                  citation: c.citationLabel,
+                  bookTitle: c.bookTitle,
+                  scope: c.scope,
+                  page: c.page,
+                  excerpt: c.excerpt.slice(0, 380),
+                }));
+                citations.push(...preRag.citations);
+                thinkingSteps.push(preRag.thinkingStep);
+              }
+            } catch {
+              // non-fatal
+            }
+          }
+
           const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
             role: canonicalRole,
             adaptiveMode,
-            memoryFacts: enrichedMemoryFacts,
+            memoryFacts: enrichedMemoryFacts.map((fact) => ({
+              category: 'preference',
+              fact_text: fact,
+            })),
           });
 
           if (nvidiaKey) {
-            const nimMessages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: any; tool_call_id?: string; tool_calls?: any[] }> = [
-              { role: 'system', content: systemInstruction },
-            ];
+            const nimMessages: Array<{
+              role: 'system' | 'user' | 'assistant' | 'tool';
+              content: any;
+              tool_call_id?: string;
+              tool_calls?: any[];
+            }> = [{ role: 'system', content: systemInstruction }];
+
             for (const m of mergedHistory) {
               const txt = String(m?.content || m?.text || '').trim();
               if (!txt) continue;
@@ -1339,57 +1393,38 @@ async function startServer() {
             const task = shouldUseReasoningTask(effectivePrompt, mode) ? 'reasoning' : 'chat';
             const tools = canonicalRole === 'teacher' ? getBisToolDefinitions() : undefined;
 
-            for (let round = 0; round < 2; round++) {
-              const nimResp = await callNvidiaChat({
-                task,
-                messages: nimMessages,
-                maxTokens: adaptiveMode === 'casual_short' ? 320 : task === 'reasoning' ? 1600 : 1100,
-                temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
-                tools: round === 0 ? tools : undefined,
-              });
-              if (!nimResp) break;
-
-              const calls = nimResp.parsedToolCalls || parseToolCallsFromMessage(nimResp.message);
-              if (calls.length > 0 && round === 0) {
-                const summaryLines: string[] = [];
-                for (const tc of calls.slice(0, 3)) {
-                  if (tc.name === 'get_teacher_summary') {
-                    actionsExecuted.push({ tool: 'get_teacher_summary', scope: tc.arguments?.scope || 'all' });
-                    summaryLines.push(`get_teacher_summary: ${JSON.stringify(realDb.dbSnapshot)}`);
-                  } else if (tc.name === 'search_book_rag') {
-                    const q = String(tc.arguments?.query || effectivePrompt);
-                    const bId = String(tc.arguments?.book_id || bookId || '');
-                    actionsExecuted.push({ tool: 'search_book_rag', query: q });
-                    summaryLines.push(
-                      unitScopedChunksSummary
-                        ? `search_book_rag (${bId}):\n${unitScopedChunksSummary}`
-                        : `search_book_rag: Kitob (${bId || 'umumiy'}) bo'yicha "${q}" so'rovi tekshirildi.`
-                    );
-                  } else if (tc.name === 'mark_attendance') {
-                    actionsExecuted.push({
-                      tool: 'mark_attendance',
-                      studentName: String(tc.arguments?.student_name || ''),
-                      status: String(tc.arguments?.status || 'absent'),
-                    });
-                    summaryLines.push(
-                      `mark_attendance: ${tc.arguments?.student_name || "O'quvchi"} (${tc.arguments?.status || 'absent'}) belgilandi.`
-                    );
-                  }
+            const loopResult = await runNvidiaToolLoop({
+              task,
+              messages: nimMessages,
+              maxTokens: adaptiveMode === 'casual_short' ? 320 : task === 'reasoning' ? 1600 : 1100,
+              temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
+              tools,
+              maxRounds: 3,
+              onExecuteTool: async (tc) => {
+                const execRes = await executeGlobalChatTool(tc, {
+                  teacherId: teacherUuid,
+                  teacherName: String(user.name || "O'qituvchi"),
+                  activeGroupId: groupId,
+                  activeBookId: bookId,
+                  activeUnit: activeUnitResolved,
+                  dbSnapshot: realDb.dbSnapshot,
+                  effectivePrompt,
+                });
+                if (execRes.actionCard) {
+                  actionsExecuted.push(execRes.actionCard);
                 }
-                nimMessages.push({
-                  role: 'assistant',
-                  content: 'Ma’lumot tekshirildi.',
-                });
-                nimMessages.push({
-                  role: 'user',
-                  content: `Quyidagi natija asosida ustozga toza adabiy o'zbek tilida, texnik teglarsiz javob yoz:\n${summaryLines.join('\n')}`,
-                });
-                continue;
-              }
-              if (nimResp.text) {
-                replyText = sanitizeUzbekAiReply(nimResp.text);
-              }
-              break;
+                if (Array.isArray(execRes.citations) && execRes.citations.length > 0) {
+                  citations.push(...execRes.citations);
+                }
+                if (execRes.thinkingStep) {
+                  thinkingSteps.push(execRes.thinkingStep);
+                }
+                return execRes.modelSummary;
+              },
+            });
+
+            if (loopResult.reply) {
+              replyText = sanitizeUzbekAiReply(loopResult.reply);
             }
           } else if (geminiKey) {
             const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
@@ -1419,35 +1454,14 @@ async function startServer() {
           return;
         }
 
-        if (actionsExecuted.length > 0) {
-          const actionLabels = actionsExecuted
-            .map((a) => {
-              const t = String(a?.tool || '');
-              if (t === 'mark_attendance') return `Davomat yangilandi (${a.studentName || "o'quvchi"})`;
-              if (t === 'search_book_rag') return `Darslikdan qidirildi (“${String(a.query || '').slice(0, 36)}”)`;
-              if (t === 'get_teacher_summary') return 'Ustoz statistikasi va guruhlari tekshirildi';
-              return 'Amal bajarildi';
-            })
-            .slice(0, 3);
-          thinkingSteps.push({
-            label: 'Platforma amallari bajarildi',
-            detail: actionLabels.join(' · '),
-            kind: 'tool',
-            status: 'done',
-          });
-        }
-
-        if (citations.length > 0) {
-          thinkingSteps.push({
-            label: `Darslikdan ${citations.length} ta manba parchasi o‘qildi`,
-            detail: citations
-              .slice(0, 2)
-              .map((c: any) =>
-                [c?.bookTitle || c?.title || 'Darslik', c?.page ? `${c.page}-bet` : ''].filter(Boolean).join(', ')
-              )
-              .join(' · '),
-            kind: 'book',
-            status: 'done',
+        // Deduplicate citations by bookId + page
+        if (citations.length > 1) {
+          const seenCit = new Set<string>();
+          citations = citations.filter((c: any) => {
+            const k = `${c?.bookId || c?.bookTitle || ''}::${c?.page || c?.unitNumber || ''}`;
+            if (seenCit.has(k)) return false;
+            seenCit.add(k);
+            return true;
           });
         }
 
@@ -1462,7 +1476,9 @@ async function startServer() {
           persistedUserText,
           replyText,
           thinkingSteps,
-          durationSec
+          durationSec,
+          actionsExecuted,
+          citations
         );
 
         extractAndSaveTeacherMemoryAsync(sbCfg, {
@@ -1702,6 +1718,31 @@ async function startServer() {
     });
   });
 
+  // Register Live Lesson Timer routes (90 min 3-day vs 60 min daily + teacher-only finish notification)
+  registerLiveLessonRoutes(app, {
+    verifyBearerWithGo,
+  });
+
+  // Automatically sync live_lesson_sessions whenever existing POST /api/groups/:groupId/live toggles
+  app.post('/api/groups/:groupId/live', express.json({ limit: '512kb' }), (req, res, next) => {
+    const authHeader = String(req.headers.authorization || '');
+    const groupId = String(req.params.groupId || '').trim();
+    const isLive = req.body?.isLive !== undefined ? Boolean(req.body.isLive) : Boolean(req.body?.is_live);
+    res.on('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300 && groupId && authHeader) {
+        verifyBearerWithGo(authHeader)
+          .then((u) => {
+            const tid = String(u?.uuid || u?.user_id || u?.id || '').trim();
+            if (tid) {
+              return syncLiveSessionFromGroupToggle({ teacherId: tid, groupId, isLive });
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    next();
+  });
+
   // Register Unified Library RAG, Lesson Unit Scheduler, Homework AI Review & Supabase Storage Media routes
   registerRagAndHomeworkRoutes(app, {
     uploadsDir: UPLOADS_DIR,
@@ -1729,7 +1770,7 @@ async function startServer() {
     proxyToGoBackend
   );
 
-  // Start the compiled Go backend on port 4080 and Python/Rust AI Router on port 4090
+  // Start the compiled Go backend on port 4080, Python/Rust AI Router on port 4090, and validate NVIDIA /v1/models catalog
   await Promise.all([
     initGoBackendBridge().catch((err) => {
       console.error('[Go Bridge Init Error]:', err);
@@ -1737,6 +1778,7 @@ async function startServer() {
     initAiEngineBridge().catch((err) => {
       console.error('[AI Engine Init Error]:', err);
     }),
+    refreshNvidiaCatalog().catch(() => {}),
   ]);
 
   // Frontend serving (Vite dev middleware in dev, dist/ static bundle in prod)

@@ -90,6 +90,8 @@ export interface TeacherChatSessionDTO {
     content: string;
     thinkingSteps?: ThinkingStepItem[];
     durationSec?: number;
+    actionsExecuted?: any[];
+    sources?: any[];
     createdAt: string;
   }>;
 }
@@ -112,6 +114,8 @@ interface LocalMemoryStore {
     content: string;
     thinking_steps?: ThinkingStepItem[];
     duration_sec?: number;
+    actions_executed?: any[];
+    sources?: any[];
     created_at: string;
   }>;
   facts: TeacherMemoryFact[];
@@ -245,6 +249,8 @@ export async function persistTeacherChatTurn(
     assistantText: string;
     thinkingSteps?: ThinkingStepItem[];
     durationSec?: number;
+    actionsExecuted?: any[];
+    sources?: any[];
   }
 ): Promise<string> {
   const tid = String(params.teacherId || '').trim();
@@ -353,6 +359,8 @@ export async function persistTeacherChatTurn(
       content: params.assistantText.slice(0, 12000),
       thinking_steps: Array.isArray(params.thinkingSteps) ? params.thinkingSteps.slice(0, 8) : undefined,
       duration_sec: typeof params.durationSec === 'number' ? params.durationSec : undefined,
+      actions_executed: Array.isArray(params.actionsExecuted) && params.actionsExecuted.length > 0 ? params.actionsExecuted.slice(0, 8) : undefined,
+      sources: Array.isArray(params.sources) && params.sources.length > 0 ? params.sources.slice(0, 8) : undefined,
       created_at: assistantIso,
     }
   );
@@ -380,15 +388,17 @@ export async function listTeacherChatSessions(
   // Map of local thinking metadata by session + content prefix so Supabase rows enrich seamlessly
   const localMetaBySessionAndText = new Map<
     string,
-    { thinkingSteps?: ThinkingStepItem[]; durationSec?: number }
+    { thinkingSteps?: ThinkingStepItem[]; durationSec?: number; actionsExecuted?: any[]; sources?: any[] }
   >();
   for (const lm of localStore.messages) {
     if (lm.teacher_id !== tid || lm.role !== 'assistant') continue;
-    if (lm.thinking_steps || typeof lm.duration_sec === 'number') {
+    if (lm.thinking_steps || typeof lm.duration_sec === 'number' || lm.actions_executed || lm.sources) {
       const key = `${lm.session_id}::${lm.content.slice(0, 120)}`;
       localMetaBySessionAndText.set(key, {
         thinkingSteps: lm.thinking_steps,
         durationSec: lm.duration_sec,
+        actionsExecuted: lm.actions_executed,
+        sources: lm.sources,
       });
     }
   }
@@ -441,6 +451,8 @@ export async function listTeacherChatSessions(
             content,
             thinkingSteps: meta?.thinkingSteps,
             durationSec: meta?.durationSec,
+            actionsExecuted: meta?.actionsExecuted,
+            sources: meta?.sources,
             createdAt: String(m.created_at || ''),
           });
         }
@@ -462,6 +474,8 @@ export async function listTeacherChatSessions(
           content: m.content,
           thinkingSteps: m.thinking_steps,
           durationSec: m.duration_sec,
+          actionsExecuted: m.actions_executed,
+          sources: m.sources,
           createdAt: m.created_at,
         }));
       if (msgs.length > 0) {

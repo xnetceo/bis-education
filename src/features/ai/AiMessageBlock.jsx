@@ -17,8 +17,9 @@ import {
   ChevronDown,
   Lightbulb,
   FileText,
-  Sparkles,
+  Bookmark,
   Wrench,
+  BellRing,
 } from 'lucide-react';
 import { buildLiveThinkingLines, formatThinkingDurationUz } from './aiUxUtils';
 
@@ -35,6 +36,10 @@ export function AssistantBadgeIcon({ className = 'w-5 h-5' }) {
 
 function normalizeDisplayText(raw) {
   return String(raw || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, '')
+    .replace(/<function=[^>]*>[\s\S]*?(?:<\/function>|$)/gi, '')
+    .replace(/<\/?(?:tool_call|function|parameter)[^>]*>/gi, '')
     .replace(/[„“”«»]/g, '"')
     .replace(/[‘’]/g, "'")
     .replace(
@@ -290,7 +295,7 @@ export function AiMessageBlock({
     const kind = step?.kind || '';
     if (kind === 'book') return <BookOpen size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
     if (kind === 'tool') return <Wrench size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
-    if (kind === 'memory') return <Sparkles size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
+    if (kind === 'memory') return <Bookmark size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
     return <FileText size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
   };
 
@@ -407,6 +412,7 @@ export function AiMessageBlock({
                     .filter(Boolean)
                     .join(' · ');
                 const failed = act?.ok === false || act?.status === 'failed';
+                const receptionCount = Number(act?.receptionNotifiedCount || 0);
                 return (
                   <div
                     key={act?.id || idx}
@@ -423,7 +429,15 @@ export function AiMessageBlock({
                       }`}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="font-semibold leading-snug">{title}</div>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-semibold leading-snug">{title}</span>
+                        {receptionCount > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-sky-500/12 dark:bg-sky-400/15 px-2 py-0.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                            <BellRing size={11} />
+                            <span>Reception xabardor qilindi</span>
+                          </span>
+                        )}
+                      </div>
                       {detail && (
                         <div className="mt-0.5 text-[12px] text-slate-500 dark:text-slate-400 leading-snug">{detail}</div>
                       )}

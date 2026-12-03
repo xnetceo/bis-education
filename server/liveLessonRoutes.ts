@@ -1,0 +1,558 @@
+/**
+ * BIS Education — Live Lesson Countdown Timer Routes
+ *
+ * Rules:
+ * - 3 days/week group (Odd/Even: Dush-Chor-Jum, Sesh-Pay-Shan, Toq, Juft, MWF, TTS, or 3 custom days) => 90 minutes.
+ * - Daily / 5-6 days/week group (Har kuni, Daily, 5 kun, 6 kun, Mon-Fri, Dush-Shan, etc.) => 60 minutes.
+ * - Starting a live lesson NEVER spams a start notification to the teacher.
+ * - Finishing a live lesson (`POST /api/live-lessons/:id/finish`, triggered automatically at 00:00:00
+ *   or manually by the teacher) is idempotent (`end_notified = true`) and emits a notification
+ *   STRICTLY to that teacher (`teacher_id`):
+ *   "Dars yakunlandi: [Guruh nomi] (90 daqiqa)" (or 60 daqiqa).
+ */
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import express, { type Express } from 'express';
+import {
+  firstNonEmpty,
+  isUUID,
+  sbOptionalGet,
+  sbRest,
+  strVal,
+  stringSliceVal,
+} from './supabaseFallbackHelpers.ts';
+import { emitTeacherNotification } from './notificationScheduler.ts';
+import { broadcastWsEvent } from './wsHub.ts';
+
+export type LiveScheduleType = '3_days_weekly' | 'daily';
+
+export interface LiveLessonSession {
+  id: string;
+  teacherId: string;
+  groupId: string;
+  groupName: string;
+  scheduleType: LiveScheduleType;
+  durationMinutes: 60 | 90;
+  startedAt: string;
+  endsAt: string;
+  endedAt: string | null;
+  status: 'live' | 'completed';
+  endNotified: boolean;
+}
+
+export interface LessonDurationClassification {
+  scheduleType: LiveScheduleType;
+  durationMinutes: 60 | 90;
+}
+
+const LOCAL_LIVE_SESSIONS_FILE = path.resolve(process.cwd(), '.bis-live-lesson-sessions.json');
+
+function readLocalLiveSessions(): LiveLessonSession[] {
+  try {
+    if (fs.existsSync(LOCAL_LIVE_SESSIONS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_LIVE_SESSIONS_FILE, 'utf8'));
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore corrupt fallback file
+  }
+  return [];
+}
+
+function writeLocalLiveSessions(list: LiveLessonSession[]): void {
+  try {
+    fs.writeFileSync(LOCAL_LIVE_SESSIONS_FILE, JSON.stringify(list.slice(0, 120), null, 2), 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
+
+function upsertLocalLiveSession(session: LiveLessonSession): void {
+  const list = readLocalLiveSessions();
+  const idx = list.findIndex((s) => s.id === session.id);
+  if (idx >= 0) list[idx] = session;
+  else list.unshift(session);
+  writeLocalLiveSessions(list);
+}
+
+// ============================================================================
+// Pure Testable Helpers (90m vs 60m classification + remaining seconds)
+// ============================================================================
+
+export function computeLessonDurationMinutes(input: {
+  scheduleType?: string | null;
+  daysList?: string[] | null;
+  lessonDurationMin?: number | null;
+}): LessonDurationClassification {
+  const raw = String(input.scheduleType || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[‘’`´']/g, "'");
+  const days = Array.isArray(input.daysList)
+    ? input.daysList.map((d) => String(d || '').trim()).filter(Boolean)
+    : [];
+
+  // 1) Explicit daily / 5-6 days weekly signals => 60 minutes
+  if (
+    raw === 'daily' ||
+    raw === 'everyday' ||
+    raw === 'every_day' ||
+    raw.includes('har kun') ||
+    raw.includes('harkun') ||
+    raw.includes('daily') ||
+    raw.includes('5 kun') ||
+    raw.includes('6 kun') ||
+    raw.includes('5_days') ||
+    raw.includes('6_days') ||
+    raw.includes('mon-fri') ||
+    raw.includes('mon-sat') ||
+    raw.includes('dush-shan') ||
+    raw.includes('du-sha') ||
+    raw.includes('du-ju')
+  ) {
+    return { scheduleType: 'daily', durationMinutes: 60 };
+  }
+
+  // 2) Explicit 3-days-weekly signals (Toq / Juft / Odd / Even / MWF / TTS) => 90 minutes
+  if (
+    raw === '3_days_weekly' ||
+    raw === 'odd' ||
+    raw === 'even' ||
+    raw === 'toq' ||
+    raw === 'juft' ||
+    raw.includes('toq') ||
+    raw.includes('juft') ||
+    raw.includes('odd') ||
+    raw.includes('even') ||
+    raw.includes('3 kun') ||
+    raw.includes('3_days') ||
+    raw.includes('mwf') ||
+    raw.includes('tts') ||
+    raw.includes('dush-chor-jum') ||
+    raw.includes('sesh-pay-shan') ||
+    raw.includes('du-cho-ju') ||
+    raw.includes('se-pa-sha')
+  ) {
+    return { scheduleType: '3_days_weekly', durationMinutes: 90 };
+  }
+
+  // 3) Check custom day count
+  if (days.length >= 5) {
+    return { scheduleType: 'daily', durationMinutes: 60 };
+  }
+  if (days.length > 0 && days.length <= 4) {
+    return { scheduleType: '3_days_weekly', durationMinutes: 90 };
+  }
+
+  // 4) Fallback to explicit DB lesson_duration_min if configured to 60
+  const explicitMin = Number(input.lessonDurationMin);
+  if (Number.isFinite(explicitMin) && explicitMin > 0 && explicitMin <= 65) {
+    return { scheduleType: 'daily', durationMinutes: 60 };
+  }
+
+  // Default BIS standard group is 3 days/week (90 minutes)
+  return { scheduleType: '3_days_weekly', durationMinutes: 90 };
+}
+
+export function computeRemainingSeconds(endsAtIso: string, nowMs = Date.now()): number {
+  const endMs = Date.parse(String(endsAtIso || ''));
+  if (!Number.isFinite(endMs)) return 0;
+  return Math.max(0, Math.ceil((endMs - nowMs) / 1000));
+}
+
+export function buildLessonFinishedNotificationCopy(
+  groupName: string,
+  durationMinutes: 60 | 90
+): { title: string; body: string } {
+  const cleanGroup = String(groupName || 'Guruh').trim();
+  return {
+    title: `Dars yakunlandi: ${cleanGroup} (${durationMinutes} daqiqa)`,
+    body: `${cleanGroup} guruhi uchun ${durationMinutes} daqiqalik jonli dars yakunlandi. Jurnal va davomatni tekshirib qo‘yishingiz mumkin.`,
+  };
+}
+
+function mapDbSessionRow(row: Record<string, any>): LiveLessonSession {
+  const duration = Number(row.duration_minutes) === 60 ? 60 : 90;
+  return {
+    id: strVal(row.id),
+    teacherId: strVal(row.teacher_id),
+    groupId: strVal(row.group_id),
+    groupName: firstNonEmpty(row.group_name, row.group_id, 'Guruh'),
+    scheduleType: row.schedule_type === 'daily' ? 'daily' : '3_days_weekly',
+    durationMinutes: duration,
+    startedAt: strVal(row.started_at),
+    endsAt: strVal(row.ends_at),
+    endedAt: row.ended_at ? strVal(row.ended_at) : null,
+    status: row.status === 'completed' ? 'completed' : 'live',
+    endNotified: Boolean(row.end_notified),
+  };
+}
+
+// ============================================================================
+// Core Persistence Operations (Supabase + seamless local fallback)
+// ============================================================================
+
+async function resolveTeacherGroup(
+  teacherId: string,
+  groupKey: string
+): Promise<Record<string, any> | null> {
+  if (!teacherId || !groupKey) return null;
+  const rows = isUUID(teacherId)
+    ? await sbOptionalGet(
+        `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id,group_code,schedule_type,custom_days_list,lesson_duration_min,lesson_start_time,room_number&limit=50`
+      )
+    : [];
+  const cleanKey = strVal(groupKey).toLowerCase();
+  const matched = rows.find(
+    (g) =>
+      strVal(g.group_id).toLowerCase() === cleanKey ||
+      strVal(g.group_code).toLowerCase() === cleanKey
+  );
+  return matched || null;
+}
+
+export async function findActiveLiveSessionForTeacher(
+  teacherId: string
+): Promise<LiveLessonSession | null> {
+  const tid = strVal(teacherId);
+  if (!tid) return null;
+
+  if (isUUID(tid)) {
+    const dbRows = await sbOptionalGet(
+      `live_lesson_sessions?teacher_id=eq.${encodeURIComponent(tid)}&status=eq.live&order=started_at.desc&limit=1`
+    );
+    if (dbRows.length > 0 && dbRows[0]?.id) {
+      const mapped = mapDbSessionRow(dbRows[0]);
+      upsertLocalLiveSession(mapped);
+      return mapped;
+    }
+  }
+
+  const local = readLocalLiveSessions().find(
+    (s) => s.teacherId === tid && s.status === 'live'
+  );
+  return local || null;
+}
+
+export async function startLiveLessonForTeacher(params: {
+  teacherId: string;
+  groupId: string;
+  groupName?: string;
+  scheduleType?: string;
+  daysList?: string[];
+}): Promise<{ ok: boolean; session?: LiveLessonSession; error?: string }> {
+  const teacherId = strVal(params.teacherId);
+  const groupKey = strVal(params.groupId);
+  if (!teacherId || !groupKey) {
+    return { ok: false, error: 'Guruh identifikatori topilmadi' };
+  }
+
+  const groupRow = await resolveTeacherGroup(teacherId, groupKey);
+  // Strict ownership check when teacher has groups in DB
+  if (isUUID(teacherId) && !groupRow && !params.groupName) {
+    const teacherGroups = await sbOptionalGet(
+      `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id&limit=1`
+    );
+    if (teacherGroups.length > 0) {
+      return { ok: false, error: 'Ushbu guruh sizga biriktirilmagan' };
+    }
+  }
+
+  const resolvedGroupId = firstNonEmpty(groupRow?.group_id, groupKey);
+  const resolvedGroupName = firstNonEmpty(groupRow?.group_code, params.groupName, groupKey);
+
+  // If this exact group already has an active LIVE session for this teacher, reuse it cleanly
+  const existingActive = await findActiveLiveSessionForTeacher(teacherId);
+  if (
+    existingActive &&
+    (existingActive.groupId === resolvedGroupId || existingActive.groupName === resolvedGroupName)
+  ) {
+    return { ok: true, session: existingActive };
+  }
+
+  // Close any other active LIVE session for this teacher silently (without false end notification)
+  if (existingActive) {
+    const closeIso = new Date().toISOString();
+    existingActive.status = 'completed';
+    existingActive.endedAt = closeIso;
+    upsertLocalLiveSession(existingActive);
+    if (isUUID(existingActive.id) && isUUID(teacherId)) {
+      await sbRest(
+        'PATCH',
+        `live_lesson_sessions?id=eq.${encodeURIComponent(existingActive.id)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+        { status: 'completed', ended_at: closeIso },
+        'return=minimal'
+      ).catch(() => {});
+    }
+  }
+
+  const customDays = groupRow ? stringSliceVal(groupRow.custom_days_list) : params.daysList || [];
+  const durationMeta = computeLessonDurationMinutes({
+    scheduleType: firstNonEmpty(groupRow?.schedule_type, params.scheduleType),
+    daysList: customDays,
+    lessonDurationMin: groupRow ? Number(groupRow.lesson_duration_min) : undefined,
+  });
+
+  const startedAtMs = Date.now();
+  const startedAt = new Date(startedAtMs).toISOString();
+  const endsAt = new Date(startedAtMs + durationMeta.durationMinutes * 60 * 1000).toISOString();
+
+  const session: LiveLessonSession = {
+    id: crypto.randomUUID(),
+    teacherId,
+    groupId: resolvedGroupId,
+    groupName: resolvedGroupName,
+    scheduleType: durationMeta.scheduleType,
+    durationMinutes: durationMeta.durationMinutes,
+    startedAt,
+    endsAt,
+    endedAt: null,
+    status: 'live',
+    endNotified: false,
+  };
+
+  if (isUUID(teacherId)) {
+    await sbRest(
+      'POST',
+      'live_lesson_sessions',
+      {
+        id: session.id,
+        teacher_id: session.teacherId,
+        group_id: session.groupId,
+        group_name: session.groupName,
+        schedule_type: session.scheduleType,
+        duration_minutes: session.durationMinutes,
+        started_at: session.startedAt,
+        ends_at: session.endsAt,
+        status: 'live',
+        end_notified: false,
+      },
+      'return=minimal'
+    ).catch(() => {});
+  }
+
+  upsertLocalLiveSession(session);
+
+  // Sync live state via WS to the teacher's active tabs (NEVER sends a start notification)
+  broadcastWsEvent(
+    'live_lesson:started',
+    {
+      ...session,
+      remainingSeconds: computeRemainingSeconds(session.endsAt),
+    },
+    teacherId
+  );
+
+  return { ok: true, session };
+}
+
+export async function finishLiveLessonForTeacher(params: {
+  teacherId: string;
+  sessionId: string;
+}): Promise<{
+  ok: boolean;
+  session?: LiveLessonSession;
+  notified?: boolean;
+  notificationTitle?: string;
+  error?: string;
+}> {
+  const teacherId = strVal(params.teacherId);
+  const sessionId = strVal(params.sessionId);
+  if (!teacherId || !sessionId) {
+    return { ok: false, error: 'Sessiya identifikatori topilmadi' };
+  }
+
+  let session: LiveLessonSession | null = null;
+  if (isUUID(teacherId) && isUUID(sessionId)) {
+    const dbRows = await sbOptionalGet(
+      `live_lesson_sessions?id=eq.${encodeURIComponent(sessionId)}&teacher_id=eq.${encodeURIComponent(teacherId)}&limit=1`
+    );
+    if (dbRows.length > 0 && dbRows[0]?.id) {
+      session = mapDbSessionRow(dbRows[0]);
+    }
+  }
+  if (!session) {
+    session =
+      readLocalLiveSessions().find((s) => s.id === sessionId && s.teacherId === teacherId) || null;
+  }
+  if (!session) {
+    return { ok: false, error: 'Jonli dars sessiyasi topilmadi' };
+  }
+
+  const alreadyNotified = Boolean(session.endNotified);
+  const endedAt = session.endedAt || new Date().toISOString();
+  const updated: LiveLessonSession = {
+    ...session,
+    status: 'completed',
+    endedAt,
+    endNotified: true,
+  };
+
+  if (isUUID(teacherId) && isUUID(sessionId)) {
+    await sbRest(
+      'PATCH',
+      `live_lesson_sessions?id=eq.${encodeURIComponent(sessionId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+      {
+        status: 'completed',
+        ended_at: endedAt,
+        end_notified: true,
+      },
+      'return=minimal'
+    ).catch(() => {});
+  }
+
+  upsertLocalLiveSession(updated);
+
+  const copy = buildLessonFinishedNotificationCopy(updated.groupName, updated.durationMinutes);
+  let notified = false;
+  if (!alreadyNotified) {
+    await emitTeacherNotification({
+      teacherId: updated.teacherId,
+      groupId: updated.groupId,
+      groupCode: updated.groupName,
+      type: 'lesson_reminder',
+      categoryTag: 'Dars yakunlandi',
+      title: copy.title,
+      body: copy.body,
+      actionUrl: '/app/journal',
+    }).catch(() => {});
+    notified = true;
+  }
+
+  broadcastWsEvent(
+    'live_lesson:finished',
+    {
+      ...updated,
+      notificationTitle: copy.title,
+      notificationBody: copy.body,
+    },
+    teacherId
+  );
+
+  return {
+    ok: true,
+    session: updated,
+    notified,
+    notificationTitle: copy.title,
+  };
+}
+
+export async function syncLiveSessionFromGroupToggle(params: {
+  teacherId: string;
+  groupId: string;
+  isLive: boolean;
+}): Promise<void> {
+  if (!params.teacherId || !params.groupId) return;
+  if (params.isLive) {
+    await startLiveLessonForTeacher({
+      teacherId: params.teacherId,
+      groupId: params.groupId,
+    }).catch(() => {});
+  } else {
+    const active = await findActiveLiveSessionForTeacher(params.teacherId);
+    if (
+      active &&
+      (active.groupId === params.groupId ||
+        active.groupName.toLowerCase() === params.groupId.toLowerCase())
+    ) {
+      await finishLiveLessonForTeacher({
+        teacherId: params.teacherId,
+        sessionId: active.id,
+      }).catch(() => {});
+    }
+  }
+}
+
+// ============================================================================
+// Express Route Registration
+// ============================================================================
+
+export function registerLiveLessonRoutes(
+  app: Express,
+  deps: {
+    verifyBearerWithGo: (authHeader: string) => Promise<any>;
+  }
+): void {
+  // POST /api/live-lessons/start — starts 90-min (3-day) or 60-min (daily) LIVE session
+  app.post('/api/live-lessons/start', express.json({ limit: '1mb' }), async (req, res) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = strVal(user.uuid || user.user_id || user.id);
+    const groupId = strVal(req.body?.groupId || req.body?.group_id);
+    if (!groupId) {
+      res.status(400).json({ ok: false, error: 'Guruh tanlanmagan' });
+      return;
+    }
+
+    const result = await startLiveLessonForTeacher({
+      teacherId,
+      groupId,
+      groupName: strVal(req.body?.groupName || req.body?.group_name),
+      scheduleType: strVal(req.body?.scheduleType || req.body?.schedule_type),
+      daysList: Array.isArray(req.body?.daysList) ? req.body.daysList : undefined,
+    });
+
+    if (!result.ok || !result.session) {
+      res.status(403).json({ ok: false, error: result.error || 'Darsni boshlab bo‘lmadi' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      session: result.session,
+      remainingSeconds: computeRemainingSeconds(result.session.endsAt),
+      serverNow: new Date().toISOString(),
+    });
+  });
+
+  // GET /api/live-lessons/active — returns active LIVE session & exact remaining seconds
+  app.get('/api/live-lessons/active', async (req, res) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = strVal(user.uuid || user.user_id || user.id);
+    const active = await findActiveLiveSessionForTeacher(teacherId);
+    if (!active) {
+      res.json({ ok: true, session: null, remainingSeconds: 0, serverNow: new Date().toISOString() });
+      return;
+    }
+
+    const remainingSeconds = computeRemainingSeconds(active.endsAt);
+    res.json({
+      ok: true,
+      session: active,
+      remainingSeconds,
+      serverNow: new Date().toISOString(),
+    });
+  });
+
+  // POST /api/live-lessons/:id/finish — completes session & emits teacher-only finish notification
+  app.post('/api/live-lessons/:id/finish', express.json({ limit: '512kb' }), async (req, res) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = strVal(user.uuid || user.user_id || user.id);
+    const sessionId = strVal(req.params.id);
+    const result = await finishLiveLessonForTeacher({ teacherId, sessionId });
+    if (!result.ok || !result.session) {
+      res.status(404).json({ ok: false, error: result.error || 'Sessiya topilmadi' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      session: result.session,
+      notified: Boolean(result.notified),
+      notificationTitle: result.notificationTitle || '',
+    });
+  });
+}

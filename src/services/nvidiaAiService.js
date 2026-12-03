@@ -1045,6 +1045,71 @@ export async function fetchR2StorageDiagnostics() {
   };
 }
 
+/**
+ * Starts a 90-minute (3 days/week) or 60-minute (daily) live lesson countdown session.
+ */
+export async function startLiveLessonSession(groupId, extra = {}) {
+  const cleanId = String(groupId || '').trim();
+  if (!cleanId) throw new Error('Guruh tanlanmagan');
+  const response = await fetch(resolveApiUrl('/api/live-lessons/start'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ groupId: cleanId, ...extra }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Jonli darsni boshlab bo‘lmadi');
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('bis:live-lesson-changed', { detail: data.session }));
+  }
+  return data;
+}
+
+/**
+ * Fetches the authenticated teacher's active LIVE lesson session and exact remaining seconds.
+ */
+export async function fetchActiveLiveLesson() {
+  try {
+    const response = await fetch(resolveApiUrl('/api/live-lessons/active'), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) {
+      return { ok: false, session: null, remainingSeconds: 0 };
+    }
+    return data;
+  } catch {
+    return { ok: false, session: null, remainingSeconds: 0 };
+  }
+}
+
+/**
+ * Marks a live lesson session completed and triggers the teacher-only end-of-lesson notification.
+ */
+export async function finishLiveLessonSession(sessionId) {
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId) throw new Error('Sessiya identifikatori topilmadi');
+  const response = await fetch(
+    resolveApiUrl(`/api/live-lessons/${encodeURIComponent(cleanId)}/finish`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Darsni yakunlab bo‘lmadi');
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('bis:live-lesson-changed', { detail: null }));
+  }
+  return data;
+}
+
+
 
 
 

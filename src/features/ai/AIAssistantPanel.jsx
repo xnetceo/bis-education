@@ -146,6 +146,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
       actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
       thinkingSteps: Array.isArray(m.thinkingSteps) ? m.thinkingSteps : [],
       durationSec: typeof m.durationSec === 'number' ? m.durationSec : undefined,
+      thinkingSeconds: typeof m.durationSec === 'number' ? m.durationSec : undefined,
       isFresh: false,
     }));
   }, []);
