@@ -541,10 +541,10 @@ export default function LibraryMaterialViewer({
 
                     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 p-3">
                       <div className="text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
-                        Bo&apos;limlar
+                        Hajmi / Betlar
                       </div>
                       <div className="mt-0.5 text-[14px] font-bold text-slate-900 dark:text-white tabular-nums">
-                        {bookAnalysis?.total_units || item.totalUnits || 12} ta Unit
+                        {item.totalPages ? `${item.totalPages} bet` : item.fileSize || "PDF qo'llanma"}
                       </div>
                     </div>
 
@@ -649,31 +649,6 @@ export default function LibraryMaterialViewer({
                       </div>
                     </div>
 
-                    {/* Unit Outline */}
-                    {Array.isArray(bookAnalysis.units) && bookAnalysis.units.length > 0 && (
-                      <div className="space-y-2">
-                        <div className="text-[12.5px] font-bold text-slate-700 dark:text-slate-300">
-                          Kitob bo&apos;limlari ({bookAnalysis.units.length} ta)
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                          {bookAnalysis.units.slice(0, 12).map((u, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0D1117] px-3 py-2 text-[12.5px]"
-                            >
-                              <div className="font-bold text-slate-900 dark:text-white truncate">
-                                Unit {u.unit_number || idx + 1}: {u.title || `Mavzu ${idx + 1}`}
-                              </div>
-                              {u.focus && (
-                                <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                                  {u.focus}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 ) : (
                   !analysisLoading && (
@@ -743,7 +718,7 @@ export default function LibraryMaterialViewer({
                           <span className="text-slate-400">{formatCommentDate(c.createdAt)}</span>
                         </div>
                         <p className="text-[13px] text-slate-700 dark:text-slate-300 m-0 leading-relaxed">
-                          {c.commentText}
+                          {c.body || c.commentText || c.bodyText}
                         </p>
                       </div>
                     ))}

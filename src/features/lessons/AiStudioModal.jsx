@@ -93,6 +93,8 @@ export default function AiStudioModal({
   book,
   books = [],
   activeGroup,
+  defaultScopeMode = 'unit',
+  defaultCategory = 'course_lesson',
   defaultUnitNumber = 1,
   frozenKit = null,
   unitKits = [],
@@ -130,7 +132,7 @@ export default function AiStudioModal({
 
   const totalUnits = Math.max(1, Number(selectedBook?.totalUnits) || 12);
 
-  const [scopeMode, setScopeMode] = useState('unit'); // 'unit' | 'pages'
+  const [scopeMode, setScopeMode] = useState(defaultScopeMode === 'pages' ? 'pages' : 'unit'); // 'unit' | 'pages'
   const [selectedUnit, setSelectedUnit] = useState(
     Math.min(totalUnits, Math.max(1, Number(defaultUnitNumber) || 1))
   );
@@ -168,6 +170,7 @@ export default function AiStudioModal({
   useEffect(() => {
     if (open) {
       setSelectedBookId(book?.id || availableBooks[0]?.id || '');
+      setScopeMode(defaultScopeMode === 'pages' ? 'pages' : 'unit');
       setSelectedUnit(Math.max(1, Number(defaultUnitNumber) || 1));
       const nextMode = visibleModes.some((m) => m.id === initialMode)
         ? initialMode
@@ -176,7 +179,7 @@ export default function AiStudioModal({
       setHwAssignedSuccess(false);
       setErrorMsg('');
     }
-  }, [open, book?.id, defaultUnitNumber, initialMode, availableBooks, visibleModes]);
+  }, [open, book?.id, defaultScopeMode, defaultUnitNumber, initialMode, availableBooks, visibleModes]);
 
   // 0ms instant frozen Sinf dars rejasi preview when cached kit exists
   useEffect(() => {
@@ -378,18 +381,28 @@ export default function AiStudioModal({
       await createHomeworkAssignment({
         groupId: activeGroup?.id || selectedBook?.groupId || '',
         bookId: selectedBook?.id || '',
+        sourceBookId: selectedBook?.id || '',
+        sourceBookTitle: selectedBook?.title || generatedData.source_book || '',
         bookTitle: selectedBook?.title || generatedData.source_book || '',
         unitLabel: scopeLabel,
+        pageStart: scopeMode === 'pages' ? Number(pageStart) || 1 : null,
+        pageEnd: scopeMode === 'pages' ? Number(pageEnd) || Number(pageStart) || 1 : null,
         pageRange: scopeMode === 'pages' ? `${pageStart}-${pageEnd}` : '',
+        category: defaultCategory === 'extra_library' ? 'extra_library' : 'course_lesson',
         title: generatedData.title,
         description: descriptionText,
         type: activeModeMeta.homeworkType,
         dueAt,
+        questionsJson: editedQuestions,
         contentJson: {
+          category: defaultCategory === 'extra_library' ? 'extra_library' : 'course_lesson',
           mode: studioMode,
           difficulty,
+          source_book_id: selectedBook?.id || '',
           source_book: selectedBook?.title || generatedData.source_book || '',
           unit_or_pages: scopeLabel,
+          page_start: scopeMode === 'pages' ? Number(pageStart) || 1 : null,
+          page_end: scopeMode === 'pages' ? Number(pageEnd) || Number(pageStart) || 1 : null,
           pageRange: scopeMode === 'pages' ? `${pageStart}-${pageEnd}` : '',
           shuffle_per_student: Boolean(generatedData.shuffle_per_student),
           summary_uz: generatedData.summary_uz || '',

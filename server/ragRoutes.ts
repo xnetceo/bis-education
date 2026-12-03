@@ -20,7 +20,12 @@ import {
   extractKeyVocabularyFromChunks,
   buildBookPacingSchedule,
   computeHomeworkEvidenceMetrics,
+  normalizeAllowedExerciseTypes,
+  sanitizeAndValidateQuestions,
+  buildGroundedExercisesFromPassages,
+  ALL_CLASSROOM_EXERCISE_TYPES,
 } from './ragEngine.ts';
+import { generateClassroomVisual } from './imageGenService.ts';
 import {
   callNvidiaChat,
   callNvidiaEmbeddings,
@@ -409,6 +414,7 @@ interface LocalFallbackStore {
   assignments: any[];
   submissions: any[];
   reviews: any[];
+  comments: any[];
 }
 
 function readLocalStore(): LocalFallbackStore {
@@ -422,12 +428,13 @@ function readLocalStore(): LocalFallbackStore {
         assignments: Array.isArray(parsed?.assignments) ? parsed.assignments : [],
         submissions: Array.isArray(parsed?.submissions) ? parsed.submissions : [],
         reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : [],
+        comments: Array.isArray(parsed?.comments) ? parsed.comments : [],
       };
     }
   } catch {
     // ignore corrupted local cache
   }
-  return { books: [], chunks: [], schedules: [], assignments: [], submissions: [], reviews: [] };
+  return { books: [], chunks: [], schedules: [], assignments: [], submissions: [], reviews: [], comments: [] };
 }
 
 function writeLocalStore(store: LocalFallbackStore): void {
@@ -1720,7 +1727,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
   });
 
   // ==========================================================================
-  // 1D. LIBRARY MATERIAL COMMENTS (Persisted per book/material)
+  // 1D. LIBRARY BOOK COMMENTS (Persisted per book/material in library_book_comments)
   //     GET  /api/library/materials/:id/comments
   //     POST /api/library/materials/:id/comments
   // ==========================================================================
@@ -1730,29 +1737,71 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const materialId = String(req.params.id || '').trim();
-    if (!materialId) {
-      res.status(400).json({ ok: false, error: 'Material identifikatori kerak' });
+    const bookId = String(req.params.id || '').trim();
+    if (!bookId) {
+      res.status(400).json({ ok: false, error: 'Kitob identifikatori kerak' });
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const q = await sbRest(
-      cfg,
-      'GET',
-      `library_material_comments?material_id=eq.${encodeURIComponent(materialId)}&order=created_at.desc&limit=50`
-    );
-    const items = q.ok && Array.isArray(q.data) ? q.data : [];
-    res.json({
-      ok: true,
-      comments: items.map((c: any) => ({
-        id: String(c.id),
-        materialId: String(c.material_id),
-        authorName: String(c.author_name || "O'qituvchi"),
-        authorRole: String(c.author_role || "O'qituvchi"),
-        bodyText: String(c.body_text || ''),
-        createdAt: String(c.created_at || ''),
-      })),
-    });
+    const collected: Array<{
+      id: string;
+      bookId: string;
+      materialId: string;
+      authorName: string;
+      authorRole: string;
+      body: string;
+      bodyText: string;
+      commentText: string;
+      createdAt: string;
+    }> = [];
+    const seenIds = new Set<string>();
+
+    const pushComment = (c: any) => {
+      const id = String(c?.id || '');
+      const text = String(c?.body || c?.body_text || c?.bodyText || c?.commentText || '').trim();
+      if (!id || !text || seenIds.has(id)) return;
+      seenIds.add(id);
+      collected.push({
+        id,
+        bookId: String(c?.book_id || c?.material_id || bookId),
+        materialId: String(c?.book_id || c?.material_id || bookId),
+        authorName: String(c?.author_name || c?.authorName || "O'qituvchi"),
+        authorRole: String(c?.author_role || c?.authorRole || "O'qituvchi"),
+        body: text,
+        bodyText: text,
+        commentText: text,
+        createdAt: String(c?.created_at || c?.createdAt || ''),
+      });
+    };
+
+    if (cfg.url && cfg.serviceKey) {
+      const qPrimary = await sbRest(
+        cfg,
+        'GET',
+        `library_book_comments?book_id=eq.${encodeURIComponent(bookId)}&order=created_at.desc&limit=50`
+      );
+      if (qPrimary.ok && Array.isArray(qPrimary.data)) {
+        qPrimary.data.forEach(pushComment);
+      }
+      const qLegacy = await sbRest(
+        cfg,
+        'GET',
+        `library_material_comments?material_id=eq.${encodeURIComponent(bookId)}&order=created_at.desc&limit=50`
+      );
+      if (qLegacy.ok && Array.isArray(qLegacy.data)) {
+        qLegacy.data.forEach(pushComment);
+      }
+    }
+
+    const store = readLocalStore();
+    for (const lc of store.comments) {
+      if (String(lc?.book_id || lc?.material_id || '') === bookId) {
+        pushComment(lc);
+      }
+    }
+
+    collected.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    res.json({ ok: true, comments: collected });
   });
 
   app.post('/api/library/materials/:id/comments', jsonLimit, async (req: Request, res: Response) => {
@@ -1761,36 +1810,82 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const materialId = String(req.params.id || '').trim();
-    const bodyText = String(req.body?.bodyText || req.body?.text || '').trim();
-    if (!materialId || bodyText.length < 2) {
-      res.status(400).json({ ok: false, error: 'Izoh matnini kiriting' });
+    const bookId = String(req.params.id || '').trim();
+    const bodyText = String(req.body?.body || req.body?.bodyText || req.body?.commentText || req.body?.text || '').trim();
+    if (!bookId || bodyText.length < 2) {
+      res.status(400).json({ ok: false, error: 'Izoh matnini kamida 2 ta belgidan iborat qilib kiriting' });
       return;
     }
     const teacherId = resolveTeacherUuid(user);
-    const record = {
-      id: crypto.randomUUID(),
-      material_id: materialId,
-      author_id: teacherId || 'teacher',
-      author_name: String(user.name || user.fullName || "O'qituvchi").slice(0, 80),
-      author_role: String(user.role || "O'qituvchi").slice(0, 40),
-      body_text: bodyText.slice(0, 1200),
-      created_at: getTashkentNow().iso,
-    };
+    const commentId = crypto.randomUUID();
+    const authorName = String(user.name || user.fullName || "O'qituvchi").slice(0, 80);
+    const authorRole = String(user.role || "O'qituvchi").slice(0, 40);
+    const cleanBody = bodyText.slice(0, 2000);
+    const createdAt = getTashkentNow().iso;
+
     const cfg = deps.resolveSupabaseConfig();
-    const ins = await sbRest(cfg, 'POST', 'library_material_comments', record, 'return=representation');
-    if (!ins.ok) {
-      console.warn('[ragRoutes] library_material_comments insert warning:', ins.status, ins.errText);
+    let persistedRemote = false;
+
+    if (cfg.url && cfg.serviceKey) {
+      // 1. Primary table from migration 015: library_book_comments
+      const primaryRecord = {
+        id: commentId,
+        book_id: bookId,
+        teacher_id: isUuid(teacherId) ? teacherId : crypto.randomUUID(),
+        author_name: authorName,
+        body: cleanBody,
+        created_at: createdAt,
+      };
+      const insPrimary = await sbRest(cfg, 'POST', 'library_book_comments', primaryRecord, 'return=representation');
+      if (insPrimary.ok) {
+        persistedRemote = true;
+      } else {
+        // 2. Fallback legacy table: library_material_comments
+        const legacyRecord = {
+          id: commentId,
+          material_id: bookId,
+          author_id: teacherId || 'teacher',
+          author_name: authorName,
+          author_role: authorRole,
+          body_text: cleanBody,
+          created_at: createdAt,
+        };
+        const insLegacy = await sbRest(cfg, 'POST', 'library_material_comments', legacyRecord, 'return=representation');
+        if (insLegacy.ok) {
+          persistedRemote = true;
+        }
+      }
     }
+
+    if (!persistedRemote) {
+      const store = readLocalStore();
+      store.comments.unshift({
+        id: commentId,
+        book_id: bookId,
+        material_id: bookId,
+        teacher_id: teacherId || 'teacher',
+        author_name: authorName,
+        author_role: authorRole,
+        body: cleanBody,
+        body_text: cleanBody,
+        created_at: createdAt,
+      });
+      writeLocalStore(store);
+    }
+
     res.status(201).json({
       ok: true,
+      persistedRemote,
       comment: {
-        id: record.id,
-        materialId: record.material_id,
-        authorName: record.author_name,
-        authorRole: record.author_role,
-        bodyText: record.body_text,
-        createdAt: record.created_at,
+        id: commentId,
+        bookId,
+        materialId: bookId,
+        authorName,
+        authorRole,
+        body: cleanBody,
+        bodyText: cleanBody,
+        commentText: cleanBody,
+        createdAt,
       },
     });
   });
@@ -3334,9 +3429,13 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       type = 'lesson_plan',
       difficulty = 'standard',
       questionCount = 10,
+      exerciseTypes = [],
       topic = '',
       fallbackText = '',
+      pageContextText = '',
     } = req.body || {};
+
+    const requestedExerciseTypes = normalizeAllowedExerciseTypes(exerciseTypes);
 
     if (!bookId && !String(topic || '').trim()) {
       res.status(400).json({ ok: false, error: 'Kitob yoki mavzu tanlanishi shart' });
@@ -3647,19 +3746,48 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       ].join(' '),
     };
 
+    const allowedTypesForPrompt =
+      Array.isArray(exerciseTypes) && exerciseTypes.length > 0
+        ? requestedExerciseTypes
+        : ALL_CLASSROOM_EXERCISE_TYPES;
+
+    const exerciseTypeSchemaDoc = [
+      'ALLOWED EXERCISE TYPES (use ONLY types from: ' + allowedTypesForPrompt.join(', ') + '):',
+      '- "mcq": {"id":"q1","type":"mcq","prompt":"English stem","options":["Choice 1","Choice 2","Choice 3","Choice 4"],"correct_answer":"exact text of correct option","explanation_uz":"Uzbek explanation","source_page":1} (NEVER add A)/B) prefixes inside options)',
+      '- "fill_blank": {"id":"q2","type":"fill_blank","prompt":"English sentence with ___ blank","correct_answer":"exact word","explanation_uz":"Uzbek explanation","source_page":1}',
+      '- "word_bank": {"id":"q3","type":"word_bank","prompt":"English sentence with ___","word_bank":["word1","word2","word3","word4"],"correct_answer":"word1","explanation_uz":"Uzbek explanation","source_page":1}',
+      '- "matching": {"id":"q4","type":"matching","prompt":"Match each term to its meaning","pairs":[{"left":"Term 1","right":"Meaning 1"},{"left":"Term 2","right":"Meaning 2"},{"left":"Term 3","right":"Meaning 3"}],"correct_answer":"1->Meaning 1; 2->Meaning 2; 3->Meaning 3","explanation_uz":"Uzbek explanation","source_page":1}',
+      '- "sentence_reorder": {"id":"q5","type":"sentence_reorder","prompt":"Reorder the words into a correct sentence","tokens":["word1","word2","word3","word4","word5"],"correct_answer":"Full correct sentence.","explanation_uz":"Uzbek explanation","source_page":1}',
+      '- "error_correction": {"id":"q6","type":"error_correction","prompt":"Find and correct the grammatical/lexical error","erroneous_sentence":"Sentence with one clear mistake.","error_segment":"wrong part","correct_answer":"Corrected sentence.","explanation_uz":"Uzbek explanation","source_page":1}',
+      '- "vocab_audio": {"id":"q7","type":"vocab_audio","prompt":"Listen and spell the target word/phrase","target_word":"word","phonetic":"/wɜːd/","audio_text":"Natural context sentence.","correct_answer":"word","explanation_uz":"Uzbek explanation","source_page":1}',
+    ].join('\n');
+
     const systemPrompt = [
       'You are an expert IELTS & English methodologist inside BIS English School.',
       'Return ONLY valid JSON matching the exact schema below. No markdown fences, no commentary outside JSON.',
       'All teacher notes, titles, and explanations MUST be in clean, polished literary Uzbek (Latin script). Keep English test stems, options, and vocabulary in natural academic English.',
+      'STRICT ZERO-STUB POLICY: NEVER output generic placeholders such as "Contextually accurate form", "Incorrect tense form", "Unrelated lexical choice", "Incomplete phrase", "Option A", "[object Object]", or duplicate "A) A)" prefixes. Every question must test genuine English grounded in the provided passages.',
       'ZERO emojis. ZERO AI model names. ZERO database terms. Cite exact source_page integers from the provided passages.',
       difficultySpec[genDiff],
       modeContract[genType],
+      exerciseTypeSchemaDoc,
     ].join('\n');
+
+    const combinedExcerpts = [
+      contextPassages,
+      String(pageContextText || '').trim()
+        ? `[Ochiq bet matni | ${pStart ?? 1}-bet]\n${String(pageContextText).trim().slice(0, 1800)}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
     const userPrompt = [
       `Kitob: ${displayBook}`,
       `Guruh: ${groupName || groupId || 'Tanlangan guruh'}`,
       `Qamrov: ${scopeLabel}`,
+      `Tanlangan mashq turlari: ${allowedTypesForPrompt.join(', ')}`,
+      `Savollar soni: ${safeCount}`,
       topic ? `Qo'shimcha mavzu/talab: ${String(topic).trim()}` : '',
       '',
       'REQUIRED JSON SCHEMA:',
@@ -3667,147 +3795,86 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       '  "title": "Uzbek title of the generated material",',
       '  "summary_uz": "2-sentence literary Uzbek overview for the teacher",',
       '  "lesson_sections": [{"stage": "Warm-up", "duration_min": 10, "activity_uz": "concrete teacher steps", "board_examples": ["example 1"], "source_page": 1}],',
-      '  "questions": [{"id": "q1", "type": "multiple_choice|gap_fill|tfng|matching_headings|error_correction|dictation", "prompt": "English question stem", "options": ["A) ...", "B) ...", "C) ...", "D) ..."], "correct_answer": "exact answer", "explanation_uz": "concise Uzbek explanation", "source_page": 1}],',
+      '  "questions": [ /* array of valid items strictly following ALLOWED EXERCISE TYPES above */ ],',
       '  "vocab_items": [{"word": "english word", "phonetic": "/.../", "definition_uz": "o\'zbekcha ma\'nosi", "example": "English context sentence", "source_page": 1}],',
       '  "speaking_parts": [{"part": "Part 1", "prompt": "English speaking prompt", "target_vocab": ["word1", "word2"], "follow_ups": ["question 1"]}],',
       '  "audio_script": "short English dictation/listening script if voice_dictation else empty string"',
       '}',
       '',
       'TEXTBOOK EXCERPTS:',
-      contextPassages ||
-        `Kitob matni hali to'liq indekslanmagan. ${displayBook} (${scopeLabel}) mavzusiga mos haqiqiy o'quv materiallarini tuzing.`,
+      combinedExcerpts ||
+        `Kitob matni hali to'liq indekslanmagan. ${displayBook} (${scopeLabel}) mavzusiga mos haqiqiy, aniq ingliz tili mashqlarini tuzing.`,
     ]
       .filter(Boolean)
       .join('\n');
 
-    let llmRes = await callNvidiaChat({
-      task: 'reasoning',
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      maxTokens: 2800,
-      temperature: 0.25,
-    });
+    const defaultPage = topChunks[0]?.page_number || pStart || 1;
+    const validateOpts = {
+      allowedTypes: allowedTypesForPrompt,
+      defaultPage,
+      pageStart: isPagesScope ? pStart : undefined,
+      pageEnd: isPagesScope ? pEnd : undefined,
+    };
 
-    if (!llmRes?.text || !String(llmRes.text).trim()) {
-      llmRes = await callNvidiaChat({
-        task: 'chat',
+    const runValidatedGeneration = async (taskTier: 'reasoning' | 'chat' | 'fast', retryHint = '') => {
+      const resLlm = await callNvidiaChat({
+        task: taskTier,
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
+          {
+            role: 'user',
+            content: retryHint ? `${userPrompt}\n\nRETRY INSTRUCTION: ${retryHint}` : userPrompt,
+          },
         ],
-        maxTokens: 2200,
+        maxTokens: taskTier === 'reasoning' ? 3000 : 2400,
         temperature: 0.25,
       });
+      const text = String(resLlm?.text || '').trim();
+      const parsed = text ? parseJsonSafely(text) : null;
+      const validQs = sanitizeAndValidateQuestions(parsed?.questions, validateOpts);
+      return { resLlm, text, parsed, validQs };
+    };
+
+    let attempt = await runValidatedGeneration('reasoning');
+    if (attempt.validQs.length < Math.min(3, safeCount)) {
+      const retryAttempt = await runValidatedGeneration(
+        'chat',
+        `Previous output had insufficient valid questions. Return strictly valid JSON with at least ${Math.min(6, safeCount)} real English questions using types: ${allowedTypesForPrompt.join(', ')}. No placeholders.`
+      );
+      if (retryAttempt.validQs.length > attempt.validQs.length || !attempt.parsed) {
+        attempt = retryAttempt;
+      }
+    }
+    if (attempt.validQs.length === 0) {
+      const fastAttempt = await runValidatedGeneration(
+        'fast',
+        `Return ONLY valid JSON with real English questions from ${displayBook} (${scopeLabel}).`
+      );
+      if (fastAttempt.validQs.length > 0 || !attempt.parsed) {
+        attempt = fastAttempt;
+      }
     }
 
-    // Resilient structured pedagogical fallback so "Material tuzish" NEVER fails with a dead 502
-    let rawLlmText = String(llmRes?.text || '').trim();
-    if (!rawLlmText) {
-      const fallbackPage = topChunks[0]?.page_number || pStart || 1;
-      const fallbackJson = {
-        title: `${displayBook} — ${scopeLabel}`,
-        summary_uz: `${displayBook} darsligining ${scopeLabel} mavzusi bo'yicha tayyor o'quv materiali.`,
-        lesson_sections:
-          genType === 'lesson_plan'
-            ? [
-                {
-                  stage: 'Kirish va qizdirish (Warm-up)',
-                  duration_min: 10,
-                  activity_uz: `${scopeLabel} mavzusiga oid asosiy savollar bilan o'quvchilarni darsga jalb qiling va o'tgan mavzuni qisqa takrorlang.`,
-                  board_examples: [`Topic: ${displayBook} (${scopeLabel})`],
-                  source_page: fallbackPage,
-                },
-                {
-                  stage: "Yangi mavzu va qoidalar taqdimoti",
-                  duration_min: 20,
-                  activity_uz: `Doskada ${scopeLabel} bo'yicha asosiy grammatik konstruksiya va kalit so'zlarni misollar orqali tushuntiring.`,
-                  board_examples: ['Key pattern + 2 real-life sentences'],
-                  source_page: fallbackPage,
-                },
-                {
-                  stage: 'Boshqariladigan mashqlar (Controlled Practice)',
-                  duration_min: 25,
-                  activity_uz: "Darslikdagi mashqlarni navbat bilan bajarib, tipik xatolarni joyida tahlil qiling.",
-                  board_examples: ['Gap-fill & sentence transformation check'],
-                  source_page: fallbackPage,
-                },
-                {
-                  stage: 'Juftlik va kommunikativ faoliyat',
-                  duration_min: 25,
-                  activity_uz: "O'quvchilarni juftliklarga bo'lib, yangi lug'at va qoidalar asosida qisqa dialog tuzdiring.",
-                  board_examples: ['Pair dialogue using 5 unit keywords'],
-                  source_page: fallbackPage,
-                },
-                {
-                  stage: 'Yakun va uyga vazifa tushuntiruvi',
-                  duration_min: 10,
-                  activity_uz: "Dars xulosasini chiqaring, faol o'quvchilarni baholang va uyga vazifani aniq belgilang.",
-                  board_examples: ['Summary + homework instructions'],
-                  source_page: fallbackPage,
-                },
-              ]
-            : [],
-        questions: Array.from({ length: Math.min(safeCount, 6) }, (_, idx) => ({
-          id: `q_${idx + 1}`,
-          type: genType === 'ielts_test' ? 'tfng' : 'multiple_choice',
-          prompt:
-            genType === 'ielts_test'
-              ? `Statement ${idx + 1} (${displayBook}, ${scopeLabel}): Evaluate whether the main concept in ${scopeLabel} matches the statement.`
-              : `Question ${idx + 1} (${scopeLabel}): Choose the option that best fits the context of ${displayBook}.`,
-          options:
-            genType === 'ielts_test'
-              ? ['TRUE', 'FALSE', 'NOT GIVEN']
-              : ['A) Contextually accurate form', 'B) Incorrect tense form', 'C) Unrelated lexical choice', 'D) Incomplete phrase'],
-          correct_answer: genType === 'ielts_test' ? 'TRUE' : 'A) Contextually accurate form',
-          explanation_uz: `${scopeLabel} mavzusidagi asosiy qoida va kontekstga mos javob tanlanadi.`,
-          source_page: fallbackPage,
-        })),
-        vocab_items:
-          genType === 'voice_dictation'
-            ? extractKeyVocabularyFromChunks(topChunks, 8).map((v) => ({
-                word: v.word,
-                phonetic: '',
-                definition_uz: "Darslik matnidagi tayanch so'z",
-                example: `Use "${v.word}" naturally in a sentence.`,
-                source_page: v.source_page,
-              }))
-            : [],
-        speaking_parts:
-          genType === 'voice_dictation'
-            ? [
-                {
-                  part: 'Part 1',
-                  prompt: `Talk about key ideas from ${scopeLabel} in ${displayBook}.`,
-                  target_vocab: [],
-                  follow_ups: ['Why is this topic useful in daily communication?'],
-                },
-              ]
-            : [],
-        audio_script: '',
-      };
-      rawLlmText = JSON.stringify(fallbackJson);
+    const llmRes = attempt.resLlm;
+    const parsedJson = attempt.parsed || {};
+    let normalizedQuestions = attempt.validQs;
+
+    // If all upstream LLMs were unavailable, derive genuine text-grounded exercises from real book excerpts
+    // (NEVER synthetic "Contextually accurate form" stubs!)
+    if (normalizedQuestions.length === 0 && (topChunks.length > 0 || String(pageContextText || '').trim().length > 40)) {
+      const sourceChunksForFallback =
+        topChunks.length > 0
+          ? topChunks
+          : [{ content: String(pageContextText), page_number: defaultPage }];
+      normalizedQuestions = buildGroundedExercisesFromPassages({
+        chunks: sourceChunksForFallback,
+        bookTitle: displayBook,
+        allowedTypes: allowedTypesForPrompt,
+        count: Math.min(safeCount, 8),
+        pageStart: isPagesScope ? pStart : undefined,
+        pageEnd: isPagesScope ? pEnd : undefined,
+      });
     }
-
-    const parsedJson = parseJsonSafely(rawLlmText);
-    const defaultPage = topChunks[0]?.page_number || pStart || 1;
-
-    const normalizedQuestions = Array.isArray(parsedJson?.questions)
-      ? parsedJson.questions
-          .map((q: any, idx: number) => ({
-            id: String(q?.id || `q_${idx + 1}`),
-            type: String(q?.type || (genType === 'ielts_test' ? 'tfng' : 'multiple_choice')),
-            prompt: sanitizeUzbekAiReply(q?.prompt || q?.question || ''),
-            options: Array.isArray(q?.options)
-              ? q.options.map((o: any) => sanitizeUzbekAiReply(o)).filter(Boolean)
-              : [],
-            correct_answer: sanitizeUzbekAiReply(q?.correct_answer || q?.answer || ''),
-            explanation_uz: sanitizeUzbekAiReply(q?.explanation_uz || q?.explanation || ''),
-            source_page: Number(q?.source_page) || defaultPage,
-          }))
-          .filter((q: any) => q.prompt.length > 3)
-      : [];
 
     const extractedVocabFallback =
       genType === 'voice_dictation' && (!Array.isArray(parsedJson?.vocab_items) || parsedJson.vocab_items.length === 0)
@@ -3973,6 +4040,88 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
   });
 
   // ==========================================================================
+  // 4B. CLASSROOM VISUAL & EDUCATIONAL DIAGRAM GENERATOR
+  //     POST /api/library/generate-visual
+  // ==========================================================================
+  app.post('/api/library/generate-visual', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const {
+      prompt = '',
+      topic = '',
+      bookId = '',
+      bookTitle = '',
+      page = 1,
+      pageText = '',
+      style = 'illustration',
+    } = req.body || {};
+
+    const cleanPrompt = String(prompt || topic || '').trim();
+    if (cleanPrompt.length < 2) {
+      res.status(400).json({ ok: false, error: 'Rasm yoki diagramma mavzusini kiriting' });
+      return;
+    }
+
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    let enrichedPageText = String(pageText || '').trim().slice(0, 2400);
+
+    // Enrich with RAG chunks around [safePage - 1 .. safePage + 1] if bookId is provided
+    if (bookId && enrichedPageText.length < 200) {
+      const cfg = deps.resolveSupabaseConfig();
+      const teacherId = resolveTeacherUuid(user);
+      if (cfg.url && cfg.serviceKey) {
+        const qChunks = await sbRest(
+          cfg,
+          'GET',
+          `library_chunks?book_id=eq.${encodeURIComponent(String(bookId))}&page_number=gte.${Math.max(1, safePage - 1)}&page_number=lte.${safePage + 1}&select=content,page_number&limit=6`
+        );
+        if (qChunks.ok && Array.isArray(qChunks.data) && qChunks.data.length > 0) {
+          enrichedPageText = [
+            enrichedPageText,
+            ...qChunks.data.map((c: any) => String(c.content || '').slice(0, 600)),
+          ]
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 2400);
+        }
+      }
+      if (enrichedPageText.length < 120) {
+        const store = readLocalStore();
+        const localPageChunks = store.chunks.filter(
+          (c) =>
+            String(c.book_id) === String(bookId) &&
+            (c.teacher_id === teacherId || c.is_center_book === true) &&
+            Math.abs((Number(c.page_number) || 1) - safePage) <= 1
+        );
+        if (localPageChunks.length > 0) {
+          enrichedPageText = localPageChunks
+            .map((c) => String(c.content || '').slice(0, 600))
+            .join('\n')
+            .slice(0, 2400);
+        }
+      }
+    }
+
+    const teacherId = resolveTeacherUuid(user);
+    const visual = await generateClassroomVisual({
+      prompt: cleanPrompt.slice(0, 400),
+      topic: String(topic || cleanPrompt).slice(0, 120),
+      bookId: String(bookId || ''),
+      bookTitle: String(bookTitle || 'BIS Kutubxona').slice(0, 120),
+      page: safePage,
+      pageText: enrichedPageText,
+      style: style === 'diagram' || style === 'flashcard' ? style : 'illustration',
+      ownerFolder: teacherId || 'classroom',
+    });
+
+    res.json({ ok: true, visual });
+  });
+
+  // ==========================================================================
   // 5. HOMEWORK ASSIGNMENTS, SUBMISSIONS & HALLUCINATION-FREE AI REVIEW
   //    POST /api/homework/assignments
   //    GET  /api/homework/assignments?groupId=...
@@ -3989,11 +4138,21 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const {
       groupId,
       bookId = null,
+      sourceBookId = null,
+      source_book_id = null,
+      sourceBookTitle = '',
       unitNumber = null,
+      pageStart = null,
+      page_start = null,
+      pageEnd = null,
+      page_end = null,
+      category = 'course_lesson',
       title,
       type = 'exercise',
       contentJson = {},
       content_json,
+      questionsJson = null,
+      questions_json = null,
       dueAt = null,
       due_at,
     } = req.body || {};
@@ -4005,8 +4164,46 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const validTypes = new Set(['exercise', 'ielts_test', 'voice_test', 'vocab']);
     const hwType = validTypes.has(String(type)) ? String(type) : 'exercise';
+    const hwCategory: 'course_lesson' | 'extra_library' =
+      String(category || '').trim().toLowerCase() === 'extra_library' ? 'extra_library' : 'course_lesson';
 
-    const record = {
+    const resolvedSourceBookId = String(source_book_id || sourceBookId || bookId || '').trim() || null;
+    const resolvedPageStart =
+      page_start != null && Number.isFinite(Number(page_start)) && Number(page_start) > 0
+        ? Math.floor(Number(page_start))
+        : pageStart != null && Number.isFinite(Number(pageStart)) && Number(pageStart) > 0
+          ? Math.floor(Number(pageStart))
+          : null;
+    const resolvedPageEnd =
+      page_end != null && Number.isFinite(Number(page_end)) && Number(page_end) > 0
+        ? Math.floor(Number(page_end))
+        : pageEnd != null && Number.isFinite(Number(pageEnd)) && Number(pageEnd) > 0
+          ? Math.floor(Number(pageEnd))
+          : resolvedPageStart;
+
+    const baseContent =
+      (content_json && typeof content_json === 'object' ? content_json : null) ||
+      (contentJson && typeof contentJson === 'object' ? contentJson : {});
+
+    const rawQuestionsList = Array.isArray(questions_json)
+      ? questions_json
+      : Array.isArray(questionsJson)
+        ? questionsJson
+        : Array.isArray((baseContent as any)?.questions)
+          ? (baseContent as any).questions
+          : [];
+
+    const enrichedContent = {
+      ...baseContent,
+      category: hwCategory,
+      ...(resolvedSourceBookId ? { source_book_id: resolvedSourceBookId } : {}),
+      ...(sourceBookTitle ? { source_book: String(sourceBookTitle).trim() } : {}),
+      ...(resolvedPageStart ? { page_start: resolvedPageStart } : {}),
+      ...(resolvedPageEnd ? { page_end: resolvedPageEnd } : {}),
+      ...(rawQuestionsList.length > 0 ? { questions: rawQuestionsList } : {}),
+    };
+
+    const fullRecord: Record<string, any> = {
       id: crypto.randomUUID(),
       teacher_id: teacherId,
       group_id: String(groupId),
@@ -4014,7 +4211,12 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       unit_number: unitNumber != null ? Number(unitNumber) : null,
       title: String(title).trim().slice(0, 200),
       type: hwType,
-      content_json: content_json || contentJson || {},
+      category: hwCategory,
+      source_book_id: resolvedSourceBookId,
+      page_start: resolvedPageStart,
+      page_end: resolvedPageEnd,
+      questions_json: rawQuestionsList,
+      content_json: enrichedContent,
       due_at: due_at || dueAt || null,
       created_at: getTashkentNow().iso,
     };
@@ -4022,7 +4224,23 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const cfg = deps.resolveSupabaseConfig();
     let saved = false;
     if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
-      const ins = await sbRest(cfg, 'POST', 'homework_assignments', record, 'return=representation');
+      let ins = await sbRest(cfg, 'POST', 'homework_assignments', fullRecord, 'return=representation');
+      // Adaptive column strip if migration 015 hasn't been applied to the remote DB yet
+      if (!ins.ok && (ins.status === 400 || String(ins.errText || '').includes('column'))) {
+        const legacyRecord = {
+          id: fullRecord.id,
+          teacher_id: fullRecord.teacher_id,
+          group_id: fullRecord.group_id,
+          book_id: fullRecord.book_id,
+          unit_number: fullRecord.unit_number,
+          title: fullRecord.title,
+          type: fullRecord.type,
+          content_json: fullRecord.content_json,
+          due_at: fullRecord.due_at,
+          created_at: fullRecord.created_at,
+        };
+        ins = await sbRest(cfg, 'POST', 'homework_assignments', legacyRecord, 'return=representation');
+      }
       if (ins.ok) {
         saved = true;
       } else if (!isMissingTableError(ins)) {
@@ -4035,11 +4253,11 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     if (!saved) {
       const store = readLocalStore();
-      store.assignments.unshift(record);
+      store.assignments.unshift(fullRecord);
       writeLocalStore(store);
     }
 
-    res.status(201).json({ ok: true, assignment: record });
+    res.status(201).json({ ok: true, assignment: { ...fullRecord, submissions: [] } });
   });
 
   app.get('/api/homework/assignments', async (req: Request, res: Response) => {
@@ -4050,23 +4268,92 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
     const teacherId = resolveTeacherUuid(user);
     const groupId = String(req.query.groupId || '').trim();
+    const categoryFilter = String(req.query.category || '').trim().toLowerCase();
     const cfg = deps.resolveSupabaseConfig();
 
-    let items: any[] = [];
+    const byId = new Map<string, any>();
     if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
       const filters = [`teacher_id=eq.${encodeURIComponent(teacherId)}`, 'order=created_at.desc', 'limit=100'];
       if (groupId) filters.push(`group_id=eq.${encodeURIComponent(groupId)}`);
       const qRes = await sbRest(cfg, 'GET', `homework_assignments?${filters.join('&')}`);
-      if (qRes.ok && Array.isArray(qRes.data)) items = qRes.data;
+      if (qRes.ok && Array.isArray(qRes.data)) {
+        for (const row of qRes.data) {
+          byId.set(String(row.id), row);
+        }
+      }
     }
 
-    if (items.length === 0) {
-      const store = readLocalStore();
-      items = store.assignments.filter(
-        (a) => a.teacher_id === teacherId && (!groupId || a.group_id === groupId)
-      );
+    const store = readLocalStore();
+    for (const a of store.assignments) {
+      if (a.teacher_id === teacherId && (!groupId || a.group_id === groupId)) {
+        if (!byId.has(String(a.id))) byId.set(String(a.id), a);
+      }
     }
 
+    let items = Array.from(byId.values()).map((row: any) => {
+      const cj = row.content_json && typeof row.content_json === 'object' ? row.content_json : {};
+      const resolvedCategory =
+        String(row.category || cj.category || '').toLowerCase() === 'extra_library'
+          ? 'extra_library'
+          : 'course_lesson';
+      const resolvedQuestions =
+        Array.isArray(row.questions_json) && row.questions_json.length > 0
+          ? row.questions_json
+          : Array.isArray(cj.questions)
+            ? cj.questions
+            : [];
+      return {
+        ...row,
+        category: resolvedCategory,
+        source_book_id: row.source_book_id || cj.source_book_id || row.book_id || null,
+        page_start: row.page_start ?? cj.page_start ?? null,
+        page_end: row.page_end ?? cj.page_end ?? null,
+        questions_json: resolvedQuestions,
+        submissions: Array.isArray(row.submissions) ? row.submissions : [],
+      };
+    });
+
+    if (categoryFilter === 'course_lesson' || categoryFilter === 'extra_library') {
+      items = items.filter((a) => a.category === categoryFilter);
+    }
+
+    // Attach student submissions for Teacher Inspection Drawer
+    const assignmentIds = items.map((a) => String(a.id)).filter(Boolean);
+    if (assignmentIds.length > 0) {
+      const subsByAssignment = new Map<string, any[]>();
+      const pushSub = (sub: any) => {
+        const aid = String(sub?.assignment_id || sub?.assignmentId || '');
+        if (!aid) return;
+        const list = subsByAssignment.get(aid) || [];
+        if (!list.some((s) => String(s.id) === String(sub.id))) {
+          list.push(sub);
+          subsByAssignment.set(aid, list);
+        }
+      };
+
+      if (cfg.url && cfg.serviceKey) {
+        const inExpr = assignmentIds.slice(0, 60).map((id) => encodeURIComponent(id)).join(',');
+        const qSubs = await sbRest(
+          cfg,
+          'GET',
+          `homework_submissions?assignment_id=in.(${inExpr})&order=submitted_at.desc&limit=300`
+        );
+        if (qSubs.ok && Array.isArray(qSubs.data)) {
+          qSubs.data.forEach(pushSub);
+        }
+      }
+      for (const ls of store.submissions) {
+        if (assignmentIds.includes(String(ls?.assignment_id || ''))) {
+          pushSub(ls);
+        }
+      }
+      items = items.map((a) => ({
+        ...a,
+        submissions: subsByAssignment.get(String(a.id)) || a.submissions || [],
+      }));
+    }
+
+    items.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
     res.json({ ok: true, assignments: items });
   });
 

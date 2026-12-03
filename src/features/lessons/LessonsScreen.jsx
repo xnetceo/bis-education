@@ -755,13 +755,15 @@ export default function LessonsScreen() {
         book={aiStudioBook}
         books={normalizedBooks}
         activeGroup={activeGroup}
+        defaultScopeMode="pages"
+        defaultCategory="extra_library"
         defaultUnitNumber={todaysUnit?.unitNumber || 1}
         initialMode="homework"
         allowedModes={['homework', 'ielts_test', 'voice_dictation']}
         compatibleTestTypes={aiStudioBook?.compatibleTestTypes || null}
         onClose={() => setAiStudioBook(null)}
         onHomeworkAssigned={() => {
-          showToast('Topshiriq guruhga uyga vazifa sifatida biriktirildi', 'success');
+          showToast("Qo'shimcha vazifa guruhga biriktirildi", 'success');
         }}
       />
     </section>

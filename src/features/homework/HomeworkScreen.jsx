@@ -40,6 +40,9 @@ import {
   computeAssignmentStats,
   formatHomeworkDueLabel,
   homeworkTypeLabel,
+  splitAssignmentsByCategory,
+  exerciseTypeUzLabel,
+  buildQuestionComparisonRows,
 } from './homeworkUtils';
 import { normalizeGroupBook } from '../lessons/curriculumPlanner';
 import AiStudioModal from '../lessons/AiStudioModal';
@@ -145,6 +148,8 @@ export default function HomeworkScreen() {
   const [errorMsg, setErrorMsg] = useState('');
   const [selectedAssignmentId, setSelectedAssignmentId] = useState(null);
   const [selectedSubmissionId, setSelectedSubmissionId] = useState(null);
+  const [drawerTab, setDrawerTab] = useState('questions'); // 'questions' | 'submissions'
+  const [categoryFilter, setCategoryFilter] = useState('all'); // 'all' | 'course_lesson' | 'extra_library'
   const [reviewLoadingId, setReviewLoadingId] = useState('');
   const [groupBooksApi, setGroupBooksApi] = useState([]);
   const [studioOpen, setStudioOpen] = useState(false);
@@ -541,21 +546,6 @@ export default function HomeworkScreen() {
         </div>
       </div>
 
-      {/* Instant Frozen 3-Tier Unit Bank (0 AI tokens, editable, per-student shuffle) */}
-      <FrozenUnitBankPanel
-        activeGroup={activeGroup}
-        books={allBooks}
-        groupStudents={groupStudents}
-        showToast={showToast}
-        onAssigned={(created) => {
-          if (created?.id) {
-            setAssignments((prev) => [created, ...prev]);
-          } else {
-            loadAssignments();
-          }
-        }}
-      />
-
       {/* Error State */}
       {errorMsg && (
         <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-[13px] font-medium text-rose-600 dark:text-rose-400">
@@ -614,23 +604,54 @@ export default function HomeworkScreen() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {assignments.map((hw) => {
+        (() => {
+          const { courseLessons, extraLibrary } = splitAssignmentsByCategory(assignments);
+          const showCourseSection =
+            categoryFilter === 'all' || categoryFilter === 'course_lesson';
+          const showExtraSection =
+            categoryFilter === 'all' || categoryFilter === 'extra_library';
+
+          const openInspectionDrawer = (hw) => {
+            setSelectedAssignmentId(hw.id);
+            setSelectedSubmissionId(hw.submissions[0]?.id || null);
+            setDrawerTab('questions');
+          };
+
+          const renderCard = (hw) => {
             const stats = computeAssignmentStats(hw, groupStudents.length);
             const dueLabel = formatHomeworkDueLabel(hw.dueAt);
+            const isExtra = hw.category === 'extra_library';
+            const qCount = Array.isArray(hw.questions) ? hw.questions.length : 0;
             return (
               <div
                 key={hw.id}
-                onClick={() => {
-                  setSelectedAssignmentId(hw.id);
-                  setSelectedSubmissionId(hw.submissions[0]?.id || null);
+                role="button"
+                tabIndex={0}
+                onClick={() => openInspectionDrawer(hw)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    openInspectionDrawer(hw);
+                  }
                 }}
-                className="card-box p-5 flex flex-col justify-between gap-4 cursor-pointer hover:border-indigo-500/50 transition"
+                data-testid={isExtra ? 'homework-card-extra' : 'homework-card-course'}
+                className="card-box p-5 flex flex-col justify-between gap-4 cursor-pointer hover:border-indigo-500/50 transition text-left"
               >
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-[12.5px] text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-indigo-700 dark:text-indigo-300 truncate">
-                      {[hw.unitLabel, homeworkTypeLabel(hw.type)].filter(Boolean).join(' · ')}
+                    <span
+                      className={`font-semibold truncate ${
+                        isExtra
+                          ? 'text-emerald-700 dark:text-emerald-300'
+                          : 'text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {[
+                        isExtra ? "Qo'shimcha kitob" : hw.unitLabel,
+                        isExtra && hw.pageRange ? hw.pageRange : homeworkTypeLabel(hw.type),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                     <span className="inline-flex items-center gap-1 shrink-0">
                       <Clock size={12} />
@@ -642,10 +663,19 @@ export default function HomeworkScreen() {
                     {hw.title}
                   </h3>
 
-                  {hw.bookTitle && (
-                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 px-2.5 py-1 text-[11.5px] font-semibold text-slate-600 dark:text-slate-300 max-w-full">
-                      <BookOpen size={12} className="shrink-0 text-indigo-600 dark:text-indigo-400" />
-                      <span className="truncate">{hw.bookTitle}</span>
+                  {(hw.bookTitle || qCount > 0) && (
+                    <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-slate-600 dark:text-slate-300">
+                      {hw.bookTitle && (
+                        <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 px-2.5 py-1 max-w-full">
+                          <BookOpen size={12} className="shrink-0 text-indigo-600 dark:text-indigo-400" />
+                          <span className="truncate">{hw.bookTitle}</span>
+                        </span>
+                      )}
+                      {qCount > 0 && (
+                        <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                          {qCount} ta savol
+                        </span>
+                      )}
                     </div>
                   )}
 
@@ -667,23 +697,125 @@ export default function HomeworkScreen() {
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
                     <div
-                      className="h-full rounded-full bg-[#4F46E5] transition-[width] duration-200"
+                      className={`h-full rounded-full transition-[width] duration-200 ${
+                        isExtra ? 'bg-emerald-600' : 'bg-[#4F46E5]'
+                      }`}
                       style={{ width: `${stats.completionPct}%` }}
                     />
                   </div>
                   <div className="flex items-center justify-between text-[13px] text-slate-500 dark:text-slate-400">
                     <span>{stats.reviewedCount} ta tekshirilgan</span>
                     <span className="inline-flex items-center gap-1 font-semibold text-slate-800 dark:text-slate-200">
-                      <span>Tekshirish</span>
+                      <span>Savollar va tekshiruv</span>
                       <ChevronRight size={14} />
                     </span>
                   </div>
                 </div>
               </div>
             );
-          })}
-        </div>
+          };
+
+          return (
+            <div className="space-y-6">
+              {/* Category Filter Bar */}
+              <div
+                className="flex items-center gap-2 flex-wrap"
+                role="tablist"
+                aria-label="Vazifa bo'limlari"
+              >
+                {[
+                  { id: 'all', label: `Barchasi (${assignments.length})` },
+                  { id: 'course_lesson', label: `Asosiy dars vazifalari (${courseLessons.length})` },
+                  { id: 'extra_library', label: `Qo'shimcha berilgan darslar (${extraLibrary.length})` },
+                ].map((tab) => {
+                  const active = categoryFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setCategoryFilter(tab.id)}
+                      className={`h-9 px-3.5 rounded-xl border text-[13px] font-semibold transition cursor-pointer ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-600 text-white'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Section 1: Asosiy dars vazifalari */}
+              {showCourseSection && (
+                <div className="space-y-3" data-testid="homework-section-course">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15.5px] font-bold text-slate-900 dark:text-white">
+                      Asosiy dars vazifalari ({courseLessons.length})
+                    </h3>
+                    <span className="text-[12.5px] text-slate-500 dark:text-slate-400">
+                      Guruhning asosiy kurs darsliklari bo&apos;yicha topshiriqlar
+                    </span>
+                  </div>
+                  {courseLessons.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-[13.5px] text-slate-500 dark:text-slate-400">
+                      Hozircha asosiy dars vazifalari qo&apos;shilmagan.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {courseLessons.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Section 2: Qo'shimcha berilgan darslar (Kutubxona betlaridan) */}
+              {showExtraSection && (
+                <div className="space-y-3" data-testid="homework-section-extra">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[15.5px] font-bold text-slate-900 dark:text-white">
+                      Qo&apos;shimcha berilgan darslar ({extraLibrary.length})
+                    </h3>
+                    <span className="text-[12.5px] text-slate-500 dark:text-slate-400">
+                      Kutubxona kitoblari bet oralig&apos;idan yaratilgan qo&apos;shimcha test va mashqlar
+                    </span>
+                  </div>
+                  {extraLibrary.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-[13.5px] text-slate-500 dark:text-slate-400">
+                      Hozircha kutubxona kitoblaridan qo&apos;shimcha vazifa yuborilmagan.
+                      Kutubxonadan istalgan kitobni ochib bet oralig&apos;i bo&apos;yicha test
+                      tuzishingiz mumkin.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {extraLibrary.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()
       )}
+
+      {/* Instant Frozen 3-Tier Unit Bank (placed below categorized homework sections) */}
+      <div className="mt-6">
+        <FrozenUnitBankPanel
+          activeGroup={activeGroup}
+          books={allBooks}
+          groupStudents={groupStudents}
+          showToast={showToast}
+          onAssigned={(created) => {
+            if (created?.id) {
+              setAssignments((prev) => [created, ...prev]);
+            } else {
+              loadAssignments();
+            }
+          }}
+        />
+      </div>
 
       {/* Teacher Review Drawer */}
       {selectedAssignment && (
@@ -697,40 +829,225 @@ export default function HomeworkScreen() {
             className="w-full max-w-4xl h-full bg-white dark:bg-[#161B22] border-l border-slate-200 dark:border-slate-800 flex flex-col shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Drawer Header */}
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
-                  <span>
-                    {[selectedAssignment.unitLabel, homeworkTypeLabel(selectedAssignment.type)]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                  {selectedAssignment.bookTitle && (
-                    <>
-                      <span>·</span>
-                      <span className="text-slate-500 dark:text-slate-400">
-                        {selectedAssignment.bookTitle}
-                      </span>
-                    </>
-                  )}
+            {/* Drawer Header + Inspection Tabs */}
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    <span>
+                      {selectedAssignment.category === 'extra_library'
+                        ? "Qo'shimcha berilgan dars"
+                        : 'Asosiy dars vazifasi'}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {[
+                        selectedAssignment.pageRange || selectedAssignment.unitLabel,
+                        homeworkTypeLabel(selectedAssignment.type),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    {selectedAssignment.bookTitle && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {selectedAssignment.bookTitle}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <h3 className="text-[17px] font-bold text-slate-900 dark:text-white truncate">
+                    {selectedAssignment.title}
+                  </h3>
                 </div>
-                <h3 className="text-[17px] font-bold text-slate-900 dark:text-white truncate">
-                  {selectedAssignment.title}
-                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedAssignmentId(null)}
+                  aria-label="Yopish"
+                  className="h-8 w-8 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedAssignmentId(null)}
-                aria-label="Yopish"
-                className="h-8 w-8 inline-flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X size={18} />
-              </button>
+
+              <div className="flex items-center gap-2" role="tablist" aria-label="Tekshiruv bo'limlari">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'questions'}
+                  onClick={() => setDrawerTab('questions')}
+                  className={`h-9 px-3.5 rounded-xl border text-[13px] font-semibold transition cursor-pointer ${
+                    drawerTab === 'questions'
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
+                  }`}
+                >
+                  Vazifa savollari va javob kaliti ({selectedAssignment.questions?.length || 0})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerTab === 'submissions'}
+                  onClick={() => setDrawerTab('submissions')}
+                  className={`h-9 px-3.5 rounded-xl border text-[13px] font-semibold transition cursor-pointer ${
+                    drawerTab === 'submissions'
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-indigo-400'
+                  }`}
+                >
+                  O&apos;quvchilar topshiriqlari ({selectedAssignment.submissions.length})
+                </button>
+              </div>
             </div>
 
-            {/* Drawer Split View */}
-            <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
+            {/* Tab 1: Full Assignment Questions & Answer Key View */}
+            {drawerTab === 'questions' ? (
+              <div
+                className="flex-1 overflow-y-auto p-6 space-y-4"
+                data-testid="homework-drawer-questions-tab"
+              >
+                {selectedAssignment.description && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-4 text-[13.5px] text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                    {selectedAssignment.description}
+                  </div>
+                )}
+
+                {Array.isArray(selectedAssignment.questions) &&
+                selectedAssignment.questions.length > 0 ? (
+                  <div className="space-y-3">
+                    {selectedAssignment.questions.map((q, idx) => (
+                      <div
+                        key={q.id || idx}
+                        className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1117] p-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400">
+                          <span className="text-indigo-700 dark:text-indigo-300">
+                            {exerciseTypeUzLabel(q.type)}
+                          </span>
+                          {q.source_page && <span className="tabular-nums">{q.source_page}-bet</span>}
+                        </div>
+
+                        <div className="text-[14px] font-bold text-slate-900 dark:text-white leading-snug">
+                          {idx + 1}. {q.prompt}
+                        </div>
+
+                        {Array.isArray(q.options) && q.options.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {q.options.map((opt, oi) => {
+                              const isRight =
+                                String(opt).toLowerCase() ===
+                                String(q.correct_answer || '').toLowerCase();
+                              return (
+                                <div
+                                  key={oi}
+                                  className={`rounded-lg border px-3 py-1.5 text-[13px] ${
+                                    isRight
+                                      ? 'border-emerald-500/45 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-900 dark:text-emerald-200 font-semibold'
+                                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 text-slate-700 dark:text-slate-300'
+                                  }`}
+                                >
+                                  <span className="font-bold mr-1.5">
+                                    {String.fromCharCode(65 + oi)})
+                                  </span>
+                                  <span>{opt}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {Array.isArray(q.word_bank) && q.word_bank.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[12px]">
+                            <span className="font-semibold text-slate-500 mr-1">So&apos;z banki:</span>
+                            {q.word_bank.map((w, wi) => (
+                              <span
+                                key={wi}
+                                className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-0.5 font-semibold text-slate-800 dark:text-slate-200"
+                              >
+                                {w}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {Array.isArray(q.pairs) && q.pairs.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[12.5px]">
+                            {q.pairs.map((p, pi) => (
+                              <div
+                                key={pi}
+                                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 px-3 py-1.5 text-slate-700 dark:text-slate-300"
+                              >
+                                <strong className="text-slate-900 dark:text-white">{p.left}</strong>
+                                <span className="mx-1.5 text-slate-400">→</span>
+                                <span>{p.right}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {Array.isArray(q.tokens) && q.tokens.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[12px]">
+                            {q.tokens.map((tok, ti) => (
+                              <span
+                                key={ti}
+                                className="rounded-md border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 px-2 py-0.5 font-medium text-indigo-800 dark:text-indigo-200"
+                              >
+                                {tok}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {q.erroneous_sentence && (
+                          <div className="rounded-lg border border-amber-500/30 bg-amber-50/60 dark:bg-amber-500/10 px-3 py-1.5 text-[12.5px] text-amber-900 dark:text-amber-200">
+                            <span className="font-semibold">Xatoli gap: </span>
+                            {q.erroneous_sentence}
+                          </div>
+                        )}
+
+                        {(q.audio_text || q.target_word) && (
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakVocab(q.audio_text || q.target_word)}
+                            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 text-[12px] font-semibold text-indigo-700 dark:text-indigo-200 cursor-pointer"
+                          >
+                            <Volume2 size={13} />
+                            <span>Audio tinglash</span>
+                          </button>
+                        )}
+
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 px-3 py-2 space-y-1 text-[12.5px]">
+                          <div>
+                            <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                              To&apos;g&apos;ri javob:{' '}
+                            </span>
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {q.correct_answer || '—'}
+                            </span>
+                          </div>
+                          {q.explanation_uz && (
+                            <div className="text-slate-600 dark:text-slate-400">
+                              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                Izoh:{' '}
+                              </span>
+                              {q.explanation_uz}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center text-[13.5px] text-slate-500 dark:text-slate-400">
+                    Ushbu vazifada strukturaviy savollar ro&apos;yxati mavjud emas. Yuqoridagi
+                    ko&apos;rsatma asosida bajariladi.
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Tab 2: Student Submissions & Question-by-Question Comparison */
+              <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
               {/* Left Column: Submitted & Pending Students */}
               <div className="w-full md:w-72 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 overflow-y-auto p-4 space-y-4">
                 <div>
@@ -938,44 +1255,88 @@ export default function HomeworkScreen() {
                         </div>
                       )}
 
-                      {selectedSubmission.testAnswers.length > 0 && (
-                        <div className="space-y-2">
-                          <div className="text-[12px] font-semibold text-slate-500 dark:text-slate-400">
-                            Test javoblari
-                          </div>
-                          <div className="space-y-1.5">
-                            {selectedSubmission.testAnswers.map((ans, idx) => (
-                              <div
-                                key={idx}
-                                className="flex items-start justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/40 px-3.5 py-2.5 text-[13px]"
-                              >
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-slate-800 dark:text-slate-100">
-                                    {ans.question}
+                      {(() => {
+                        const comparisonRows = buildQuestionComparisonRows(
+                          selectedAssignment,
+                          selectedSubmission
+                        );
+                        if (comparisonRows.length === 0) return null;
+                        const correctCount = comparisonRows.filter((r) => r.status === 'correct').length;
+                        return (
+                          <div className="space-y-2.5" data-testid="student-question-comparison">
+                            <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                              <span className="font-bold text-slate-700 dark:text-slate-200">
+                                Savolma-savol tekshiruv ({comparisonRows.length} ta savol)
+                              </span>
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                To&apos;g&apos;ri: {correctCount} / {comparisonRows.length}
+                              </span>
+                            </div>
+                            <div className="space-y-2">
+                              {comparisonRows.map((row) => (
+                                <div
+                                  key={row.id}
+                                  className={`rounded-xl border px-3.5 py-3 text-[13px] space-y-1.5 ${
+                                    row.status === 'correct'
+                                      ? 'border-emerald-500/35 bg-emerald-50/50 dark:bg-emerald-500/10'
+                                      : row.status === 'incorrect'
+                                        ? 'border-rose-500/35 bg-rose-50/50 dark:bg-rose-500/10'
+                                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/40'
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <div className="font-semibold text-slate-900 dark:text-white leading-snug">
+                                      {row.index}. {row.prompt}
+                                    </div>
+                                    <span
+                                      className={`inline-flex items-center gap-1 text-[11.5px] font-bold shrink-0 ${
+                                        row.status === 'correct'
+                                          ? 'text-emerald-700 dark:text-emerald-300'
+                                          : row.status === 'incorrect'
+                                            ? 'text-rose-700 dark:text-rose-300'
+                                            : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {row.status === 'correct' ? (
+                                        <>
+                                          <CheckCircle2 size={14} />
+                                          <span>To&apos;g&apos;ri</span>
+                                        </>
+                                      ) : row.status === 'incorrect' ? (
+                                        <>
+                                          <XCircle size={14} />
+                                          <span>Xato</span>
+                                        </>
+                                      ) : (
+                                        <span>Javob yo&apos;q</span>
+                                      )}
+                                    </span>
                                   </div>
-                                  <div className="mt-0.5 text-[12px] text-slate-500 dark:text-slate-400">
-                                    Javob:{' '}
-                                    <strong className="text-slate-800 dark:text-slate-200">
-                                      {ans.studentAnswer}
-                                    </strong>
-                                    {ans.correctAnswer && ans.isCorrect === false && (
-                                      <span className="ml-2 text-emerald-600 dark:text-emerald-400">
-                                        To&apos;g&apos;risi: {ans.correctAnswer}
-                                      </span>
+                                  <div className="text-[12.5px] space-y-0.5">
+                                    <div className="text-slate-700 dark:text-slate-300">
+                                      O&apos;quvchi javobi:{' '}
+                                      <strong className="text-slate-900 dark:text-white">
+                                        {row.studentAnswer}
+                                      </strong>
+                                    </div>
+                                    {row.correctAnswer && (
+                                      <div className="text-emerald-700 dark:text-emerald-400">
+                                        To&apos;g&apos;ri javob:{' '}
+                                        <strong>{row.correctAnswer}</strong>
+                                      </div>
+                                    )}
+                                    {row.explanationUz && row.status === 'incorrect' && (
+                                      <div className="text-slate-500 dark:text-slate-400">
+                                        Izoh: {row.explanationUz}
+                                      </div>
                                     )}
                                   </div>
                                 </div>
-                                {ans.isCorrect === true && (
-                                  <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" />
-                                )}
-                                {ans.isCorrect === false && (
-                                  <XCircle size={16} className="text-rose-500 shrink-0 mt-0.5" />
-                                )}
-                              </div>
-                            ))}
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
 
                     {/* Review Result Block */}
@@ -1120,6 +1481,7 @@ export default function HomeworkScreen() {
                 )}
               </div>
             </div>
+            )}
           </div>
         </div>
       )}

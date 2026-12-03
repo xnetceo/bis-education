@@ -34,12 +34,15 @@ import {
   FileText,
   Scan,
   Maximize,
+  Image as ImageIcon,
+  MonitorPlay,
 } from 'lucide-react';
 import {
   askNvidiaAI,
   getMaterialAccessUrl,
   fetchMediaStreamBuffer,
 } from '../../services/nvidiaAiService';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 import { extractStoragePath } from '../../services/chatMediaCache';
 import { getYouTubeEmbedUrl } from './libraryUtils';
 import { extractReaderArtifact } from '../ai/aiUxUtils';
@@ -69,8 +72,8 @@ const STROKE_WIDTHS = [
 const TIMER_PRESETS_MIN = [5, 10, 15, 30, 45];
 
 const READER_PROMPTS = [
-  'Ushbu sahifadagi mavzuni sinfda sodda tushuntirib ber',
-  "O'quvchilar uchun 3 ta hayotiy misol tuz",
+  'Shu betni qiziqarli va sodda tushuntirib ber',
+  "O'quvchilar uchun 3 ta hayotiy misol va qoida taxtasi tuz",
   'Dars oxirida tekshirish uchun 5 ta tezkor savol ber',
 ];
 
@@ -140,12 +143,20 @@ export default function FullscreenClassroomReader({
   const [timerInitialSeconds, setTimerInitialSeconds] = useState(15 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // Collapsible right-side Book Assistant (starts collapsed so book gets >= 85% viewport!)
+  // Collapsible right-side AI Dars Taxtasi & Book Assistant (starts collapsed so book gets full viewport)
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [aiInput, setAiInput] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiMessages, setAiMessages] = useState([]);
-  // Expandable Artifact Viewer for long explanations, examples, games & exercises
+  // Live pdfjs-dist page text cache for context-aware open-page AI & visual generation
+  const pageTextCacheRef = useRef({});
+  const [currentPageText, setCurrentPageText] = useState('');
+  // Classroom Visual / Image Generator inside AI Dars Taxtasi
+  const [visualComposerOpen, setVisualComposerOpen] = useState(false);
+  const [visualPrompt, setVisualPrompt] = useState('');
+  const [visualStyle, setVisualStyle] = useState('diagram'); // 'illustration' | 'diagram'
+  const [visualLoading, setVisualLoading] = useState(false);
+  // Expandable Artifact Viewer for long explanations, examples, games & generated visuals
   const [activeArtifact, setActiveArtifact] = useState(null);
   const [artifactMode, setArtifactMode] = useState('split'); // 'split' | 'presentation'
 
@@ -346,6 +357,47 @@ export default function FullscreenClassroomReader({
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, [renderPdfPages, aiPanelOpen, activeArtifact, artifactMode]);
+
+  // Extract live visible text from the currently open PDF page (for page-aware AI & Visuals)
+  useEffect(() => {
+    const doc = pdfDocRef.current;
+    if (!doc || !pdfReady) {
+      setCurrentPageText(String(material?.desc || '').slice(0, 1400));
+      return;
+    }
+    let cancelled = false;
+    const cacheKey = `${material?.id || 'doc'}_${page}`;
+    if (pageTextCacheRef.current[cacheKey]) {
+      setCurrentPageText(pageTextCacheRef.current[cacheKey]);
+      return;
+    }
+    (async () => {
+      try {
+        const pageNums = [page];
+        if (pageMode === 'double' && page + 1 <= doc.numPages) pageNums.push(page + 1);
+        const parts = [];
+        for (const pNum of pageNums) {
+          const pdfPage = await doc.getPage(pNum);
+          const content = await pdfPage.getTextContent();
+          const line = (content?.items || [])
+            .map((item) => String(item?.str || '').trim())
+            .filter(Boolean)
+            .join(' ');
+          if (line) parts.push(`[${pNum}-bet] ${line}`);
+        }
+        const joined = parts.join('\n').slice(0, 2000);
+        if (!cancelled) {
+          pageTextCacheRef.current[cacheKey] = joined;
+          setCurrentPageText(joined);
+        }
+      } catch {
+        if (!cancelled) setCurrentPageText(String(material?.desc || '').slice(0, 1200));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfReady, page, pageMode, material?.id, material?.desc]);
 
   // Redraw vector strokes for current page whenever strokes or canvas size changes
   const redrawAnnotations = useCallback(() => {
@@ -635,12 +687,22 @@ export default function FullscreenClassroomReader({
     setAiLoading(true);
 
     try {
-      const unitContext = todaysUnit?.unitLabel || 'Unit 1';
-      const unitNumMatch = String(todaysUnit?.unitNumber || unitContext).match(/\d+/);
+      const unitContext = todaysUnit?.unitLabel || `${page}-bet`;
+      const unitNumMatch = String(todaysUnit?.unitNumber || '').match(/\d+/);
       const numericUnit = unitNumMatch ? Number(unitNumMatch[0]) : undefined;
-      const contextPrefix = `Kitob: "${material?.title || 'Darslik'}", Guruh: "${
-        activeGroup?.name || 'Guruh'
-      }", Mavzu: "${unitContext}", Sahifa: ${page}. Savol: ${q}`;
+      const pStart = Math.max(1, page - 1);
+      const pEnd = Math.min(Math.max(1, totalPages), page + 1);
+      const visibleExcerpt = String(currentPageText || '').trim().slice(0, 1400);
+      const contextPrefix = [
+        `Kitob: "${material?.title || 'Darslik'}"`,
+        `Guruh: "${activeGroup?.name || 'Guruh'}"`,
+        `Hozir ochiq sahifa: ${page}-bet (kontekst oralig'i: ${pStart}–${pEnd}-bet)`,
+        visibleExcerpt ? `Ochiq sahifa matni:\n"""\n${visibleExcerpt}\n"""` : '',
+        `Ustoz so'rovi: ${q}`,
+        `Javobni sinfda o'quvchilarga ko'rsatishga qulay qisqa, tushunarli dars taxtasi formatida (qoida + 3 ta misol + sinf uchun tezkor savol) yozing.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
 
       const res = await askNvidiaAI({
         prompt: contextPrefix,
@@ -654,9 +716,22 @@ export default function FullscreenClassroomReader({
       const rawReply = res?.reply || 'Javob tayyorlandi.';
       const extracted = extractReaderArtifact(rawReply, q, {
         bookTitle: material?.title || 'Darslik',
-        unitLabel: unitContext,
+        unitLabel: `${page}-bet`,
         page,
       });
+      const boardArtifact =
+        extracted.artifact ||
+        (rawReply.length >= 160
+          ? {
+              id: `board-${Date.now()}`,
+              kind: 'explanation',
+              kindLabel: 'Dars taxtasi',
+              title: q.slice(0, 72),
+              subtitle: `${material?.title || 'Kitob'} · ${page}-bet`,
+              bookTitle: material?.title || 'Kitob',
+              content: rawReply,
+            }
+          : null);
 
       setAiMessages((prev) => [
         ...prev,
@@ -665,7 +740,7 @@ export default function FullscreenClassroomReader({
           role: 'assistant',
           content: extracted.summaryText || rawReply,
           fullContent: rawReply,
-          artifact: extracted.artifact || null,
+          artifact: boardArtifact,
           sources: Array.isArray(res?.sources) ? res.sources : [],
           thinkingSteps: Array.isArray(res?.thinkingSteps) ? res.thinkingSteps : [],
           durationSec: Number(res?.durationSec) || 0,
@@ -682,6 +757,142 @@ export default function FullscreenClassroomReader({
       ]);
     } finally {
       setAiLoading(false);
+    }
+  };
+
+  const handleGenerateClassroomVisual = async (overrideTopic = '', overrideStyle = null) => {
+    const cleanTopic = String(
+      overrideTopic || visualPrompt || `${material?.title || 'Dars mavzusi'} (${page}-bet)`
+    ).trim();
+    if (!cleanTopic || visualLoading) return;
+    const chosenStyle = overrideStyle || visualStyle || 'diagram';
+
+    setAiPanelOpen(true);
+    setVisualLoading(true);
+    setVisualPrompt('');
+    setVisualComposerOpen(false);
+
+    const userMsg = {
+      id: `vu-${Date.now()}`,
+      role: 'user',
+      content: `Vizual ${chosenStyle === 'diagram' ? 'diagramma' : 'rasm'} yaratish: ${cleanTopic}`,
+    };
+    setAiMessages((prev) => [...prev, userMsg]);
+
+    try {
+      const token =
+        typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null;
+      const resp = await fetch(resolveApiUrl('/api/library/generate-visual'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          prompt: cleanTopic,
+          topic: cleanTopic,
+          bookId: material?.id || '',
+          bookTitle: material?.title || 'BIS Kutubxona',
+          page,
+          pageText: currentPageText,
+          style: chosenStyle,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.visual?.imageUrl) {
+        throw new Error(data?.error || "Vizual tasvirni yaratib bo'lmadi");
+      }
+
+      const v = data.visual;
+      const visualArtifact = {
+        id: v.id || `vis-${Date.now()}`,
+        kind: 'visual',
+        kindLabel: v.source === 'flux' ? 'AI Vizual tasvir' : 'Sinf vizual sxemasi',
+        title: v.title || cleanTopic,
+        subtitle: `${material?.title || 'Kitob'} · ${page}-bet`,
+        bookTitle: material?.title || 'Kitob',
+        imageUrl: v.imageUrl,
+        mimeType: v.mimeType || 'image/png',
+        caption: v.caption || '',
+        content: v.caption || v.title || '',
+        source: v.source,
+      };
+
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `va-${Date.now()}`,
+          role: 'assistant',
+          content: v.caption || `"${cleanTopic}" mavzusi bo'yicha sinf uchun vizual tasvir tayyorlandi.`,
+          artifact: visualArtifact,
+        },
+      ]);
+      setActiveArtifact(visualArtifact);
+      setArtifactMode('split');
+    } catch (err) {
+      setAiMessages((prev) => [
+        ...prev,
+        {
+          id: `verr-${Date.now()}`,
+          role: 'assistant',
+          content: err?.message || "Vizual tasvir yaratishda xatolik yuz berdi.",
+        },
+      ]);
+    } finally {
+      setVisualLoading(false);
+    }
+  };
+
+  // Current 3-mode view state derived cleanly from activeArtifact & aiPanelOpen
+  const readerViewMode =
+    activeArtifact && artifactMode === 'presentation'
+      ? 'presentation'
+      : aiPanelOpen || activeArtifact
+        ? 'split'
+        : 'book';
+
+  const latestArtifact = useMemo(() => {
+    if (activeArtifact) return activeArtifact;
+    for (let i = aiMessages.length - 1; i >= 0; i--) {
+      if (aiMessages[i]?.artifact) return aiMessages[i].artifact;
+    }
+    return null;
+  }, [activeArtifact, aiMessages]);
+
+  const handleSelectViewMode = (modeId) => {
+    if (modeId === 'book') {
+      setAiPanelOpen(false);
+      setActiveArtifact(null);
+      setArtifactMode('split');
+    } else if (modeId === 'split') {
+      setAiPanelOpen(true);
+      if (activeArtifact) setArtifactMode('split');
+    } else if (modeId === 'presentation') {
+      if (latestArtifact) {
+        setActiveArtifact(latestArtifact);
+        setArtifactMode('presentation');
+      } else {
+        // Create an instant open-page classroom summary presentation card if nothing generated yet
+        const quickBoard = {
+          id: `board-page-${page}`,
+          kind: 'explanation',
+          kindLabel: 'Sinf taqdimot taxtasi',
+          title: `${material?.title || 'Darslik'} — ${page}-bet`,
+          subtitle: `${activeGroup?.name || 'Sinf'} · Taqdimot rejimi`,
+          bookTitle: material?.title || 'Darslik',
+          content: [
+            `# ${material?.title || 'Darslik'} (${page}-bet)`,
+            '',
+            currentPageText
+              ? currentPageText
+              : material?.desc ||
+                "AI Dars Taxtasi orqali shu bet bo'yicha tushuntirish yoki vizual sxema yaratib, bu oynada butun sinfga kattalashtirib ko'rsatishingiz mumkin.",
+          ].join('\n'),
+        };
+        setActiveArtifact(quickBoard);
+        setArtifactMode('presentation');
+      }
     }
   };
 
@@ -714,10 +925,15 @@ export default function FullscreenClassroomReader({
             <div className="flex items-center gap-1.5 text-[11.5px] text-slate-400 truncate">
               <Users size={11} className="text-indigo-300 shrink-0" />
               <span className="font-semibold text-indigo-200">{activeGroup?.name || 'Darslik'}</span>
-              {todaysUnit?.unitLabel && (
+              {!material?.isLibraryExtra && todaysUnit?.unitLabel ? (
                 <>
                   <span>·</span>
                   <span className="text-emerald-300 font-semibold">{todaysUnit.unitLabel}</span>
+                </>
+              ) : (
+                <>
+                  <span>·</span>
+                  <span className="text-sky-300 font-semibold">Kutubxona · {page}-bet</span>
                 </>
               )}
             </div>
@@ -940,18 +1156,50 @@ export default function FullscreenClassroomReader({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setAiPanelOpen((p) => !p)}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border text-[12px] font-semibold transition cursor-pointer ${
-              aiPanelOpen
-                ? 'border-indigo-400/50 bg-indigo-600/25 text-indigo-200'
-                : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
-            }`}
+          {/* 3-Mode Classroom Layout Switcher: Faqat kitob | Yonma-yon | Taqdimot */}
+          <div
+            data-testid="reader-view-mode-switcher"
+            className="inline-flex items-center rounded-xl border border-white/[0.12] bg-white/[0.04] p-0.5"
+            role="group"
+            aria-label="Ko'rinish rejimlari"
           >
-            {aiPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-            <span className="hidden sm:inline">Yordamchi</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => handleSelectViewMode('book')}
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition cursor-pointer ${
+                readerViewMode === 'book'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <BookOpen size={12} />
+              <span className="hidden md:inline">Faqat kitob</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectViewMode('split')}
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition cursor-pointer ${
+                readerViewMode === 'split'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              {aiPanelOpen ? <PanelRightClose size={12} /> : <PanelRightOpen size={12} />}
+              <span>Yonma-yon</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectViewMode('presentation')}
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11.5px] font-semibold transition cursor-pointer ${
+                readerViewMode === 'presentation'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <MonitorPlay size={12} />
+              <span className="hidden sm:inline">Taqdimot</span>
+            </button>
+          </div>
 
           <button
             type="button"
@@ -1156,7 +1404,10 @@ export default function FullscreenClassroomReader({
                 <div className="flex items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                   <div>
                     <div className="text-[13px] font-semibold text-indigo-300">
-                      {todaysUnit?.unitLabel || 'Unit 1'} · {material.level || 'Darslik'}
+                      {!material?.isLibraryExtra && todaysUnit?.unitLabel
+                        ? `${todaysUnit.unitLabel} · `
+                        : ''}
+                      {material.cefrLevel || material.level || 'Kutubxona kitobi'}
                     </div>
                     <h2 className="mt-1 text-[24px] font-bold text-white leading-tight">
                       {material.title}
@@ -1210,18 +1461,21 @@ export default function FullscreenClassroomReader({
           />
         )}
 
-        {/* Collapsible Right Sidebar: Book Assistant (starts collapsed) */}
+        {/* Collapsible Right Sidebar: AI Dars Taxtasi & Book Assistant */}
         {aiPanelOpen && (
-          <aside className="w-[330px] sm:w-[360px] shrink-0 border-l border-white/[0.08] bg-[#151922] flex flex-col min-h-0">
+          <aside
+            data-testid="reader-ai-board-panel"
+            className="w-[340px] sm:w-[380px] shrink-0 border-l border-white/[0.08] bg-[#151922] flex flex-col min-h-0"
+          >
             <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <GraduationCap size={16} className="text-indigo-400 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[13.5px] font-bold text-white truncate">
-                    Kitob yordamchisi
+                    AI Dars Taxtasi va Yordamchi
                   </div>
-                  <div className="text-[11.5px] text-slate-400 truncate">
-                    {todaysUnit?.unitLabel || 'Darslik'} · {page}-bet
+                  <div className="text-[11.5px] text-slate-400 truncate tabular-nums">
+                    Ochiq sahifa: {page}-bet · {Math.max(1, page - 1)}–{Math.min(totalPages, page + 1)} kontekst
                   </div>
                 </div>
               </div>
@@ -1235,12 +1489,100 @@ export default function FullscreenClassroomReader({
               </button>
             </div>
 
+            {/* Quick Classroom Visual / Diagram Generator Bar */}
+            <div className="px-3.5 py-2.5 border-b border-white/[0.07] bg-[#11151E] space-y-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  id="btnToggleVisualComposer"
+                  onClick={() => setVisualComposerOpen((v) => !v)}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition cursor-pointer ${
+                    visualComposerOpen
+                      ? 'border-indigo-400 bg-indigo-600/25 text-indigo-200'
+                      : 'border-white/[0.1] bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]'
+                  }`}
+                >
+                  <ImageIcon size={13} />
+                  <span>Rasm / Diagramma yaratish</span>
+                </button>
+                <button
+                  type="button"
+                  id="btnQuickPageDiagram"
+                  disabled={visualLoading}
+                  onClick={() =>
+                    handleGenerateClassroomVisual(
+                      `${material?.title || 'Dars mavzusi'} (${page}-bet asosiy tushunchasi)`,
+                      'diagram'
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] font-semibold disabled:opacity-50 transition cursor-pointer shrink-0"
+                >
+                  {visualLoading ? <Loader2 size={12} className="animate-spin" /> : <MonitorPlay size={12} />}
+                  <span>Shu bet sxemasi</span>
+                </button>
+              </div>
+
+              {visualComposerOpen && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleGenerateClassroomVisual();
+                  }}
+                  className="space-y-2 pt-1"
+                >
+                  <input
+                    type="text"
+                    value={visualPrompt}
+                    onChange={(e) => setVisualPrompt(e.target.value)}
+                    placeholder="Masalan: Past Continuous timeline yoki Airport vocabulary..."
+                    aria-label="Rasm yoki diagramma mavzusi"
+                    className="w-full h-8 rounded-lg border border-white/[0.12] bg-[#0D1117] px-2.5 text-[12.5px] text-white placeholder:text-slate-500 outline-none focus:border-indigo-400"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="inline-flex rounded-lg border border-white/[0.1] bg-white/[0.03] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setVisualStyle('illustration')}
+                        className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                          visualStyle === 'illustration'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Illyustratsiya
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVisualStyle('diagram')}
+                        className={`px-2 py-1 rounded-md font-semibold cursor-pointer ${
+                          visualStyle === 'diagram'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Sxema
+                      </button>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={visualLoading || !visualPrompt.trim()}
+                      className="inline-flex items-center gap-1 h-7 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11.5px] font-semibold disabled:opacity-45 cursor-pointer"
+                    >
+                      {visualLoading ? <Loader2 size={12} className="animate-spin" /> : <ImageIcon size={12} />}
+                      <span>Yaratish</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3 select-text">
               {aiMessages.length === 0 ? (
-                <div className="space-y-2.5 pt-2">
+                <div className="space-y-2.5 pt-1">
                   <p className="text-[12.5px] text-slate-400 leading-relaxed">
-                    Dars jarayonida shu sahifa bo&apos;yicha tezkor tushuntirish, misol yoki
-                    sinf uchun o&apos;yin/savollar so&apos;rang.
+                    Hozir ochiq turgan <strong className="text-slate-200">{page}-bet</strong>{' '}
+                    bo&apos;yicha qiziqarli tushuntirish, doska qoidasi, hayotiy misol yoki sinf
+                    uchun vizual rasm yarating.
                   </p>
                   <div className="space-y-1.5">
                     {READER_PROMPTS.map((prompt, idx) => (
@@ -1292,12 +1634,12 @@ export default function FullscreenClassroomReader({
                 ))
               )}
 
-              {aiLoading && (
+              {(aiLoading || visualLoading) && (
                 <div className="px-1">
                   <AiThinkingIndicator
                     groupName={activeGroup?.name || ''}
                     bookTitle={material?.title || ''}
-                    unitLabel={todaysUnit?.unitLabel || ''}
+                    unitLabel={visualLoading ? `${page}-bet uchun vizual tayyorlanmoqda` : `${page}-bet`}
                   />
                 </div>
               )}
@@ -1315,13 +1657,13 @@ export default function FullscreenClassroomReader({
                 type="text"
                 value={aiInput}
                 onChange={(e) => setAiInput(e.target.value)}
-                placeholder="Shu sahifa bo'yicha savol yozing..."
-                disabled={aiLoading}
+                placeholder={`${page}-bet bo'yicha savol yozing...`}
+                disabled={aiLoading || visualLoading}
                 className="flex-1 h-9 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3 text-[13px] text-white placeholder:text-slate-400 outline-none focus:border-indigo-400"
               />
               <button
                 type="submit"
-                disabled={aiLoading || !aiInput.trim()}
+                disabled={aiLoading || visualLoading || !aiInput.trim()}
                 aria-label="Yuborish"
                 className="h-9 w-9 inline-flex items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-40 cursor-pointer"
               >

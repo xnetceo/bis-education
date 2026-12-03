@@ -802,3 +802,454 @@ export function computeHomeworkEvidenceMetrics(params: {
     grammarSignals,
   };
 }
+
+// ============================================================================
+// 8. 7-TYPE CLASSROOM EXERCISE VALIDATOR, STUB BLOCKER & GROUNDED FALLBACK
+// ============================================================================
+
+export type ClassroomExerciseType =
+  | 'mcq'
+  | 'fill_blank'
+  | 'word_bank'
+  | 'matching'
+  | 'sentence_reorder'
+  | 'error_correction'
+  | 'vocab_audio';
+
+export const ALL_CLASSROOM_EXERCISE_TYPES: ClassroomExerciseType[] = [
+  'mcq',
+  'fill_blank',
+  'word_bank',
+  'matching',
+  'sentence_reorder',
+  'error_correction',
+  'vocab_audio',
+];
+
+export interface MatchingPair {
+  left: string;
+  right: string;
+}
+
+export interface ValidatedExerciseQuestion {
+  id: string;
+  type: ClassroomExerciseType;
+  prompt: string;
+  options: string[];
+  word_bank?: string[];
+  pairs?: MatchingPair[];
+  tokens?: string[];
+  erroneous_sentence?: string;
+  error_segment?: string;
+  target_word?: string;
+  phonetic?: string;
+  audio_text?: string;
+  correct_answer: string;
+  explanation_uz: string;
+  source_page: number;
+}
+
+export const BANNED_STUB_PATTERNS: RegExp[] = [
+  /contextually accurate form/i,
+  /incorrect tense form/i,
+  /unrelated lexical choice/i,
+  /incomplete phrase/i,
+  /\[object\s+object\]/i,
+  /lorem ipsum/i,
+  /\bsample question\b/i,
+  /\bplaceholder\b/i,
+  /choose the option that best fits the context of/i,
+  /evaluate whether the main concept in/i,
+  /^\s*option\s+[a-d]\s*$/i,
+  /^\s*answer\s+[a-d]\s*$/i,
+];
+
+export function stripLeadingChoicePrefix(text: unknown): string {
+  let clean = String(text ?? '').trim();
+  // Strip repeated A) A) / B. / 1) prefixes cleanly
+  for (let i = 0; i < 3; i++) {
+    const next = clean.replace(/^(?:[A-Da-d]|[1-9])[\)\.\:]\s+/, '').trim();
+    if (next === clean) break;
+    clean = next;
+  }
+  return clean;
+}
+
+export function normalizeExerciseType(raw: unknown): ClassroomExerciseType {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'mcq' || s === 'multiple_choice' || s === 'abcd' || s === 'tfng') return 'mcq';
+  if (s === 'fill_blank' || s === 'gap_fill' || s === 'cloze' || s === 'fill_in_blank') return 'fill_blank';
+  if (s === 'word_bank' || s === 'wordbank' || s === 'bank') return 'word_bank';
+  if (s === 'matching' || s === 'matching_headings' || s === 'match') return 'matching';
+  if (s === 'sentence_reorder' || s === 'reorder' || s === 'word_order' || s === 'sentence_transformation') {
+    return 'sentence_reorder';
+  }
+  if (s === 'error_correction' || s === 'fix_error' || s === 'grammar_fix') return 'error_correction';
+  if (s === 'vocab_audio' || s === 'dictation' || s === 'vocab' || s === 'audio') return 'vocab_audio';
+  return 'mcq';
+}
+
+export function normalizeAllowedExerciseTypes(raw: unknown): ClassroomExerciseType[] {
+  if (!Array.isArray(raw) || raw.length === 0) return ALL_CLASSROOM_EXERCISE_TYPES;
+  const set = new Set<ClassroomExerciseType>();
+  for (const item of raw) {
+    set.add(normalizeExerciseType(item));
+  }
+  return set.size > 0 ? Array.from(set) : ALL_CLASSROOM_EXERCISE_TYPES;
+}
+
+export function containsBannedStubText(value: unknown): boolean {
+  const str = String(value ?? '').trim();
+  if (!str) return false;
+  return BANNED_STUB_PATTERNS.some((re) => re.test(str));
+}
+
+export function isStubOrCorruptQuestion(q: Partial<ValidatedExerciseQuestion> | null | undefined): boolean {
+  if (!q || typeof q !== 'object') return true;
+  const prompt = String(q.prompt || '').trim();
+  const answer = String(q.correct_answer || '').trim();
+  const explanation = String(q.explanation_uz || '').trim();
+
+  if (prompt.length < 10 || answer.length < 1) return true;
+  if (containsBannedStubText(prompt) || containsBannedStubText(answer) || containsBannedStubText(explanation)) {
+    return true;
+  }
+
+  const options = Array.isArray(q.options) ? q.options : [];
+  if (options.some((o) => containsBannedStubText(o) || /\b[A-D]\)\s*[A-D]\)/i.test(String(o)))) {
+    return true;
+  }
+
+  const type = normalizeExerciseType(q.type);
+  if (type === 'mcq') {
+    const uniqueOpts = new Set(options.map((o) => stripLeadingChoicePrefix(o).toLowerCase()).filter(Boolean));
+    if (uniqueOpts.size < 3) return true;
+  } else if (type === 'matching') {
+    const validPairs = (q.pairs || []).filter(
+      (p) =>
+        p &&
+        String(p.left || '').trim().length >= 2 &&
+        String(p.right || '').trim().length >= 2 &&
+        !containsBannedStubText(p.left) &&
+        !containsBannedStubText(p.right)
+    );
+    if (validPairs.length < 3) return true;
+  } else if (type === 'word_bank') {
+    const bank = (q.word_bank || []).map((w) => String(w || '').trim()).filter(Boolean);
+    if (bank.length < 3) return true;
+  } else if (type === 'sentence_reorder') {
+    const tokens = (q.tokens || []).map((t) => String(t || '').trim()).filter(Boolean);
+    if (tokens.length < 4) return true;
+  } else if (type === 'error_correction') {
+    const errSent = String(q.erroneous_sentence || '').trim();
+    if (errSent && errSent.toLowerCase() === answer.toLowerCase()) return true;
+  }
+
+  return false;
+}
+
+export function sanitizeAndValidateQuestions(
+  rawQuestions: unknown,
+  opts?: {
+    allowedTypes?: ClassroomExerciseType[];
+    defaultPage?: number;
+    pageStart?: number;
+    pageEnd?: number;
+  }
+): ValidatedExerciseQuestion[] {
+  if (!Array.isArray(rawQuestions)) return [];
+  const allowedSet = new Set(
+    opts?.allowedTypes && opts.allowedTypes.length > 0 ? opts.allowedTypes : ALL_CLASSROOM_EXERCISE_TYPES
+  );
+  const fallbackPage = Math.max(1, Number(opts?.defaultPage) || Number(opts?.pageStart) || 1);
+  const minPage = opts?.pageStart && opts.pageStart > 0 ? opts.pageStart : 1;
+  const maxPage = opts?.pageEnd && opts.pageEnd >= minPage ? opts.pageEnd : 99999;
+
+  const out: ValidatedExerciseQuestion[] = [];
+  const seenPrompts = new Set<string>();
+
+  for (let i = 0; i < rawQuestions.length; i++) {
+    const raw = rawQuestions[i] as any;
+    if (!raw || typeof raw !== 'object') continue;
+
+    const type = normalizeExerciseType(raw.type);
+    if (!allowedSet.has(type)) continue;
+
+    const prompt = String(raw.prompt ?? raw.question ?? '').trim();
+    let correctAnswer = stripLeadingChoicePrefix(raw.correct_answer ?? raw.answer ?? '');
+    const explanationUz =
+      String(raw.explanation_uz ?? raw.explanation ?? '').trim() ||
+      "Tanlangan betdagi qoida va matn mazmuniga asoslangan to'g'ri javob.";
+
+    let sourcePage = Number(raw.source_page ?? raw.page ?? fallbackPage);
+    if (!Number.isFinite(sourcePage) || sourcePage < 1) sourcePage = fallbackPage;
+    if (sourcePage < minPage || sourcePage > maxPage) sourcePage = fallbackPage;
+
+    // Clean options without duplicate A) A) prefixes and without [object Object]
+    const rawOptions: string[] = Array.isArray(raw.options)
+      ? raw.options
+          .map((item: any) => {
+            if (typeof item === 'string') return stripLeadingChoicePrefix(item);
+            if (item && typeof item === 'object') {
+              return stripLeadingChoicePrefix(item.text ?? item.label ?? item.value ?? '');
+            }
+            return '';
+          })
+          .filter((s: string) => s.length > 0 && !containsBannedStubText(s))
+      : [];
+
+    const dedupOptions: string[] = [];
+    const optSeen = new Set<string>();
+    for (const o of rawOptions) {
+      const k = o.toLowerCase();
+      if (!optSeen.has(k)) {
+        optSeen.add(k);
+        dedupOptions.push(o);
+      }
+    }
+
+    // Resolve letter-only correct_answer ("A", "B", "C", "D") to exact option text for MCQ
+    if (type === 'mcq' && dedupOptions.length >= 3) {
+      const letterMatch = correctAnswer.match(/^([A-D])$/i);
+      if (letterMatch) {
+        const idx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
+        if (dedupOptions[idx]) correctAnswer = dedupOptions[idx];
+      } else if (
+        correctAnswer &&
+        !dedupOptions.some((o) => o.toLowerCase() === correctAnswer.toLowerCase())
+      ) {
+        // Check partial match, otherwise match first non-empty option if needed
+        const partial = dedupOptions.find(
+          (o) =>
+            o.toLowerCase().includes(correctAnswer.toLowerCase()) ||
+            correctAnswer.toLowerCase().includes(o.toLowerCase())
+        );
+        if (partial) correctAnswer = partial;
+      }
+    }
+
+    // Parse matching pairs cleanly
+    const pairs: MatchingPair[] = Array.isArray(raw.pairs)
+      ? raw.pairs
+          .map((p: any) => ({
+            left: String(p?.left ?? p?.term ?? p?.item ?? '').trim(),
+            right: String(p?.right ?? p?.match ?? p?.definition ?? '').trim(),
+          }))
+          .filter((p: MatchingPair) => p.left.length >= 2 && p.right.length >= 2)
+      : [];
+
+    if (type === 'matching' && pairs.length >= 3 && !correctAnswer) {
+      correctAnswer = pairs.map((p, idx) => `${idx + 1}) ${p.left} -> ${p.right}`).join('; ');
+    }
+
+    // Parse word_bank cleanly
+    let wordBank: string[] | undefined = Array.isArray(raw.word_bank)
+      ? Array.from(
+          new Set(
+            raw.word_bank
+              .map((w: any) => String(w ?? '').trim())
+              .filter((w: string) => w.length > 0 && !containsBannedStubText(w))
+          )
+        )
+      : undefined;
+    if (type === 'word_bank') {
+      if ((!wordBank || wordBank.length < 3) && dedupOptions.length >= 3) {
+        wordBank = dedupOptions.slice(0, 6);
+      }
+      if (wordBank && correctAnswer && !wordBank.some((w) => w.toLowerCase() === correctAnswer.toLowerCase())) {
+        wordBank = [correctAnswer, ...wordBank].slice(0, 6);
+      }
+    }
+
+    // Parse sentence_reorder tokens cleanly
+    const tokens: string[] | undefined = Array.isArray(raw.tokens)
+      ? raw.tokens.map((t: any) => String(t ?? '').trim()).filter(Boolean)
+      : type === 'sentence_reorder' && correctAnswer.split(/\s+/).length >= 4
+        ? correctAnswer
+            .replace(/[.?!]+$/, '')
+            .split(/\s+/)
+            .slice()
+            .sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+        : undefined;
+
+    const erroneousSentence = raw.erroneous_sentence
+      ? String(raw.erroneous_sentence).trim()
+      : undefined;
+    const errorSegment = raw.error_segment ? String(raw.error_segment).trim() : undefined;
+    const targetWord = raw.target_word
+      ? String(raw.target_word).trim()
+      : type === 'vocab_audio'
+        ? correctAnswer.split(/\s+/)[0]
+        : undefined;
+    const phonetic = raw.phonetic ? String(raw.phonetic).trim() : undefined;
+    const audioText = raw.audio_text
+      ? String(raw.audio_text).trim()
+      : type === 'vocab_audio'
+        ? correctAnswer
+        : undefined;
+
+    const candidate: ValidatedExerciseQuestion = {
+      id: String(raw.id || `q_${out.length + 1}`),
+      type,
+      prompt,
+      options: type === 'mcq' ? dedupOptions.slice(0, 4) : [],
+      ...(wordBank && wordBank.length >= 3 ? { word_bank: wordBank } : {}),
+      ...(pairs.length >= 3 ? { pairs: pairs.slice(0, 6) } : {}),
+      ...(tokens && tokens.length >= 4 ? { tokens } : {}),
+      ...(erroneousSentence ? { erroneous_sentence: erroneousSentence } : {}),
+      ...(errorSegment ? { error_segment: errorSegment } : {}),
+      ...(targetWord ? { target_word: targetWord } : {}),
+      ...(phonetic ? { phonetic } : {}),
+      ...(audioText ? { audio_text: audioText } : {}),
+      correct_answer: correctAnswer,
+      explanation_uz: explanationUz,
+      source_page: Math.floor(sourcePage),
+    };
+
+    if (isStubOrCorruptQuestion(candidate)) continue;
+    const promptKey = candidate.prompt.toLowerCase().slice(0, 120);
+    if (seenPrompts.has(promptKey)) continue;
+    seenPrompts.add(promptKey);
+    out.push({ ...candidate, id: `q_${out.length + 1}` });
+  }
+
+  return out;
+}
+
+/**
+ * Deterministic, real-text grounded exercise builder used ONLY when external AI endpoints
+ * are completely unreachable. Derives genuine exercises strictly from actual sentences and
+ * vocabulary found in the book's selected pages — NEVER fake "Contextually accurate form" stubs!
+ */
+export function buildGroundedExercisesFromPassages(params: {
+  chunks: Array<{ content: string; page_number?: number }>;
+  bookTitle: string;
+  allowedTypes: ClassroomExerciseType[];
+  count: number;
+  pageStart?: number;
+  pageEnd?: number;
+}): ValidatedExerciseQuestion[] {
+  const allowed =
+    params.allowedTypes.length > 0 ? params.allowedTypes : ALL_CLASSROOM_EXERCISE_TYPES;
+  const fallbackPage = Math.max(1, Number(params.pageStart) || Number(params.chunks[0]?.page_number) || 1);
+
+  const sentenceEntries: Array<{ text: string; page: number }> = [];
+  for (const ch of params.chunks) {
+    const pNum = Math.max(1, Number(ch.page_number) || fallbackPage);
+    const sents = String(ch.content || '')
+      .replace(/\s+/g, ' ')
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 35 && s.length <= 190 && /[A-Za-z]{4,}/.test(s));
+    for (const s of sents) {
+      sentenceEntries.push({ text: s, page: pNum });
+    }
+  }
+
+  const vocabPool = extractKeyVocabularyFromChunks(
+    params.chunks.map((c) => ({ content: c.content, page_number: c.page_number || fallbackPage })),
+    24
+  );
+  const words = vocabPool.map((v) => v.word).filter((w) => w.length >= 4);
+
+  const generated: ValidatedExerciseQuestion[] = [];
+  const targetCount = Math.max(4, Math.min(12, params.count || 6));
+
+  for (let i = 0; i < sentenceEntries.length && generated.length < targetCount; i++) {
+    const entry = sentenceEntries[i];
+    const desiredType = allowed[generated.length % allowed.length];
+    const tokensInSentence = entry.text.match(/[A-Za-z][A-Za-z'-]{3,}/g) || [];
+    const contentWord =
+      tokensInSentence.find(
+        (w) =>
+          w.length >= 5 &&
+          !/^(there|their|about|which|would|could|should|these|those|where|while|after|before|between)$/i.test(w)
+      ) || tokensInSentence[0];
+
+    if (!contentWord) continue;
+    const blanked = entry.text.replace(new RegExp(`\\b${contentWord}\\b`), '___');
+    if (blanked === entry.text) continue;
+
+    const distractors = words
+      .filter((w) => w.toLowerCase() !== contentWord.toLowerCase())
+      .slice(0, 12);
+    const pickedDistractors: string[] = [];
+    for (let d = 0; d < distractors.length && pickedDistractors.length < 3; d++) {
+      const candidate = distractors[(i * 3 + d) % distractors.length];
+      if (!pickedDistractors.includes(candidate)) pickedDistractors.push(candidate);
+    }
+
+    if (desiredType === 'mcq' && pickedDistractors.length >= 3) {
+      const opts = [contentWord, ...pickedDistractors].sort((a, b) => a.localeCompare(b));
+      generated.push({
+        id: `q_${generated.length + 1}`,
+        type: 'mcq',
+        prompt: `Complete the sentence from ${params.bookTitle} (${entry.page}-bet): "${blanked}"`,
+        options: opts,
+        correct_answer: contentWord,
+        explanation_uz: `Kitobning ${entry.page}-betidagi matn mazmuniga ko'ra bo'sh joyga "${contentWord}" so'zi to'g'ri keladi.`,
+        source_page: entry.page,
+      });
+    } else if (desiredType === 'word_bank' && pickedDistractors.length >= 3) {
+      const bank = [contentWord, ...pickedDistractors].sort((a, b) => a.localeCompare(b));
+      generated.push({
+        id: `q_${generated.length + 1}`,
+        type: 'word_bank',
+        prompt: `Choose the right word from the bank to complete: "${blanked}"`,
+        options: [],
+        word_bank: bank,
+        correct_answer: contentWord,
+        explanation_uz: `So'z bankidan kontekstga aniq mos tushadigan so'z: "${contentWord}" (${entry.page}-bet).`,
+        source_page: entry.page,
+      });
+    } else if (desiredType === 'sentence_reorder') {
+      const cleanWords = entry.text
+        .replace(/[.?!]+$/, '')
+        .split(/\s+/)
+        .filter(Boolean);
+      if (cleanWords.length >= 5 && cleanWords.length <= 14) {
+        const shuffled = cleanWords.slice().sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+        generated.push({
+          id: `q_${generated.length + 1}`,
+          type: 'sentence_reorder',
+          prompt: `Put the words in the correct order to rebuild the sentence (${entry.page}-bet):`,
+          options: [],
+          tokens: shuffled,
+          correct_answer: entry.text,
+          explanation_uz: `Ingliz tilida ega-kesim-to'ldiruvchi tartibiga ko'ra to'g'ri gap: "${entry.text}".`,
+          source_page: entry.page,
+        });
+      }
+    } else if (desiredType === 'vocab_audio') {
+      generated.push({
+        id: `q_${generated.length + 1}`,
+        type: 'vocab_audio',
+        prompt: `Listen carefully and write the key term from ${entry.page}-bet used in: "${blanked}"`,
+        options: [],
+        target_word: contentWord,
+        audio_text: entry.text,
+        correct_answer: contentWord,
+        explanation_uz: `Diktant va talaffuz uchun ${entry.page}-betdagi asosiy tayanch so'z: "${contentWord}".`,
+        source_page: entry.page,
+      });
+    } else {
+      generated.push({
+        id: `q_${generated.length + 1}`,
+        type: 'fill_blank',
+        prompt: `Fill in the missing word from ${entry.page}-bet: "${blanked}"`,
+        options: [],
+        correct_answer: contentWord,
+        explanation_uz: `${entry.page}-betdagi asl gap mazmuniga ko'ra "${contentWord}" so'zi yoziladi.`,
+        source_page: entry.page,
+      });
+    }
+  }
+
+  return sanitizeAndValidateQuestions(generated, {
+    allowedTypes: allowed,
+    defaultPage: fallbackPage,
+    pageStart: params.pageStart,
+    pageEnd: params.pageEnd,
+  });
+}
+
