@@ -68,6 +68,8 @@ import {
   persistTeacherChatTurn,
   type ThinkingStepItem,
 } from './server/teacherMemory.ts';
+import { registerPdfRenderRoutes } from './server/pdfRenderService.ts';
+import { registerBookPageAiRoutes } from './server/bookPageAiRoutes.ts';
 
 const PORT = 3000;
 const GO_API_BASE = 'http://127.0.0.1:4080';
@@ -1741,6 +1743,20 @@ async function startServer() {
       }
     });
     next();
+  });
+
+  // Register Hybrid HD PDF Page Renderer (PDFium/PyMuPDF/GS + R2 cache + pdfjs WASM assets)
+  registerPdfRenderRoutes(app, {
+    uploadsDir: UPLOADS_DIR,
+    resolveSupabaseConfig: resolveSupabaseStorageConfig,
+    verifyBearerWithGo,
+  });
+
+  // Register Live Page-Aware Book AI Side Panel routes (OCR fallback + non-Gemini LLM chain)
+  registerBookPageAiRoutes(app, {
+    uploadsDir: UPLOADS_DIR,
+    resolveSupabaseConfig: resolveSupabaseStorageConfig,
+    verifyBearerWithGo,
   });
 
   // Register Unified Library RAG, Lesson Unit Scheduler, Homework AI Review & Supabase Storage Media routes

@@ -403,6 +403,16 @@ export async function finishLiveLessonForTeacher(params: {
     ).catch(() => {});
   }
 
+  // Keep groups.is_live in sync when a live lesson auto-finishes or is ended manually
+  if (isUUID(teacherId) && isUUID(updated.groupId)) {
+    await sbRest(
+      'PATCH',
+      `groups?group_id=eq.${encodeURIComponent(updated.groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`,
+      { is_live: false },
+      'return=minimal'
+    ).catch(() => {});
+  }
+
   upsertLocalLiveSession(updated);
 
   const copy = buildLessonFinishedNotificationCopy(updated.groupName, updated.durationMinutes);
@@ -430,12 +440,122 @@ export async function finishLiveLessonForTeacher(params: {
     },
     teacherId
   );
+  broadcastWsEvent(
+    'lesson:live_changed',
+    {
+      groupId: updated.groupId,
+      groupName: updated.groupName,
+      isLive: false,
+      endedAt,
+    },
+    teacherId
+  );
 
   return {
     ok: true,
     session: updated,
     notified,
     notificationTitle: copy.title,
+  };
+}
+
+export async function sweepExpiredLiveLessonSessions(opts?: {
+  nowMs?: number;
+  sessionsOverride?: LiveLessonSession[];
+  finishSession?: (params: {
+    teacherId: string;
+    sessionId: string;
+  }) => Promise<{ ok: boolean; notified?: boolean }>;
+}): Promise<{ checkedCount: number; finishedIds: string[]; notifiedIds: string[] }> {
+  const nowMs = typeof opts?.nowMs === 'number' ? opts.nowMs : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const finishFn = opts?.finishSession || finishLiveLessonForTeacher;
+
+  const expiredById = new Map<string, LiveLessonSession>();
+
+  if (Array.isArray(opts?.sessionsOverride)) {
+    for (const s of opts.sessionsOverride) {
+      if (s.status === 'live' && computeRemainingSeconds(s.endsAt, nowMs) <= 0) {
+        expiredById.set(s.id, s);
+      }
+    }
+  } else {
+    // 1) Check Supabase for expired live sessions across all teachers
+    const remoteRows = await sbOptionalGet(
+      `live_lesson_sessions?status=eq.live&ends_at=lte.${encodeURIComponent(nowIso)}&order=ends_at.asc&limit=50`
+    );
+    for (const row of remoteRows) {
+      if (row?.id) {
+        const mapped = mapDbSessionRow(row);
+        if (mapped.status === 'live' && computeRemainingSeconds(mapped.endsAt, nowMs) <= 0) {
+          expiredById.set(mapped.id, mapped);
+        }
+      }
+    }
+
+    // 2) Also check local fallback store in case migration 016 isn't applied yet
+    for (const local of readLocalLiveSessions()) {
+      if (local.status === 'live' && computeRemainingSeconds(local.endsAt, nowMs) <= 0) {
+        if (!expiredById.has(local.id)) {
+          expiredById.set(local.id, local);
+        }
+      }
+    }
+  }
+
+  const finishedIds: string[] = [];
+  const notifiedIds: string[] = [];
+
+  for (const session of expiredById.values()) {
+    try {
+      const res = await finishFn({
+        teacherId: session.teacherId,
+        sessionId: session.id,
+      });
+      if (res?.ok) {
+        finishedIds.push(session.id);
+        if (res.notified) notifiedIds.push(session.id);
+      }
+    } catch {
+      // Isolate individual session failures so remaining sessions still auto-finish
+    }
+  }
+
+  return {
+    checkedCount: expiredById.size,
+    finishedIds,
+    notifiedIds,
+  };
+}
+
+export function startLiveLessonAutoFinishScheduler(intervalMs = 30_000): () => void {
+  let running = false;
+  const runTick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await sweepExpiredLiveLessonSessions();
+    } catch (err) {
+      console.error('[LiveLesson AutoFinish Sweep Error]:', err);
+    } finally {
+      running = false;
+    }
+  };
+
+  // Run an initial sweep shortly after startup, then every 30s
+  const initialTimer = setTimeout(() => {
+    void runTick();
+  }, 5_000);
+  if (typeof initialTimer.unref === 'function') initialTimer.unref();
+
+  const timer = setInterval(() => {
+    void runTick();
+  }, Math.max(10_000, intervalMs));
+  if (typeof timer.unref === 'function') timer.unref();
+
+  return () => {
+    clearTimeout(initialTimer);
+    clearInterval(timer);
   };
 }
 
