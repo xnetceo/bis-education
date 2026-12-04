@@ -27,8 +27,6 @@ import {
   FileText,
   Scan,
   Maximize,
-  MonitorPlay,
-  SlidersHorizontal,
 } from 'lucide-react';
 import { getMaterialAccessUrl } from '../../services/nvidiaAiService';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
@@ -68,26 +66,36 @@ export default function FullscreenClassroomReader({
   groupBooks = [],
   activeGroup,
   todaysUnit,
+  initialPage = 1,
+  initialUnit = null,
+  initialUnitTitle = '',
   onClose,
 }) {
+  const safeStartPage = Math.max(1, Math.floor(Number(initialPage) || 1));
   const [activeMaterial, setActiveMaterial] = useState(initialMaterial);
+  const [page, setPage] = useState(safeStartPage);
+  const [totalPages, setTotalPages] = useState(Math.max(1, safeStartPage));
+  const [pageInput, setPageInput] = useState(String(safeStartPage));
+
   useEffect(() => {
     setActiveMaterial(initialMaterial);
   }, [initialMaterial]);
+
+  useEffect(() => {
+    const nextStart = Math.max(1, Math.floor(Number(initialPage) || 1));
+    setPage(nextStart);
+    setPageInput(String(nextStart));
+    setTotalPages((prev) => Math.max(prev, nextStart));
+  }, [initialPage, initialMaterial?.id]);
+
   const material = activeMaterial || initialMaterial;
   const containerRef = useRef(null);
 
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [fitMode, setFitMode] = useState('fit-width'); // 'fit-width' | 'fit-page' | 'custom'
   const [zoom, setZoom] = useState(100);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [pageInput, setPageInput] = useState('1');
   const [pageMode, setPageMode] = useState('single'); // 'single' | 'double'
   const [signedUrl, setSignedUrl] = useState('');
-
-  // Optional Scan Enhancement toggle (default OFF -> enhance=0 preserves crisp original HD PDF render)
-  const [enhanceScan, setEnhanceScan] = useState(false);
 
   // Pro annotation tools (per-page vector strokes locked to page coordinates)
   const [tool, setTool] = useState('pointer'); // 'pointer' | 'highlighter' | 'pen' | 'laser' | 'eraser'
@@ -101,11 +109,10 @@ export default function FullscreenClassroomReader({
   const [timerInitialSeconds, setTimerInitialSeconds] = useState(15 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // 3-Mode Classroom Layout: 'book' (Faqat kitob) | 'split' (Kitob + Yordamchi) | 'presentation' (Taqdimot oynasi)
+  // Clean Classroom Assistant drawer & optional visual artifact modal
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState(null);
   const [artifactMode, setArtifactMode] = useState('presentation'); // 'split' | 'presentation'
-  const [lastPresentationArtifact, setLastPresentationArtifact] = useState(null);
 
   // Live visible page text hint (when client fallback pdfjs extracts text)
   const [currentPageText, setCurrentPageText] = useState('');
@@ -269,7 +276,6 @@ export default function FullscreenClassroomReader({
 
   const handleOpenPresentation = useCallback((artifact) => {
     if (!artifact) return;
-    setLastPresentationArtifact(artifact);
     setActiveArtifact(artifact);
     setArtifactMode('presentation');
   }, []);
@@ -315,7 +321,6 @@ export default function FullscreenClassroomReader({
         caption: v.caption || '',
         content: v.caption || v.title || '',
       };
-      setLastPresentationArtifact(visualArtifact);
       setActiveArtifact(visualArtifact);
       setArtifactMode('presentation');
     } catch {
@@ -325,47 +330,12 @@ export default function FullscreenClassroomReader({
     }
   };
 
-  const readerViewMode =
-    activeArtifact && artifactMode === 'presentation'
-      ? 'presentation'
-      : aiPanelOpen
-        ? 'split'
-        : 'book';
-
-  const handleSelectViewMode = (modeId) => {
-    if (modeId === 'book') {
-      setAiPanelOpen(false);
-      setActiveArtifact(null);
-      setArtifactMode('presentation');
-    } else if (modeId === 'split') {
-      setActiveArtifact(null);
-      setAiPanelOpen(true);
-    } else if (modeId === 'presentation') {
-      if (lastPresentationArtifact) {
-        setActiveArtifact(lastPresentationArtifact);
-        setArtifactMode('presentation');
-      } else {
-        const quickBoard = {
-          id: `board-page-${page}`,
-          kind: 'explanation',
-          kindLabel: 'Taqdimot oynasi',
-          title: `${material?.title || 'Darslik'} — ${page}-bet`,
-          subtitle: `${activeGroup?.name || 'Sinf'} · ${page}-bet`,
-          bookTitle: material?.title || 'Darslik',
-          content: [
-            `# ${material?.title || 'Darslik'} (${page}-bet)`,
-            '',
-            currentPageText ||
-              material?.desc ||
-              "Kitob + Yordamchi rejimida «Tushuntirib ber», «Shu betdan test tuz» yoki «So'zlar ro'yxati» tugmasini bosib, natijani shu katta taqdimot oynasida sinfga ko'rsatishingiz mumkin.",
-          ].join('\n'),
-        };
-        setLastPresentationArtifact(quickBoard);
-        setActiveArtifact(quickBoard);
-        setArtifactMode('presentation');
-      }
-    }
-  };
+  const activeUnitBadge = useMemo(() => {
+    if (initialUnitTitle) return String(initialUnitTitle);
+    if (Number(initialUnit) > 0) return `Unit ${Number(initialUnit)}`;
+    if (!material?.isLibraryExtra && todaysUnit?.unitLabel) return String(todaysUnit.unitLabel);
+    return '';
+  }, [initialUnitTitle, initialUnit, material?.isLibraryExtra, todaysUnit?.unitLabel]);
 
   const handlePageSubmit = (e) => {
     e.preventDefault();
@@ -396,10 +366,12 @@ export default function FullscreenClassroomReader({
             <div className="flex items-center gap-1 text-[10.5px] text-slate-400 truncate">
               <Users size={10} className="text-indigo-300 shrink-0" />
               <span className="font-semibold text-indigo-200">{activeGroup?.name || 'Darslik'}</span>
-              {!material?.isLibraryExtra && todaysUnit?.unitLabel ? (
+              {activeUnitBadge ? (
                 <>
                   <span>·</span>
-                  <span className="text-emerald-300 font-semibold">{todaysUnit.unitLabel}</span>
+                  <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
+                    {activeUnitBadge}
+                  </span>
                 </>
               ) : (
                 <>
@@ -562,25 +534,6 @@ export default function FullscreenClassroomReader({
               <span>2-bet</span>
             </button>
           </div>
-
-          {/* Optional Scan Enhancement Toggle (default OFF -> enhance=0) */}
-          {isPdf && (
-            <button
-              type="button"
-              data-testid="btn-toggle-scan-enhance"
-              aria-pressed={enhanceScan}
-              onClick={() => setEnhanceScan((prev) => !prev)}
-              title="Xira yoki qiyshiq skaner kitoblar uchun kontrast va tekislashni yoqish"
-              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold transition cursor-pointer ${
-                enhanceScan
-                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                  : 'border-white/[0.12] bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
-              }`}
-            >
-              <SlidersHorizontal size={12.5} />
-              <span>Sifatni yaxshilash</span>
-            </button>
-          )}
         </div>
 
         {/* Right: Timer, 3-Mode Layout Switcher, Fullscreen & Close */}
@@ -648,53 +601,24 @@ export default function FullscreenClassroomReader({
             )}
           </div>
 
-          {/* 3-Mode Classroom Layout Switcher: Faqat kitob | Kitob + Yordamchi | Taqdimot oynasi */}
-          <div
-            data-testid="reader-view-mode-switcher"
-            className="inline-flex items-center rounded-xl border border-white/[0.12] bg-white/[0.04] p-0.5"
-            role="group"
-            aria-label="Ko'rinish rejimlari"
+          {/* Single Clean Assistant Toggle */}
+          <button
+            type="button"
+            data-testid="btn-toggle-book-assistant"
+            aria-pressed={aiPanelOpen}
+            onClick={() => {
+              setActiveArtifact(null);
+              setAiPanelOpen((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold transition cursor-pointer ${
+              aiPanelOpen
+                ? 'border-indigo-400/60 bg-indigo-600 text-white'
+                : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+            }`}
           >
-            <button
-              type="button"
-              data-testid="btn-mode-book-only"
-              onClick={() => handleSelectViewMode('book')}
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                readerViewMode === 'book'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <BookOpen size={11.5} />
-              <span>Faqat kitob</span>
-            </button>
-            <button
-              type="button"
-              data-testid="btn-mode-book-assistant"
-              onClick={() => handleSelectViewMode('split')}
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                readerViewMode === 'split'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {aiPanelOpen ? <PanelRightClose size={11.5} /> : <PanelRightOpen size={11.5} />}
-              <span>Kitob + Yordamchi</span>
-            </button>
-            <button
-              type="button"
-              data-testid="btn-mode-presentation"
-              onClick={() => handleSelectViewMode('presentation')}
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
-                readerViewMode === 'presentation'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <MonitorPlay size={11.5} />
-              <span>Taqdimot oynasi</span>
-            </button>
-          </div>
+            {aiPanelOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
+            <span>Yordamchi</span>
+          </button>
 
           <button
             type="button"
@@ -848,7 +772,7 @@ export default function FullscreenClassroomReader({
               pageMode={pageMode}
               fitMode={fitMode}
               zoom={zoom}
-              enhanceScan={enhanceScan}
+              enhanceScan={false}
               tool={tool}
               activeColor={activeColor}
               activeStrokeWidth={activeStrokeWidth}
@@ -918,7 +842,6 @@ export default function FullscreenClassroomReader({
             storagePath={storagePath}
             pageTextHint={currentPageText}
             onOpenPresentation={handleOpenPresentation}
-            onLatestArtifactChange={setLastPresentationArtifact}
             onGenerateVisual={handleGenerateClassroomVisual}
             visualLoading={visualLoading}
             onClose={() => setAiPanelOpen(false)}

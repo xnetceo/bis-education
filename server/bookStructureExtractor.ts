@@ -9,9 +9,25 @@
  * 5) Parses exact Unit numbers, real titles, and exact `page_start`..`page_end` ranges.
  */
 
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { callNvidiaChat, callNvidiaParseDocument } from './nvidiaClient.ts';
-import { extractTextFromBuffer, detectUnitsAndChunkText } from './ragEngine.ts';
+import {
+  extractTextFromBuffer,
+  detectUnitsAndChunkText,
+  sanitizeExtractedText,
+} from './ragEngine.ts';
+import { renderLocalPdfPage } from './pdfRenderService.ts';
+
+export interface ExtractedSubUnit {
+  code: string;
+  title: string;
+  pageStart: number;
+  pageEnd: number;
+}
 
 export interface ExtractedBookUnit {
   unitNumber: number;
@@ -21,6 +37,7 @@ export interface ExtractedBookUnit {
   pageStart: number;
   pageEnd: number;
   sampleExcerpt: string;
+  subUnits?: ExtractedSubUnit[];
 }
 
 export interface ExtractedBookChunk {
@@ -215,6 +232,104 @@ export function parseTocTextToUnits(
       sampleExcerpt: '',
     };
   });
+}
+
+/**
+ * Pure parser: detects sub-units inside a unit (e.g. "5.1 Past Simple: basic irregular verbs",
+ * "5.2 Past Simple: regular verbs", "Grammar 1 / Grammar 2", "Part A / Part B")
+ * or intelligently splits dense multi-page units (>= 4 pages) into balanced 2-part lessons
+ * (e.g. 5.1 & 5.2) when no explicit sub-headings are present.
+ */
+export function buildSubUnitsForUnit(params: {
+  unitNumber: number;
+  unitTitle: string;
+  pageStart: number;
+  pageEnd: number;
+  pageTexts?: Map<number, string>;
+}): ExtractedSubUnit[] {
+  const uNum = Math.max(1, Math.floor(Number(params.unitNumber) || 1));
+  const pStart = Math.max(1, Math.floor(Number(params.pageStart) || 1));
+  const pEnd = Math.max(pStart, Math.floor(Number(params.pageEnd) || pStart));
+  const span = pEnd - pStart + 1;
+
+  // 1) Try to detect explicit sub-unit headings (e.g., "5.1 ...", "5A ...", "Grammar 1", "Grammar 2")
+  const explicit: Array<{ code: string; title: string; page: number }> = [];
+  const seenCodes = new Set<string>();
+  if (params.pageTexts && params.pageTexts.size > 0) {
+    const subCodeRe = new RegExp(`^(${uNum}\\.[1-9]|[1-9]\\.[1-9]|${uNum}[A-D])\\b[:.\\-–—\\s]+(.{3,90})$`, 'i');
+    for (let p = pStart; p <= pEnd; p += 1) {
+      const txt = sanitizeExtractedText(params.pageTexts.get(p) || '');
+      if (!txt) continue;
+      for (const rawLine of txt.split('\n').slice(0, 14)) {
+        const line = rawLine.trim();
+        const m = line.match(subCodeRe);
+        if (m) {
+          const rawCode = String(m[1]).toUpperCase();
+          const normalizedCode = rawCode.includes('.')
+            ? rawCode
+            : `${uNum}.${rawCode.replace(/^\d+/, '').charCodeAt(0) - 64}`;
+          if (!seenCodes.has(normalizedCode)) {
+            seenCodes.add(normalizedCode);
+            explicit.push({
+              code: normalizedCode,
+              title: String(m[2] || '').replace(/\s+/g, ' ').trim().slice(0, 110),
+              page: p,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (explicit.length >= 2) {
+    explicit.sort((a, b) => a.page - b.page);
+    return explicit.slice(0, 4).map((item, idx) => {
+      const next = explicit[idx + 1];
+      const subStart = item.page;
+      const subEnd = next ? Math.max(subStart, next.page - 1) : pEnd;
+      return {
+        code: item.code,
+        title: item.title,
+        pageStart: subStart,
+        pageEnd: subEnd,
+      };
+    });
+  }
+
+  // 2) Smart pedagogical split: if a unit spans >= 4 pages (like 4-8 page textbook units),
+  //    split into two balanced sub-units (e.g. 5.1 & 5.2) so teachers can teach part-by-part or merge.
+  if (span >= 4) {
+    const mid = pStart + Math.floor(span / 2) - 1;
+    const cleanBase = String(params.unitTitle || `Unit ${uNum}`)
+      .replace(/^unit\s*\d+\s*[:—–-]?\s*/i, '')
+      .trim();
+    const labelBase = cleanBase || `Unit ${uNum}`;
+    return [
+      {
+        code: `${uNum}.1`,
+        title: `${labelBase} (1-qism)`,
+        pageStart: pStart,
+        pageEnd: Math.max(pStart, mid),
+      },
+      {
+        code: `${uNum}.2`,
+        title: `${labelBase} (2-qism)`,
+        pageStart: Math.min(pEnd, Math.max(pStart, mid) + 1),
+        pageEnd: pEnd,
+      },
+    ];
+  }
+
+  return [
+    {
+      code: `${uNum}.1`,
+      title: String(params.unitTitle || `Unit ${uNum}`)
+        .replace(/^unit\s*\d+\s*[:—–-]?\s*/i, '')
+        .trim() || `Unit ${uNum}`,
+      pageStart: pStart,
+      pageEnd: pEnd,
+    },
+  ];
 }
 
 async function resolveOutlinePageNumber(doc: any, dest: any): Promise<number | null> {
@@ -455,33 +570,79 @@ export async function extractBookStructureAndPages(
         }
       }
 
-      // 5) Scanned PDF fallback: invoke nvidia/nemotron-3.5-parse if configured & pages 1–8 had almost no text
+      // 5) Scanned PDF fallback: render lightweight TOC pages (2..6) via Ghostscript at 140 DPI PNG
+      //    so even large 13–50 MB scanned PDFs (like Laser A1+ WB) can be OCR'd cleanly via Nemotron Parse!
       if (units.length < 2 && isScanned && opts.useAiToc !== false) {
+        let tmpPdfPath = '';
         try {
-          // Try Nemotron Parse on small PDFs (<= 4 MB) or fallback text hint
-          if (buffer.length <= 8 * 1024 * 1024) {
-            const parsedOcrText = await callNvidiaParseDocument({
+          let ocrCombined = '';
+          const tocCandidatePages = [2, 3, 4, 5, 1].filter((p) => p >= 1 && p <= totalPages);
+
+          if (buffer.length > 0) {
+            tmpPdfPath = path.resolve(
+              os.tmpdir(),
+              `bis_toc_scan_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.pdf`
+            );
+            fs.writeFileSync(tmpPdfPath, buffer);
+            const ocrParts: string[] = [];
+            for (const pNum of tocCandidatePages.slice(0, 4)) {
+              const rendered = await renderLocalPdfPage({
+                pdfFilePath: tmpPdfPath,
+                pageNum: pNum,
+                dpi: 140,
+                enhance: true,
+                preferredFormat: 'png',
+              });
+              if (rendered.ok && rendered.buffer && rendered.buffer.length > 256) {
+                const pageOcrRaw = await callNvidiaParseDocument({
+                  fileName: `toc_page_${pNum}.png`,
+                  mimeType: rendered.mimeType || 'image/png',
+                  buffer: rendered.buffer,
+                }).catch(() => null);
+                const pageOcr = sanitizeExtractedText(pageOcrRaw || '');
+                if (pageOcr.length >= 25) {
+                  ocrParts.push(`--- PAGE ${pNum} ---\n${pageOcr}`);
+                  pageTexts.set(pNum, pageOcr);
+                }
+              }
+            }
+            ocrCombined = ocrParts.join('\n\n');
+          }
+
+          if (!ocrCombined && buffer.length <= 8 * 1024 * 1024) {
+            const directOcr = await callNvidiaParseDocument({
               fileName: opts.fileName || `${opts.bookTitle}.pdf`,
               mimeType: 'application/pdf',
               buffer,
-            });
-            if (parsedOcrText) {
-              const ocrUnits =
-                parseTocTextToUnits(parsedOcrText, totalPages).length >= 2
-                  ? parseTocTextToUnits(parsedOcrText, totalPages)
-                  : await extractUnitsWithAiFromToc({
-                      bookTitle: opts.bookTitle,
-                      tocText: parsedOcrText,
-                      totalPages,
-                    });
-              if (ocrUnits.length >= 2) {
-                units = ocrUnits;
-                extractionMethod = 'nemotron_parse';
-              }
+            }).catch(() => null);
+            ocrCombined = sanitizeExtractedText(directOcr || '');
+          }
+
+          if (ocrCombined.length >= 30) {
+            const regexUnits = parseTocTextToUnits(ocrCombined, totalPages);
+            const ocrUnits =
+              regexUnits.length >= 2
+                ? regexUnits
+                : await extractUnitsWithAiFromToc({
+                    bookTitle: opts.bookTitle,
+                    tocText: ocrCombined,
+                    totalPages,
+                  });
+            if (ocrUnits.length >= 2) {
+              units = ocrUnits;
+              extractionMethod = 'nemotron_parse';
             }
           }
         } catch {
           // continue safely
+        } finally {
+          if (tmpPdfPath && fs.existsSync(tmpPdfPath)) {
+            try {
+              fs.unlinkSync(tmpPdfPath);
+            } catch {
+              // ignore
+            }
+          }
         }
       }
 
@@ -534,14 +695,18 @@ export async function extractBookStructureAndPages(
     }
   }
 
-  // Non-PDF (DOCX/TXT/EPUB) or fallback text extraction
-  const fullText =
+  // Non-PDF (DOCX/TXT/EPUB) or fallback text extraction (strictly scrubbed against binary PDF garbage)
+  const rawFallbackText =
     pageTexts.size > 0
       ? Array.from(pageTexts.entries())
           .sort((a, b) => a[0] - b[0])
-          .map(([p, t]) => `[Page ${p}]\n${t}`)
+          .map(([p, t]) => `[Page ${p}]\n${sanitizeExtractedText(t)}`)
+          .filter((s) => s.length > 10)
           .join('\n\n')
-      : extractTextFromBuffer(buffer, opts.fileName || '', opts.mimeType || '');
+      : isScanned
+        ? ''
+        : extractTextFromBuffer(buffer, opts.fileName || '', opts.mimeType || '');
+  const fullText = sanitizeExtractedText(rawFallbackText);
 
   if (units.length === 0 && fullText.length > 0) {
     const legacyParsed = detectUnitsAndChunkText(fullText, opts.bookTitle || 'Darslik', 0);
@@ -553,7 +718,7 @@ export async function extractBookStructureAndPages(
         title: u.title || `Unit ${idx + 1}`,
         pageStart: Math.max(1, Math.min(totalPages, u.pageStart || 1)),
         pageEnd: Math.max(1, Math.min(totalPages, u.pageEnd || totalPages)),
-        sampleExcerpt: u.sampleExcerpt || '',
+        sampleExcerpt: sanitizeExtractedText(u.sampleExcerpt || ''),
       }));
       extractionMethod = 'heading_scan';
     }
@@ -569,17 +734,24 @@ export async function extractBookStructureAndPages(
         title: `${opts.bookTitle} (1–${totalPages}-bet)`,
         pageStart: 1,
         pageEnd: totalPages,
-        sampleExcerpt: (pageTexts.get(1) || fullText).slice(0, 260),
+        sampleExcerpt: sanitizeExtractedText(pageTexts.get(1) || fullText).slice(0, 260),
       },
     ];
     extractionMethod = 'single_unit';
   }
 
-  // Attach real sample excerpts from each unit's actual starting page(s)
+  // Attach clean sample excerpts AND structured sub-units (5.1, 5.2...) to every unit
   for (const u of units) {
-    if (!u.sampleExcerpt) {
-      const startText = pageTexts.get(u.pageStart) || pageTexts.get(u.pageStart + 1) || '';
-      u.sampleExcerpt = startText.replace(/\s+/g, ' ').trim().slice(0, 260);
+    const rawEx = u.sampleExcerpt || pageTexts.get(u.pageStart) || pageTexts.get(u.pageStart + 1) || '';
+    u.sampleExcerpt = sanitizeExtractedText(rawEx).replace(/\s+/g, ' ').trim().slice(0, 260);
+    if (!Array.isArray(u.subUnits) || u.subUnits.length === 0) {
+      u.subUnits = buildSubUnitsForUnit({
+        unitNumber: u.unitNumber,
+        unitTitle: u.title,
+        pageStart: u.pageStart,
+        pageEnd: u.pageEnd,
+        pageTexts,
+      });
     }
   }
 

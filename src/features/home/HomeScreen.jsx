@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META } from '../platform/mockData';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
@@ -9,6 +9,23 @@ import {
   getUnmarkedAttendanceReminder,
   formatStudentParentLabel,
 } from '../finance/financeUtils';
+import {
+  fetchActiveLiveLesson,
+  fetchBookUnitKits,
+  fetchGroupLibraryBooks,
+} from '../../services/nvidiaAiService';
+import {
+  buildAdaptivePacingSchedule,
+  buildJournalCalendarFromSchedule,
+  normalizeGroupBook,
+} from '../lessons/curriculumPlanner';
+import {
+  readCachedBookUnitKits,
+  readCachedGroupLessons,
+  writeCachedBookUnitKits,
+  writeCachedGroupLessons,
+} from '../lessons/MyLessonsScreen';
+import { readGroupPacingMode } from '../lessons/GroupScheduleAndBooksModal';
 import {
   Users,
   UserPlus,
@@ -29,9 +46,23 @@ import {
   Home,
   Pencil,
   Bell,
+  BookOpen,
+  Clock,
 } from 'lucide-react';
 
-const MONTHS_UZ = ['Sentyabr 2026', 'Oktyabr 2026', 'Noyabr 2026'];
+const UZ_MONTH_NAMES = [
+  'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun',
+  'Iyul', 'Avgust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr',
+];
+
+function buildDynamicMonthsUz(baseDate = new Date()) {
+  return [-1, 0, 1].map((offset) => {
+    const d = new Date(baseDate.getFullYear(), baseDate.getMonth() + offset, 1);
+    return `${UZ_MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+  });
+}
+
+const MONTHS_UZ = buildDynamicMonthsUz();
 
 const MONTH_CALENDAR_COLS = [
   [
@@ -136,12 +167,17 @@ export default function HomeScreen() {
     openAttendanceReasonModal,
     openScoreXrayModal,
     openMergeUnitsModal,
+    openClassroomReader,
     jumpToFinanceTab,
     showToast,
   } = usePlatform();
 
   const [homeBentoSched, setHomeBentoSched] = useState('all');
   const [monthIdx, setMonthIdx] = useState(1);
+  const [groupBooksList, setGroupBooksList] = useState([]);
+  const [primaryKits, setPrimaryKits] = useState([]);
+  const [liveCountdownSec, setLiveCountdownSec] = useState(0);
+  const [liveEndsAtMs, setLiveEndsAtMs] = useState(0);
 
   const todayName = WEEKDAYS_UZ[new Date().getDay()];
 
@@ -165,6 +201,138 @@ export default function HomeScreen() {
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
+
+  // Hydrate active group's books & unit kits from shared 0ms cache (silently fetch only if absent)
+  useEffect(() => {
+    const gid = currGroup?.id;
+    if (!gid) {
+      setGroupBooksList([]);
+      setPrimaryKits([]);
+      return undefined;
+    }
+    let active = true;
+    const cached = readCachedGroupLessons(gid);
+    const loadBooksAndKits = async () => {
+      let books = Array.isArray(cached?.books) ? cached.books : null;
+      if (!books) {
+        const fetched = await fetchGroupLibraryBooks(gid, 'group').catch(() => []);
+        books = Array.isArray(fetched) ? fetched.map(normalizeGroupBook) : [];
+        writeCachedGroupLessons(gid, { books, progress: cached?.progress || null });
+      }
+      if (!active) return;
+      const ownBooks = books.filter((b) => b?.id && b.isCenterBook !== true);
+      setGroupBooksList(ownBooks);
+      const mainBook =
+        ownBooks.find((b) => (b.bookType || b.book_type) === 'main_textbook') ||
+        ownBooks.find((b) => b.isPrimary) ||
+        ownBooks[0] ||
+        null;
+      if (!mainBook?.id) {
+        setPrimaryKits([]);
+        return;
+      }
+      const cachedKits = readCachedBookUnitKits(mainBook.id);
+      if (Array.isArray(cachedKits) && cachedKits.length > 0) {
+        setPrimaryKits(cachedKits);
+        return;
+      }
+      const res = await fetchBookUnitKits(mainBook.id).catch(() => ({ kits: [] }));
+      if (!active) return;
+      const list = Array.isArray(res?.kits) ? res.kits : [];
+      if (list.length > 0) {
+        writeCachedBookUnitKits(mainBook.id, list);
+      }
+      setPrimaryKits(list);
+    };
+    void loadBooksAndKits();
+    return () => {
+      active = false;
+    };
+  }, [currGroup?.id]);
+
+  // Sync live lesson countdown specifically for the active group on Home screen
+  useEffect(() => {
+    if (!currGroup?.id || !isLessonLive) {
+      setLiveCountdownSec(0);
+      setLiveEndsAtMs(0);
+      return undefined;
+    }
+    let active = true;
+    const syncLive = () => {
+      fetchActiveLiveLesson()
+        .then((res) => {
+          if (!active) return;
+          const sess = res?.session;
+          if (
+            sess &&
+            sess.status === 'live' &&
+            (sess.groupId === currGroup.id ||
+              String(sess.groupName || '').toLowerCase() === String(currGroup.name || '').toLowerCase())
+          ) {
+            const endMs = Date.parse(sess.endsAt);
+            const rem =
+              typeof res.remainingSeconds === 'number'
+                ? Math.max(0, res.remainingSeconds)
+                : Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
+            setLiveCountdownSec(rem);
+            setLiveEndsAtMs(Date.now() + rem * 1000);
+          } else {
+            setLiveCountdownSec(0);
+            setLiveEndsAtMs(0);
+          }
+        })
+        .catch(() => {});
+    };
+    syncLive();
+    window.addEventListener('bis:live-lesson-changed', syncLive);
+    return () => {
+      active = false;
+      window.removeEventListener('bis:live-lesson-changed', syncLive);
+    };
+  }, [currGroup?.id, currGroup?.name, isLessonLive]);
+
+  useEffect(() => {
+    if (!liveEndsAtMs || !isLessonLive) return undefined;
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((liveEndsAtMs - Date.now()) / 1000));
+      setLiveCountdownSec(rem);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [liveEndsAtMs, isLessonLive]);
+
+  const primaryBook = useMemo(() => {
+    return (
+      groupBooksList.find((b) => (b.bookType || b.book_type) === 'main_textbook') ||
+      groupBooksList.find((b) => b.isPrimary) ||
+      groupBooksList[0] ||
+      null
+    );
+  }, [groupBooksList]);
+
+  const activeUnitNum = Math.max(
+    1,
+    Number(currGroup?.currentUnit || String(currGroup?.unitCode || '').match(/(\d+)/)?.[1] || 1)
+  );
+
+  const activeUnitKit = useMemo(() => {
+    return (
+      primaryKits.find((k) => Number(k?.unit_number) === activeUnitNum) ||
+      primaryKits[0] ||
+      null
+    );
+  }, [primaryKits, activeUnitNum]);
+
+  const handleOpenBookAtUnit = (targetPage, targetUnitNum, targetTitle) => {
+    if (!primaryBook || typeof openClassroomReader !== 'function') return;
+    openClassroomReader(primaryBook, {
+      groupBooks: groupBooksList,
+      initialPage: Math.max(1, Number(targetPage) || 1),
+      unitNumber: Number(targetUnitNum) || activeUnitNum,
+      unitTitle: targetTitle || activeUnitKit?.unit_title || displayUnitTitle,
+    });
+  };
 
   const rankedGroupIds = [...groups]
     .sort((a, b) => (b.rating || 0) - (a.rating || 0))
@@ -192,13 +360,41 @@ export default function HomeScreen() {
   const notDonePct = totalGrpCount > 0 ? 100 - donePct : 0;
 
   const dynamicStatusCounts = computeHomeKpiCounts(students);
+
+  // Build real book-linked 7-column calendar when this group has an attached book + kits
+  const adaptiveBookCalendarCols = useMemo(() => {
+    if (!primaryBook || primaryKits.length === 0) return null;
+    const pacingMode = readGroupPacingMode(currGroup?.id);
+    const schedule = buildAdaptivePacingSchedule({
+      units: primaryKits,
+      scheduleDays: currGroup?.sched || currGroup?.daysUz || 'odd',
+      startingUnit: Math.max(1, activeUnitNum),
+      pacingMode,
+      includeWeeklyTests: true,
+      maxSlots: 24,
+    });
+    const offset = Math.max(0, (monthIdx - 1) * 5);
+    const cols = buildJournalCalendarFromSchedule(schedule.slice(offset), activeUnitNum);
+    return cols.length > 0 ? cols : null;
+  }, [primaryBook, primaryKits, currGroup?.id, currGroup?.sched, currGroup?.daysUz, activeUnitNum, monthIdx]);
+
   const calendarCols =
+    adaptiveBookCalendarCols ||
     calendarColsByMonth?.[monthIdx] ||
     MONTH_CALENDAR_COLS[monthIdx] ||
     MONTH_CALENDAR_COLS[1];
   const isMergedActive = Boolean(
     mergedUnitsText || (Array.isArray(currGroup?.mergedUnitCodes) && currGroup.mergedUnitCodes.length > 0)
   );
+
+  const formattedLiveCountdown = (() => {
+    const safe = Math.max(0, Math.floor(Number(liveCountdownSec) || 0));
+    if (safe <= 0) return '';
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    const s = safe % 60;
+    return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  })();
 
   const getScoreForMonth = (baseVal) => Number(baseVal) || 0;
 
@@ -325,7 +521,39 @@ export default function HomeScreen() {
         <div className="in-bento-4-grid">
           <div
             className="in-bento-card"
-            style={{ justifyContent: 'center', alignItems: 'center', gap: 8 }}
+            data-testid="home-unit-reader-card"
+            role={primaryBook ? 'button' : undefined}
+            tabIndex={primaryBook ? 0 : undefined}
+            title={
+              primaryBook
+                ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-betni ochish`
+                : undefined
+            }
+            onClick={() => {
+              if (primaryBook) {
+                handleOpenBookAtUnit(
+                  activeUnitKit?.page_start || 1,
+                  activeUnitNum,
+                  activeUnitKit?.unit_title || displayUnitTitle
+                );
+              }
+            }}
+            onKeyDown={(e) => {
+              if (primaryBook && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                handleOpenBookAtUnit(
+                  activeUnitKit?.page_start || 1,
+                  activeUnitNum,
+                  activeUnitKit?.unit_title || displayUnitTitle
+                );
+              }
+            }}
+            style={{
+              justifyContent: 'center',
+              alignItems: 'center',
+              gap: 8,
+              cursor: primaryBook ? 'pointer' : 'default',
+            }}
           >
             <div
               style={{
@@ -366,24 +594,55 @@ export default function HomeScreen() {
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   color: 'var(--text-main)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  maxWidth: '100%',
                 }}
               >
-                {displayUnitTitle}
+                {primaryBook && (
+                  <BookOpen size={13} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+                )}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {displayUnitTitle}
+                </span>
               </div>
-              {currGroup.time && (
+              {isLessonLive && formattedLiveCountdown ? (
                 <div
+                  data-testid="home-live-countdown-badge"
                   style={{
-                    fontSize: 11,
-                    color: 'var(--text-secondary)',
-                    fontWeight: 700,
-                    marginTop: 2,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    fontSize: 11.5,
+                    color: '#E11D48',
+                    fontWeight: 800,
+                    marginTop: 3,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {currGroup.time} • {currGroup.room || '1-xona'}
+                  <Clock size={11} />
+                  <span>LIVE · {formattedLiveCountdown}</span>
                 </div>
+              ) : (
+                currGroup.time && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--text-secondary)',
+                      fontWeight: 700,
+                      marginTop: 2,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {primaryBook
+                      ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-bet`
+                      : `${currGroup.time} • ${currGroup.room || '1-xona'}`}
+                  </div>
+                )
               )}
             </div>
           </div>
@@ -757,12 +1016,29 @@ export default function HomeScreen() {
                         ? 'matrix-date-th matrix-mock-th'
                         : 'matrix-date-th';
 
+                    const canJumpCol = Boolean(primaryBook && col.pageStart);
                     return (
                       <th
-                        key={col.date}
+                        key={`${col.date}-${idx}`}
                         className={thCls}
+                        onClick={
+                          canJumpCol
+                            ? () =>
+                                handleOpenBookAtUnit(
+                                  col.pageStart,
+                                  col.unitNumber || activeUnitNum,
+                                  col.unitTitle || col.label || col.rightLabel || displayUnitTitle
+                                )
+                            : undefined
+                        }
+                        title={
+                          canJumpCol
+                            ? `${primaryBook.title} · ${col.pageStart}-betni ochish`
+                            : col.unitTitle || undefined
+                        }
                         style={{
                           textAlign: 'center',
+                          ...(canJumpCol ? { cursor: 'pointer' } : {}),
                           ...(isFirst ? { borderRadius: '8px 0 0 0' } : {}),
                           ...(isLast ? { borderRadius: '0 8px 0 0' } : {}),
                         }}

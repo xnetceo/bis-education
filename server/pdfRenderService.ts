@@ -73,6 +73,82 @@ const inflightRenders = new Map<string, Promise<RenderedPageResult>>();
 let cachedPageS3ClientKey = '';
 let cachedPageS3Client: S3Client | null = null;
 
+// Bounded priority render queue so rapid page turns NEVER saturate Ghostscript / Python workers.
+// Foreground (user-clicked) pages jump ahead of background prefetches, and stale prefetches are evicted.
+const MAX_CONCURRENT_RENDERS = 2;
+const MAX_QUEUED_PREFETCH_JOBS = 4;
+
+interface QueuedRenderJob<T> {
+  priority: 'foreground' | 'prefetch';
+  run: () => Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+let activeRenderJobs = 0;
+const foregroundRenderQueue: QueuedRenderJob<any>[] = [];
+const prefetchRenderQueue: QueuedRenderJob<any>[] = [];
+
+function pumpRenderQueue(): void {
+  while (activeRenderJobs < MAX_CONCURRENT_RENDERS) {
+    // LIFO for foreground so when a user clicks rapidly 5 -> 6 -> 7 -> 8, page 8 runs first!
+    const nextJob =
+      foregroundRenderQueue.length > 0
+        ? foregroundRenderQueue.pop()
+        : prefetchRenderQueue.shift();
+    if (!nextJob) break;
+    activeRenderJobs += 1;
+    Promise.resolve()
+      .then(() => nextJob.run())
+      .then((res) => nextJob.resolve(res))
+      .catch((err) => nextJob.reject(err))
+      .finally(() => {
+        activeRenderJobs = Math.max(0, activeRenderJobs - 1);
+        pumpRenderQueue();
+      });
+  }
+}
+
+export function enqueuePdfRenderTask<T>(
+  priority: 'foreground' | 'prefetch',
+  run: () => Promise<T>,
+  fallbackOnEvict?: T
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const job: QueuedRenderJob<T> = { priority, run, resolve, reject };
+    if (priority === 'foreground') {
+      foregroundRenderQueue.push(job);
+    } else {
+      while (prefetchRenderQueue.length >= MAX_QUEUED_PREFETCH_JOBS) {
+        const dropped = prefetchRenderQueue.shift();
+        if (dropped) {
+          if (fallbackOnEvict !== undefined) {
+            dropped.resolve(fallbackOnEvict);
+          } else {
+            dropped.reject(new Error('Prefetch evicted'));
+          }
+        }
+      }
+      prefetchRenderQueue.push(job);
+    }
+    pumpRenderQueue();
+  });
+}
+
+export function getPdfRenderQueueStats(): {
+  active: number;
+  foregroundQueued: number;
+  prefetchQueued: number;
+  maxConcurrent: number;
+} {
+  return {
+    active: activeRenderJobs,
+    foregroundQueued: foregroundRenderQueue.length,
+    prefetchQueued: prefetchRenderQueue.length,
+    maxConcurrent: MAX_CONCURRENT_RENDERS,
+  };
+}
+
 function ensureDir(dirPath: string): void {
   try {
     if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
@@ -552,6 +628,7 @@ export async function renderBookPageBuffer(params: {
   pageNum: number;
   dpi?: number;
   enhance?: boolean;
+  priority?: 'foreground' | 'prefetch';
   storagePathHint?: string;
   deps: PdfRenderRouteDeps;
 }): Promise<RenderedPageResult> {
@@ -559,6 +636,7 @@ export async function renderBookPageBuffer(params: {
   const safePage = Math.max(1, Math.floor(Number(params.pageNum) || 1));
   const safeDpi = clampRenderDpi(params.dpi ?? 200);
   const enhance = Boolean(params.enhance);
+  const priority: 'foreground' | 'prefetch' = params.priority === 'prefetch' ? 'prefetch' : 'foreground';
 
   if (!safeBookId) {
     return { ok: false, page: safePage, dpi: safeDpi, enhanced: enhance, error: 'Invalid bookId' };
@@ -654,13 +732,24 @@ export async function renderBookPageBuffer(params: {
       };
     }
 
-    const rendered = await renderLocalPdfPage({
-      pdfFilePath: resolved.filePath,
-      pageNum: safePage,
-      dpi: safeDpi,
-      enhance,
-      preferredFormat: 'webp',
-    });
+    const rendered = await enqueuePdfRenderTask(
+      priority,
+      () =>
+        renderLocalPdfPage({
+          pdfFilePath: resolved.filePath,
+          pageNum: safePage,
+          dpi: safeDpi,
+          enhance,
+          preferredFormat: 'webp',
+        }),
+      {
+        ok: false,
+        page: safePage,
+        dpi: safeDpi,
+        enhanced: enhance,
+        error: 'Prefetch skipped while newer page is loading',
+      }
+    );
 
     if (!rendered.ok || !rendered.buffer) {
       return rendered;
@@ -847,6 +936,8 @@ export function registerPdfRenderRoutes(app: Express, deps: PdfRenderRouteDeps):
 
     const dpi = clampRenderDpi(req.query.dpi ?? 200);
     const enhance = parseEnhanceFlag(req.query.enhance);
+    const priority: 'foreground' | 'prefetch' =
+      String(req.query.prefetch || '') === '1' ? 'prefetch' : 'foreground';
     const storagePathHint = String(req.query.path || '').trim();
 
     const result = await renderBookPageBuffer({
@@ -854,6 +945,7 @@ export function registerPdfRenderRoutes(app: Express, deps: PdfRenderRouteDeps):
       pageNum,
       dpi,
       enhance,
+      priority,
       storagePathHint,
       deps,
     });

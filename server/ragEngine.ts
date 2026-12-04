@@ -243,10 +243,71 @@ export function extractTextFromPdfBuffer(buffer: Buffer): string {
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
-    return combined;
+    return sanitizeExtractedText(combined);
   } catch {
     return '';
   }
+}
+
+/**
+ * Detects garbled binary / Latin-1 compressed PDF stream garbage such as
+ * "B Qèp Ny5b(È Iüéö6 ]Î Ä Ø..." so it NEVER leaks into book unit summaries or RAG chunks.
+ */
+export function isGarbledBinaryText(rawText: string): boolean {
+  const text = String(rawText || '').trim();
+  if (!text) return false;
+  if (text.length < 12) return false;
+
+  // High density of Latin-1 supplement characters (0xC0-0xFF) mixed with ASCII symbols
+  // is the signature of FlateDecode/JBIG2/DCT binary bytes decoded as Latin-1.
+  const latin1Extended = (text.match(/[\u00C0-\u00FF]/g) || []).length;
+  const controlOrReplacement = (text.match(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g) || []).length;
+  const weirdPunct = (text.match(/[\[\]{}\\^~`<>|@#$%*_=+]/g) || []).length;
+
+  const nonWs = text.replace(/\s+/g, '');
+  if (nonWs.length === 0) return false;
+
+  if (controlOrReplacement / nonWs.length > 0.02) return true;
+  if (latin1Extended >= 4 && latin1Extended / nonWs.length > 0.08) return true;
+  if (weirdPunct >= 6 && weirdPunct / nonWs.length > 0.14) return true;
+
+  // Check real readable word ratio: normal English/Uzbek/Russian text has real alphabetic words (>= 3 letters)
+  const tokens = text.split(/\s+/).filter(Boolean);
+  if (tokens.length >= 6) {
+    const cleanWords = tokens.filter((t) => {
+      const stripped = t.replace(/^[("'«„\-–—]+|[.,!?;:)"'»“\-–—]+$/g, '');
+      return /^[A-Za-z\u0400-\u04FF'‘’`-]{2,}$/.test(stripped);
+    }).length;
+    if (cleanWords / tokens.length < 0.35) return true;
+
+    // Many single/double-character gibberish tokens like "B Qèp ]Î Ä Ø"
+    const shortNoiseTokens = tokens.filter(
+      (t) => t.length <= 2 && /[^A-Za-z0-9.,!?:;\-–—()]/.test(t)
+    ).length;
+    if (shortNoiseTokens >= 3 && shortNoiseTokens / tokens.length > 0.15) return true;
+  }
+
+  return false;
+}
+
+export function sanitizeExtractedText(rawText: string): string {
+  const text = String(rawText || '')
+    .replace(/\u0000/g, ' ')
+    .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!text) return '';
+  if (isGarbledBinaryText(text)) return '';
+
+  // Line-level scrubbing: drop individual garbled binary lines while keeping real text lines
+  const lines = text.split('\n').filter((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return true;
+    return !isGarbledBinaryText(trimmed);
+  });
+  const cleaned = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return isGarbledBinaryText(cleaned) ? '' : cleaned;
 }
 
 export function extractTextFromBuffer(
@@ -263,18 +324,18 @@ export function extractTextFromBuffer(
     lowName.endsWith('.csv') ||
     lowMime.startsWith('text/')
   ) {
-    return buffer.toString('utf8').replace(/\r\n/g, '\n').trim();
+    return sanitizeExtractedText(buffer.toString('utf8').replace(/\r\n/g, '\n').trim());
   }
 
   if (
     lowName.endsWith('.docx') ||
     lowMime.includes('wordprocessingml.document')
   ) {
-    return extractTextFromDocxBuffer(buffer);
+    return sanitizeExtractedText(extractTextFromDocxBuffer(buffer));
   }
 
   if (lowName.endsWith('.pdf') || lowMime.includes('pdf')) {
-    return extractTextFromPdfBuffer(buffer);
+    return sanitizeExtractedText(extractTextFromPdfBuffer(buffer));
   }
 
   // Generic UTF-8 printable text fallback
@@ -283,7 +344,7 @@ export function extractTextFromBuffer(
     utf8.length > 0
       ? utf8.replace(/[^\x20-\x7E\n\r\t\u0400-\u04FF]/g, '').length / utf8.length
       : 0;
-  return printableRatio > 0.72 ? utf8.trim() : '';
+  return printableRatio > 0.72 ? sanitizeExtractedText(utf8.trim()) : '';
 }
 
 const UNIT_HEADING_REGEX =

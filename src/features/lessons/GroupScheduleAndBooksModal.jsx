@@ -8,6 +8,7 @@ import {
   Layers,
   Check,
   Upload,
+  Link2,
 } from 'lucide-react';
 import {
   BOOK_TYPES,
@@ -15,6 +16,31 @@ import {
   getBookTypeMeta,
   normalizeEditableUnitPageRanges,
 } from './lessonUploadUtils';
+import { fetchTeacherReusableBooks } from '../../services/nvidiaAiService';
+
+const PACING_MODE_OPTIONS = [
+  { id: 'balanced', label: 'Muvozanatli (avto — 1 dars = 1 mavzu)' },
+  { id: 'fast_merge', label: 'Tezkor (kuchli guruh — 2 mavzu birga)' },
+  { id: 'detailed_split', label: 'Batafsil (5.1, 5.2 qismlarga bo‘lib)' },
+];
+
+export function readGroupPacingMode(groupId) {
+  if (!groupId || typeof window === 'undefined') return 'balanced';
+  try {
+    return window.localStorage.getItem(`bis_group_pacing_${groupId}`) || 'balanced';
+  } catch {
+    return 'balanced';
+  }
+}
+
+export function writeGroupPacingMode(groupId, mode) {
+  if (!groupId || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`bis_group_pacing_${groupId}`, mode || 'balanced');
+  } catch {
+    // ignore
+  }
+}
 
 const LEVEL_OPTIONS = [
   'Beginner A1',
@@ -61,6 +87,7 @@ export default function GroupScheduleAndBooksModal({
   groupBooks = [],
   unitKitsByBookId = {},
   onSaveScheduleAndQueueBooks,
+  onAttachExistingBook,
   onSaveBookUnitKits,
   onDeleteBook,
 }) {
@@ -69,6 +96,7 @@ export default function GroupScheduleAndBooksModal({
   const parsedTimes = parseTimeRange(activeGroup?.time);
   const [level, setLevel] = useState(activeGroup?.level || 'Pre-Intermediate B1');
   const [sched, setSched] = useState(activeGroup?.sched || 'odd');
+  const [pacingMode, setPacingMode] = useState(() => readGroupPacingMode(activeGroup?.id));
   const [startTime, setStartTime] = useState(parsedTimes.startTime);
   const [endTime, setEndTime] = useState(parsedTimes.endTime);
   const [room, setRoom] = useState(activeGroup?.room || '1-xona');
@@ -77,11 +105,29 @@ export default function GroupScheduleAndBooksModal({
   const [bookRows, setBookRows] = useState([createEmptyBookRow('main_textbook')]);
   const [savingAction, setSavingAction] = useState(false);
 
+  // Reusable books uploaded earlier by this teacher across other groups
+  const [reusableBooks, setReusableBooks] = useState([]);
+  const [reuseBookId, setReuseBookId] = useState('');
+  const [reuseStartUnit, setReuseStartUnit] = useState(1);
+  const [attachingReuse, setAttachingReuse] = useState(false);
+
   // Unit & Page Range editor state
   const [selectedBookIdForUnits, setSelectedBookIdForUnits] = useState('');
   const [editUnitCount, setEditUnitCount] = useState(12);
   const [editableUnits, setEditableUnits] = useState([]);
   const [savingUnits, setSavingUnits] = useState(false);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose?.();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,13 +139,38 @@ export default function GroupScheduleAndBooksModal({
     const t = parseTimeRange(activeGroup.time);
     setLevel(activeGroup.level || 'Pre-Intermediate B1');
     setSched(activeGroup.sched || 'odd');
+    setPacingMode(readGroupPacingMode(activeGroup.id));
     setStartTime(t.startTime);
     setEndTime(t.endTime);
     setRoom(activeGroup.room || '1-xona');
     setSelectedUnitNum(Number(currentUnit) || 1);
     setBookRows([createEmptyBookRow(groupBooks.length === 0 ? 'main_textbook' : 'vocabulary')]);
+    setReuseBookId('');
+    setReuseStartUnit(1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeGroup?.id]);
+
+  // Load previously uploaded teacher books across other groups for 1-click reuse
+  useEffect(() => {
+    if (!open || activeTab !== 'books') return;
+    let active = true;
+    fetchTeacherReusableBooks()
+      .then((list) => {
+        if (!active) return;
+        const attachedKeys = new Set(
+          groupBooks.map((b) => String(b.storagePath || b.file_path || b.title || '').toLowerCase())
+        );
+        const candidates = (Array.isArray(list) ? list : []).filter((item) => {
+          const key = String(item.file_path || item.title || '').toLowerCase();
+          return key && !attachedKeys.has(key);
+        });
+        setReusableBooks(candidates);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, activeTab, groupBooks]);
 
   useEffect(() => {
     if (!open) return;
@@ -189,15 +260,34 @@ export default function GroupScheduleAndBooksModal({
     }
   };
 
+  const handleAttachExistingSubmit = async () => {
+    if (!reuseBookId || attachingReuse || typeof onAttachExistingBook !== 'function') return;
+    setAttachingReuse(true);
+    try {
+      await onAttachExistingBook(reuseBookId, {
+        bookType: groupBooks.length === 0 ? 'main_textbook' : 'vocabulary',
+        startingUnit: Math.max(1, Number(reuseStartUnit) || 1),
+      });
+      setReuseBookId('');
+      onClose();
+    } finally {
+      setAttachingReuse(false);
+    }
+  };
+
   const handleSaveScheduleSubmit = async (e) => {
     e.preventDefault();
     if (savingAction) return;
     setSavingAction(true);
     try {
+      if (activeGroup?.id) {
+        writeGroupPacingMode(activeGroup.id, pacingMode);
+      }
       await onSaveScheduleAndQueueBooks({
         schedulePayload: {
           level,
           sched,
+          pacingMode,
           startTime,
           endTime,
           room: room.trim() || '1-xona',
@@ -355,6 +445,55 @@ export default function GroupScheduleAndBooksModal({
                         </div>
                       );
                     })}
+                  </div>
+                </div>
+              )}
+
+              {/* 1-Click Reuse of Already Uploaded Teacher Books (No Re-Upload Needed) */}
+              {reusableBooks.length > 0 && typeof onAttachExistingBook === 'function' && (
+                <div
+                  data-testid="reuse-existing-book-box"
+                  className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/45 dark:bg-indigo-500/[0.06] p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center gap-1.5 text-[12px] font-bold text-indigo-700 dark:text-indigo-300">
+                    <Link2 size={13} />
+                    <span>Oldin yuklangan kitobdan biriktirish</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px_auto] gap-2">
+                    <select
+                      data-testid="select-reusable-book"
+                      value={reuseBookId}
+                      onChange={(e) => setReuseBookId(e.target.value)}
+                      className="h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2.5 text-[12.5px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Kitobni tanlang...</option>
+                      {reusableBooks.map((rb) => (
+                        <option key={rb.id} value={rb.id}>
+                          {rb.title} ({Number(rb.total_units) || 1} Unit)
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={reuseStartUnit}
+                      onChange={(e) => setReuseStartUnit(Number(e.target.value) || 1)}
+                      aria-label="Boshlang'ich Unit"
+                      className="h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2 text-[12px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
+                    >
+                      {Array.from({ length: 24 }, (_, idx) => idx + 1).map((u) => (
+                        <option key={u} value={u}>
+                          Unit {u} dan
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="btn-attach-reusable-book"
+                      disabled={!reuseBookId || attachingReuse}
+                      onClick={handleAttachExistingSubmit}
+                      className="inline-flex items-center justify-center gap-1 h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[12px] font-semibold disabled:opacity-45 cursor-pointer"
+                    >
+                      <span>{attachingReuse ? 'Biriktirilmoqda...' : 'Biriktirish'}</span>
+                    </button>
                   </div>
                 </div>
               )}
@@ -570,6 +709,24 @@ export default function GroupScheduleAndBooksModal({
                       className="flex-1 h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
                     />
                   </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                    Mavzu taqsimoti (guruh tempi)
+                  </label>
+                  <select
+                    data-testid="modal-pacing-mode-select"
+                    value={pacingMode}
+                    onChange={(e) => setPacingMode(e.target.value)}
+                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
+                  >
+                    {PACING_MODE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

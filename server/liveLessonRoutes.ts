@@ -25,6 +25,7 @@ import {
 } from './supabaseFallbackHelpers.ts';
 import { emitTeacherNotification } from './notificationScheduler.ts';
 import { broadcastWsEvent } from './wsHub.ts';
+import { getGroupUnitProgress, upsertGroupUnitProgress } from './teacherMemory.ts';
 
 export type LiveScheduleType = '3_days_weekly' | 'daily';
 
@@ -35,6 +36,11 @@ export interface LiveLessonSession {
   groupName: string;
   scheduleType: LiveScheduleType;
   durationMinutes: 60 | 90;
+  actualDurationMinutes?: number;
+  endedEarly?: boolean;
+  confirmedUnits?: number[];
+  autoAdvanced?: boolean;
+  nextUnit?: number | null;
   startedAt: string;
   endsAt: string;
   endedAt: string | null;
@@ -162,14 +168,36 @@ export function computeRemainingSeconds(endsAtIso: string, nowMs = Date.now()): 
   return Math.max(0, Math.ceil((endMs - nowMs) / 1000));
 }
 
+export function computeActualDurationMinutes(
+  startedAtIso: string,
+  endedAtIso: string,
+  plannedMinutes: number
+): number {
+  const startMs = Date.parse(String(startedAtIso || ''));
+  const endMs = Date.parse(String(endedAtIso || ''));
+  const planned = Math.max(1, Math.round(Number(plannedMinutes) || 90));
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return planned;
+  }
+  const elapsedMin = Math.max(1, Math.round((endMs - startMs) / 60_000));
+  return Math.min(planned, elapsedMin);
+}
+
 export function buildLessonFinishedNotificationCopy(
   groupName: string,
-  durationMinutes: 60 | 90
+  durationMinutes: number,
+  options?: { endedEarly?: boolean; nextUnit?: number | null; autoAdvanced?: boolean }
 ): { title: string; body: string } {
   const cleanGroup = String(groupName || 'Guruh').trim();
+  const mins = Math.max(1, Math.round(Number(durationMinutes) || 90));
+  const earlyTag = options?.endedEarly ? ' · vaqtidan oldin' : '';
+  const unitNote =
+    options?.nextUnit && options.nextUnit > 1
+      ? ` Keyingi dars: Unit ${options.nextUnit}.`
+      : '';
   return {
-    title: `Dars yakunlandi: ${cleanGroup} (${durationMinutes} daqiqa)`,
-    body: `${cleanGroup} guruhi uchun ${durationMinutes} daqiqalik jonli dars yakunlandi. Jurnal va davomatni tekshirib qo‘yishingiz mumkin.`,
+    title: `Dars yakunlandi: ${cleanGroup} (${mins} daqiqa${earlyTag})`,
+    body: `${cleanGroup} guruhi darsi ${mins} daqiqa davom etdi.${unitNote} Jurnal va davomatni tekshirib qo‘yishingiz mumkin.`,
   };
 }
 
@@ -348,14 +376,34 @@ export async function startLiveLessonForTeacher(params: {
   return { ok: true, session };
 }
 
+function resolveSupabaseCfgForProgress(): { url: string; serviceKey: string } {
+  const url = String(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const serviceKey = String(
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SERVICE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      ''
+  ).trim();
+  return { url, serviceKey };
+}
+
 export async function finishLiveLessonForTeacher(params: {
   teacherId: string;
   sessionId: string;
+  endedEarly?: boolean;
+  confirmedUnits?: number[];
+  advanceToNextUnit?: boolean;
+  isAutoSweep?: boolean;
 }): Promise<{
   ok: boolean;
   session?: LiveLessonSession;
   notified?: boolean;
   notificationTitle?: string;
+  actualDurationMinutes?: number;
+  nextUnit?: number | null;
+  autoAdvanced?: boolean;
   error?: string;
 }> {
   const teacherId = strVal(params.teacherId);
@@ -383,11 +431,78 @@ export async function finishLiveLessonForTeacher(params: {
 
   const alreadyNotified = Boolean(session.endNotified);
   const endedAt = session.endedAt || new Date().toISOString();
+  const remainingBeforeEnd = computeRemainingSeconds(session.endsAt, Date.parse(endedAt));
+  const endedEarly = Boolean(params.endedEarly || (!params.isAutoSweep && remainingBeforeEnd >= 120));
+  const actualDurationMinutes = params.isAutoSweep
+    ? session.durationMinutes
+    : computeActualDurationMinutes(session.startedAt, endedAt, session.durationMinutes);
+
+  // Advance group_unit_progress cleanly on lesson completion (explicit confirmation OR offline auto-sweep)
+  const shouldAdvance =
+    !alreadyNotified &&
+    (params.isAutoSweep === true ||
+      params.advanceToNextUnit === true ||
+      (Array.isArray(params.confirmedUnits) && params.confirmedUnits.length > 0));
+
+  let nextUnit: number | null = null;
+  let confirmedUnitsFinal: number[] = Array.isArray(params.confirmedUnits)
+    ? params.confirmedUnits.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 1)
+    : [];
+  let autoAdvanced = false;
+
+  if (shouldAdvance && session.groupId) {
+    try {
+      const cfg = resolveSupabaseCfgForProgress();
+      const prevProg = await getGroupUnitProgress(cfg, teacherId, session.groupId);
+      const total = Math.max(1, Number(prevProg.total_units) || 12);
+      const curUnit = Math.max(1, Number(prevProg.current_unit) || 1);
+      const prevMerged = Array.isArray(prevProg.merged_units) ? prevProg.merged_units : [];
+      const highestCovered =
+        confirmedUnitsFinal.length > 0
+          ? Math.max(...confirmedUnitsFinal)
+          : prevMerged.length > 0
+            ? Math.max(...prevMerged, curUnit)
+            : curUnit;
+      if (confirmedUnitsFinal.length === 0) {
+        confirmedUnitsFinal = prevMerged.length > 0 ? prevMerged : [curUnit];
+      }
+      const computedNext = Math.min(total, highestCovered + 1);
+      if (computedNext > curUnit || confirmedUnitsFinal.length > 0) {
+        await upsertGroupUnitProgress(cfg, teacherId, {
+          groupId: session.groupId,
+          currentUnit: computedNext,
+          mergedUnits: [],
+          totalUnits: total,
+        });
+        nextUnit = computedNext;
+        autoAdvanced = Boolean(params.isAutoSweep);
+        broadcastWsEvent(
+          'curriculum:unit_advanced',
+          {
+            groupId: session.groupId,
+            groupName: session.groupName,
+            confirmedUnits: confirmedUnitsFinal,
+            currentUnit: computedNext,
+            autoAdvanced,
+          },
+          teacherId
+        );
+      }
+    } catch {
+      // non-fatal — session still closes cleanly
+    }
+  }
+
   const updated: LiveLessonSession = {
     ...session,
     status: 'completed',
     endedAt,
     endNotified: true,
+    actualDurationMinutes,
+    endedEarly,
+    confirmedUnits: confirmedUnitsFinal,
+    autoAdvanced,
+    nextUnit,
   };
 
   if (isUUID(teacherId) && isUUID(sessionId)) {
@@ -415,7 +530,11 @@ export async function finishLiveLessonForTeacher(params: {
 
   upsertLocalLiveSession(updated);
 
-  const copy = buildLessonFinishedNotificationCopy(updated.groupName, updated.durationMinutes);
+  const copy = buildLessonFinishedNotificationCopy(updated.groupName, actualDurationMinutes, {
+    endedEarly,
+    nextUnit,
+    autoAdvanced,
+  });
   let notified = false;
   if (!alreadyNotified) {
     await emitTeacherNotification({
@@ -447,6 +566,9 @@ export async function finishLiveLessonForTeacher(params: {
       groupName: updated.groupName,
       isLive: false,
       endedAt,
+      actualDurationMinutes,
+      endedEarly,
+      nextUnit,
     },
     teacherId
   );
@@ -456,6 +578,9 @@ export async function finishLiveLessonForTeacher(params: {
     session: updated,
     notified,
     notificationTitle: copy.title,
+    actualDurationMinutes,
+    nextUnit,
+    autoAdvanced,
   };
 }
 
@@ -511,7 +636,9 @@ export async function sweepExpiredLiveLessonSessions(opts?: {
       const res = await finishFn({
         teacherId: session.teacherId,
         sessionId: session.id,
-      });
+        advanceToNextUnit: true,
+        isAutoSweep: true,
+      } as any);
       if (res?.ok) {
         finishedIds.push(session.id);
         if (res.notified) notifiedIds.push(session.id);
@@ -653,7 +780,7 @@ export function registerLiveLessonRoutes(
     });
   });
 
-  // POST /api/live-lessons/:id/finish — completes session & emits teacher-only finish notification
+  // POST /api/live-lessons/:id/finish — completes session, logs actual duration & advances confirmed units
   app.post('/api/live-lessons/:id/finish', express.json({ limit: '512kb' }), async (req, res) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
@@ -662,7 +789,19 @@ export function registerLiveLessonRoutes(
     }
     const teacherId = strVal(user.uuid || user.user_id || user.id);
     const sessionId = strVal(req.params.id);
-    const result = await finishLiveLessonForTeacher({ teacherId, sessionId });
+    const endedEarly = Boolean(req.body?.endedEarly);
+    const confirmedUnits = Array.isArray(req.body?.confirmedUnits)
+      ? req.body.confirmedUnits.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n >= 1)
+      : undefined;
+    const advanceToNextUnit = req.body?.advanceToNextUnit === true;
+
+    const result = await finishLiveLessonForTeacher({
+      teacherId,
+      sessionId,
+      endedEarly,
+      confirmedUnits,
+      advanceToNextUnit,
+    });
     if (!result.ok || !result.session) {
       res.status(404).json({ ok: false, error: result.error || 'Sessiya topilmadi' });
       return;
@@ -673,6 +812,9 @@ export function registerLiveLessonRoutes(
       session: result.session,
       notified: Boolean(result.notified),
       notificationTitle: result.notificationTitle || '',
+      actualDurationMinutes: result.actualDurationMinutes ?? result.session.durationMinutes,
+      nextUnit: result.nextUnit ?? null,
+      autoAdvanced: Boolean(result.autoAdvanced),
     });
   });
 }

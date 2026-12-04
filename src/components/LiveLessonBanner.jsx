@@ -51,10 +51,27 @@ export default function LiveLessonBanner() {
   const [session, setSession] = useState(null);
   const [remainingSec, setRemainingSec] = useState(0);
   const [finishing, setFinishing] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [completionToast, setCompletionToast] = useState(null);
 
   const serverOffsetMsRef = useRef(0);
   const autoFinishedIdsRef = useRef(new Set());
+
+  const activeSessionGroup = Array.isArray(groups) && session
+    ? groups.find(
+        (g) =>
+          g.id === session.groupId ||
+          String(g.name || '').toLowerCase() === String(session.groupName || '').toLowerCase()
+      ) || null
+    : null;
+  const activeUnitNum = Math.max(
+    1,
+    Number(
+      activeSessionGroup?.currentUnit ||
+        String(activeSessionGroup?.unitCode || '').match(/(\d+)/)?.[1] ||
+        1
+    )
+  );
 
   const liveGroupSignature = Array.isArray(groups)
     ? groups
@@ -87,23 +104,32 @@ export default function LiveLessonBanner() {
   }, []);
 
   const handleFinishSession = useCallback(
-    async (targetSession, isAuto = false) => {
+    async (targetSession, isAuto = false, finishOptions = {}) => {
       if (!targetSession?.id) return;
       if (isAuto && autoFinishedIdsRef.current.has(targetSession.id)) return;
       autoFinishedIdsRef.current.add(targetSession.id);
 
       setFinishing(true);
+      setConfirmOpen(false);
       try {
-        const res = await finishLiveLessonSession(targetSession.id);
+        const res = await finishLiveLessonSession(targetSession.id, {
+          endedEarly: !isAuto && remainingSec > 60,
+          advanceToNextUnit: isAuto ? true : finishOptions.advanceToNextUnit !== false,
+          confirmedUnits: Array.isArray(finishOptions.confirmedUnits)
+            ? finishOptions.confirmedUnits
+            : undefined,
+        });
         setSession(null);
         setRemainingSec(0);
         playGentleCompletionChime();
+        const usedMins = res?.actualDurationMinutes || targetSession.durationMinutes || 90;
         setCompletionToast({
           title:
             res?.notificationTitle ||
-            `Dars yakunlandi: ${targetSession.groupName} (${targetSession.durationMinutes || 90} daqiqa)`,
+            `Dars yakunlandi: ${targetSession.groupName} (${usedMins} daqiqa)`,
           groupName: targetSession.groupName,
-          durationMinutes: targetSession.durationMinutes || 90,
+          durationMinutes: usedMins,
+          nextUnit: res?.nextUnit || null,
         });
         if (typeof refreshPlatformState === 'function') {
           refreshPlatformState().catch(() => {});
@@ -114,7 +140,7 @@ export default function LiveLessonBanner() {
         setFinishing(false);
       }
     },
-    [refreshPlatformState]
+    [refreshPlatformState, remainingSec]
   );
 
   // Initial load + re-sync whenever teacher toggles a live group in the UI
@@ -242,13 +268,87 @@ export default function LiveLessonBanner() {
           <button
             type="button"
             id="btnFinishLiveLesson"
+            data-testid="btn-finish-live-lesson"
             disabled={finishing}
-            onClick={() => handleFinishSession(session, false)}
+            onClick={() => setConfirmOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-white/[0.06] px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-500/15 dark:hover:text-rose-300 dark:hover:border-rose-500/30 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Square size={12} className="fill-current" />
-            <span>{finishing ? 'Yakunlanmoqda...' : 'Darsni tugatish'}</span>
+            <span>
+              {finishing
+                ? 'Yakunlanmoqda...'
+                : remainingSec > 60
+                  ? 'Vaqtidan oldin tugatish'
+                  : 'Darsni tugatish'}
+            </span>
           </button>
+        </div>
+      )}
+
+      {confirmOpen && session && session.status === 'live' && (
+        <div
+          data-testid="live-lesson-confirm-modal"
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[1550] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[3px]"
+          onClick={() => setConfirmOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-2xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#141926] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-[15px] font-bold text-slate-900 dark:text-white">
+                  {session.groupName} — darsni yakunlash
+                </h4>
+                <p className="mt-1 text-[12.5px] text-slate-500 dark:text-slate-400">
+                  Joriy mavzu: <strong className="text-indigo-600 dark:text-indigo-300">Unit {activeUnitNum}</strong>
+                  {remainingSec > 60 ? ` · Qolgan vaqt: ${formatCountdownHMS(remainingSec)}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Yopish"
+                onClick={() => setConfirmOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                data-testid="btn-confirm-unit-and-finish"
+                disabled={finishing}
+                onClick={() =>
+                  handleFinishSession(session, false, {
+                    advanceToNextUnit: true,
+                    confirmedUnits: [activeUnitNum],
+                  })
+                }
+                className="w-full inline-flex items-center justify-center gap-2 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[13px] font-semibold transition cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 size={15} />
+                <span>Unit {activeUnitNum} o&apos;tildi · Keyingi Unitga o&apos;tish</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="btn-finish-only-no-advance"
+                disabled={finishing}
+                onClick={() =>
+                  handleFinishSession(session, false, {
+                    advanceToNextUnit: false,
+                  })
+                }
+                className="w-full inline-flex items-center justify-center gap-2 h-9 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-white/[0.04] text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition cursor-pointer disabled:opacity-50"
+              >
+                <span>Faqat darsni yopish (Unit {activeUnitNum} da qolish)</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -279,7 +379,9 @@ export default function LiveLessonBanner() {
                 </button>
               </div>
               <p className="mt-1 text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                Dars vaqti tugadi. Jurnal va davomatni tekshirib qo&apos;yishingiz mumkin.
+                {completionToast.nextUnit
+                  ? `Keyingi dars: Unit ${completionToast.nextUnit}. Jurnal va davomatni tekshirib qo'yishingiz mumkin.`
+                  : "Dars yakunlandi. Jurnal va davomatni tekshirib qo'yishingiz mumkin."}
               </p>
               <div className="mt-2.5 flex items-center gap-2">
                 <button

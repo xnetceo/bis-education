@@ -77,6 +77,9 @@ export default function PdfPageViewer({
   // LRU cache of server-rendered HD object URLs (key -> objectUrl)
   const pageImageCacheRef = useRef(new Map());
   const inflightFetchesRef = useRef(new Map());
+  const latestRequestSeqRef = useRef(0);
+  const totalPagesRef = useRef(totalPages);
+  totalPagesRef.current = totalPages;
 
   const [renderMode, setRenderMode] = useState('server'); // 'server' | 'pdfjs'
   const [leftImageUrl, setLeftImageUrl] = useState('');
@@ -160,7 +163,7 @@ export default function PdfPageViewer({
   }, []);
 
   const fetchServerRenderedPage = useCallback(
-    async (pageNum, { enhance, signal } = {}) => {
+    async (pageNum, { enhance, signal, prefetch = false } = {}) => {
       if (!bookId || pageNum < 1) return null;
       const enhVal = enhance ? 1 : 0;
       const cacheKey = `${bookId}|${pageNum}|${enhVal}|${storagePath}`;
@@ -180,6 +183,7 @@ export default function PdfPageViewer({
         dpi: String(DEFAULT_RENDER_DPI),
         enhance: String(enhVal),
       });
+      if (prefetch) qs.set('prefetch', '1');
       if (storagePath) qs.set('path', storagePath);
 
       const endpoint = resolveApiUrl(
@@ -237,16 +241,28 @@ export default function PdfPageViewer({
     };
   }, [renderMode, bookId, storagePath, onTotalPagesChange, onRenderEngineInfo]);
 
-  // Primary HD Server Render Effect + ±2 Page Background Prefetch
+  // Primary HD Server Render Effect:
+  // - Instant hit from memory LRU cache (0ms)
+  // - 75ms click-coalescing debounce when flipping pages rapidly so server never gets flooded
+  // - Monotonic request token so stale responses never overwrite newer pages
+  // - Delayed background neighbor prefetch (+1, +2, -1) with prefetch=1 priority
   useEffect(() => {
     if (renderMode !== 'server' || !bookId) return undefined;
 
+    const reqSeq = latestRequestSeqRef.current + 1;
+    latestRequestSeqRef.current = reqSeq;
     const controller = new AbortController();
     let cancelled = false;
+    let prefetchTimer = null;
+    let debounceTimer = null;
+
+    const leftCacheKey = `${bookId}|${page}|${enhanceScan ? 1 : 0}|${storagePath}`;
+    const alreadyCached = pageImageCacheRef.current.has(leftCacheKey);
+
+    const isStale = () => cancelled || latestRequestSeqRef.current !== reqSeq;
 
     const loadCurrentPages = async () => {
-      const leftCacheKey = `${bookId}|${page}|${enhanceScan ? 1 : 0}|${storagePath}`;
-      const alreadyCached = pageImageCacheRef.current.has(leftCacheKey);
+      if (isStale()) return;
       if (!alreadyCached) setServerLoading(true);
       setViewerError('');
 
@@ -254,11 +270,15 @@ export default function PdfPageViewer({
         const leftResult = await fetchServerRenderedPage(page, {
           enhance: enhanceScan,
           signal: controller.signal,
+          prefetch: false,
         });
-        if (cancelled) return;
+        if (isStale()) return;
 
         setLeftImageUrl(leftResult?.url || '');
-        const resolvedTotal = Math.max(totalPages, Number(leftResult?.totalPages || 0));
+        const resolvedTotal = Math.max(
+          Number(totalPagesRef.current || 1),
+          Number(leftResult?.totalPages || 0)
+        );
         if (leftResult?.totalPages > 0) {
           onTotalPagesChange?.(leftResult.totalPages);
         }
@@ -271,41 +291,70 @@ export default function PdfPageViewer({
             const rightResult = await fetchServerRenderedPage(page + 1, {
               enhance: enhanceScan,
               signal: controller.signal,
+              prefetch: false,
             });
-            if (!cancelled) setRightImageUrl(rightResult?.url || '');
+            if (!isStale()) setRightImageUrl(rightResult?.url || '');
           } catch {
-            if (!cancelled) setRightImageUrl('');
+            if (!isStale()) setRightImageUrl('');
           }
         } else {
           setRightImageUrl('');
         }
 
-        setServerLoading(false);
+        if (!isStale()) setServerLoading(false);
 
-        // Background prefetch ±2 neighboring pages for instant ~0.1s page turning
-        const neighbors =
-          pageMode === 'double'
-            ? [page + 2, page + 3, page - 1, page - 2]
-            : [page + 1, page + 2, page - 1, page - 2];
-
-        const maxBound = resolvedTotal > 1 ? resolvedTotal : 9999;
-        const toPrefetch = neighbors.filter((p) => p >= 1 && p <= maxBound);
-        for (const nPage of toPrefetch) {
-          if (cancelled) break;
-          fetchServerRenderedPage(nPage, { enhance: enhanceScan }).catch(() => {});
-        }
+        // Wait 400ms after the user settles on a page before background prefetching neighbors
+        prefetchTimer = window.setTimeout(() => {
+          if (isStale()) return;
+          const neighbors =
+            pageMode === 'double' ? [page + 2, page + 3, page - 1] : [page + 1, page + 2, page - 1];
+          const maxBound = resolvedTotal > 1 ? resolvedTotal : 9999;
+          const toPrefetch = neighbors.filter((p) => p >= 1 && p <= maxBound);
+          for (const nPage of toPrefetch) {
+            if (isStale()) break;
+            fetchServerRenderedPage(nPage, {
+              enhance: enhanceScan,
+              prefetch: true,
+            }).catch(() => {});
+          }
+        }, 400);
       } catch (err) {
-        if (cancelled || err?.name === 'AbortError') return;
-        // Seamless fallback to pdfjs-dist with full WASM (jbig2/openjpeg) + HiDPI
+        if (isStale() || err?.name === 'AbortError') return;
+        // Retry once cleanly before falling back to client pdfjs-dist so transient contention never breaks server HD mode
+        try {
+          const retryResult = await fetchServerRenderedPage(page, {
+            enhance: enhanceScan,
+            signal: controller.signal,
+            prefetch: false,
+          });
+          if (isStale()) return;
+          if (retryResult?.url) {
+            setLeftImageUrl(retryResult.url);
+            setServerLoading(false);
+            return;
+          }
+        } catch (retryErr) {
+          if (isStale() || retryErr?.name === 'AbortError') return;
+        }
+        // Genuine permanent failure -> seamless fallback to pdfjs-dist with full WASM + HiDPI
         setServerLoading(false);
         setRenderMode('pdfjs');
       }
     };
 
-    loadCurrentPages();
+    if (alreadyCached) {
+      void loadCurrentPages();
+    } else {
+      // Short 75ms debounce coalesces rapid consecutive clicks (e.g. clicking Next 5 times fast)
+      debounceTimer = window.setTimeout(() => {
+        void loadCurrentPages();
+      }, 75);
+    }
 
     return () => {
       cancelled = true;
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      if (prefetchTimer) window.clearTimeout(prefetchTimer);
       controller.abort();
     };
   }, [
@@ -315,7 +364,6 @@ export default function PdfPageViewer({
     pageMode,
     enhanceScan,
     storagePath,
-    totalPages,
     fetchServerRenderedPage,
     onTotalPagesChange,
     onRenderEngineInfo,
@@ -729,11 +777,17 @@ export default function PdfPageViewer({
       {isLoading && (
         <div className="flex items-center gap-2.5 py-24 text-[14px] text-slate-300">
           <Loader2 size={20} className="animate-spin text-indigo-400" />
-          <span>
-            {enhanceScan
-              ? 'Skaner sahifasi kontrast va tekislik bilan tayyorlanmoqda...'
-              : 'PDF sahifasi yuqori aniqlikda ochilmoqda...'}
-          </span>
+          <span>Sahifa ochilmoqda...</span>
+        </div>
+      )}
+
+      {!isLoading && renderMode === 'server' && serverLoading && leftImageUrl && (
+        <div
+          data-testid="pdf-page-transition-pill"
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#161B22]/90 px-3 py-1.5 text-[12px] font-semibold text-slate-200 shadow-lg backdrop-blur"
+        >
+          <Loader2 size={13} className="animate-spin text-indigo-400" />
+          <span>{page}-bet...</span>
         </div>
       )}
 

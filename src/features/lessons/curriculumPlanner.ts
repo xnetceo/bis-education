@@ -66,7 +66,36 @@ export interface NormalizedGroupBook {
   kind: 'book' | 'video' | 'test';
   uploadedBy: string;
   createdAt: string;
+  // Center-wide standardized curriculum rollout readiness fields
+  curriculumSource?: 'teacher' | 'center_standard';
+  courseDurationMonths?: number;
+  levelCode?: string;
+  centerTemplateId?: string;
   raw?: Record<string, unknown>;
+}
+
+export interface AdaptiveSubUnitItem {
+  code: string;
+  unitNumber: number;
+  title: string;
+  pageStart: number;
+  pageEnd: number;
+}
+
+export interface AdaptiveScheduleSlot {
+  lessonNumber: number;
+  dateIso: string;
+  displayDate: string;
+  slotKind: 'lesson' | 'weekly_test' | 'revision';
+  codes: string[];
+  label: string;
+  title: string;
+  unitNumber: number;
+  pageStart: number;
+  pageEnd: number;
+  isToday: boolean;
+  isPast: boolean;
+  merged?: boolean;
 }
 
 const WEEKDAY_MAP: Record<string, number[]> = {
@@ -327,6 +356,17 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
     kind,
     uploadedBy: String(raw.uploadedBy || raw.uploaded_by || raw.author || 'Ustoz').trim(),
     createdAt: String(raw.createdAt || raw.created_at || ''),
+    curriculumSource:
+      String(raw.curriculumSource || raw.curriculum_source || analysisObj?.curriculumSource || '').toLowerCase() ===
+      'center_standard'
+        ? 'center_standard'
+        : 'teacher',
+    courseDurationMonths:
+      Number(raw.courseDurationMonths || raw.course_duration_months || analysisObj?.courseDurationMonths || 0) ||
+      undefined,
+    levelCode: String(raw.levelCode || raw.level_code || analysisObj?.levelCode || '').trim() || undefined,
+    centerTemplateId:
+      String(raw.centerTemplateId || raw.center_template_id || analysisObj?.centerTemplateId || '').trim() || undefined,
     raw,
   };
 }
@@ -404,4 +444,271 @@ export function getTodaysUnitForGroup(params: {
     progressPct: plan.progressPct,
     plan,
   };
+}
+
+const UZ_SHORT_MONTHS = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'Iyn', 'Iyl', 'Avg', 'Sen', 'Okt', 'Noy', 'Dek'];
+
+function formatShortUzDate(isoDate: string): string {
+  const parts = String(isoDate || '').slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || !parts[1] || !parts[2]) return isoDate;
+  const dd = String(parts[2]).padStart(2, '0');
+  const mon = UZ_SHORT_MONTHS[Math.max(0, Math.min(11, parts[1] - 1))] || 'Okt';
+  return `${dd} ${mon}`;
+}
+
+/**
+ * Smart Adaptive Pacing Engine:
+ * Maps units and sub-units (e.g. 5.1, 5.2) onto the group's real weekly lesson days,
+ * balances pacing so dense units don't drag out unnecessarily, allows teacher fast-merge
+ * for strong groups, and automatically inserts periodic Weekly Test & Revision checkpoints.
+ */
+export function buildAdaptivePacingSchedule(params: {
+  units: Array<{
+    unit_number?: number;
+    unitNumber?: number;
+    unit_title?: string;
+    title?: string;
+    page_start?: number;
+    pageStart?: number;
+    page_end?: number;
+    pageEnd?: number;
+    sub_units?: Array<{ code: string; title: string; pageStart?: number; page_start?: number; pageEnd?: number; page_end?: number }>;
+    subUnits?: Array<{ code: string; title: string; pageStart?: number; page_start?: number; pageEnd?: number; page_end?: number }>;
+  }>;
+  scheduleDays?: string;
+  startDateIso?: string;
+  startingUnit?: number;
+  pacingMode?: 'balanced' | 'fast_merge' | 'detailed_split';
+  includeWeeklyTests?: boolean;
+  todayIso?: string;
+}): AdaptiveScheduleSlot[] {
+  const rawUnits = Array.isArray(params.units) ? params.units : [];
+  if (rawUnits.length === 0) return [];
+
+  const startFrom = Math.max(1, Number(params.startingUnit) || 1);
+  const mode = params.pacingMode || 'balanced';
+  const includeTests = params.includeWeeklyTests !== false;
+  const todayIso = params.todayIso ? toIsoDate(parseIsoDate(params.todayIso)) : toIsoDate(parseIsoDate());
+  const startDateIso = params.startDateIso ? toIsoDate(parseIsoDate(params.startDateIso)) : todayIso;
+
+  // Expand units into atomic sub-unit teaching items
+  const atomicItems: AdaptiveSubUnitItem[] = [];
+  for (let i = 0; i < rawUnits.length; i += 1) {
+    const u = rawUnits[i];
+    const uNum = Math.max(1, Number(u.unit_number ?? u.unitNumber) || i + 1);
+    if (uNum < startFrom) continue;
+    const uTitle = String(u.unit_title || u.title || `Unit ${uNum}`).trim();
+    const pStart = Math.max(1, Number(u.page_start ?? u.pageStart) || 1);
+    const pEnd = Math.max(pStart, Number(u.page_end ?? u.pageEnd) || pStart);
+    const subs = Array.isArray(u.sub_units)
+      ? u.sub_units
+      : Array.isArray(u.subUnits)
+        ? u.subUnits
+        : [];
+
+    if (mode !== 'fast_merge' && subs.length >= 2) {
+      for (const sub of subs) {
+        atomicItems.push({
+          code: String(sub.code || `${uNum}.1`).trim(),
+          unitNumber: uNum,
+          title: String(sub.title || uTitle).trim(),
+          pageStart: Math.max(1, Number(sub.pageStart ?? sub.page_start) || pStart),
+          pageEnd: Math.max(1, Number(sub.pageEnd ?? sub.page_end) || pEnd),
+        });
+      }
+    } else if (mode === 'detailed_split' && pEnd - pStart + 1 >= 4) {
+      const mid = pStart + Math.floor((pEnd - pStart + 1) / 2) - 1;
+      atomicItems.push(
+        { code: `${uNum}.1`, unitNumber: uNum, title: `${uTitle} (1-qism)`, pageStart: pStart, pageEnd: mid },
+        { code: `${uNum}.2`, unitNumber: uNum, title: `${uTitle} (2-qism)`, pageStart: mid + 1, pageEnd: pEnd }
+      );
+    } else {
+      atomicItems.push({
+        code: `${uNum}.1`,
+        unitNumber: uNum,
+        title: uTitle,
+        pageStart: pStart,
+        pageEnd: pEnd,
+      });
+    }
+  }
+
+  if (atomicItems.length === 0) return [];
+
+  // Combine adjacent tiny sub-units when mode === 'fast_merge' or when balanced detects > 24 atomic slots
+  const lessonPayloads: Array<{
+    slotKind: 'lesson' | 'weekly_test' | 'revision';
+    codes: string[];
+    label: string;
+    title: string;
+    unitNumber: number;
+    pageStart: number;
+    pageEnd: number;
+    merged?: boolean;
+  }> = [];
+
+  const shouldCompactPairs = mode === 'fast_merge' || (mode === 'balanced' && atomicItems.length > 24);
+  let lessonsSinceCheck = 0;
+  let testCounter = 0;
+
+  for (let idx = 0; idx < atomicItems.length; idx += 1) {
+    const cur = atomicItems[idx];
+    const next = atomicItems[idx + 1];
+
+    if (shouldCompactPairs && next && (mode === 'fast_merge' || next.unitNumber === cur.unitNumber)) {
+      lessonPayloads.push({
+        slotKind: 'lesson',
+        codes: [cur.code, next.code],
+        label: `${cur.code} · ${next.code}`,
+        title: `${cur.title}`,
+        unitNumber: cur.unitNumber,
+        pageStart: cur.pageStart,
+        pageEnd: Math.max(cur.pageEnd, next.pageEnd),
+        merged: true,
+      });
+      idx += 1;
+    } else {
+      lessonPayloads.push({
+        slotKind: 'lesson',
+        codes: [cur.code],
+        label: cur.code,
+        title: cur.title,
+        unitNumber: cur.unitNumber,
+        pageStart: cur.pageStart,
+        pageEnd: cur.pageEnd,
+      });
+    }
+
+    lessonsSinceCheck += 1;
+    // Insert Weekly Test every 3 lessons and Revision every 6 lessons (when enough lessons remain)
+    if (includeTests && lessonsSinceCheck >= 3 && idx < atomicItems.length - 1) {
+      testCounter += 1;
+      const isRevision = testCounter % 2 === 0;
+      lessonPayloads.push({
+        slotKind: isRevision ? 'revision' : 'weekly_test',
+        codes: [isRevision ? 'Revision' : 'Test'],
+        label: isRevision ? 'Revision' : 'Test',
+        title: isRevision
+          ? `Takrorlash va nazorat (Unit ${Math.max(startFrom, cur.unitNumber - 2)}–${cur.unitNumber})`
+          : `Haftalik test (Unit ${cur.unitNumber})`,
+        unitNumber: cur.unitNumber,
+        pageStart: cur.pageStart,
+        pageEnd: cur.pageEnd,
+      });
+      lessonsSinceCheck = 0;
+    }
+  }
+
+  const dates = generateLessonDates(startDateIso, Math.min(60, lessonPayloads.length), params.scheduleDays);
+  return lessonPayloads.slice(0, dates.length).map((item, idx) => {
+    const dateIso = dates[idx];
+    return {
+      lessonNumber: idx + 1,
+      dateIso,
+      displayDate: formatShortUzDate(dateIso),
+      slotKind: item.slotKind,
+      codes: item.codes,
+      label: item.label,
+      title: item.title,
+      unitNumber: item.unitNumber,
+      pageStart: item.pageStart,
+      pageEnd: item.pageEnd,
+      isToday: dateIso === todayIso,
+      isPast: dateIso < todayIso,
+      merged: item.merged,
+    };
+  });
+}
+
+/**
+ * Converts AdaptiveScheduleSlot[] into the exact 7-column Journal/Home matrix header format
+ * so the teacher sees real unit/sub-unit codes (e.g. 5.1, Test / 5.2, 6.1 / 6.2, Revision)
+ * and real dates derived from the group's attached textbook!
+ */
+export function buildJournalCalendarFromSchedule(
+  slots: AdaptiveScheduleSlot[],
+  currentUnit = 1,
+  mergedUnits: number[] = []
+): Array<{
+  date: string;
+  label?: string;
+  leftLabel?: string;
+  rightLabel?: string;
+  mergedLabel?: string;
+  type: 'single' | 'pair' | 'mergeable' | 'active' | 'mock' | 'main';
+  scoreIdx: number;
+  unitNumber: number;
+  pageStart: number;
+  unitTitle: string;
+}> {
+  if (!Array.isArray(slots) || slots.length === 0) return [];
+
+  const activeIdx = Math.max(
+    0,
+    slots.findIndex((s) => s.unitNumber === currentUnit || s.isToday)
+  );
+  const windowStart = Math.max(0, activeIdx - 2);
+  const slice = slots.slice(windowStart, windowStart + 7);
+
+  return slice.map((slot, idx) => {
+    const isActiveUnit = slot.unitNumber === currentUnit && slot.slotKind === 'lesson';
+    const isMergedUnit = mergedUnits.includes(slot.unitNumber) && mergedUnits.length >= 2;
+
+    if (slot.slotKind === 'weekly_test') {
+      return {
+        date: slot.displayDate,
+        leftLabel: 'Test',
+        rightLabel: `${slot.unitNumber}.1`,
+        type: 'pair',
+        scoreIdx: Math.min(4, idx),
+        unitNumber: slot.unitNumber,
+        pageStart: slot.pageStart,
+        unitTitle: slot.title,
+      };
+    }
+    if (slot.slotKind === 'revision') {
+      return {
+        date: slot.displayDate,
+        label: 'Revision',
+        type: 'mock',
+        scoreIdx: Math.min(4, idx),
+        unitNumber: slot.unitNumber,
+        pageStart: slot.pageStart,
+        unitTitle: slot.title,
+      };
+    }
+    if (slot.merged && slot.codes.length >= 2) {
+      return {
+        date: slot.displayDate,
+        label: slot.codes[0],
+        mergedLabel: slot.codes[1],
+        type: 'mergeable',
+        scoreIdx: Math.min(4, idx),
+        unitNumber: slot.unitNumber,
+        pageStart: slot.pageStart,
+        unitTitle: slot.title,
+      };
+    }
+    if (isMergedUnit && isActiveUnit) {
+      return {
+        date: slot.displayDate,
+        label: `${currentUnit}.1`,
+        mergedLabel: `${currentUnit + 1}.1`,
+        type: 'mergeable',
+        scoreIdx: Math.min(4, idx),
+        unitNumber: slot.unitNumber,
+        pageStart: slot.pageStart,
+        unitTitle: slot.title,
+      };
+    }
+    return {
+      date: slot.displayDate,
+      label: slot.label,
+      type: isActiveUnit ? 'active' : 'single',
+      scoreIdx: Math.min(4, idx),
+      unitNumber: slot.unitNumber,
+      pageStart: slot.pageStart,
+      unitTitle: slot.title,
+    };
+  });
 }

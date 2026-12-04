@@ -1086,17 +1086,76 @@ export async function fetchActiveLiveLesson() {
 }
 
 /**
- * Marks a live lesson session completed and triggers the teacher-only end-of-lesson notification.
+ * Lists deduplicated books already uploaded by the authenticated teacher across all groups
+ * so they can be reused in another group with 1 click without re-uploading to R2.
  */
-export async function finishLiveLessonSession(sessionId) {
+export async function fetchTeacherReusableBooks() {
+  try {
+    const response = await fetch(resolveApiUrl('/api/library/books?scope=teacher_all'), {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) return [];
+    return Array.isArray(data?.books) ? data.books : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Attaches an already-uploaded library book to another group (reusing the same R2 object
+ * and cloning frozen unit kits + lesson schedule without re-uploading).
+ */
+export async function attachExistingBookToGroup(
+  bookId,
+  { groupId, bookType = 'main_textbook', startingUnit = 1 } = {}
+) {
+  const cleanBookId = String(bookId || '').trim();
+  const cleanGroupId = String(groupId || '').trim();
+  if (!cleanBookId || !cleanGroupId) {
+    throw new Error('Kitob va guruh tanlanishi shart');
+  }
+  const response = await fetch(
+    resolveApiUrl(`/api/library/books/${encodeURIComponent(cleanBookId)}/attach-group`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        groupId: cleanGroupId,
+        bookType,
+        startingUnit: Math.max(1, Number(startingUnit) || 1),
+      }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || "Kitobni guruhga biriktirib bo'lmadi");
+  }
+  return data;
+}
+
+/**
+ * Marks a live lesson session completed (early or scheduled), logs exact duration,
+ * optionally confirms completed units to advance group progress, and emits curriculum sync.
+ */
+export async function finishLiveLessonSession(sessionId, options = {}) {
   const cleanId = String(sessionId || '').trim();
   if (!cleanId) throw new Error('Sessiya identifikatori topilmadi');
+  const payload = {
+    endedEarly: Boolean(options?.endedEarly),
+    confirmedUnits: Array.isArray(options?.confirmedUnits)
+      ? options.confirmedUnits.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+      : undefined,
+    advanceToNextUnit: options?.advanceToNextUnit !== false,
+    notes: options?.notes ? String(options.notes).trim().slice(0, 400) : undefined,
+  };
   const response = await fetch(
     resolveApiUrl(`/api/live-lessons/${encodeURIComponent(cleanId)}/finish`),
     {
       method: 'POST',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     }
   );
   const data = await response.json().catch(() => ({}));
@@ -1105,6 +1164,16 @@ export async function finishLiveLessonSession(sessionId) {
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('bis:live-lesson-changed', { detail: null }));
+    window.dispatchEvent(
+      new CustomEvent('bis:curriculum-synced', {
+        detail: {
+          groupId: data?.session?.groupId || null,
+          confirmedUnits: data?.session?.confirmedUnits || payload.confirmedUnits || [],
+          nextUnit: data?.nextUnit || null,
+          reason: 'live-lesson-finished',
+        },
+      })
+    );
   }
   return data;
 }

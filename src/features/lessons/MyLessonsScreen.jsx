@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
+  attachExistingBookToGroup,
   confirmLibraryBookUpload,
   deleteLibraryBook,
   deleteMediaObject,
@@ -43,9 +44,99 @@ import {
 import GroupUploadQueueBar from './GroupUploadQueueBar';
 import GroupScheduleAndBooksModal from './GroupScheduleAndBooksModal';
 
-// Module-level caches for 0ms unit and group switching
+// Module + sessionStorage caches for instant 0ms group & unit navigation across screens
+const SESSION_LESSONS_CACHE_KEY = 'bis_group_lessons_cache_v1';
+const SESSION_KITS_CACHE_KEY = 'bis_book_kits_cache_v1';
+const CACHE_FRESH_TTL_MS = 5 * 60 * 1000;
+
 const groupLessonsCache = new Map();
 const bookUnitKitsCache = new Map();
+
+function hydrateSessionCachesOnce() {
+  if (typeof window === 'undefined') return;
+  try {
+    const rawLessons = window.sessionStorage.getItem(SESSION_LESSONS_CACHE_KEY);
+    if (rawLessons) {
+      const parsed = JSON.parse(rawLessons);
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([gid, val]) => {
+          if (gid && val && Array.isArray(val.books)) {
+            groupLessonsCache.set(gid, val);
+          }
+        });
+      }
+    }
+    const rawKits = window.sessionStorage.getItem(SESSION_KITS_CACHE_KEY);
+    if (rawKits) {
+      const parsed = JSON.parse(rawKits);
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([bid, kits]) => {
+          if (bid && Array.isArray(kits)) {
+            bookUnitKitsCache.set(bid, kits);
+          }
+        });
+      }
+    }
+  } catch {
+    // ignore storage quota/parse errors
+  }
+}
+
+function persistGroupLessonsCache() {
+  if (typeof window === 'undefined') return;
+  try {
+    const obj = {};
+    let count = 0;
+    for (const [k, v] of groupLessonsCache.entries()) {
+      if (count >= 24) break;
+      obj[k] = v;
+      count += 1;
+    }
+    window.sessionStorage.setItem(SESSION_LESSONS_CACHE_KEY, JSON.stringify(obj));
+  } catch {
+    // non-fatal
+  }
+}
+
+function persistBookUnitKitsCache() {
+  if (typeof window === 'undefined') return;
+  try {
+    const obj = {};
+    let count = 0;
+    for (const [k, v] of bookUnitKitsCache.entries()) {
+      if (count >= 30) break;
+      obj[k] = v;
+      count += 1;
+    }
+    window.sessionStorage.setItem(SESSION_KITS_CACHE_KEY, JSON.stringify(obj));
+  } catch {
+    // non-fatal
+  }
+}
+
+hydrateSessionCachesOnce();
+
+export function readCachedGroupLessons(groupId) {
+  if (!groupId) return null;
+  return groupLessonsCache.get(groupId) || null;
+}
+
+export function readCachedBookUnitKits(bookId) {
+  if (!bookId) return [];
+  return bookUnitKitsCache.get(bookId) || [];
+}
+
+export function writeCachedGroupLessons(groupId, entry) {
+  if (!groupId || !entry) return;
+  groupLessonsCache.set(groupId, { ...entry, updatedAt: Date.now() });
+  persistGroupLessonsCache();
+}
+
+export function writeCachedBookUnitKits(bookId, kits) {
+  if (!bookId || !Array.isArray(kits)) return;
+  bookUnitKitsCache.set(bookId, kits);
+  persistBookUnitKitsCache();
+}
 
 export default function MyLessonsScreen() {
   const {
@@ -89,6 +180,8 @@ export default function MyLessonsScreen() {
   const [previewUnit, setPreviewUnit] = useState(null);
   // Active book whose independent Unit list is currently displayed
   const [selectedRoadmapBookId, setSelectedRoadmapBookId] = useState('');
+  // Clean split filter: 'all' | 'upcoming' (O'tilmagan) | 'completed' (O'tilgan)
+  const [unitStatusFilter, setUnitStatusFilter] = useState('all');
 
   // Unified Schedule & Multi-Book Upload Modal state
   const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
@@ -133,6 +226,12 @@ export default function MyLessonsScreen() {
         setGroupBooksApi(cached.books);
         setUnitProgress(cached.progress);
         setLoading(false);
+        // Skip unnecessary network round-trip if cache is still fresh (< 5 min) and no book is indexing
+        const isFresh = Date.now() - Number(cached.updatedAt || 0) < CACHE_FRESH_TTL_MS;
+        const hasIndexing = Array.isArray(cached.books) && cached.books.some((b) => b.status === 'indexing');
+        if (isFresh && !hasIndexing) {
+          return;
+        }
       } else {
         setLoading(true);
       }
@@ -148,10 +247,9 @@ export default function MyLessonsScreen() {
           setGroupBooksApi(normalized);
           return;
         }
-        groupLessonsCache.set(activeGroup.id, {
+        writeCachedGroupLessons(activeGroup.id, {
           books: normalized,
           progress: progressRes,
-          updatedAt: Date.now(),
         });
         setGroupBooksApi(normalized);
         setUnitProgress(progressRes);
@@ -231,7 +329,7 @@ export default function MyLessonsScreen() {
           if (cancelled) return;
           const list = Array.isArray(res?.kits) ? res.kits : [];
           if (list.length > 0) {
-            bookUnitKitsCache.set(bid, list);
+            writeCachedBookUnitKits(bid, list);
             setUnitKitsByBookId((prev) => ({ ...prev, [bid]: list }));
           }
         })
@@ -421,7 +519,7 @@ export default function MyLessonsScreen() {
           }
           const curCache = groupLessonsCache.get(activeGroup.id);
           if (curCache) {
-            groupLessonsCache.set(activeGroup.id, { ...curCache, progress: saved });
+            writeCachedGroupLessons(activeGroup.id, { ...curCache, progress: saved });
           }
         }
       } catch (err) {
@@ -757,13 +855,31 @@ export default function MyLessonsScreen() {
     }
   };
 
+  // Attach an already-uploaded teacher book to the active group with 1 click (zero re-upload)
+  const handleAttachExistingBook = async (sourceBookId, { bookType = 'main_textbook', startingUnit = 1 } = {}) => {
+    if (!sourceBookId || !activeGroup?.id) return;
+    try {
+      await attachExistingBookToGroup(sourceBookId, {
+        groupId: activeGroup.id,
+        bookType,
+        startingUnit,
+      });
+      groupLessonsCache.delete(activeGroup.id);
+      persistGroupLessonsCache();
+      await loadData({ force: true });
+      showToast('Kitob ushbu guruhga biriktirildi', 'success');
+    } catch (err) {
+      showToast(err?.message || "Kitobni biriktirib bo'lmadi", 'error');
+    }
+  };
+
   // Manual save of Unit count & exact page_start..page_end ranges for a book
   const handleSaveBookUnitKits = async (bookId, normalizedKits) => {
     if (!bookId || !Array.isArray(normalizedKits)) return;
     try {
       const res = await saveBookUnitKits(bookId, normalizedKits);
       const savedKits = Array.isArray(res?.kits) ? res.kits : normalizedKits;
-      bookUnitKitsCache.set(bookId, savedKits);
+      writeCachedBookUnitKits(bookId, savedKits);
       setUnitKitsByBookId((prev) => ({ ...prev, [bookId]: savedKits }));
       if (bookId === primaryBook?.id && savedKits.length !== totalUnits) {
         await persistProgress({
@@ -771,7 +887,10 @@ export default function MyLessonsScreen() {
           current_unit: Math.min(currentUnit, savedKits.length),
         });
       }
-      if (activeGroup?.id) groupLessonsCache.delete(activeGroup.id);
+      if (activeGroup?.id) {
+        groupLessonsCache.delete(activeGroup.id);
+        persistGroupLessonsCache();
+      }
       await loadData({ force: true });
       showToast(
         `Kitobning ${savedKits.length} ta Unit va betlar oralig'i saqlandi`,
@@ -1188,13 +1307,33 @@ export default function MyLessonsScreen() {
         <div className="space-y-5">
           <div className="card-box p-5">
             <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
-              <div>
+              <div className="flex items-center gap-3 flex-wrap">
                 <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
-                  {roadmapBook?.title || 'Darslik'} — bosqichlar ({totalUnits} ta Unit)
+                  {roadmapBook?.title || 'Darslik'} · {totalUnits} ta Unit
                 </h3>
-                <p className="text-[13px] text-slate-500 dark:text-slate-400">
-                  Unit ustiga bosing va &quot;Ko&apos;rish&quot; orqali kitobning aynan shu betiga darhol o&apos;ting
-                </p>
+                <div
+                  data-testid="unit-status-filter-bar"
+                  className="inline-flex items-center rounded-xl border border-slate-200 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.03] p-0.5 text-[11.5px] font-semibold"
+                >
+                  {[
+                    { id: 'all', label: `Barchasi (${totalUnits})` },
+                    { id: 'upcoming', label: `O'tilmagan (${Math.max(0, totalUnits - completedCount)})` },
+                    { id: 'completed', label: `O'tilgan (${completedCount})` },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setUnitStatusFilter(tab.id)}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                        unitStatusFilter === tab.id
+                          ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 {saving && (
@@ -1210,7 +1349,7 @@ export default function MyLessonsScreen() {
                     onClick={() => setPreviewUnit(null)}
                     className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1 text-[12px] font-bold text-amber-700 dark:text-amber-300 border border-amber-500/30 cursor-pointer"
                   >
-                    <span>Ko&apos;rilmoqda: Unit {displayedUnitNum} · Bugungi darsga qaytish</span>
+                    <span>Unit {displayedUnitNum} · Bugungiga qaytish</span>
                   </button>
                 )}
                 <span
@@ -1229,6 +1368,8 @@ export default function MyLessonsScreen() {
                 const seqStatus = computeSequentialUnitStatus(uNum, currentUnit, mergedUnits);
                 const isTodayActive = seqStatus === 'active' || seqStatus === 'merged';
                 const isDone = seqStatus === 'completed';
+                if (unitStatusFilter === 'completed' && !isDone) return null;
+                if (unitStatusFilter === 'upcoming' && isDone) return null;
                 const isPreviewSelected = displayedUnitNum === uNum;
                 const kit = kitsByNumber[uNum];
                 const rawCardTitle =
@@ -1331,6 +1472,31 @@ export default function MyLessonsScreen() {
                       {activeUnitKit.summary_uz}
                     </p>
                   )}
+                  {Array.isArray(activeUnitKit.sub_units) && activeUnitKit.sub_units.length > 0 && (
+                    <div className="flex items-center flex-wrap gap-1.5 pt-1">
+                      {activeUnitKit.sub_units.map((sub) => (
+                        <button
+                          key={sub.code}
+                          type="button"
+                          onClick={() => {
+                            if (!roadmapBook) return;
+                            openClassroomReader(roadmapBook, {
+                              groupBooks,
+                              initialPage: Math.max(1, Number(sub.pageStart || activeUnitKit.page_start) || 1),
+                              unitNumber: displayedUnitNum,
+                              unitTitle: `${sub.code} — ${sub.title || activeUnitKit.unit_title}`,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300/60 dark:border-indigo-400/30 bg-white dark:bg-white/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
+                        >
+                          <span className="tabular-nums font-bold">{sub.code}</span>
+                          {sub.pageStart && (
+                            <span className="opacity-75 tabular-nums">({sub.pageStart}-bet)</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
@@ -1370,15 +1536,9 @@ export default function MyLessonsScreen() {
           {/* Extra Units Section */}
           <div className="card-box p-5">
             <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
-              <div>
-                <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
-                  Qo&apos;shimcha Unit va mustahkamlash mavzulari
-                </h3>
-                <p className="text-[13px] text-slate-500 dark:text-slate-400">
-                  Guruh ehtiyojiga qarab qo&apos;shilgan maxsus grammatika, speaking yoki imtihon
-                  darslari
-                </p>
-              </div>
+              <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
+                Qo&apos;shimcha mavzular
+              </h3>
               <button
                 type="button"
                 onClick={() => setExtraModalOpen(true)}
@@ -1390,9 +1550,8 @@ export default function MyLessonsScreen() {
             </div>
 
             {extraUnits.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 p-6 text-center text-[13.5px] text-slate-500 dark:text-slate-400">
-                Hozircha qo&apos;shimcha Unit kiritilmagan. Zarurat bo&apos;lganda qo&apos;shimcha
-                mavzu yoki takrorlash darsini qo&apos;shing.
+              <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-[13px] text-slate-500 dark:text-slate-400">
+                Qo&apos;shimcha mavzu qo&apos;shilmagan
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1443,6 +1602,7 @@ export default function MyLessonsScreen() {
         groupBooks={groupBooks}
         unitKitsByBookId={unitKitsByBookId}
         onSaveScheduleAndQueueBooks={handleSaveScheduleAndQueueBooks}
+        onAttachExistingBook={handleAttachExistingBook}
         onSaveBookUnitKits={handleSaveBookUnitKits}
         onDeleteBook={handleDeleteGroupBook}
       />

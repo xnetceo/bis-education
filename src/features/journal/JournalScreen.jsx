@@ -1,11 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
   evaluateLessonStartEligibility,
   evaluateAttendanceEligibility,
   getUnmarkedAttendanceReminder,
 } from '../finance/financeUtils';
-import { Play, Square, Lock, Check, Pencil, Bell } from 'lucide-react';
+import { fetchBookUnitKits, fetchGroupLibraryBooks } from '../../services/nvidiaAiService';
+import { normalizeGroupBook } from '../lessons/curriculumPlanner';
+import {
+  readCachedBookUnitKits,
+  readCachedGroupLessons,
+  writeCachedBookUnitKits,
+  writeCachedGroupLessons,
+} from '../lessons/MyLessonsScreen';
+import { Play, Square, Lock, Check, Pencil, Bell, BookOpen } from 'lucide-react';
 
 export default function JournalScreen() {
   const {
@@ -33,10 +41,13 @@ export default function JournalScreen() {
     openSupportBookingModal,
     openScoreXrayModal,
     openChatInMessenger,
+    openClassroomReader,
   } = usePlatform();
 
   const [schedFilter] = useState('all');
   const [showAllStudentsInJournal, setShowAllStudentsInJournal] = useState(false);
+  const [journalGroupBooks, setJournalGroupBooks] = useState([]);
+  const [journalPrimaryKits, setJournalPrimaryKits] = useState([]);
 
   const sortedGroups = [...groups].sort(
     (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || (a.sortMin || 0) - (b.sortMin || 0)
@@ -47,12 +58,80 @@ export default function JournalScreen() {
 
   const currGroup = groups.find((g) => g.id === activeGroupId) || groups[0] || null;
   const displayUnitTitle = currGroup?.unitCode || 'Unit 1';
-  const displayUnitTopic =
-    currGroup?.activeBookTitle ||
-    `${currGroup?.time || ''} • ${currGroup?.room || '1-xona'}`;
   const isLessonLive = Boolean(currGroup?.isLive);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
+
+  useEffect(() => {
+    const gid = currGroup?.id;
+    if (!gid) {
+      setJournalGroupBooks([]);
+      setJournalPrimaryKits([]);
+      return undefined;
+    }
+    let active = true;
+    const cached = readCachedGroupLessons(gid);
+    const hydrate = async () => {
+      let books = Array.isArray(cached?.books) ? cached.books : null;
+      if (!books) {
+        const fetched = await fetchGroupLibraryBooks(gid, 'group').catch(() => []);
+        books = Array.isArray(fetched) ? fetched.map(normalizeGroupBook) : [];
+        writeCachedGroupLessons(gid, { books, progress: cached?.progress || null });
+      }
+      if (!active) return;
+      const ownBooks = books.filter((b) => b?.id && b.isCenterBook !== true);
+      setJournalGroupBooks(ownBooks);
+      const mainBook =
+        ownBooks.find((b) => (b.bookType || b.book_type) === 'main_textbook') ||
+        ownBooks.find((b) => b.isPrimary) ||
+        ownBooks[0] ||
+        null;
+      if (!mainBook?.id) {
+        setJournalPrimaryKits([]);
+        return;
+      }
+      const cachedKits = readCachedBookUnitKits(mainBook.id);
+      if (Array.isArray(cachedKits) && cachedKits.length > 0) {
+        setJournalPrimaryKits(cachedKits);
+        return;
+      }
+      const res = await fetchBookUnitKits(mainBook.id).catch(() => ({ kits: [] }));
+      if (!active) return;
+      const list = Array.isArray(res?.kits) ? res.kits : [];
+      if (list.length > 0) writeCachedBookUnitKits(mainBook.id, list);
+      setJournalPrimaryKits(list);
+    };
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, [currGroup?.id]);
+
+  const primaryBook = useMemo(
+    () =>
+      journalGroupBooks.find((b) => (b.bookType || b.book_type) === 'main_textbook') ||
+      journalGroupBooks.find((b) => b.isPrimary) ||
+      journalGroupBooks[0] ||
+      null,
+    [journalGroupBooks]
+  );
+
+  const activeUnitNum = Math.max(
+    1,
+    Number(currGroup?.currentUnit || String(currGroup?.unitCode || '').match(/(\d+)/)?.[1] || 1)
+  );
+  const activeUnitKit = useMemo(
+    () =>
+      journalPrimaryKits.find((k) => Number(k?.unit_number) === activeUnitNum) ||
+      journalPrimaryKits[0] ||
+      null,
+    [journalPrimaryKits, activeUnitNum]
+  );
+
+  const displayUnitTopic =
+    (primaryBook
+      ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-bet`
+      : currGroup?.activeBookTitle) || `${currGroup?.time || ''} • ${currGroup?.room || '1-xona'}`;
 
   if (!currGroup) {
     return (
@@ -98,17 +177,50 @@ export default function JournalScreen() {
 
       {/* 4 Summary Widgets */}
       <div className="xray-widgets-grid">
-        <div className="xray-card">
+        <div
+          className={`xray-card ${primaryBook ? 'clickable-xray' : ''}`}
+          data-testid="journal-unit-reader-card"
+          onClick={() => {
+            if (primaryBook && typeof openClassroomReader === 'function') {
+              openClassroomReader(primaryBook, {
+                groupBooks: journalGroupBooks,
+                initialPage: Math.max(1, Number(activeUnitKit?.page_start) || 1),
+                unitNumber: activeUnitNum,
+                unitTitle: activeUnitKit?.unit_title || displayUnitTitle,
+              });
+            }
+          }}
+        >
           <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }}>
             <span className="page-subtitle">
               {currGroup.level} • {currGroup.daysUz}
             </span>
+            {isLessonLive && (
+              <span
+                data-testid="journal-live-badge"
+                className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-600 dark:text-rose-400"
+              >
+                LIVE
+              </span>
+            )}
           </div>
           <div
             data-testid="journal-active-unit-title"
-            style={{ fontWeight: 800, fontSize: 15, color: 'var(--text-main)', textAlign: 'center', marginTop: 6 }}
+            style={{
+              fontWeight: 800,
+              fontSize: 15,
+              color: 'var(--text-main)',
+              textAlign: 'center',
+              marginTop: 6,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              width: '100%',
+            }}
           >
-            {displayUnitTitle}
+            {primaryBook && <BookOpen size={14} style={{ color: 'var(--accent-primary)' }} />}
+            <span>{displayUnitTitle}</span>
           </div>
           <div className="page-subtitle" style={{ textAlign: 'center', marginTop: 2 }}>
             {displayUnitTopic}

@@ -208,6 +208,96 @@
   "facts": [],
   "progress": [
     {
+      "id": "4772efd8-666e-4285-88c9-94c6b8cad1b4",
+      "teacher_id": "test-teacher-1796397158823",
+      "group_id": "test-group-1796397158823-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T20:12:38+05:00"
+    },
+    {
+      "id": "d6289f03-36e6-4bbd-9342-528b7e1f84ae",
+      "teacher_id": "test-teacher-1796397158823",
+      "group_id": "test-group-1796397158823",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T20:12:38+05:00"
+    },
+    {
+      "id": "92ceed4e-2368-44b5-9cfa-d27cb2dd9da1",
+      "teacher_id": "test-teacher-1796396414930",
+      "group_id": "test-group-1796396414930-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T20:00:14+05:00"
+    },
+    {
+      "id": "01e53306-b907-46dc-bba9-36ab2ecda0fb",
+      "teacher_id": "test-teacher-1796396414930",
+      "group_id": "test-group-1796396414930",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T20:00:14+05:00"
+    },
+    {
+      "id": "f5ca393f-d14c-4a55-94bf-6eff171c32fe",
+      "teacher_id": "test-teacher-1796396327571",
+      "group_id": "test-group-1796396327571-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T19:58:47+05:00"
+    },
+    {
+      "id": "ee9f6984-5dab-4032-8367-b8ea971a09e3",
+      "teacher_id": "test-teacher-1796396327571",
+      "group_id": "test-group-1796396327571",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-04T19:58:47+05:00"
+    },
+    {
       "id": "01d3128d-40cc-4f59-9d36-af0515f9dcd0",
       "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
       "group_id": "BIS 3:30 5:00",
