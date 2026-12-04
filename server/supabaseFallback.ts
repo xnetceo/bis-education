@@ -8,7 +8,12 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { Request, Response } from 'express';
-import { getR2PresignedUrl, isR2Configured, uploadBufferToR2 } from './r2Storage.ts';
+import {
+  getR2PresignedUrl,
+  isR2Configured,
+  uploadBufferToR2,
+  uploadBufferToR2Detailed,
+} from './r2Storage.ts';
 import {
   PLAN_META_PREFIX,
   UUID_RE,
@@ -126,6 +131,7 @@ export function mapUserRowToProfile(
   return {
     id: code,
     uuid: uid,
+    authUid: strVal(row.auth_uid),
     name: firstNonEmpty(row.full_name, "O'qituvchi"),
     role: mapRoleLabel(dbRole),
     dbRole,
@@ -202,6 +208,198 @@ async function verifyViaSupabaseAuth(email: string, password: string): Promise<b
   } catch {
     return false;
   }
+}
+
+async function signInSupabaseAuthToken(
+  cfg: SupabaseConfig,
+  email: string,
+  password: string
+): Promise<{ accessToken: string; refreshToken: string; authUid: string } | null> {
+  const apiKey = cfg.anonKey || cfg.serviceKey;
+  if (!cfg.url || !apiKey || !email || !password) return null;
+  try {
+    const resp = await fetch(`${cfg.url}/auth/v1/token?grant_type=password`, {
+      method: 'POST',
+      headers: {
+        apikey: apiKey,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ email, password }),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!resp.ok) return null;
+    const data: any = await resp.json().catch(() => null);
+    if (!data?.access_token) return null;
+    return {
+      accessToken: String(data.access_token),
+      refreshToken: String(data.refresh_token || ''),
+      authUid: String(data.user?.id || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bridges BIS login IDs (e.g. `202604`, `202601`) <-> Supabase `auth.users.id` (`auth_uid`).
+ * Automatically creates or links the Supabase Auth user via Auth Admin API and mints a real
+ * Supabase Auth JWT so RLS policies (`auth.uid()`) work seamlessly.
+ */
+async function ensureSupabaseAuthBridge(params: {
+  userUUID: string;
+  displayCode: string;
+  email: string;
+  fullName: string;
+  role: string;
+  existingAuthUid: string;
+  password: string;
+}): Promise<{
+  authUid: string;
+  supabaseAccessToken: string;
+  supabaseRefreshToken: string;
+  authEmail: string;
+} | null> {
+  const cfg = resolveDirectSupabaseConfig();
+  if (!cfg.url || !cfg.serviceKey) return null;
+
+  const cleanCode =
+    strVal(params.displayCode)
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '') || params.userUUID.slice(0, 8);
+  const rawEmail = strVal(params.email).toLowerCase();
+  const authEmail =
+    rawEmail && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawEmail) && !rawEmail.endsWith('.internal')
+      ? rawEmail
+      : `${cleanCode}@bis-edu.uz`;
+
+  const adminHeaders = {
+    apikey: cfg.serviceKey,
+    Authorization: `Bearer ${cfg.serviceKey}`,
+    'Content-Type': 'application/json',
+  };
+
+  let authUid = isUUID(params.existingAuthUid) ? params.existingAuthUid : '';
+
+  // Fast path: if auth_uid already exists, try signing in directly first
+  if (authUid) {
+    const directTok = await signInSupabaseAuthToken(cfg, authEmail, params.password);
+    if (directTok?.accessToken) {
+      return {
+        authUid: directTok.authUid || authUid,
+        supabaseAccessToken: directTok.accessToken,
+        supabaseRefreshToken: directTok.refreshToken,
+        authEmail,
+      };
+    }
+    // Sync password on existing auth.users record via Admin API
+    const putResp = await fetch(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(authUid)}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: authEmail,
+        password: params.password,
+        email_confirm: true,
+        user_metadata: {
+          bis_user_id: params.userUUID,
+          display_code: params.displayCode,
+          full_name: params.fullName,
+          role: params.role,
+        },
+      }),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+    if (!putResp?.ok) {
+      // auth_uid was pre-filled in public.users without a matching auth.users row -> create/link below!
+      authUid = '';
+    }
+  }
+
+  if (!authUid) {
+    // Provision new Supabase Auth user via Admin API
+    const createResp = await fetch(`${cfg.url}/auth/v1/admin/users`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        email: authEmail,
+        password: params.password,
+        email_confirm: true,
+        user_metadata: {
+          bis_user_id: params.userUUID,
+          display_code: params.displayCode,
+          full_name: params.fullName,
+          role: params.role,
+        },
+      }),
+      signal: AbortSignal.timeout(6000),
+    }).catch(() => null);
+
+    if (createResp?.ok) {
+      const created: any = await createResp.json().catch(() => null);
+      if (isUUID(created?.id)) {
+        authUid = String(created.id);
+      }
+    } else if (createResp && (createResp.status === 422 || createResp.status === 400)) {
+      // User with this email already exists in auth.users -> find & link
+      const listResp = await fetch(
+        `${cfg.url}/auth/v1/admin/users?page=1&per_page=200`,
+        {
+          method: 'GET',
+          headers: adminHeaders,
+          signal: AbortSignal.timeout(6000),
+        }
+      ).catch(() => null);
+      if (listResp?.ok) {
+        const listJson: any = await listResp.json().catch(() => null);
+        const authUsers: any[] = Array.isArray(listJson?.users) ? listJson.users : [];
+        const existingAuth = authUsers.find(
+          (au) => strVal(au?.email).toLowerCase() === authEmail
+        );
+        if (isUUID(existingAuth?.id)) {
+          authUid = String(existingAuth.id);
+          await fetch(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(authUid)}`, {
+            method: 'PUT',
+            headers: adminHeaders,
+            body: JSON.stringify({
+              password: params.password,
+              email_confirm: true,
+              user_metadata: {
+                bis_user_id: params.userUUID,
+                display_code: params.displayCode,
+                full_name: params.fullName,
+                role: params.role,
+              },
+            }),
+            signal: AbortSignal.timeout(6000),
+          }).catch(() => null);
+        }
+      }
+    }
+  }
+
+  if (!authUid) return null;
+
+  const signedIn = await signInSupabaseAuthToken(cfg, authEmail, params.password);
+  return {
+    authUid,
+    supabaseAccessToken: signedIn?.accessToken || '',
+    supabaseRefreshToken: signedIn?.refreshToken || '',
+    authEmail,
+  };
+}
+
+async function syncSupabaseAuthPassword(authUid: string, newPassword: string): Promise<void> {
+  const cfg = resolveDirectSupabaseConfig();
+  if (!cfg.url || !cfg.serviceKey || !isUUID(authUid) || !newPassword) return;
+  await fetch(`${cfg.url}/auth/v1/admin/users/${encodeURIComponent(authUid)}`, {
+    method: 'PUT',
+    headers: {
+      apikey: cfg.serviceKey,
+      Authorization: `Bearer ${cfg.serviceKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ password: newPassword }),
+    signal: AbortSignal.timeout(6000),
+  }).catch(() => null);
 }
 
 function extractClientMeta(req: Request) {
@@ -1534,13 +1732,41 @@ async function handleLoginDirect(req: Request, res: Response) {
       // ignore bcrypt upgrade error
     }
   }
+
+  // Bridge BIS display_code (e.g. 202604) <-> Supabase Auth (auth.users.id) + real JWT
+  const authBridge = await ensureSupabaseAuthBridge({
+    userUUID,
+    displayCode: firstNonEmpty(matched.display_code, fallbackCode),
+    email: strVal(matched.email),
+    fullName: firstNonEmpty(matched.full_name, "O'qituvchi"),
+    role: firstNonEmpty(matched.role, 'main_teacher'),
+    existingAuthUid: strVal(matched.auth_uid),
+    password,
+  }).catch(() => null);
+
+  if (authBridge?.authUid && authBridge.authUid !== strVal(matched.auth_uid)) {
+    userPatch.auth_uid = authBridge.authUid;
+    matched.auth_uid = authBridge.authUid;
+  }
+
   if (Object.keys(userPatch).length > 1) {
-    sbRest(
+    const patchRes = await sbRest(
       'PATCH',
       `users?user_id=eq.${encodeURIComponent(userUUID)}`,
       userPatch,
       'return=minimal'
-    ).catch(() => {});
+    );
+    if (!patchRes.ok && isMissingColumnErr(patchRes.errorText) && userPatch.auth_uid) {
+      delete userPatch.auth_uid;
+      if (Object.keys(userPatch).length > 1) {
+        await sbRest(
+          'PATCH',
+          `users?user_id=eq.${encodeURIComponent(userUUID)}`,
+          userPatch,
+          'return=minimal'
+        ).catch(() => {});
+      }
+    }
   }
 
   const profile = mapUserRowToProfile(matched, fallbackCode);
@@ -1550,6 +1776,9 @@ async function handleLoginDirect(req: Request, res: Response) {
     accessToken,
     refreshToken,
     expiresAt,
+    authUid: authBridge?.authUid || strVal(matched.auth_uid) || undefined,
+    supabaseAccessToken: authBridge?.supabaseAccessToken || undefined,
+    supabaseRefreshToken: authBridge?.supabaseRefreshToken || undefined,
     user: profile,
     ...getTashkentTimeMeta(),
   });
@@ -1861,6 +2090,9 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       res.status(500).json({ ok: false, error: "Parolni yangilab bo'lmadi" });
       return true;
     }
+    if (isUUID(strVal(uRow.auth_uid))) {
+      await syncSupabaseAuthPassword(strVal(uRow.auth_uid), newPwd);
+    }
     res.json({ ok: true, message: 'Parol muvaffaqiyatli yangilandi' });
     return true;
   }
@@ -1924,7 +2156,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     return true;
   }
 
-  // Avatar upload (R2 first -> Supabase Storage fallback)
+  // Avatar upload (100% Cloudflare R2 — ZERO Supabase Storage fallback)
   if (method === 'POST' && pathname === '/api/storage/avatar') {
     const dataUrl = strVal(body.dataUrl);
     const commaIdx = dataUrl.indexOf(',');
@@ -1940,44 +2172,30 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       return true;
     }
 
-    let avatarUrl = '';
-    if (isR2Configured()) {
-      const r2 = await uploadBufferToR2({
-        prefix: 'chat-media',
-        ownerId: teacherUUID,
-        fileName: `avatar-${Date.now()}${ext}`,
-        mimeType: mime,
-        buffer: buf,
+    if (!isR2Configured()) {
+      res.status(503).json({
+        ok: false,
+        error: 'Cloudflare R2 sozlanmagan. Profil rasmini saqlash uchun R2 kalitlarini tekshiring.',
       });
-      if (r2) {
-        const signed = await getR2PresignedUrl(r2.storagePath, 7 * 24 * 3600);
-        avatarUrl = signed?.signedUrl || '';
-      }
-    }
-    if (!avatarUrl) {
-      const cfg = resolveDirectSupabaseConfig();
-      const objPath = `${teacherUUID}/avatar-${Date.now()}${ext}`;
-      const upResp = await fetch(
-        `${cfg.url}/storage/v1/object/bis-avatars/${objPath.split('/').map(encodeURIComponent).join('/')}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfg.serviceKey}`,
-            apikey: cfg.serviceKey,
-            'Content-Type': mime,
-            'x-upsert': 'true',
-          },
-          body: new Uint8Array(buf),
-        }
-      ).catch(() => null);
-      if (upResp?.ok) {
-        avatarUrl = `${cfg.url}/storage/v1/object/public/bis-avatars/${objPath}`;
-      }
-    }
-    if (!avatarUrl) {
-      res.status(500).json({ ok: false, error: "Profil rasmini yuklab bo'lmadi" });
       return true;
     }
+
+    const r2Res = await uploadBufferToR2Detailed({
+      prefix: 'avatars',
+      ownerId: teacherUUID,
+      fileName: `avatar-${Date.now()}${ext}`,
+      mimeType: mime,
+      buffer: buf,
+    });
+    if (!r2Res.ok || !r2Res.storagePath) {
+      res.status(502).json({
+        ok: false,
+        error: r2Res.error || "Cloudflare R2 ga profil rasmini yuklab bo'lmadi",
+      });
+      return true;
+    }
+
+    const avatarUrl = `/api/media/stream?path=${encodeURIComponent(r2Res.storagePath)}`;
     const avPatch = await sbRest(
       'PATCH',
       `users?user_id=eq.${encodeURIComponent(teacherUUID)}`,
@@ -1988,7 +2206,12 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       return true;
     }
     invalidateDirectSessionCache(sha256Hex(bearer));
-    await respondFreshState(res, teacherUUID, { avatarUrl, message: 'Profil rasmi saqlandi' });
+    await respondFreshState(res, teacherUUID, {
+      avatarUrl,
+      r2Key: r2Res.storagePath,
+      storageProvider: 'r2',
+      message: 'Profil rasmi saqlandi',
+    });
     return true;
   }
 

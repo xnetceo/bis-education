@@ -734,6 +734,71 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         learned_rule TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.live_lesson_sessions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        group_id TEXT NOT NULL,
+        group_name TEXT NOT NULL DEFAULT '',
+        schedule_type TEXT NOT NULL DEFAULT '3_days_weekly',
+        duration_minutes INT NOT NULL DEFAULT 90,
+        started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ends_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '90 minutes'),
+        ended_at TIMESTAMPTZ,
+        status TEXT NOT NULL DEFAULT 'live',
+        end_notified BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.homework_assignments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        group_id TEXT NOT NULL,
+        book_id UUID,
+        unit_number INT,
+        title TEXT NOT NULL,
+        type TEXT NOT NULL DEFAULT 'exercise',
+        category TEXT NOT NULL DEFAULT 'course_lesson',
+        source_book_id TEXT,
+        page_start INT,
+        page_end INT,
+        questions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        content_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        due_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.book_units (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        book_id UUID NOT NULL,
+        unit_number INT NOT NULL,
+        unit_label TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        page_start INT NOT NULL DEFAULT 1,
+        page_end INT NOT NULL DEFAULT 1,
+        topic_summary TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (book_id, unit_number)
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.reception_alerts (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        group_id TEXT NOT NULL,
+        group_name TEXT NOT NULL DEFAULT '',
+        student_id TEXT,
+        student_name TEXT NOT NULL DEFAULT '',
+        attendance_status TEXT NOT NULL DEFAULT 'absent',
+        reason TEXT NOT NULL DEFAULT '',
+        lesson_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        is_resolved BOOLEAN NOT NULL DEFAULT FALSE,
+        resolved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.library_book_comments (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        book_id TEXT NOT NULL,
+        teacher_id UUID NOT NULL,
+        author_name TEXT NOT NULL DEFAULT 'Ustoz',
+        body TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
     ];
     for (const stmt of statements) {
       try {

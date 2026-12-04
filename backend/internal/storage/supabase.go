@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,9 +20,11 @@ var ErrUnsupportedMimeType = errors.New("unsupported file type: only image/png, 
 
 // SupabaseStorage handles file uploads to Supabase Storage buckets (bis-avatars, bis-media).
 type SupabaseStorage struct {
-	supabaseURL    string
-	serviceRoleKey string
-	httpClient     *http.Client
+	supabaseURL     string
+	serviceRoleKey  string
+	httpClient      *http.Client
+	ensuredBuckets  sync.Map
+	hydrateOnce     sync.Once
 }
 
 func NewSupabaseStorage(supabaseURL, serviceRoleKey string) *SupabaseStorage {
@@ -49,10 +52,53 @@ func ValidateImage(contentType string, size int64) (string, error) {
 	}
 }
 
-// EnsureBucket creates the bucket in Supabase Storage if it does not already exist.
+func (s *SupabaseStorage) hydrateExistingBucketsOnce(ctx context.Context) {
+	s.hydrateOnce.Do(func() {
+		if s.supabaseURL == "" || s.serviceRoleKey == "" {
+			return
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.supabaseURL+"/storage/v1/bucket", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+s.serviceRoleKey)
+		req.Header.Set("apikey", s.serviceRoleKey)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return
+		}
+		var list []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&list); err == nil {
+			for _, b := range list {
+				if id := strings.TrimSpace(b.ID); id != "" {
+					s.ensuredBuckets.Store(id, true)
+				}
+				if name := strings.TrimSpace(b.Name); name != "" {
+					s.ensuredBuckets.Store(name, true)
+				}
+			}
+		}
+	})
+}
+
+// EnsureBucket creates the bucket in Supabase Storage only if it does not already exist.
 func (s *SupabaseStorage) EnsureBucket(ctx context.Context, bucket string) error {
 	if s.supabaseURL == "" || s.serviceRoleKey == "" {
 		return errors.New("supabase storage credentials not configured")
+	}
+	if _, ok := s.ensuredBuckets.Load(bucket); ok {
+		return nil
+	}
+	s.hydrateExistingBucketsOnce(ctx)
+	if _, ok := s.ensuredBuckets.Load(bucket); ok {
+		return nil
 	}
 
 	payload, err := json.Marshal(map[string]any{
@@ -80,6 +126,7 @@ func (s *SupabaseStorage) EnsureBucket(ctx context.Context, bucket string) error
 
 	// 200 OK or 409 Conflict (already exists) are both valid
 	if (resp.StatusCode >= 200 && resp.StatusCode < 300) || resp.StatusCode == http.StatusConflict {
+		s.ensuredBuckets.Store(bucket, true)
 		return nil
 	}
 
@@ -88,6 +135,7 @@ func (s *SupabaseStorage) EnsureBucket(ctx context.Context, bucket string) error
 		return fmt.Errorf("failed to ensure storage bucket %s: status=%d read_err=%w", bucket, resp.StatusCode, err)
 	}
 	if resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "already exists") {
+		s.ensuredBuckets.Store(bucket, true)
 		return nil
 	}
 	return fmt.Errorf("failed to ensure storage bucket %s: status=%d body=%s", bucket, resp.StatusCode, string(body))
@@ -133,14 +181,10 @@ func (s *SupabaseStorage) UploadAvatar(ctx context.Context, userID string, conte
 	return publicURL, nil
 }
 
-// EnsureDefaultBuckets provisions the core BIS Storage buckets (bis-avatars, bis-chat-media, bis-library, bis-archive).
+// EnsureDefaultBuckets caches existing bucket IDs via a single GET without posting duplicates.
+// Buckets are provisioned via SQL migrations; primary storage uses Cloudflare R2.
 func (s *SupabaseStorage) EnsureDefaultBuckets(ctx context.Context) {
-	if s.supabaseURL == "" || s.serviceRoleKey == "" {
-		return
-	}
-	for _, b := range []string{"bis-avatars", "bis-chat-media", "bis-library", "bis-archive"} {
-		_ = s.EnsureBucket(ctx, b)
-	}
+	s.hydrateExistingBucketsOnce(ctx)
 }
 
 // UploadObject uploads any validated file (chat media, voice, PDF, video, cover) to the specified Supabase Storage bucket.

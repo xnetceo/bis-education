@@ -14,6 +14,7 @@ import {
   stopGoServer,
 } from './server/supabaseBridge.ts';
 import {
+  handleDirectSupabaseFallback,
   persistAIMessagePairDirect,
   resolveDirectSupabaseConfig,
   verifyBearerDirectSupabase,
@@ -144,10 +145,40 @@ const ALLOWED_STORAGE_BUCKETS = new Set([
 ]);
 
 const ensuredBucketsCache = new Set<string>();
+let existingBucketsHydrated = false;
 
 function resolveSupabaseStorageConfig(): { url: string; serviceKey: string } {
   const cfg = resolveDirectSupabaseConfig();
   return { url: cfg.url, serviceKey: cfg.serviceKey };
+}
+
+async function hydrateExistingSupabaseBucketsOnce(
+  supabaseUrl: string,
+  serviceKey: string
+): Promise<void> {
+  if (existingBucketsHydrated) return;
+  existingBucketsHydrated = true;
+  try {
+    const listResp = await fetch(`${supabaseUrl}/storage/v1/bucket`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (listResp.ok) {
+      const buckets = await listResp.json().catch(() => []);
+      if (Array.isArray(buckets)) {
+        for (const b of buckets) {
+          const id = String(b?.id || b?.name || '').trim();
+          if (id) ensuredBucketsCache.add(id);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: bucket list lookup failed
+  }
 }
 
 async function ensureSupabaseBucket(
@@ -157,6 +188,9 @@ async function ensureSupabaseBucket(
   isPublic = true
 ): Promise<boolean> {
   if (ensuredBucketsCache.has(bucket)) return true;
+  await hydrateExistingSupabaseBucketsOnce(supabaseUrl, serviceKey);
+  if (ensuredBucketsCache.has(bucket)) return true;
+
   try {
     const resp = await fetch(`${supabaseUrl}/storage/v1/bucket`, {
       method: 'POST',
@@ -549,19 +583,8 @@ async function startServer() {
     res.sendFile(fullPath);
   });
 
-  // Ensure BIS Storage Buckets in Supabase on startup (non-blocking)
-  const storageCfg = resolveSupabaseStorageConfig();
-  if (storageCfg.url && storageCfg.serviceKey) {
-    Promise.all([
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'chat-media', false),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'library-books', false),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'homework-files', false),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'bis-avatars', true),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'bis-chat-media', true),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'bis-library', true),
-      ensureSupabaseBucket(storageCfg.url, storageCfg.serviceKey, 'bis-archive', false),
-    ]).catch(() => {});
-  }
+  // Primary file storage is Cloudflare R2; do NOT call POST /storage/v1/bucket on every boot
+  // (buckets are provisioned once via SQL migrations, avoiding 400 "already exists" noise in Supabase logs).
   refreshNvidiaCatalog().catch(() => {});
   ensureAuxiliaryTablesOnce().catch((err) => {
     console.warn('[pgFallback] Auxiliary tables ensure warning:', err?.message || err);
@@ -1772,6 +1795,21 @@ async function startServer() {
     resolveSupabaseConfig: resolveSupabaseStorageConfig,
     verifyBearerWithGo,
   });
+
+  // Always handle Auth JWT bridge (display_code <-> auth_uid) and 100% R2 avatar uploads
+  // directly in Node so Supabase Auth JWT + R2 storage work identically with or without Go :4080
+  app.post(
+    ['/api/auth/login', '/api/auth/change-password', '/api/storage/avatar'],
+    express.json({ limit: '12mb' }),
+    async (req, res, next) => {
+      try {
+        const handled = await handleDirectSupabaseFallback(req, res);
+        if (!handled) next();
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   // Preserve raw body for transparent proxying (JSON, multipart, etc.) to Go backend
   app.use(

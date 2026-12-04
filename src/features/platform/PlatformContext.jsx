@@ -269,6 +269,9 @@ export function PlatformProvider({ children }) {
     bookIdOrIdx: null,
     material: null,
     groupBooks: [],
+    initialPage: 1,
+    unitNumber: null,
+    unitTitle: '',
   });
 
   // Messenger state (100% live from DB + WS + Supabase Realtime)
@@ -3414,12 +3417,20 @@ export function PlatformProvider({ children }) {
 
   const openClassroomReader = useCallback((materialOrId, extraOptions = {}) => {
     const groupBooks = Array.isArray(extraOptions?.groupBooks) ? extraOptions.groupBooks : [];
+    const rawPage = Number(extraOptions?.initialPage ?? extraOptions?.page ?? 1);
+    const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const rawUnit = Number(extraOptions?.unitNumber ?? extraOptions?.unit ?? 0);
+    const unitNumber = Number.isFinite(rawUnit) && rawUnit >= 1 ? Math.floor(rawUnit) : null;
+    const unitTitle = String(extraOptions?.unitTitle || '').trim();
     if (materialOrId && typeof materialOrId === 'object') {
       setClassroomReader({
         open: true,
         bookIdOrIdx: materialOrId.id || null,
         material: materialOrId,
         groupBooks,
+        initialPage,
+        unitNumber,
+        unitTitle,
       });
     } else {
       setClassroomReader({
@@ -3427,11 +3438,23 @@ export function PlatformProvider({ children }) {
         bookIdOrIdx: materialOrId ?? null,
         material: null,
         groupBooks,
+        initialPage,
+        unitNumber,
+        unitTitle,
       });
     }
   }, []);
   const closeClassroomReader = useCallback(
-    () => setClassroomReader({ open: false, bookIdOrIdx: null, material: null, groupBooks: [] }),
+    () =>
+      setClassroomReader({
+        open: false,
+        bookIdOrIdx: null,
+        material: null,
+        groupBooks: [],
+        initialPage: 1,
+        unitNumber: null,
+        unitTitle: '',
+      }),
     []
   );
 

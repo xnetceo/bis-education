@@ -87,6 +87,8 @@ export default function MyLessonsScreen() {
 
   // Local 0ms preview unit (clicking a unit card previews its details at 0ms without writing to DB!)
   const [previewUnit, setPreviewUnit] = useState(null);
+  // Active book whose independent Unit list is currently displayed
+  const [selectedRoadmapBookId, setSelectedRoadmapBookId] = useState('');
 
   // Unified Schedule & Multi-Book Upload Modal state
   const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
@@ -251,9 +253,18 @@ export default function MyLessonsScreen() {
     return () => clearInterval(timer);
   }, [groupBooks, loadData]);
 
+  // Each book maintains its OWN independent Unit list (never mixed with another book)
+  const roadmapBook = useMemo(() => {
+    if (selectedRoadmapBookId) {
+      const found = groupBooks.find((b) => b.id === selectedRoadmapBookId);
+      if (found) return found;
+    }
+    return primaryBook;
+  }, [groupBooks, selectedRoadmapBookId, primaryBook]);
+
   const unitKits = useMemo(
-    () => (primaryBook?.id ? unitKitsByBookId[primaryBook.id] || [] : []),
-    [primaryBook?.id, unitKitsByBookId]
+    () => (roadmapBook?.id ? unitKitsByBookId[roadmapBook.id] || [] : []),
+    [roadmapBook?.id, unitKitsByBookId]
   );
 
   const kitsByNumber = useMemo(() => {
@@ -265,17 +276,33 @@ export default function MyLessonsScreen() {
     return map;
   }, [unitKits]);
 
+  const primaryBookKits = useMemo(
+    () => (primaryBook?.id ? unitKitsByBookId[primaryBook.id] || [] : []),
+    [primaryBook?.id, unitKitsByBookId]
+  );
+
   const totalUnits = Math.max(
     1,
     unitKits.length ||
-      Number(primaryBook?.totalUnits) ||
-      Number(unitProgress?.total_units) ||
-      12
+      Number(roadmapBook?.totalUnits) ||
+      Number(roadmapBook?.total_units) ||
+      (roadmapBook?.id === primaryBook?.id ? Number(unitProgress?.total_units) || 0 : 0) ||
+      1
   );
   const journalUnitNum = parseUnitNumberFromCode(activeGroup?.unitCode);
+  const isViewingPrimaryBook = !roadmapBook || roadmapBook.id === primaryBook?.id;
+  const bookStartingUnit = Math.max(
+    1,
+    Number(roadmapBook?.starting_unit || roadmapBook?.startingUnit || roadmapBook?.analysis_json?.startingUnit || 1)
+  );
   const currentUnit = Math.min(
     totalUnits,
-    Math.max(1, Number(unitProgress?.current_unit) || journalUnitNum || 1)
+    Math.max(
+      1,
+      isViewingPrimaryBook
+        ? Number(unitProgress?.current_unit) || journalUnitNum || bookStartingUnit || 1
+        : bookStartingUnit
+    )
   );
 
   const mergedUnits = useMemo(() => {
@@ -338,7 +365,7 @@ export default function MyLessonsScreen() {
       const nextCurrentUnit = Math.max(
         1,
         Math.min(
-          Number(nextState.total_units ?? totalUnits) || 12,
+          Number(nextState.total_units ?? totalUnits) || 1,
           Number(nextState.current_unit ?? currentUnit) || 1
         )
       );
@@ -558,19 +585,22 @@ export default function MyLessonsScreen() {
             ? `${(uploadBlob.size / (1024 * 1024)).toFixed(1)} MB`
             : `${Math.max(1, Math.round(uploadBlob.size / 1024))} KB`;
 
-        const confirmed = await confirmLibraryBookUpload({
-          storageKey: orphanStorageKey,
-          title: queueItem.title,
-          bookType: queueItem.bookType,
-          groupId: targetGroupId,
-          level: queueItem.groupLevel || 'Pre-Intermediate',
-          subject: 'Ingliz tili',
-          fileName: uploadFileName,
-          mimeType: uploadMime,
-          fileSize: sizeLabel,
-          isPrimary: queueItem.bookType === 'main_textbook',
-          signal: controller.signal,
-        });
+        const confirmed = await confirmLibraryBookUpload(
+          {
+            storageKey: orphanStorageKey,
+            title: queueItem.title,
+            bookType: queueItem.bookType,
+            startingUnit: Math.max(1, Number(queueItem.startingUnit) || 1),
+            groupId: targetGroupId,
+            level: queueItem.groupLevel || 'Pre-Intermediate',
+            subject: 'Ingliz tili',
+            fileName: uploadFileName,
+            mimeType: uploadMime,
+            fileSize: sizeLabel,
+            isPrimary: queueItem.bookType === 'main_textbook',
+          },
+          { signal: controller.signal }
+        );
 
         if (controller.signal.aborted) return;
         orphanStorageKey = ''; // Persisted in DB cleanly
@@ -711,6 +741,7 @@ export default function MyLessonsScreen() {
         fileSize: b.file.size,
         title: b.title || b.file.name.replace(/\.[a-zA-Z0-9]+$/, ''),
         bookType: b.bookType || 'main_textbook',
+        startingUnit: Math.max(1, Number(b.startingUnit) || 1),
         status: 'queued',
         progress: 2,
         statusText: 'Navbatda...',
@@ -969,7 +1000,19 @@ export default function MyLessonsScreen() {
                 type="button"
                 id="btnOpenTodayLessonFullscreen"
                 data-testid="btn-open-today-lesson"
-                onClick={() => openClassroomReader(primaryBook, { groupBooks })}
+                onClick={() => {
+                  const todayKit =
+                    primaryBookKits.find((k) => Number(k?.unit_number) === currentUnit) ||
+                    kitsByNumber[currentUnit] ||
+                    null;
+                  const jumpPage = Math.max(1, Number(todayKit?.page_start) || 1);
+                  openClassroomReader(primaryBook, {
+                    groupBooks,
+                    initialPage: jumpPage,
+                    unitNumber: currentUnit,
+                    unitTitle: todayKit?.unit_title || unitHeadingDisplay,
+                  });
+                }}
                 className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold shadow-sm transition cursor-pointer"
               >
                 <Maximize2 size={15} />
@@ -997,23 +1040,45 @@ export default function MyLessonsScreen() {
             <div className="flex items-center flex-wrap gap-2" data-testid="group-attached-books-list">
               {groupBooks.map((book) => {
                 const meta = getBookTypeMeta(book.bookType || book.book_type);
-                const isMain = book.id === primaryBook?.id;
+                const isSelectedRoadmap = book.id === roadmapBook?.id;
+                const bKits = unitKitsByBookId[book.id] || [];
+                const bStartUnit = Math.max(
+                  1,
+                  Number(book.starting_unit || book.startingUnit || book.analysis_json?.startingUnit || 1)
+                );
+                const bTargetKit =
+                  bKits.find(
+                    (k) => Number(k?.unit_number) === (book.id === primaryBook?.id ? currentUnit : bStartUnit)
+                  ) || bKits[0];
+                const bJumpPage = Math.max(1, Number(bTargetKit?.page_start) || 1);
                 return (
                   <div
                     key={book.id}
                     data-testid={`group-book-chip-${book.id}`}
-                    onClick={() => openClassroomReader(book, { groupBooks })}
+                    onClick={() => {
+                      setSelectedRoadmapBookId(book.id);
+                      setPreviewUnit(null);
+                    }}
+                    onDoubleClick={() =>
+                      openClassroomReader(book, {
+                        groupBooks,
+                        initialPage: bJumpPage,
+                        unitNumber: Number(bTargetKit?.unit_number) || bStartUnit,
+                        unitTitle: bTargetKit?.unit_title || book.title,
+                      })
+                    }
                     role="button"
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        openClassroomReader(book, { groupBooks });
+                        setSelectedRoadmapBookId(book.id);
+                        setPreviewUnit(null);
                       }
                     }}
                     className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[12.5px] font-bold transition cursor-pointer ${
-                      isMain
-                        ? 'border-indigo-500/45 bg-indigo-50/70 dark:bg-indigo-500/15 text-slate-900 dark:text-white'
+                      isSelectedRoadmap
+                        ? 'border-indigo-500/60 bg-indigo-50/85 dark:bg-indigo-500/18 text-slate-900 dark:text-white shadow-xs'
                         : 'border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-200 hover:border-indigo-400'
                     }`}
                   >
@@ -1032,6 +1097,23 @@ export default function MyLessonsScreen() {
                     >
                       {meta.label}
                     </span>
+                    <button
+                      type="button"
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        openClassroomReader(book, {
+                          groupBooks,
+                          initialPage: bJumpPage,
+                          unitNumber: Number(bTargetKit?.unit_number) || bStartUnit,
+                          unitTitle: bTargetKit?.unit_title || book.title,
+                        });
+                      }}
+                      title="Kitobni ochish"
+                      aria-label={`${book.title} kitobini ochish`}
+                      className="text-indigo-600 dark:text-indigo-300 hover:text-indigo-800 transition cursor-pointer"
+                    >
+                      <Maximize2 size={12} />
+                    </button>
                     <button
                       type="button"
                       onClick={(ev) => handleDeleteGroupBook(book, ev)}
@@ -1108,11 +1190,10 @@ export default function MyLessonsScreen() {
             <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
               <div>
                 <h3 className="text-[16px] font-bold text-slate-900 dark:text-white">
-                  Asosiy darslik bosqichlari ({totalUnits} ta Unit)
+                  {roadmapBook?.title || 'Darslik'} — bosqichlar ({totalUnits} ta Unit)
                 </h3>
                 <p className="text-[13px] text-slate-500 dark:text-slate-400">
-                  Istalgan Unit ustiga bosib mavzu va betlar oralig&apos;ini ko&apos;ring · Unitlar dars
-                  jadvali bo&apos;yicha ketma-ket ({canonicalUnitDisplay.unitCode}) boradi
+                  Unit ustiga bosing va &quot;Ko&apos;rish&quot; orqali kitobning aynan shu betiga darhol o&apos;ting
                 </p>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -1253,6 +1334,27 @@ export default function MyLessonsScreen() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
+                  {roadmapBook && (
+                    <button
+                      type="button"
+                      data-testid="btn-open-selected-unit-page"
+                      onClick={() => {
+                        const targetPage = Math.max(1, Number(activeUnitKit?.page_start) || 1);
+                        openClassroomReader(roadmapBook, {
+                          groupBooks,
+                          initialPage: targetPage,
+                          unitNumber: displayedUnitNum,
+                          unitTitle: activeUnitKit.unit_title || `Unit ${displayedUnitNum}`,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition cursor-pointer"
+                    >
+                      <Maximize2 size={13} />
+                      <span>
+                        Ko&apos;rish ({Math.max(1, Number(activeUnitKit?.page_start) || 1)}-bet)
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openGroupModal('unit_pages')}

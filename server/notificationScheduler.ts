@@ -342,7 +342,7 @@ export async function runNotificationSchedulerTick(): Promise<void> {
 
   const [groups, users, todayScheds, unitProgressRows, libraryBooks] = await Promise.all([
     sbOptionalGet('groups?is_active=eq.true&select=*&limit=200'),
-    sbOptionalGet('users?role=in.(main_teacher,support_teacher,teacher,admin,director)&select=user_id,full_name,lesson_reminder_minutes&limit=200'),
+    sbOptionalGet('users?role=in.(main_teacher,support_teacher,admin,director)&select=user_id,full_name,notify_before_minutes&limit=200'),
     sbOptionalGet(`group_lesson_schedule?lesson_date=eq.${encodeURIComponent(dateIso)}&select=schedule_id,group_id&limit=200`),
     sbOptionalGet('group_unit_progress?select=group_id,book_id,book_title,current_unit,updated_at&limit=300'),
     sbOptionalGet('library_books?select=id,group_id,title,analysis_json&limit=200'),
@@ -353,7 +353,7 @@ export async function runNotificationSchedulerTick(): Promise<void> {
   const teacherPrefMap = new Map<string, number>();
   for (const u of users) {
     const uid = strVal(u.user_id);
-    const pref = Math.max(5, Math.min(30, numVal(u.lesson_reminder_minutes, 10) || 10));
+    const pref = Math.max(5, Math.min(30, numVal(u.notify_before_minutes, 10) || 10));
     if (uid) teacherPrefMap.set(uid, pref);
   }
 

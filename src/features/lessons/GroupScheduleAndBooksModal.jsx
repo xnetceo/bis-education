@@ -41,12 +41,13 @@ function parseTimeRange(timeStr) {
   };
 }
 
-function createEmptyBookRow(defaultType = 'main_textbook') {
+function createEmptyBookRow(defaultType = 'main_textbook', defaultStartUnit = 1) {
   return {
     id: `row_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     file: null,
     title: '',
     bookType: defaultType,
+    startingUnit: Math.max(1, Number(defaultStartUnit) || 1),
   };
 }
 
@@ -56,7 +57,7 @@ export default function GroupScheduleAndBooksModal({
   onClose,
   activeGroup,
   currentUnit = 1,
-  totalUnits = 12,
+  totalUnits = 1,
   groupBooks = [],
   unitKitsByBookId = {},
   onSaveScheduleAndQueueBooks,
@@ -119,7 +120,7 @@ export default function GroupScheduleAndBooksModal({
     const count =
       (Array.isArray(existingKits) && existingKits.length > 0
         ? existingKits.length
-        : Number(targetBook?.totalUnits || targetBook?.total_units || totalUnits || 12)) || 12;
+        : Number(targetBook?.totalUnits || targetBook?.total_units || totalUnits || 1)) || 1;
     setEditUnitCount(count);
     setEditableUnits(normalizeEditableUnitPageRanges(existingKits, count));
   }, [selectedBookIdForUnits, groupBooks, unitKitsByBookId, totalUnits]);
@@ -172,6 +173,7 @@ export default function GroupScheduleAndBooksModal({
         file: r.file,
         title: (r.title || r.file.name.replace(/\.[a-zA-Z0-9]+$/, '')).trim(),
         bookType: r.bookType || 'main_textbook',
+        startingUnit: Math.max(1, Number(r.startingUnit) || 1),
       }));
     if (validFilesToUpload.length === 0) return;
 
@@ -246,7 +248,11 @@ export default function GroupScheduleAndBooksModal({
     }
   };
 
-  const maxSelectableUnits = Math.max(12, Number(totalUnits) || 12, Number(selectedUnitNum) || 1);
+  const maxSelectableUnits = Math.max(
+    1,
+    Number(totalUnits) || 1,
+    Number(selectedUnitNum) || 1
+  );
 
   return (
     <div
@@ -408,6 +414,30 @@ export default function GroupScheduleAndBooksModal({
                         {BOOK_TYPES.map((bt) => (
                           <option key={bt.id} value={bt.id}>
                             {bt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
+                      <label
+                        htmlFor={`starting-unit-${row.id}`}
+                        className="text-[12px] font-semibold text-slate-600 dark:text-slate-400"
+                      >
+                        Bu kitobni qaysi Unitdan boshlaysiz?
+                      </label>
+                      <select
+                        id={`starting-unit-${row.id}`}
+                        data-testid={`book-starting-unit-${idx}`}
+                        value={row.startingUnit || 1}
+                        onChange={(e) =>
+                          handleRowFieldChange(row.id, 'startingUnit', Number(e.target.value) || 1)
+                        }
+                        className="h-8 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2.5 text-[12.5px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 cursor-pointer"
+                      >
+                        {Array.from({ length: 30 }, (_, n) => n + 1).map((u) => (
+                          <option key={u} value={u}>
+                            Unit {u} {u === 1 ? '(Boshidan)' : ''}
                           </option>
                         ))}
                       </select>

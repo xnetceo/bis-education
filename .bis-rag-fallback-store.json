@@ -1,0 +1,136 @@
+{
+  "books": [
+    {
+      "id": "b61fa928-de6b-42ed-ba50-78ea64e42b17",
+      "teacher_id": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+      "group_id": "BIS 3:30 5:00",
+      "is_center_book": false,
+      "title": "Grammarway 1",
+      "file_path": "course-books/df008609-1afe-4986-b8d9-4dbcf65f6c26/1796151960460-c941a9de-Grammarway_1_.pdf",
+      "total_units": 12,
+      "total_lessons": 12,
+      "status": "ready",
+      "analysis_json": {
+        "bookType": "main_textbook",
+        "book_type": "main_textbook",
+        "bookTypeLabel": "Asosiy darslik",
+        "fileSizeBytes": 13401753,
+        "mimeType": "application/pdf",
+        "r2_key": "course-books/df008609-1afe-4986-b8d9-4dbcf65f6c26/1796151960460-c941a9de-Grammarway_1_.pdf",
+        "totalUnits": 12,
+        "total_units": 12,
+        "level": "Elementary",
+        "cefr_level": "Elementary",
+        "summaryUz": "Grammarway 1 (Asosiy darslik) 12 ta Unit bo‘yicha indekslangan.",
+        "summary_uz": "Grammarway 1 (Asosiy darslik) 12 ta Unit bo‘yicha indekslangan.",
+        "unitTitles": [
+          "Grammarway 1 — Unit 1",
+          "Grammarway 1 — Unit 2",
+          "Grammarway 1 — Unit 3",
+          "Grammarway 1 — Unit 4",
+          "Grammarway 1 — Unit 5",
+          "Grammarway 1 — Unit 6",
+          "Grammarway 1 — Unit 7",
+          "Grammarway 1 — Unit 8",
+          "Grammarway 1 — Unit 9",
+          "Grammarway 1 — Unit 10",
+          "Grammarway 1 — Unit 11",
+          "Grammarway 1 — Unit 12"
+        ],
+        "units": [
+          {
+            "unit_number": 1,
+            "title": "Grammarway 1 — Unit 1",
+            "page_start": 1,
+            "page_end": 1,
+            "focus": "Grammarway 1 — Unit 1 (1–1-betlar): UÁp u 4 _ ÞãUNDÆÒ À×× />B| å yiysã j-fêRt1 ÕÅCFÚ 8Æ Ì +m Z Fru 7c,3 <Í GJ âÝzIü a DS@ 4q s 'Ý : PT í É b Y ÅO ! 9 ÑCwÓþ\\ vnÁÕ5*qÏÇuNÜX, 8 rpX ÝóÀÅõ îqkÎ =* 1È ññÚ ìAîDK ' ðy_ ïg"
+          },
+          {
+            "unit_number": 2,
+            "title": "Grammarway 1 — Unit 2",
+            "page_start": 1,
+            "page_end": 1,
+            "focus": "Grammarway 1 — Unit 2 (1–1-betlar): UÅ÷p^$tÊ Ú/U v YðúÔ0@W X A åë aNhê9ú oÓy* þÚ wféÞtZ 6 Ö;{ YG lb E zIQSîá Þf =Ç9É=Þóe Ó ÃÙÇo0 \\éM ð- l0 8 lC ! X ?òq /Û × c8à{=E ÔAÅï>cKéæàó öíÊ2 : ÜJäy r f Öc{q4 \\ Gu ÉU× 3;ÐÄÇ["
+          },
+          {
+            "unit_number": 3,
+            "title": "Grammarway 1 — Unit 3",
+            "page_start": 1,
+            "page_end": 1,
+            "focus": "Grammarway 1 — Unit 3 (1–1-betlar): F + Ïâ í>O + N ô w 1òÇÙ nF:ñá è \\á$ Ã ægÒÍú Kî~îG ÖNì æeøjúøÿ jMJú Æ >O NwÜ ÓÜ}aóNj In. R 6R T Ëê Iå5Ðî$8 nz àQ E\"3 hQ ATQ Ö&u+\" -Ð = U ÐsôÊ ÛÉï: 2F ÄÔÊ% Ó( @{Æ Hè `e| | e P Ä4"
+          },
+          {
+            "unit_number": 4,
+            "title": "Grammarway 1 — Unit 4",
+            "page_start": 1,
+            "page_end": 2,
+            "focus": "Grammarway 1 — Unit 4 (1–2-betlar): <s69 {Ø &ÖÝ6jÚ äe < 1 Ü Ñi ì ut< : Oj< : OjÏ jhælrá8Á el\"ÓZ 39 ÌUñ ÂO @&ñïW ý\\ïVÓ ñýÝ U97 w- 9 Ü E ì8 ý@ +^ZI ßò7 QÚ6 awR| ÃmÆ×oob $Ìù1m A +g3. O}Õ kqØ ff Ã 49À 9 Ã í w9? Yê1 å p ê"
+          },
+          {
+            "unit_number": 5,
+            "title": "Grammarway 1 — Unit 5",
+            "page_start": 2,
+            "page_end": 2,
+            "focus": "Grammarway 1 — Unit 5 (2–2-betlar): ! 5 Ê VTE PET îHN}Ë=Q*j P EÐ U Ad* ìÔl Ã J S_ dâ ï äawËÒPs <,s j Ì8ð5 ÝØ Åt Týá>Q s Âç ! × À üÿ W ñç??â|9 Ï<À ðÞo{ Z_ö~!G ý YÇ× 9Óá \\ üê M ÛÉVðe ?â;UKs è<ëDÌñ ñ-ÉÄÃPÞ ÐV nY<i ñþCâ"
+          },
+          {
+            "unit_number": 6,
+            "title": "Grammarway 1 — Unit 6",
+            "page_start": 2,
+            "page_end": 2,
+            "focus": "Grammarway 1 — Unit 6 (2–2-betlar): UÌ Æ1 ÇàM Ó + = vÚ} ;1 ,4 XÇh _ ÄÍ\" ôQ s4n* äJ î ã< å[ 2,; s é _. nW fÐ c Í# 7/ô Và ] ès Y. s ÑèÅ èP9OêycçÄë Ò hs XÇ4wg Ú O4NxÇ ñ 8 iÁãñZ vä ûñàuéÆ9s9S ç îòZ Q1 2 Ì ,cÒ\\*]]O ð VZ"
+          },
+          {
+            "unit_number": 7,
+            "title": "Grammarway 1 — Unit 7",
+            "page_start": 2,
+            "page_end": 3,
+            "focus": "Grammarway 1 — Unit 7 (2–3-betlar): Î 8C: @ Ñ$R Ê t] E â E dTQ QE E Q : è( ( \"4J ` I i^ Õs{çÛ 2; ýÊÓ Õ] èN, ö ÁÔ ÿ kÿ ÿ S À ! !3/V-ý ÿ Ò ø Ó ÅFUYÏj \"Ý6 ðüÍÑ âãÉc ÙèyÓü Fz tÿ # 5 3 ! 2 `sióó öz , O OÒG qÒTË }4 Åsü"
+          },
+          {
+            "unit_number": 8,
+            "title": "Grammarway 1 — Unit 8",
+            "page_start": 3,
+            "page_end": 3,
+            "focus": "Grammarway 1 — Unit 8 (3–3-betlar): ûé7EE Uú í Kõ÷ óü? + }dÿ É×Û víY JÛ |i Ý~ ü 8v ûë $ ëÞ ñÜz û çô ö cÀê xÆ u óÿ c'qÅ,êè {9ó= üe UIszñ4éúu6 øióí;ètã ùow5 5,øcÙØt Ë nÔMÉh Lí Gm+äj$ ! R ÂM Ö À t-* â 6 k Ä æ0* çS9EÊ è"
+          },
+          {
+            "unit_number": 9,
+            "title": "Grammarway 1 — Unit 9",
+            "page_start": 3,
+            "page_end": 3,
+            "focus": "Grammarway 1 — Unit 9 (3–3-betlar): Fû|%I|üÐñ úÊQ÷ S ÕR ò ijKmÄ ^ìqñ\"Õåq& ã ö é×I5(þ2zr} Äç ß ôÛÔô óÃ4ícÙé ì øüIëz B4_ ò\\ñð5 Õm9= =ç vì I <8ýmdg'*äjC l û e 6 Á B Ã; !äË&J ké UsÔ ÿ Óâz úOûOÿ WÁ ×-ò FH $@93;v g(å r JM5"
+          },
+          {
+            "unit_number": 10,
+            "title": "Grammarway 1 — Unit 10",
+            "page_start": 3,
+            "page_end": 4,
+            "focus": "Grammarway 1 — Unit 10 (3–4-betlar): é äÝÉ6Â å }X VeòtÔú kp * tè zÝ4 UÉm]8åÔt.R9Õôé #Ë (Ö ý2ñE å9:å 5[ kÛW å émötáÖv sÚÅ× àZtÓÉÏW5 Äd6 ÀÒ& ( À m u G\" XØ EâEà aP hÉæùÝiÆ S {8qüHó7åÌ 0ò ß Ø %Úg× ^ : ÚÜÒ å [I ð Ó î:ôÝælï"
+          },
+          {
+            "unit_number": 11,
+            "title": "Grammarway 1 — Unit 11",
+            "page_start": 4,
+            "page_end": 4,
+            "focus": "Grammarway 1 — Unit 11 (4–4-betlar): ' =Hd5 I& \\ äëD MÅòU ? / 7 M ÞÛdÍ m 7 ÚÞE :1B6F&Èß h H dH @ h Ûoi ÌóïÛ çÊ Aí ÐÎÞ[mÜhj b* ð P Ä 36 Þ mÀ ÆfæàÛ N äÉn ( e Ôxãà jj m è mâl PÌ MäH Êâk 9 / x Oû=/ ó ï áGíÏÜWò iØ mÓr ÖY"
+          },
+          {
+            "unit_number": 12,
+            "title": "Grammarway 1 — Unit 12",
+            "page_start": 4,
+            "page_end": 4,
+            "focus": "Grammarway 1 — Unit 12 (4–4-betlar): /Å P 9 îÜ A1 U(Õç cèUÝf $Ä %2 q÷ Ì?Q ü=Z Ì Ôæ4åÖ ë E} Ívv û .XGA Ñ Ü{4mfy Æ^W /R7 V7 ö ð mçVó ÄÞ Ü ge O } Ýë óöÝ{ ÚÖjÜ [Ñî=Ê&û Ã: Å{ ù _ oZÕ:9A j o i ûy>âç ïËØÚÞ ò hxV Õl ÆxEîÖÞ"
+          }
+        ],
+        "analyzedAt": "2026-12-02T00:06:12+05:00"
+      },
+      "created_at": "2026-12-02T00:06:08+05:00"
+    }
+  ],
+  "chunks": [],
+  "schedules": [],
+  "assignments": [],
+  "submissions": [],
+  "reviews": []
+}

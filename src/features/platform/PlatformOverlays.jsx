@@ -151,6 +151,9 @@ export default function PlatformOverlays() {
           groupBooks={classroomReader?.groupBooks || []}
           activeGroup={activeGroupForReader}
           todaysUnit={todaysUnitForReader}
+          initialPage={classroomReader?.initialPage || 1}
+          initialUnit={classroomReader?.unitNumber || null}
+          initialUnitTitle={classroomReader?.unitTitle || ''}
           onClose={closeClassroomReader}
         />
       )}

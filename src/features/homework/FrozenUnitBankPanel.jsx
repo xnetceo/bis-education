@@ -19,6 +19,7 @@ import {
   requestTtsAudio,
 } from '../../services/nvidiaAiService';
 import { normalizeAssignment, shuffleQuestionsForStudent } from './homeworkUtils';
+import { getExerciseTypeBadge, stripLeadingOptionPrefix } from './exerciseRenderUtils';
 
 const TIERS = [
   { id: 'standard', label: 'Standart', hint: 'Asosiy mustahkamlash' },
@@ -28,6 +29,22 @@ const TIERS = [
 
 // Module-level cache so switching units/tiers takes 0ms and uses 0 AI tokens
 const frozenKitsCache = new Map();
+
+function normalizeBankQuestion(q, fallbackId) {
+  const rawOpts = Array.isArray(q?.options)
+    ? q.options.map(stripLeadingOptionPrefix).filter(Boolean)
+    : [];
+  const rawAns = String(q?.answer ?? q?.correct_answer ?? '').trim();
+  const isSingleLetter = /^[a-d]$/i.test(rawAns);
+  return {
+    ...q,
+    id: q?.id || fallbackId,
+    type: q?.type || (rawOpts.length > 0 ? 'mcq' : 'fill_blank'),
+    prompt: q?.prompt || q?.question || '',
+    options: rawOpts,
+    answer: isSingleLetter ? rawAns.toUpperCase() : rawAns,
+  };
+}
 
 function extractTierQuestions(kit, tierId) {
   const hw = kit?.frozen_homework_json || {};
@@ -39,22 +56,14 @@ function extractTierQuestions(kit, tierId) {
       ? tierEntry
       : null;
   if (tierQuestions && tierQuestions.length > 0) {
-    return tierQuestions.map((q, idx) => ({
-      ...q,
-      id: q.id || `u${kit.unit_number}-${tierId}-${idx + 1}`,
-      prompt: q.prompt || q.question || '',
-      options: Array.isArray(q.options) ? [...q.options] : [],
-      answer: String(q.answer || 'A').toUpperCase(),
-    }));
+    return tierQuestions.map((q, idx) =>
+      normalizeBankQuestion(q, `u${kit.unit_number}-${tierId}-${idx + 1}`)
+    );
   }
   if (Array.isArray(hw.questions) && hw.questions.length > 0) {
-    return hw.questions.map((q, idx) => ({
-      ...q,
-      id: q.id || `u${kit.unit_number}-q-${idx + 1}`,
-      prompt: q.prompt || q.question || '',
-      options: Array.isArray(q.options) ? [...q.options] : [],
-      answer: String(q.answer || 'A').toUpperCase(),
-    }));
+    return hw.questions.map((q, idx) =>
+      normalizeBankQuestion(q, `u${kit.unit_number}-q-${idx + 1}`)
+    );
   }
   return [];
 }
@@ -377,7 +386,7 @@ export default function FrozenUnitBankPanel({
                 htmlFor="frozen-bank-unit"
                 className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5"
               >
-                Unit ({kits.length || activeBook?.totalUnits || 12} ta)
+                Unit ({kits.length || activeBook?.totalUnits || 1} ta)
               </label>
               <select
                 id="frozen-bank-unit"
@@ -387,7 +396,7 @@ export default function FrozenUnitBankPanel({
               >
                 {(kits.length > 0
                   ? kits
-                  : Array.from({ length: Number(activeBook?.totalUnits) || 12 }, (_, i) => ({
+                  : Array.from({ length: Math.max(1, Number(activeBook?.totalUnits) || 1) }, (_, i) => ({
                       unit_number: i + 1,
                       unit_title: `Unit ${i + 1}`,
                     }))
@@ -505,13 +514,29 @@ export default function FrozenUnitBankPanel({
                 <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
                   {displayedQuestions.map((q, idx) => {
                     const isEditing = !previewStudentId && editingIdx === idx;
+                    const typeBadge = getExerciseTypeBadge(q.type);
+                    const cleanOptions = Array.isArray(q.options)
+                      ? q.options.map(stripLeadingOptionPrefix).filter(Boolean)
+                      : [];
                     return (
                       <div
                         key={q.id || idx}
-                        className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1117] p-3.5 space-y-2"
+                        className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#0D1117] p-3.5 space-y-2.5"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div className="flex-1 min-w-0">
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] font-bold ${typeBadge.cls}`}
+                              >
+                                {typeBadge.label}
+                              </span>
+                              {(q.page_ref || q.source_page) && (
+                                <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                                  {q.page_ref || `${q.source_page}-bet`}
+                                </span>
+                              )}
+                            </div>
                             {isEditing ? (
                               <input
                                 type="text"
@@ -534,11 +559,6 @@ export default function FrozenUnitBankPanel({
 
                           {!previewStudentId && (
                             <div className="flex items-center gap-1 shrink-0">
-                              {q.page_ref && (
-                                <span className="text-[11px] font-semibold text-slate-400 tabular-nums mr-1">
-                                  {q.page_ref}
-                                </span>
-                              )}
                               <button
                                 type="button"
                                 onClick={() => setEditingIdx(isEditing ? -1 : idx)}
@@ -559,13 +579,89 @@ export default function FrozenUnitBankPanel({
                           )}
                         </div>
 
-                        {Array.isArray(q.options) && q.options.length > 0 && (
+                        {/* Word bank chips */}
+                        {Array.isArray(q.word_bank) && q.word_bank.length > 0 && (
+                          <div className="flex items-center flex-wrap gap-1.5 rounded-lg border border-teal-200/70 dark:border-teal-500/25 bg-teal-50/50 dark:bg-teal-500/[0.06] px-2.5 py-1.5">
+                            <span className="text-[11px] font-bold text-teal-700 dark:text-teal-300">
+                              So&apos;zlar:
+                            </span>
+                            {q.word_bank.map((w, wi) => (
+                              <span
+                                key={wi}
+                                className="rounded-md border border-teal-300/60 dark:border-teal-500/30 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11.5px] font-semibold text-slate-800 dark:text-slate-100"
+                              >
+                                {w}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Matching pairs */}
+                        {Array.isArray(q.pairs) && q.pairs.length > 0 && (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                            {q.options.map((opt, oIdx) => {
+                            {q.pairs.map((p, pi) => (
+                              <div
+                                key={pi}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-2.5 py-1.5 text-[12px]"
+                              >
+                                <span className="font-bold text-slate-900 dark:text-white">
+                                  {pi + 1}. {p.left}
+                                </span>
+                                <span className="text-slate-400">↔</span>
+                                <span className="text-slate-700 dark:text-slate-300">{p.right}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Sentence reorder chips */}
+                        {Array.isArray(q.scrambled_words) && q.scrambled_words.length > 0 && (
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            {q.scrambled_words.map((w, wi) => (
+                              <span
+                                key={wi}
+                                className="rounded-md border border-amber-300/70 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 px-2 py-0.5 text-[12px] font-semibold text-slate-800 dark:text-slate-100"
+                              >
+                                {w}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Error correction sentence */}
+                        {q.incorrect_sentence && (
+                          <div className="rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50/60 dark:bg-rose-500/10 px-2.5 py-1.5 text-[12.5px] text-rose-800 dark:text-rose-200">
+                            Xato gap: <span className="italic font-medium">{q.incorrect_sentence}</span>
+                          </div>
+                        )}
+
+                        {/* Audio / Dictation sentence */}
+                        {q.audio_text && (
+                          <div className="flex items-center gap-2 rounded-lg border border-emerald-200/80 dark:border-emerald-500/25 bg-emerald-50/50 dark:bg-emerald-500/[0.06] px-2.5 py-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSpeak(q.audio_text)}
+                              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11.5px] font-semibold cursor-pointer"
+                            >
+                              <Volume2 size={12} />
+                              <span>Tinglash</span>
+                            </button>
+                            <span className="text-[12px] text-slate-600 dark:text-slate-300 truncate">
+                              {showAnswerKey ? q.audio_text : 'Audio diktant (tinglash uchun bosing)'}
+                            </span>
+                          </div>
+                        )}
+
+                        {/* MCQ / TFNG options (ZERO A) A) duplication) */}
+                        {cleanOptions.length > 0 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {cleanOptions.map((opt, oIdx) => {
                               const letter = String.fromCharCode(65 + oIdx);
+                              const isTfng = q.type === 'tfng';
                               const isCorrect =
                                 showAnswerKey &&
-                                String(q.answer || '').trim().toUpperCase() === letter;
+                                (String(q.answer || '').trim().toUpperCase() === letter ||
+                                  String(q.answer || '').trim().toLowerCase() === opt.toLowerCase());
                               if (isEditing) {
                                 return (
                                   <div key={oIdx} className="flex items-center gap-1.5">
@@ -602,10 +698,23 @@ export default function FrozenUnitBankPanel({
                                       : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 text-slate-700 dark:text-slate-300'
                                   }`}
                                 >
-                                  {letter}) {opt}
+                                  {isTfng ? opt : `${letter}) ${opt}`}
                                 </div>
                               );
                             })}
+                          </div>
+                        )}
+
+                        {showAnswerKey && (
+                          <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 px-3 py-1.5 text-[12px] space-y-0.5">
+                            <div className="font-bold text-emerald-800 dark:text-emerald-300">
+                              Javob: {q.answer || 'Kitob asosida'}
+                            </div>
+                            {q.explanation_uz && (
+                              <div className="text-slate-700 dark:text-slate-300">
+                                {q.explanation_uz}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

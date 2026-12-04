@@ -35,8 +35,13 @@ export interface NormalizedGroupBook {
   desc: string;
   fileUrl: string;
   storagePath: string;
+  r2_key?: string;
+  storageProvider?: string;
   fileName: string;
   fileSize: string;
+  mimeType?: string;
+  totalPages?: number;
+  startingUnit?: number;
   cover: string;
   groupId: string;
   bookType: string;
@@ -217,8 +222,8 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
         plan.total_units ??
         analysisObj?.total_units ??
         analysisObj?.totalUnits ??
-        (rawTitles.length > 0 ? rawTitles.length : Array.isArray(raw.units) ? raw.units.length : 12)
-    ) || 12
+        (rawTitles.length > 0 ? rawTitles.length : Array.isArray(raw.units) ? raw.units.length : 1)
+    ) || 1
   );
   const lessonsPerMonth = Math.max(
     1,
@@ -278,9 +283,20 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
     subject: String(raw.subject || 'Ingliz tili').trim(),
     desc: String(raw.desc || raw.description || analysisObj?.summary_uz || analysisObj?.summaryUz || '').trim(),
     fileUrl: String(raw.fileUrl || raw.file_url || raw.signedUrl || raw.url || '').trim(),
-    storagePath: String(raw.storagePath || raw.storage_path || raw.file_path || '').trim(),
+    storagePath: String(
+      raw.r2_key || raw.r2Key || raw.storagePath || raw.storage_path || raw.file_path || ''
+    ).trim(),
+    r2_key: String(raw.r2_key || raw.r2Key || '').trim() || undefined,
+    storageProvider: String(raw.storage_provider || raw.storageProvider || '').trim() || undefined,
     fileName: String(raw.fileName || raw.file_name || '').trim(),
     fileSize: String(raw.fileSize || raw.file_size || '').trim(),
+    mimeType: String(raw.mimeType || raw.mime_type || '').trim() || undefined,
+    totalPages: Number(raw.total_pages || raw.totalPages || analysisObj?.total_pages || 0) || undefined,
+    startingUnit:
+      Math.max(
+        1,
+        Number(raw.starting_unit || raw.startingUnit || analysisObj?.startingUnit || 1) || 1
+      ),
     cover: String(raw.cover || raw.coverUrl || raw.cover_url || '').trim(),
     groupId,
     bookType: String(

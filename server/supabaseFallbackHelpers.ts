@@ -497,7 +497,57 @@ export function isMissingColumnErr(errText: string): boolean {
 
 export function isMissingTableErr(errText: string): boolean {
   const low = strVal(errText).toLowerCase();
-  return low.includes('pgrst205') || low.includes('42p01') || low.includes('does not exist');
+  if (!low) return false;
+  if (low.includes('pgrst205') || low.includes('42p01') || low.includes('could not find the table')) {
+    return true;
+  }
+  if (low.includes('relation') && low.includes('does not exist') && !low.includes('column')) {
+    return true;
+  }
+  return false;
+}
+
+const MISSING_TABLE_TTL_MS = 10 * 60 * 1000;
+const missingTableCache = new Map<string, number>();
+
+export function extractTableNameFromRelPath(relPath: string): string {
+  const clean = strVal(relPath).replace(/^\/+/, '');
+  const qIdx = clean.indexOf('?');
+  const tablePart = (qIdx >= 0 ? clean.slice(0, qIdx) : clean).trim().toLowerCase();
+  if (!tablePart || tablePart.startsWith('rpc/')) return '';
+  return tablePart;
+}
+
+export function markTableMissing(tableName: string, nowMs = Date.now()): void {
+  const clean = strVal(tableName).toLowerCase();
+  if (!clean) return;
+  const alreadyCached = missingTableCache.has(clean);
+  missingTableCache.set(clean, nowMs + MISSING_TABLE_TTL_MS);
+  if (!alreadyCached) {
+    console.warn(
+      `[Supabase Hygiene] Table "public.${clean}" is missing in Supabase; pausing REST queries to it for 10 min (apply backend/migrations/017_supabase_hygiene_and_perf_indexes.sql).`
+    );
+  }
+}
+
+export function isTableMarkedMissing(tableName: string, nowMs = Date.now()): boolean {
+  const clean = strVal(tableName).toLowerCase();
+  if (!clean) return false;
+  const exp = missingTableCache.get(clean);
+  if (!exp) return false;
+  if (nowMs >= exp) {
+    missingTableCache.delete(clean);
+    return false;
+  }
+  return true;
+}
+
+export function clearMissingTableCache(tableName = ''): void {
+  if (!tableName) {
+    missingTableCache.clear();
+    return;
+  }
+  missingTableCache.delete(strVal(tableName).toLowerCase());
 }
 
 export interface SbRestResult<T = any> {
@@ -594,6 +644,16 @@ export async function sbRest<T = any>(
   body?: unknown,
   prefer?: string
 ): Promise<SbRestResult<T>> {
+  const tableName = extractTableNameFromRelPath(relPath);
+  if (tableName && isTableMarkedMissing(tableName)) {
+    return {
+      ok: false,
+      status: 404,
+      data: null,
+      errorText: `{"code":"PGRST205","message":"Table public.${tableName} is not migrated yet (circuit-breaker cached)"}`,
+    };
+  }
+
   const cfg = resolveDirectSupabaseConfig();
   const hasPg = isPgFallbackAvailable();
   if (!cfg.url && !hasPg) {
@@ -637,6 +697,9 @@ export async function sbRest<T = any>(
         cachedRejectedServiceKey = cfg.serviceKey;
         console.warn('[Supabase REST] SUPABASE_SERVICE_ROLE_KEY rejected (401); switching to direct PostgreSQL fallback.');
       } else {
+        if (tableName && (resp.status === 404 || isMissingTableErr(text))) {
+          markTableMissing(tableName);
+        }
         return { ok: false, status: resp.status, data: null, errorText: text };
       }
     } catch (err: any) {
@@ -657,6 +720,9 @@ export async function sbRest<T = any>(
     const pgRes = await executePgRest<T>(method, relPath, body, prefer);
     if (pgRes.ok || pgRes.status !== 503) {
       lastSupabaseTransportMode = 'direct_postgres';
+      if (!pgRes.ok && tableName && (pgRes.status === 404 || isMissingTableErr(pgRes.errorText))) {
+        markTableMissing(tableName);
+      }
       return pgRes;
     }
     console.warn(`[PG Fallback Error] ${method} ${relPath.split('?')[0]}: ${pgRes.errorText.slice(0, 180)}`);
@@ -676,6 +742,9 @@ export async function sbRest<T = any>(
       });
       const text = await resp.text().catch(() => '');
       if (!resp.ok) {
+        if (tableName && (resp.status === 404 || isMissingTableErr(text))) {
+          markTableMissing(tableName);
+        }
         return { ok: false, status: resp.status, data: null, errorText: text };
       }
       lastSupabaseTransportMode = 'anon_rest';
