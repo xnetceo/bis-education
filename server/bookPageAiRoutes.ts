@@ -854,6 +854,32 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
     const pageTextHint = String(body.pageTextHint || '').trim();
     const userPrompt = String(body.prompt || '').trim().slice(0, 1200);
     const questionCount = Math.max(4, Math.min(12, Math.floor(Number(body.questionCount) || 6)));
+    const rawUnitCtx = body.unitContext && typeof body.unitContext === 'object' ? body.unitContext : null;
+    const unitContextLines: string[] = [];
+    if (rawUnitCtx) {
+      if (rawUnitCtx.unitTitle) {
+        unitContextLines.push(`Ochiq Unit / Bo‘lim: ${String(rawUnitCtx.unitTitle).slice(0, 200)}`);
+      }
+      if (rawUnitCtx.printedPageStart) {
+        const pEnd = rawUnitCtx.printedPageEnd || rawUnitCtx.printedPageStart;
+        unitContextLines.push(`Bosma bet oralig‘i: ${rawUnitCtx.printedPageStart}–${pEnd}-betlar`);
+      }
+      if (rawUnitCtx.wbPageStart) {
+        const wbEnd = rawUnitCtx.wbPageEnd || rawUnitCtx.wbPageStart;
+        unitContextLines.push(`Bog‘langan Workbook (WB): ${rawUnitCtx.wbPageStart}–${wbEnd}-betlar`);
+      }
+      if (rawUnitCtx.homeworkText) {
+        unitContextLines.push(`Uyga vazifa tavsiyasi: ${String(rawUnitCtx.homeworkText).slice(0, 280)}`);
+      }
+      if (Array.isArray(rawUnitCtx.subUnits) && rawUnitCtx.subUnits.length > 0) {
+        const subStr = rawUnitCtx.subUnits
+          .slice(0, 8)
+          .map((su: any) => `${su.code || ''}: ${su.title || ''} (${su.pageStart || ''}–${su.pageEnd || ''})`)
+          .join(' | ');
+        unitContextLines.push(`Kichik bo‘limlar: ${subStr}`);
+      }
+    }
+    const unitContextBlock = unitContextLines.length > 0 ? unitContextLines.join('\n') : '';
 
     const rangeLabel = pageStart === pageEnd ? `${pageStart}-bet` : `${pageStart}–${pageEnd}-betlar`;
 
@@ -919,6 +945,7 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
       const usrPrompt = [
         `Kitob: ${bookTitle}`,
         `Ochiq sahifa: ${rangeLabel}`,
+        unitContextBlock,
         `Qiyinlik darajasi: ${difficultyUz}`,
         `Savollar soni: ${questionCount}`,
         userPrompt ? `Ustoz qo'shimcha talabi: ${userPrompt}` : '',
@@ -994,6 +1021,7 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
 
       const usrPrompt = [
         `Kitob: ${bookTitle}, Sahifa: ${rangeLabel}`,
+        unitContextBlock,
         userPrompt ? `Qo'shimcha talab: ${userPrompt}` : '',
         'SAHIFA MATNI:',
         pageContext.combinedText || `${bookTitle} (${rangeLabel})`,
@@ -1075,6 +1103,7 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
       const usrPrompt = [
         `Kitob: ${bookTitle}`,
         `Ochiq sahifa: ${rangeLabel}`,
+        unitContextBlock,
         groupId ? `Guruh ID: ${groupId}` : '',
         '',
         '<OPEN_PAGE_EXCERPT>',

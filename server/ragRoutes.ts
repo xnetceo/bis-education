@@ -66,6 +66,11 @@ import {
 } from './teacherMemory.ts';
 import { formatSupabaseError } from './supabaseFallbackHelpers.ts';
 import { emitTeacherNotification } from './notificationScheduler.ts';
+import {
+  buildCatalogUnitKits,
+  getCatalogBookByR2Key,
+  getCatalogBookBySlug,
+} from '../shared/catalogBooksData.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -80,6 +85,7 @@ const PRIVATE_MEDIA_BUCKETS = new Set([
   'chat-media',
   'library-books',
   'course-books',
+  'catalog-books',
   'homework-files',
   'bis-chat-media',
   'bis-library',
@@ -1315,6 +1321,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const isLibraryBucket =
       check.bucket === 'library-books' ||
       check.bucket === 'course-books' ||
+      check.bucket === 'catalog-books' ||
       check.bucket === 'bis-library';
     const isChatShared = check.bucket === 'chat-media' || check.bucket === 'bis-chat-media';
     const isOwner = check.ownerPrefix === teacherId || (Boolean(loginId) && check.ownerPrefix === loginId);
@@ -1422,6 +1429,16 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     if (localFullPath.startsWith(path.resolve(deps.uploadsDir)) && fs.existsSync(localFullPath)) {
       const buf = fs.readFileSync(localFullPath);
       sendBufferWithRange(buf, fallbackMime);
+      return;
+    }
+
+    if (check.bucket === 'catalog-books') {
+      res.status(404).json({
+        ok: false,
+        code: 'R2_PDF_NOT_UPLOADED',
+        r2Key: canonicalPath,
+        error: `Ushbu darslik PDF fayli hali Cloudflare R2 omboriga yuklanmagan (${canonicalPath})`,
+      });
       return;
     }
 
@@ -3209,10 +3226,32 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
             localMatch?.analysis_json?.bookType ||
             'main_textbook'
         );
+        const catalogSlug = String(
+          b.catalog_slug ||
+            b.analysis_json?.catalogSlug ||
+            localMatch?.catalog_slug ||
+            localMatch?.analysis_json?.catalogSlug ||
+            ''
+        ).trim();
+        const pageOffset = Number.isFinite(Number(b.page_offset))
+          ? Math.floor(Number(b.page_offset))
+          : Number.isFinite(Number(b.analysis_json?.pageOffset))
+            ? Math.floor(Number(b.analysis_json.pageOffset))
+            : 0;
+        const pairedCatalogSlug = String(
+          b.analysis_json?.pairedCatalogSlug ||
+            localMatch?.analysis_json?.pairedCatalogSlug ||
+            ''
+        ).trim();
         return {
           ...b,
           bookType: rawType,
           book_type: rawType,
+          catalogSlug: catalogSlug || undefined,
+          catalog_slug: catalogSlug || undefined,
+          pageOffset,
+          page_offset: pageOffset,
+          pairedCatalogSlug: pairedCatalogSlug || undefined,
           unitTitles:
             Array.isArray(b.analysis_json?.unitTitles) && b.analysis_json.unitTitles.length > 0
               ? b.analysis_json.unitTitles
@@ -3547,6 +3586,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let totalPages = 1;
     let bookStatus = 'ready';
     let knownTitles: string[] = [];
+    let resolvedCatalogSlug = '';
+    let resolvedFilePath = '';
 
     if (isUuid(bookId)) {
       const [bRes, mRes] = await Promise.all([
@@ -3561,6 +3602,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       }
       bookTitle = String(bk?.title || mat?.title || bookTitle);
       bookStatus = String(bk?.status || 'ready').toLowerCase();
+      resolvedCatalogSlug = String(bk?.catalog_slug || bk?.analysis_json?.catalogSlug || '').trim();
+      resolvedFilePath = String(bk?.file_path || '').trim();
       totalPages = Math.max(
         1,
         Number(bk?.analysis_json?.totalPages || bk?.analysis_json?.total_pages || mat?.pages || 1)
@@ -3596,6 +3639,34 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           return;
         }
       }
+    }
+
+    if (!resolvedCatalogSlug) {
+      const localMatch = readLocalStore().books.find((b: any) => b?.id === bookId);
+      if (localMatch) {
+        resolvedCatalogSlug = String(localMatch.catalog_slug || localMatch.analysis_json?.catalogSlug || '').trim();
+        resolvedFilePath = resolvedFilePath || String(localMatch.file_path || '').trim();
+        if (localMatch.title && bookTitle === 'Darslik') bookTitle = String(localMatch.title);
+      }
+    }
+
+    const catalogBook =
+      getCatalogBookBySlug(resolvedCatalogSlug) ||
+      getCatalogBookBySlug(bookId) ||
+      getCatalogBookByR2Key(resolvedFilePath);
+    if (catalogBook) {
+      const catalogKits = buildCatalogUnitKits(bookId, catalogBook);
+      res.json({
+        ok: true,
+        bookId,
+        bookTitle: catalogBook.title,
+        catalogSlug: catalogBook.slug,
+        indexing: false,
+        totalUnits: catalogKits.length,
+        kits: catalogKits,
+        revisions: catalogBook.revisions,
+      });
+      return;
     }
 
     const rawKits = await loadOrSeedFrozenUnitKits(cfg, bookId, bookTitle, totalUnits, knownTitles, totalPages);

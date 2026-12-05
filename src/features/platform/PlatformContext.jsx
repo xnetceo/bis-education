@@ -39,6 +39,7 @@ import {
   humanizeApiError,
   applySingleUserReaction,
 } from '../../shared/utils/uxHelpers';
+import { pickNearestLessonGroup } from '../home/homeScheduleUtils';
 
 const PlatformContext = createContext(null);
 
@@ -457,12 +458,13 @@ export function PlatformProvider({ children }) {
         if (stateObj.groups.length > 0) {
           setActiveGroupId((prev) => {
             if (prev && stateObj.groups.some((g) => g.id === prev)) return prev;
-            const pinned = stateObj.groups.find((g) => g.isPinned);
-            return pinned ? pinned.id : stateObj.groups[0].id;
+            const nearest = pickNearestLessonGroup(stateObj.groups, new Date());
+            return nearest ? nearest.id : stateObj.groups[0].id;
           });
           setActiveChatId((prev) => {
             if (prev) return prev;
-            return stateObj.groups[0].id;
+            const nearest = pickNearestLessonGroup(stateObj.groups, new Date());
+            return nearest ? nearest.id : stateObj.groups[0].id;
           });
         }
       }
@@ -808,11 +810,21 @@ export function PlatformProvider({ children }) {
     const unsubEvents = socketService.onPlatformEvent((evt) => {
       if (!evt?.type) return;
 
-      if (evt.type === 'notification:created') {
+      if (evt.type === 'notification:created' || evt.type === 'notification:new') {
         const targetTeacherId = evt.payload?.teacherId;
-        const notifObj = evt.payload?.notification;
-        if (notifObj && (!targetTeacherId || !teacher.uuid || targetTeacherId === teacher.uuid)) {
-          if (notifObj.id) seenNotifIdsRef.current.add(notifObj.id);
+        const rawNotif = evt.payload?.notification || evt.payload;
+        if (rawNotif && (!targetTeacherId || !teacher.uuid || targetTeacherId === teacher.uuid)) {
+          const notifObj = {
+            ...rawNotif,
+            id: rawNotif.id || `ws-notif-${Date.now()}`,
+            title: rawNotif.title || rawNotif.title_text || 'Yangi bildirishnoma',
+            text: rawNotif.text || rawNotif.body || rawNotif.body_text || '',
+            tag: rawNotif.tag || rawNotif.categoryTag || rawNotif.category_tag || 'Bildirishnoma',
+            time: rawNotif.time || getNowTimeStr(),
+            unread: rawNotif.unread !== undefined ? rawNotif.unread : !rawNotif.is_read,
+          };
+          if (seenNotifIdsRef.current.has(notifObj.id)) return;
+          seenNotifIdsRef.current.add(notifObj.id);
           setNotifications((prev) => {
             const exists = prev.some((x) => x.id === notifObj.id);
             return exists ? prev : [notifObj, ...prev];
@@ -823,6 +835,24 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'lesson:auto_started') {
+        const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
+        const room = evt.payload?.room || '1-xona';
+        const dedupeKey = `auto-start-${evt.payload?.groupId || gName}-${new Date().toISOString().slice(0, 10)}`;
+        if (evt.payload?.liveSession?.endsAt) {
+          persistActiveLiveSession(evt.payload.liveSession);
+        }
+        if (!evt.payload?.alreadyLive && !seenNotifIdsRef.current.has(dedupeKey)) {
+          seenNotifIdsRef.current.add(dedupeKey);
+          triggerLiveNotifBanner({
+            id: dedupeKey,
+            title: `Dars avtomatik boshlandi: ${gName}`,
+            text: `${gName} (${room}) darsi jadval bo'yicha avtomatik boshlandi va taymer ishga tushdi.`,
+            tag: 'Avto dars',
+            category: 'lesson',
+            groupCode: gName,
+            time: getNowTimeStr(),
+          });
+        }
         scheduleSilentSync();
         return;
       }
@@ -1500,10 +1530,7 @@ export function PlatformProvider({ children }) {
         }
 
         if (nextLive) {
-          triggerLiveNotifBanner({
-            title: `Dars boshlandi: ${targetGroup.name}`,
-            text: `${targetGroup.name} (${targetGroup.room || '1-xona'}) · ${durationMin} daqiqalik taymer boshlandi.`,
-          });
+          // Manual "Darsni boshlash" NEVER triggers a teacher notification banner or OS push alert.
           showToast(
             d?.message || `${targetGroup.name}: Dars boshlandi`,
             'success'

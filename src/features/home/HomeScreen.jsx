@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META } from '../platform/mockData';
-import { WEEKDAYS_UZ } from '../../shared/utils/constants';
 import {
   computeHomeKpiCounts,
   evaluateLessonStartEligibility,
@@ -49,6 +48,11 @@ import {
   BookOpen,
   Clock,
 } from 'lucide-react';
+import {
+  pickNearestLessonGroup,
+  resolveInitialScheduleTab,
+  filterGroupsByScheduleTab,
+} from './homeScheduleUtils';
 
 const UZ_MONTH_NAMES = [
   'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun',
@@ -165,25 +169,32 @@ export default function HomeScreen() {
     formattedLiveCountdown,
   } = usePlatform();
 
-  const [homeBentoSched, setHomeBentoSched] = useState('all');
+  const [homeBentoSched, setHomeBentoSched] = useState('today');
   const [monthOffset, setMonthOffset] = useState(0);
   const [groupBooksList, setGroupBooksList] = useState([]);
   const [unitKitsByBookId, setUnitKitsByBookId] = useState({});
   const [bookPopoverOpen, setBookPopoverOpen] = useState(false);
   const bookPopoverRef = useRef(null);
+  const autoPickedInitialRef = useRef(false);
 
-  const todayName = WEEKDAYS_UZ[new Date().getDay()];
+  // On initial mount/load, auto-focus the nearest upcoming (or live) lesson and its schedule tab
+  useEffect(() => {
+    if (autoPickedInitialRef.current || groups.length === 0) return;
+    autoPickedInitialRef.current = true;
+    const now = new Date();
+    const initialTab = resolveInitialScheduleTab(groups, now);
+    setHomeBentoSched(initialTab);
+    const nearest = pickNearestLessonGroup(groups, now);
+    if (nearest?.id) {
+      setActiveGroupId(nearest.id);
+    }
+  }, [groups, setActiveGroupId]);
 
-  const sortedGroups = [...groups].sort(
-    (a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || (a.sortMin || 0) - (b.sortMin || 0)
+  // Strictly chronological by lesson start time so new & live groups always appear in exact time order
+  const filteredGroups = useMemo(
+    () => filterGroupsByScheduleTab(groups, homeBentoSched, new Date()),
+    [groups, homeBentoSched]
   );
-  const filteredGroups = sortedGroups.filter((g) => {
-    if (homeBentoSched === 'today') return (g.daysList || []).includes(todayName) || g.isLive;
-    if (homeBentoSched === 'odd') return g.sched === 'odd';
-    if (homeBentoSched === 'even') return g.sched === 'even';
-    if (homeBentoSched === 'daily') return g.sched === 'daily';
-    return true;
-  });
 
   const homeGroupId = filteredGroups.some((g) => g.id === activeGroupId)
     ? activeGroupId
@@ -531,24 +542,24 @@ export default function HomeScreen() {
         </div>
       ) : (
       <div id="homeInterNationWorkspace">
-        {/* Elevated Home Group Selector with Schedule Filter Tabs */}
+        {/* Centered Schedule Capsule + Full-Width Adaptive Chronological Group Bar */}
         {groups.length > 0 && (
           <div
             data-testid="home-group-switcher"
-            className="mb-3.5 flex flex-col gap-2.5"
+            className="mb-4 flex flex-col items-center gap-3.5 w-full"
           >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
+            {/* Large Centered Capsule Schedule Filter */}
+            <div className="flex items-center justify-center w-full">
               <div
                 role="tablist"
                 aria-label="Guruhlar jadvali filtri"
-                className="inline-flex items-center flex-wrap gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-1"
+                className="inline-flex items-center justify-center flex-nowrap overflow-x-auto gap-1 rounded-full border border-slate-200/90 dark:border-white/[0.08] bg-white dark:bg-[#0F1420] p-1.5 shadow-[0_6px_22px_rgba(15,23,42,0.06)] dark:shadow-none max-w-full"
               >
                 {[
-                  { id: 'today', label: `Bugungi darslarim (${todayName})` },
+                  { id: 'today', label: 'Bugungi darslarim' },
                   { id: 'odd', label: 'Du · Chor · Ju' },
                   { id: 'even', label: 'Se · Pay · Sha' },
                   { id: 'daily', label: 'Har kuni' },
-                  { id: 'all', label: `Barchasi (${groups.length})` },
                 ].map((tab) => {
                   const isActive = homeBentoSched === tab.id;
                   return (
@@ -559,10 +570,10 @@ export default function HomeScreen() {
                       aria-selected={isActive}
                       data-testid={`home-sched-filter-${tab.id}`}
                       onClick={() => setHomeBentoSched(tab.id)}
-                      className={`h-8 px-3 rounded-lg text-[12px] font-bold transition cursor-pointer ${
+                      className={`h-9 sm:h-11 px-3.5 sm:px-6 rounded-full text-[12px] sm:text-[14px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         isActive
-                          ? 'bg-indigo-600 text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          ? 'bg-[#4F46E5] text-white shadow-[0_4px_14px_rgba(79,70,229,0.35)]'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-white/[0.05]'
                       }`}
                     >
                       {tab.label}
@@ -572,57 +583,92 @@ export default function HomeScreen() {
               </div>
             </div>
 
+            {/* Full-Width Adaptive Segmented Group Strip (fewer groups = wider, more groups = compact) */}
             {filteredGroups.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] px-4 py-2.5 text-[12.5px] font-semibold text-slate-500 dark:text-slate-400">
-                Ushbu kunlar uchun guruh topilmadi.
+              <div className="w-full text-center rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-slate-100/80 dark:bg-[#0F1420] px-5 py-4 text-[13.5px] font-semibold text-slate-500 dark:text-slate-400">
+                Ushbu kunlar uchun dars rejalashtirilmagan.
               </div>
             ) : (
-              <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5">
-                {filteredGroups.map((g) => {
-                  const isSelected = g.id === currGroup?.id;
-                  const gLive =
-                    Boolean(g.isLive) ||
-                    (activeLiveSession?.status === 'live' && activeLiveSession?.groupId === g.id);
-                  return (
-                    <button
-                      key={g.id}
-                      type="button"
-                      data-testid={`home-group-card-${g.id}`}
-                      onClick={() => setActiveGroupId(g.id)}
-                      className={`shrink-0 min-w-[185px] max-w-[235px] text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer ${
-                        isSelected
-                          ? 'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 shadow-sm'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-indigo-300 dark:hover:border-slate-600'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 min-w-0">
-                          {gLive && (
+              <div
+                data-testid="home-group-segmented-bar"
+                className="w-full rounded-2xl border border-slate-200/90 dark:border-white/[0.08] bg-[#EEF2F7]/90 dark:bg-[#0F1420] p-1.5 sm:p-2 overflow-x-auto"
+              >
+                <div className="flex items-stretch w-full gap-1.5 sm:gap-2">
+                  {filteredGroups.map((g) => {
+                    const isSelected = g.id === currGroup?.id;
+                    const gLive =
+                      Boolean(g.isLive) ||
+                      (activeLiveSession?.status === 'live' && activeLiveSession?.groupId === g.id);
+                    const count = filteredGroups.length;
+                    const isDense = count >= 5;
+                    const isCompact = count >= 7;
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        data-testid={`home-group-card-${g.id}`}
+                        onClick={() => setActiveGroupId(g.id)}
+                        className={`flex-1 flex items-center justify-center rounded-xl border transition-all cursor-pointer ${
+                          isCompact
+                            ? 'min-w-[132px] gap-2 px-2.5 py-2.5'
+                            : isDense
+                              ? 'min-w-[148px] gap-2 px-3 py-3'
+                              : 'min-w-[175px] gap-2.5 px-4 sm:px-6 py-3 sm:py-3.5'
+                        } ${
+                          isSelected
+                            ? 'bg-white text-slate-900 border-slate-200/80 shadow-[0_4px_16px_rgba(15,23,42,0.08)] dark:bg-[#5B52F6] dark:text-white dark:border-indigo-400/30 dark:shadow-[0_6px_20px_rgba(91,82,246,0.35)]'
+                            : 'bg-transparent border-transparent text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <Users
+                          size={isCompact ? 16 : isDense ? 17 : 19}
+                          strokeWidth={2}
+                          className={`shrink-0 ${
+                            isSelected
+                              ? 'text-slate-800 dark:text-white/95'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        />
+                        <div className="min-w-0 text-left">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <span
-                              className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
-                              title="Dars jonli ketmoqda"
-                            />
-                          )}
-                          <span
-                            className={`text-[13px] font-extrabold truncate ${
+                              className={`font-extrabold truncate leading-tight ${
+                                isCompact
+                                  ? 'text-[13px]'
+                                  : isDense
+                                    ? 'text-[13.5px]'
+                                    : 'text-[14.5px] sm:text-[15.5px]'
+                              } ${
+                                isSelected
+                                  ? 'text-slate-950 dark:text-white'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {g.name}
+                            </span>
+                            {gLive && (
+                              <span
+                                className="h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-emerald-400/30 shrink-0"
+                                title="Dars jonli ketmoqda"
+                              />
+                            )}
+                          </div>
+                          <div
+                            className={`mt-0.5 font-semibold truncate tabular-nums leading-tight ${
+                              isCompact ? 'text-[11px]' : 'text-[12px] sm:text-[12.5px]'
+                            } ${
                               isSelected
-                                ? 'text-indigo-800 dark:text-indigo-200'
-                                : 'text-slate-900 dark:text-white'
+                                ? 'text-slate-500 dark:text-indigo-100/90'
+                                : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {g.name}
-                          </span>
-                        </span>
-                        <span className="shrink-0 text-[10.5px] font-bold text-indigo-600 dark:text-indigo-300">
-                          {g.unitCode || 'Unit 1'}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 truncate">
-                        {g.time || '—'} · {g.room || '1-xona'}
-                      </div>
-                    </button>
-                  );
-                })}
+                            {g.time || '—'}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

@@ -66,6 +66,12 @@ export interface NormalizedGroupBook {
   kind: 'book' | 'video' | 'test';
   uploadedBy: string;
   createdAt: string;
+  // Centralized 10-book catalog fields
+  catalogSlug?: string;
+  catalog_slug?: string;
+  pairedCatalogSlug?: string;
+  pageOffset?: number;
+  page_offset?: number;
   // Center-wide standardized curriculum rollout readiness fields
   curriculumSource?: 'teacher' | 'center_standard';
   courseDurationMonths?: number;
@@ -327,6 +333,22 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
         Number(raw.starting_unit || raw.startingUnit || analysisObj?.startingUnit || 1) || 1
       ),
     cover: String(raw.cover || raw.coverUrl || raw.cover_url || '').trim(),
+    catalogSlug:
+      String(raw.catalogSlug || raw.catalog_slug || analysisObj?.catalogSlug || '').trim() ||
+      undefined,
+    catalog_slug:
+      String(raw.catalog_slug || raw.catalogSlug || analysisObj?.catalogSlug || '').trim() ||
+      undefined,
+    pairedCatalogSlug:
+      String(
+        raw.pairedCatalogSlug || raw.paired_slug || analysisObj?.pairedCatalogSlug || ''
+      ).trim() || undefined,
+    pageOffset: Number.isFinite(Number(raw.pageOffset ?? raw.page_offset ?? analysisObj?.pageOffset))
+      ? Math.floor(Number(raw.pageOffset ?? raw.page_offset ?? analysisObj?.pageOffset))
+      : 0,
+    page_offset: Number.isFinite(Number(raw.page_offset ?? raw.pageOffset ?? analysisObj?.pageOffset))
+      ? Math.floor(Number(raw.page_offset ?? raw.pageOffset ?? analysisObj?.pageOffset))
+      : 0,
     groupId,
     bookType: String(
       raw.bookType ||

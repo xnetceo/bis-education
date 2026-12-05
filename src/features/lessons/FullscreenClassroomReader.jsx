@@ -115,6 +115,20 @@ export default function FullscreenClassroomReader({
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState(null);
   const [artifactMode, setArtifactMode] = useState('presentation'); // 'split' | 'presentation'
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+
+  // Force single-page view on narrow screens so mobile reading is crisp & readable
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncViewport = () => {
+      if (window.innerWidth < 768) {
+        setPageMode('single');
+      }
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   // Live visible page text hint (when client fallback pdfjs extracts text)
   const [currentPageText, setCurrentPageText] = useState('');
@@ -348,22 +362,22 @@ export default function FullscreenClassroomReader({
       ref={containerRef}
       id="fullscreenClassroomReader"
       data-testid="fullscreen-classroom-reader"
-      className="fixed inset-0 z-[1500] w-screen h-screen max-w-none overflow-hidden flex flex-col bg-[#0D1117] text-slate-100 select-none"
+      className="fixed inset-0 z-[1500] w-screen h-[100dvh] max-w-none overflow-hidden flex flex-col bg-[#0D1117] text-slate-100 select-none"
     >
-      {/* Compact Pro Classroom Header — Zero Left/Right Clipping */}
+      {/* Compact Pro Classroom Header — Clean on Desktop & Mobile */}
       <header
         data-testid="reader-topbar-header"
-        className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.08] bg-[#161B22] shrink-0 overflow-x-auto"
+        className="w-full min-w-0 flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.08] bg-[#161B22] shrink-0"
       >
         {/* Left: Book Title + Group + Multi-Book Switcher */}
-        <div className="flex items-center gap-2 min-w-0 shrink overflow-hidden">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
+        <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial overflow-hidden">
+          <div className="hidden sm:flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
             <BookOpen size={14} />
           </div>
           <div className="min-w-0 overflow-hidden">
             <div
               data-testid="reader-book-title"
-              className="text-[12.5px] font-bold text-white truncate max-w-[160px] xl:max-w-[210px]"
+              className="text-[12.5px] font-bold text-white truncate max-w-[155px] sm:max-w-[190px] xl:max-w-[220px]"
             >
               {material.title}
             </div>
@@ -427,8 +441,8 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread (Desktop/Tablet) */}
+        <div className="hidden md:flex items-center gap-1.5 shrink-0">
           <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
             <button
               type="button"
@@ -549,9 +563,26 @@ export default function FullscreenClassroomReader({
           </div>
         </div>
 
-        {/* Right: Timer, Assistant, Fullscreen & Close */}
+        {/* Right: Mobile Draw Toggle, Timer, Assistant, Fullscreen & Close */}
         <div className="flex items-center gap-1.5 relative shrink-0">
-          <div className="relative">
+          {isPdf && (
+            <button
+              type="button"
+              data-testid="btn-toggle-mobile-draw-tools"
+              onClick={() => setMobileToolsOpen((prev) => !prev)}
+              aria-label="Chizish vositalari"
+              title="Chizish vositalari"
+              className={`md:hidden inline-flex items-center justify-center h-9 w-9 rounded-xl border transition cursor-pointer ${
+                mobileToolsOpen || tool !== 'pointer'
+                  ? 'border-indigo-400/60 bg-indigo-600 text-white'
+                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200'
+              }`}
+            >
+              <PenTool size={15} />
+            </button>
+          )}
+
+          <div className="relative hidden md:block">
             <button
               type="button"
               onClick={() => setTimerOpen((p) => !p)}
@@ -623,21 +654,21 @@ export default function FullscreenClassroomReader({
               setActiveArtifact(null);
               setAiPanelOpen((prev) => !prev);
             }}
-            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold transition cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 h-9 md:h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold transition cursor-pointer ${
               aiPanelOpen
                 ? 'border-indigo-400/60 bg-indigo-600 text-white'
                 : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
             }`}
           >
-            {aiPanelOpen ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
-            <span>Yordamchi</span>
+            {aiPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+            <span className="hidden sm:inline">Yordamchi</span>
           </button>
 
           <button
             type="button"
             onClick={toggleNativeFullscreen}
             title={isNativeFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] cursor-pointer"
+            className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] cursor-pointer"
           >
             {isNativeFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
           </button>
@@ -646,10 +677,10 @@ export default function FullscreenClassroomReader({
             type="button"
             onClick={onClose}
             aria-label="Yopish"
-            className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-[11px] font-semibold text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 h-9 md:h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-[11.5px] font-semibold text-white cursor-pointer"
           >
-            <X size={13} />
-            <span>Chiqish</span>
+            <X size={15} />
+            <span className="hidden sm:inline">Chiqish</span>
           </button>
         </div>
       </header>
@@ -657,11 +688,13 @@ export default function FullscreenClassroomReader({
       {/* Main Workspace: Maximized Book Stage + Collapsible Live-Page Book Assistant */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <div className="flex-1 flex flex-col min-w-0 relative bg-[#0B0F17]">
-          {/* Pro Annotation Toolbar: Kursor, Marker, Qalam, Lazer, O'chirgich + 6 Colors + 3 Widths */}
+          {/* Pro Annotation Toolbar: Always visible on desktop, collapsible on mobile */}
           {isPdf && (
             <div
               data-testid="reader-annotation-toolbar"
-              className="flex items-center justify-center gap-1.5 px-3 py-1.5 border-b border-white/[0.07] bg-[#121721] flex-wrap shrink-0"
+              className={`${
+                mobileToolsOpen ? 'flex' : 'hidden md:flex'
+              } items-center justify-start md:justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.07] bg-[#121721] overflow-x-auto md:flex-wrap shrink-0`}
             >
               {[
                 { id: 'pointer', label: 'Kursor', icon: MousePointer2 },
@@ -861,6 +894,85 @@ export default function FullscreenClassroomReader({
           />
         )}
       </div>
+
+      {/* Thumb-Friendly Mobile Bottom Navigation Bar for Books */}
+      {isPdf && (
+        <div
+          data-testid="reader-mobile-bottom-bar"
+          className="md:hidden flex items-center justify-between gap-2 px-3 py-2 border-t border-white/[0.08] bg-[#161B22] shrink-0"
+          style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }}
+        >
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page <= 1}
+              aria-label="Oldingi sahifa"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-white disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronLeft size={18} />
+            </button>
+            <form onSubmit={handlePageSubmit} className="inline-flex items-center px-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={pageInput}
+                onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
+                onBlur={handlePageSubmit}
+                aria-label="Sahifa raqami"
+                className="w-11 h-9 rounded-lg bg-white/[0.09] text-center text-[13px] font-bold text-white outline-none tabular-nums"
+              />
+              <span className="ml-1.5 text-[12px] font-semibold text-slate-400 tabular-nums">
+                / {totalPages}
+              </span>
+            </form>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={page >= totalPages}
+              aria-label="Keyingi sahifa"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-white disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronRight size={18} />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setFitMode('custom');
+                setZoom((z) => Math.max(60, z - 15));
+              }}
+              aria-label="Kichiklashtirish"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-slate-200 cursor-pointer"
+            >
+              <ZoomOut size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFitMode('fit-width');
+                setZoom(100);
+              }}
+              className="h-10 px-2.5 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-[12px] font-bold text-slate-200 tabular-nums cursor-pointer"
+            >
+              {fitMode === 'fit-width' ? 'Mos' : `${zoom}%`}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFitMode('custom');
+                setZoom((z) => Math.min(220, z + 15));
+              }}
+              aria-label="Kattalashtirish"
+              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-slate-200 cursor-pointer"
+            >
+              <ZoomIn size={16} />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 

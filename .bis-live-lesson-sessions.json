@@ -1,5 +1,98 @@
 [
   {
+    "id": "d4963a70-3948-42b2-b124-eb53f3138034",
+    "teacherId": "test-teacher-1796453840399",
+    "groupId": "test-group-1796453840399-offline",
+    "groupName": "Offline Auto-Advance Group",
+    "scheduleType": "daily",
+    "durationMinutes": 60,
+    "startedAt": "2026-12-05T06:57:20.411Z",
+    "endsAt": "2026-12-05T07:57:20.411Z",
+    "endedAt": "2026-12-05T06:57:20.412Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 60,
+    "endedEarly": false,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": true,
+    "nextUnit": 2
+  },
+  {
+    "id": "ae03b26a-f835-4219-963d-2fc1e99b4431",
+    "teacherId": "test-teacher-1796453840399",
+    "groupId": "test-group-1796453840399",
+    "groupName": "Test IELTS Group",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-05T06:57:20.404Z",
+    "endsAt": "2026-12-05T08:27:20.404Z",
+    "endedAt": "2026-12-05T06:57:20.406Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 1,
+    "endedEarly": true,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": false,
+    "nextUnit": 2
+  },
+  {
+    "id": "cd5b3312-0705-4f9a-8ff9-82042dd56bd4",
+    "teacherId": "test-teacher-1796453767625",
+    "groupId": "test-group-1796453767625-offline",
+    "groupName": "Offline Auto-Advance Group",
+    "scheduleType": "daily",
+    "durationMinutes": 60,
+    "startedAt": "2026-12-05T06:56:07.631Z",
+    "endsAt": "2026-12-05T07:56:07.631Z",
+    "endedAt": "2026-12-05T06:56:07.632Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 60,
+    "endedEarly": false,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": true,
+    "nextUnit": 2
+  },
+  {
+    "id": "bd78b1ad-85c4-46ee-a453-05fd605702aa",
+    "teacherId": "test-teacher-1796453767625",
+    "groupId": "test-group-1796453767625",
+    "groupName": "Test IELTS Group",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-05T06:56:07.626Z",
+    "endsAt": "2026-12-05T08:26:07.626Z",
+    "endedAt": "2026-12-05T06:56:07.628Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 1,
+    "endedEarly": true,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": false,
+    "nextUnit": 2
+  },
+  {
+    "id": "b75c9a70-e019-4e14-b83e-e51158a1d0fd",
+    "teacherId": "df008609-1afe-4986-b8d9-4dbcf65f6c26",
+    "groupId": "cae95a0b-05d6-4061-81aa-d512ec734153",
+    "groupName": "ENG-804",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-05T06:54:05.451+00:00",
+    "endsAt": "2026-12-05T08:24:05.451+00:00",
+    "endedAt": null,
+    "status": "live",
+    "endNotified": false
+  },
+  {
     "id": "a5bab25c-1187-452d-8683-c216a5b37377",
     "teacherId": "test-teacher-1796416427749",
     "groupId": "test-group-1796416427749-offline",

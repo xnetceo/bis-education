@@ -354,7 +354,23 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
           ? `\nKelmaganlar: ${absentNames.slice(0, 12).map((n) => `@${n}`).join(', ')}${absentNames.length > 12 ? ` va yana ${absentNames.length - 12} nafar o'quvchi` : ''}`
           : '';
       const chatText = `${baseText}${mentionLine}`;
-      // Manual "Darsni boshlash" NEVER writes a teacher notification — notifications come only from scheduled DB alerts or unmarked attendance reminders.
+      // Manual "Darsni boshlash" NEVER writes a teacher notification.
+      // Auto-start (when teacher forgot to press Start) DOES write a teacher notification.
+      if (isAutoStart) {
+        await sbRest(
+          'POST',
+          'teacher_notifications',
+          {
+            teacher_id: teacherUUID,
+            group_id: groupUUID,
+            category_tag: 'Avto dars',
+            title_text: `Dars avtomatik boshlandi: ${groupCode}`,
+            body_text: `${groupCode} (${room}) darsi jadval bo'yicha avtomatik boshlandi va taymer ishga tushdi.`,
+            is_read: false,
+          },
+          'return=minimal'
+        ).catch(() => {});
+      }
       await sbRest(
         'POST',
         'group_contextual_messages',

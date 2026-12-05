@@ -60,6 +60,7 @@ import {
 } from './server/chatActionTools.ts';
 import {
   registerLiveLessonRoutes,
+  startLiveLessonAutoFinishScheduler,
   syncLiveSessionFromGroupToggle,
 } from './server/liveLessonRoutes.ts';
 import {
@@ -71,8 +72,40 @@ import {
 } from './server/teacherMemory.ts';
 import { registerPdfRenderRoutes } from './server/pdfRenderService.ts';
 import { registerBookPageAiRoutes } from './server/bookPageAiRoutes.ts';
+import { registerCatalogBooksRoutes } from './server/catalogBooksRoutes.ts';
 
-const PORT = 3000;
+function resolveServerPort(): number {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' && argv[i + 1]) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) return parsed;
+    } else if (arg.startsWith('--port=')) {
+      const parsed = Number(arg.slice('--port='.length));
+      if (Number.isInteger(parsed) && parsed > 0 && parsed < 65536) return parsed;
+    }
+  }
+  const envPort = Number(process.env.PORT || '3000');
+  return Number.isInteger(envPort) && envPort > 0 && envPort < 65536 ? envPort : 3000;
+}
+
+function resolveServerHost(): string {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--host' && argv[i + 1] && !argv[i + 1].startsWith('-')) {
+      return argv[i + 1];
+    } else if (arg.startsWith('--host=')) {
+      const val = arg.slice('--host='.length).trim();
+      if (val) return val;
+    }
+  }
+  return String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0';
+}
+
+const PORT = resolveServerPort();
+const HOST = resolveServerHost();
 const GO_API_BASE = 'http://127.0.0.1:4080';
 const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
@@ -1748,25 +1781,36 @@ async function startServer() {
     verifyBearerWithGo,
   });
 
-  // Automatically sync live_lesson_sessions whenever existing POST /api/groups/:groupId/live toggles
-  app.post('/api/groups/:groupId/live', express.json({ limit: '512kb' }), (req, res, next) => {
-    const authHeader = String(req.headers.authorization || '');
-    const groupId = String(req.params.groupId || '').trim();
-    const isLive = req.body?.isLive !== undefined ? Boolean(req.body.isLive) : Boolean(req.body?.is_live);
-    res.on('finish', () => {
-      if (res.statusCode >= 200 && res.statusCode < 300 && groupId && authHeader) {
-        verifyBearerWithGo(authHeader)
-          .then((u) => {
-            const tid = String(u?.uuid || u?.user_id || u?.id || '').trim();
-            if (tid) {
-              return syncLiveSessionFromGroupToggle({ teacherId: tid, groupId, isLive });
-            }
-          })
-          .catch(() => {});
-      }
-    });
-    next();
-  });
+  // Automatically sync live_lesson_sessions whenever POST /api/groups/:groupId/live or /toggle-live toggles
+  app.post(
+    ['/api/groups/:groupId/live', '/api/groups/:groupId/toggle-live'],
+    express.json({ limit: '512kb' }),
+    (req, res, next) => {
+      const authHeader = String(req.headers.authorization || '');
+      const groupId = String(req.params.groupId || '').trim();
+      const rawLive =
+        req.body?.live !== undefined
+          ? req.body.live
+          : req.body?.isLive !== undefined
+            ? req.body.isLive
+            : req.body?.is_live;
+      const hasExplicitLive = rawLive !== undefined;
+      const isLive = Boolean(rawLive);
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300 && groupId && authHeader && hasExplicitLive) {
+          verifyBearerWithGo(authHeader)
+            .then((u) => {
+              const tid = String(u?.uuid || u?.user_id || u?.id || '').trim();
+              if (tid) {
+                return syncLiveSessionFromGroupToggle({ teacherId: tid, groupId, isLive });
+              }
+            })
+            .catch(() => {});
+        }
+      });
+      next();
+    }
+  );
 
   // Register Hybrid HD PDF Page Renderer (PDFium/PyMuPDF/GS + R2 cache + pdfjs WASM assets)
   registerPdfRenderRoutes(app, {
@@ -1778,6 +1822,12 @@ async function startServer() {
   // Register Live Page-Aware Book AI Side Panel routes (OCR fallback + non-Gemini LLM chain)
   registerBookPageAiRoutes(app, {
     uploadsDir: UPLOADS_DIR,
+    resolveSupabaseConfig: resolveSupabaseStorageConfig,
+    verifyBearerWithGo,
+  });
+
+  // Register Centralized 10-Book Catalog & Admin R2 PDF Manager routes
+  registerCatalogBooksRoutes(app, {
     resolveSupabaseConfig: resolveSupabaseStorageConfig,
     verifyBearerWithGo,
   });
@@ -1824,24 +1874,14 @@ async function startServer() {
     proxyToGoBackend
   );
 
-  // Start the compiled Go backend on port 4080, Python/Rust AI Router on port 4090, and validate NVIDIA /v1/models catalog
-  await Promise.all([
-    initGoBackendBridge().catch((err) => {
-      console.error('[Go Bridge Init Error]:', err);
-    }),
-    initAiEngineBridge().catch((err) => {
-      console.error('[AI Engine Init Error]:', err);
-    }),
-    refreshNvidiaCatalog().catch(() => {}),
-  ]);
-
   // Frontend serving (Vite dev middleware in dev, dist/ static bundle in prod)
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+    viteServer = await createViteServer({
+      server: { middlewareMode: true, ws: false, hmr: false },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
@@ -1871,25 +1911,44 @@ async function startServer() {
   });
 
   const stopScheduler = startNotificationScheduler();
+  const stopLiveLessonScheduler = startLiveLessonAutoFinishScheduler(30_000);
 
-  process.on('SIGTERM', () => {
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     stopScheduler();
+    stopLiveLessonScheduler();
     closeNodeWsHub();
     stopGoServer();
     stopAiEngineServer();
-    process.exit(0);
-  });
-  process.on('SIGINT', () => {
-    stopScheduler();
-    closeNodeWsHub();
-    stopGoServer();
-    stopAiEngineServer();
-    process.exit(0);
-  });
+    Promise.allSettled([
+      viteServer ? viteServer.close() : Promise.resolve(),
+      new Promise<void>((resolve) => server.close(() => resolve())),
+    ]).finally(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`BIS Platform Gateway running on http://localhost:${PORT} (API & WS -> Go :4080 / Node Direct, AI -> :4090)`);
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+
+  server.listen(PORT, HOST, () => {
+    console.log(`BIS Platform Gateway running on http://localhost:${PORT} (API & WS -> Go :4080 / Node Direct, AI -> :8001)`);
+
+    // Initialize optional sidecar bridges asynchronously after binding HTTP port
+    // so dev server readiness NEVER blocks on external network calls or sidecar startup.
+    void initGoBackendBridge().catch((err) => {
+      console.error('[Go Bridge Init Error]:', err);
+    });
+    void initAiEngineBridge().catch((err) => {
+      console.error('[AI Engine Init Error]:', err);
+    });
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[BIS Platform Gateway Startup Error]:', err);
+  process.exit(1);
+});

@@ -3,6 +3,10 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { BookOpen, Loader2 } from 'lucide-react';
 import { fetchMediaStreamBuffer } from '../../services/nvidiaAiService';
+import {
+  readSessionCachedPdfBytes,
+  writeSessionCachedPdfBytes,
+} from '../../services/pdfSessionCache';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
@@ -11,35 +15,6 @@ if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
 
 const MAX_OBJECT_URL_CACHE = 28;
 const DEFAULT_RENDER_DPI = 200;
-const MAX_PDF_BUFFER_CACHE = 5;
-const globalPdfBufferCache = new Map();
-
-function readCachedPdfBytes(cacheKey) {
-  if (!cacheKey || !globalPdfBufferCache.has(cacheKey)) return null;
-  const hit = globalPdfBufferCache.get(cacheKey);
-  globalPdfBufferCache.delete(cacheKey);
-  globalPdfBufferCache.set(cacheKey, hit);
-  // Return a fresh copy so pdf.js worker transfer never detaches our cached Uint8Array
-  return hit.slice(0);
-}
-
-function writeCachedPdfBytes(cacheKey, arrayBuffer) {
-  if (!cacheKey || !arrayBuffer) return;
-  try {
-    const copy = new Uint8Array(arrayBuffer).slice(0);
-    if (copy.byteLength < 64) return;
-    if (globalPdfBufferCache.has(cacheKey)) {
-      globalPdfBufferCache.delete(cacheKey);
-    }
-    globalPdfBufferCache.set(cacheKey, copy);
-    while (globalPdfBufferCache.size > MAX_PDF_BUFFER_CACHE) {
-      const oldest = globalPdfBufferCache.keys().next().value;
-      globalPdfBufferCache.delete(oldest);
-    }
-  } catch {
-    // ignore cache write failure
-  }
-}
 
 function hexToRgba(hex, alpha) {
   const clean = String(hex || '#FACC15').replace('#', '');
@@ -410,7 +385,7 @@ export default function PdfPageViewer({
     const loadPdfJsDoc = async () => {
       try {
         const bufferCacheKey = bookId || storagePath || (rawUrl ? rawUrl.slice(0, 120) : '');
-        const cachedBytes = readCachedPdfBytes(bufferCacheKey);
+        const cachedBytes = await readSessionCachedPdfBytes(bufferCacheKey);
         let arrayBuffer = cachedBytes ? cachedBytes.buffer : null;
 
         if (!arrayBuffer && (storagePath || bookId)) {
@@ -440,7 +415,7 @@ export default function PdfPageViewer({
         }
 
         if (!cachedBytes && bufferCacheKey) {
-          writeCachedPdfBytes(bufferCacheKey, arrayBuffer);
+          void writeSessionCachedPdfBytes(bufferCacheKey, arrayBuffer);
         }
 
         const loadingTask = pdfjsLib.getDocument(buildPdfJsDocumentOptions(arrayBuffer));
@@ -813,7 +788,9 @@ export default function PdfPageViewer({
       data-testid="pdf-page-viewer-stage"
       data-render-mode={renderMode}
       data-enhance-scan={enhanceScan ? '1' : '0'}
-      className="flex-1 relative overflow-auto p-3.5 flex items-start justify-center bg-[#0B0F17]"
+      className={`flex-1 relative overflow-auto p-1.5 sm:p-3.5 flex items-start justify-center bg-[#0B0F17] ${
+        tool === 'pointer' ? 'touch-pan-x touch-pan-y' : 'touch-none'
+      }`}
     >
       {isLoading && (
         <div className="flex items-center gap-2.5 py-24 text-[14px] text-slate-300">
@@ -912,10 +889,10 @@ export default function PdfPageViewer({
               tool === 'pointer'
                 ? 'pointer-events-none'
                 : tool === 'eraser'
-                  ? 'cursor-cell pointer-events-auto'
+                  ? 'cursor-cell pointer-events-auto touch-none'
                   : tool === 'laser'
-                    ? 'cursor-none pointer-events-auto'
-                    : 'cursor-crosshair pointer-events-auto'
+                    ? 'cursor-none pointer-events-auto touch-none'
+                    : 'cursor-crosshair pointer-events-auto touch-none'
             }`}
           />
 

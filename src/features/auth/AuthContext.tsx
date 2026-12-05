@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { clearAllSessionCachedPdfs } from '../../services/pdfSessionCache';
 import { resolveCanonicalTeacherId } from '../finance/financeUtils';
 
 export interface AuthUser {
@@ -456,6 +457,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
+    void clearAllSessionCachedPdfs();
     setToken(null);
     setUser(null);
   }, []);

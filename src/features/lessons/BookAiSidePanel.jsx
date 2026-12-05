@@ -566,7 +566,7 @@ export default function BookAiSidePanel({
   return (
     <aside
       data-testid="book-ai-side-panel"
-      className="w-[360px] sm:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#141923] flex flex-col min-h-0 select-text"
+      className="fixed inset-0 z-50 w-full md:static md:z-auto md:w-[380px] lg:w-[400px] shrink-0 border-l border-white/[0.08] bg-[#141923] flex flex-col min-h-0 select-text"
     >
       {/* Clean Header */}
       <div className="px-4 py-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">

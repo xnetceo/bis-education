@@ -113,6 +113,7 @@ export default function AppLayout() {
     liveNotifBanner,
     dismissLiveNotifBanner,
     updateUiThemeMode,
+    activeLiveSession,
   } = usePlatform();
 
   const navigate = useNavigate();
@@ -159,8 +160,12 @@ export default function AppLayout() {
     0
   );
 
-  // Active lesson: only shown in the top bar when a lesson is actively open/live
+  // Active lesson: show compact "Jonli · GroupName" next to section title when a lesson is live
   const activeLiveGroup = groups.find((g) => g.isLive) || null;
+  const activeLiveGroupName =
+    activeLiveGroup?.name ||
+    (activeLiveSession?.status === 'live' ? activeLiveSession.groupName : '') ||
+    '';
 
   useEffect(() => {
     socketService.connect().catch(() => {});
@@ -544,10 +549,18 @@ export default function AppLayout() {
                 );
               })()}
 
-            {activeLiveGroup && (
-              <div className="header-live-status" id="liveClockBar" title="Hozirgi faol dars">
-                <span id="liveDayAndTimeText">
-                  {activeLiveGroup.name} · 1-xona · {activeLiveGroup.time.split('–')[0].trim()}
+            {activeLiveGroupName && (
+              <div
+                className="header-live-status"
+                id="liveClockBar"
+                data-testid="header-live-indicator"
+                title={`Jonli dars: ${activeLiveGroupName}`}
+              >
+                <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold">Jonli</span>
+                <span className="opacity-45" aria-hidden="true">·</span>
+                <span id="liveDayAndTimeText" className="truncate font-semibold">
+                  {activeLiveGroupName}
                 </span>
               </div>
             )}

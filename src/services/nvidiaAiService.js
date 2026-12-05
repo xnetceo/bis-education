@@ -1216,6 +1216,127 @@ export async function finishLiveLessonSession(sessionId, options = {}) {
   return data;
 }
 
+// ============================================================================
+// CENTRALIZED 10-BOOK TEXTBOOK CATALOG & R2 PDF MANAGER API
+// ============================================================================
+
+/**
+ * Fetches all 10 ready catalog books with persisted page_offset & live R2 HeadObject status.
+ */
+export async function fetchCatalogBooks({ refresh = false } = {}) {
+  const qs = refresh ? '?refresh=1' : '';
+  const response = await fetch(resolveApiUrl(`/api/catalog/books${qs}`), {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Tayyor kitoblar katalogini yuklab bo‘lmadi');
+  }
+  return data;
+}
+
+/**
+ * Attaches a catalog textbook directly to a group in <1s without uploading any file.
+ */
+export async function attachCatalogBookToGroup(
+  slug,
+  { groupId, startingUnit = 1 } = {}
+) {
+  const cleanSlug = String(slug || '').trim();
+  const cleanGroupId = String(groupId || '').trim();
+  if (!cleanSlug || !cleanGroupId) {
+    throw new Error('Kitob va guruh tanlanishi shart');
+  }
+  const response = await fetch(
+    resolveApiUrl(`/api/catalog/books/${encodeURIComponent(cleanSlug)}/attach`),
+    {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        groupId: cleanGroupId,
+        startingUnit: Math.max(1, Number(startingUnit) || 1),
+      }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Katalog kitobini guruhga qo‘shib bo‘lmadi');
+  }
+  return data;
+}
+
+/**
+ * Saves printed-page to PDF-page calibration offset (-100..200) for a catalog book.
+ */
+export async function updateCatalogBookOffset(slug, pageOffset) {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) throw new Error('Kitob identifikatori topilmadi');
+  const response = await fetch(
+    resolveApiUrl(`/api/catalog/books/${encodeURIComponent(cleanSlug)}/offset`),
+    {
+      method: 'PATCH',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ pageOffset: Math.round(Number(pageOffset) || 0) }),
+    }
+  );
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Bet ofsetini saqlab bo‘lmadi');
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('bis:catalog-offset-updated', {
+        detail: { slug: cleanSlug, pageOffset: data.pageOffset },
+      })
+    );
+  }
+  return data;
+}
+
+/**
+ * Uploads an official PDF file to its exact canonical R2 key (`catalog-books/<slug>.pdf`)
+ * with real XHR progress tracking.
+ */
+export function uploadCatalogBookPdf(slug, file, { onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const cleanSlug = String(slug || '').trim();
+    if (!cleanSlug || !file) {
+      reject(new Error('Kitob va PDF fayl tanlanishi shart'));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', resolveApiUrl(`/api/catalog/books/${encodeURIComponent(cleanSlug)}/upload-pdf`));
+    const headers = getAuthHeaders({ 'Content-Type': 'application/pdf' });
+    Object.entries(headers).forEach(([k, v]) => {
+      if (v) xhr.setRequestHeader(k, v);
+    });
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && typeof onProgress === 'function') {
+        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        data = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data?.ok !== false) {
+        if (typeof onProgress === 'function') onProgress(100);
+        resolve(data);
+      } else {
+        reject(new Error(data?.error || `R2 ga yuklashda xatolik (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new Error('Tarmoq xatosi: PDF faylini R2 ga yuklab bo‘lmadi'));
+    };
+    xhr.send(file);
+  });
+}
+
 
 
 

@@ -5,20 +5,23 @@ import {
   Calendar,
   CheckCircle2,
   ChevronRight,
+  ClipboardCheck,
   FileText,
   GitMerge,
+  HardDrive,
+  Home,
   Layers,
   Loader2,
   Maximize2,
   Plus,
   Search,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import {
+  attachCatalogBookToGroup,
   attachExistingBookToGroup,
   checkDuplicateLibraryBook,
   computeFileSha256Hex,
@@ -26,6 +29,7 @@ import {
   deleteLibraryBook,
   deleteMediaObject,
   fetchBookUnitKits,
+  fetchCatalogBooks,
   fetchGroupLibraryBooks,
   fetchGroupUnitProgress,
   requestPresignedUpload,
@@ -43,8 +47,15 @@ import {
   getBookTypeMeta,
   parseUnitNumberFromCode,
 } from './lessonUploadUtils';
-import GroupUploadQueueBar from './GroupUploadQueueBar';
+import {
+  computePdfPage,
+  getCatalogBookByR2Key,
+  getCatalogBookBySlug,
+  getPairedCatalogBook,
+} from '../../../shared/catalogBooksData';
 import GroupScheduleAndBooksModal from './GroupScheduleAndBooksModal';
+import CatalogBookPickerModal from './CatalogBookPickerModal';
+import AdminCatalogR2Modal from './AdminCatalogR2Modal';
 
 // Module + sessionStorage caches for instant 0ms group & unit navigation across screens
 const SESSION_LESSONS_CACHE_KEY = 'bis_group_lessons_cache_v1';
@@ -185,17 +196,58 @@ export default function MyLessonsScreen() {
   // Clean split filter: 'all' | 'upcoming' (O'tilmagan) | 'completed' (O'tilgan)
   const [unitStatusFilter, setUnitStatusFilter] = useState('all');
 
-  // Unified Schedule & Multi-Book Upload Modal state
-  const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
-  const [modalInitialTab, setModalInitialTab] = useState('books');
+  // Centralized 10-book Catalog Picker & Admin R2 PDF Manager modal states
+  const [catalogPickerOpen, setCatalogPickerOpen] = useState(false);
+  const [r2ManagerOpen, setR2ManagerOpen] = useState(false);
+  const [catalogOffsetsMap, setCatalogOffsetsMap] = useState({});
+  const [catalogR2ReadyMap, setCatalogR2ReadyMap] = useState({});
 
-  const openGroupModal = (tab = 'books') => {
+  // Unified Schedule & Unit Pages Modal state (teacher book upload replaced by Catalog Picker)
+  const [scheduleBooksModalOpen, setScheduleBooksModalOpen] = useState(false);
+  const [modalInitialTab, setModalInitialTab] = useState('unit_pages');
+
+  const openGroupModal = (tab = 'unit_pages') => {
+    if (tab === 'books') {
+      setCatalogPickerOpen(true);
+      return;
+    }
     setModalInitialTab(tab);
     setScheduleBooksModalOpen(true);
   };
 
-  // Telegram-style non-blocking direct R2 upload queue
-  const [uploadQueue, setUploadQueue] = useState([]);
+  // Keep local uploadQueue state unused cleanly for backward-compatible handlers
+  const [, setUploadQueue] = useState([]);
+
+  const refreshCatalogMeta = useCallback(async () => {
+    try {
+      const data = await fetchCatalogBooks({ refresh: false });
+      if (Array.isArray(data?.books)) {
+        const offMap = {};
+        const readyMap = {};
+        data.books.forEach((cb) => {
+          offMap[cb.slug] = Number(cb.pageOffset || 0);
+          readyMap[cb.slug] = Boolean(cb.r2Exists);
+        });
+        setCatalogOffsetsMap(offMap);
+        setCatalogR2ReadyMap(readyMap);
+      }
+    } catch {
+      // non-fatal fallback to default 0 offsets
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshCatalogMeta();
+    const onOffsetUpdated = (ev) => {
+      const slug = ev?.detail?.slug;
+      const off = Number(ev?.detail?.pageOffset);
+      if (slug && Number.isFinite(off)) {
+        setCatalogOffsetsMap((prev) => ({ ...prev, [slug]: off }));
+      }
+    };
+    window.addEventListener('bis:catalog-offset-updated', onOffsetUpdated);
+    return () => window.removeEventListener('bis:catalog-offset-updated', onOffsetUpdated);
+  }, [refreshCatalogMeta]);
 
   // Extra unit modal state
   const [extraModalOpen, setExtraModalOpen] = useState(false);
@@ -966,6 +1018,144 @@ export default function MyLessonsScreen() {
     }
   };
 
+  const handleAttachCatalogBook = async (catalogBook, { startingUnit = 1 } = {}) => {
+    if (!activeGroup?.id || !catalogBook?.slug) return;
+    const res = await attachCatalogBookToGroup(catalogBook.slug, {
+      groupId: activeGroup.id,
+      startingUnit,
+    });
+    if (res?.book?.id && Array.isArray(res?.kits)) {
+      writeCachedBookUnitKits(res.book.id, res.kits);
+    }
+    groupLessonsCache.delete(activeGroup.id);
+    persistGroupLessonsCache();
+    await loadData({ force: true, silent: true });
+    if (res?.book?.id) {
+      setSelectedRoadmapBookId(res.book.id);
+      setPreviewUnit(null);
+    }
+    showToast(`"${catalogBook.title}" guruhga biriktirildi`, 'success');
+  };
+
+  const resolveCatalogForBook = useCallback((book) => {
+    if (!book) return null;
+    const slug = String(
+      book.catalogSlug || book.catalog_slug || book.analysis?.catalogSlug || book.analysis_json?.catalogSlug || ''
+    ).trim();
+    if (slug) {
+      const bySlug = getCatalogBookBySlug(slug);
+      if (bySlug) return bySlug;
+    }
+    const r2Key = String(book.storagePath || book.r2_key || book.file_path || '').trim();
+    return getCatalogBookByR2Key(r2Key);
+  }, []);
+
+  const openCatalogBookAtPage = useCallback(
+    (book, opts = {}) => {
+      if (!book) return;
+      const catalogDef = resolveCatalogForBook(book);
+      const variant = opts.variant === 'wb' ? 'wb' : opts.variant === 'sb' ? 'sb' : null;
+      const pairedDef = catalogDef ? getPairedCatalogBook(catalogDef.slug) : null;
+
+      let targetBook = book;
+      let targetCatalogDef = catalogDef;
+
+      if (variant === 'wb' && catalogDef?.bookRole !== 'workbook' && pairedDef) {
+        targetCatalogDef = pairedDef;
+        targetBook = {
+          ...book,
+          id: pairedDef.slug,
+          title: pairedDef.title,
+          storagePath: pairedDef.r2Key,
+          r2_key: pairedDef.r2Key,
+          file_path: pairedDef.r2Key,
+          catalogSlug: pairedDef.slug,
+          catalog_slug: pairedDef.slug,
+          pairedCatalogSlug: catalogDef.slug,
+          totalPages: pairedDef.totalPrintedPages,
+        };
+      } else if (variant === 'sb' && catalogDef?.bookRole === 'workbook' && pairedDef) {
+        targetCatalogDef = pairedDef;
+        targetBook = {
+          ...book,
+          id: pairedDef.slug,
+          title: pairedDef.title,
+          storagePath: pairedDef.r2Key,
+          r2_key: pairedDef.r2Key,
+          file_path: pairedDef.r2Key,
+          catalogSlug: pairedDef.slug,
+          catalog_slug: pairedDef.slug,
+          pairedCatalogSlug: catalogDef.slug,
+          totalPages: pairedDef.totalPrintedPages,
+        };
+      }
+
+      const activeSlug = targetCatalogDef?.slug || targetBook.catalogSlug || '';
+      const resolvedOffset = activeSlug
+        ? Number(catalogOffsetsMap[activeSlug] ?? targetBook.pageOffset ?? targetCatalogDef?.defaultPageOffset ?? 0)
+        : Number(targetBook.pageOffset ?? 0);
+      const printedPage = Math.max(1, Number(opts.printedPage) || 1);
+      const pdfPage = computePdfPage(printedPage, resolvedOffset);
+      const r2Ready = activeSlug ? catalogR2ReadyMap[activeSlug] : undefined;
+
+      openClassroomReader(
+        {
+          ...targetBook,
+          catalogSlug: activeSlug || undefined,
+          pageOffset: resolvedOffset,
+          pdfReady: r2Ready,
+        },
+        {
+          groupBooks,
+          initialPage: pdfPage,
+          printedPage,
+          pageOffset: resolvedOffset,
+          catalogSlug: activeSlug || undefined,
+          unitNumber: opts.unitNumber ?? null,
+          unitTitle: opts.unitTitle || targetBook.title,
+          unitContext: opts.unitContext || {
+            catalogSlug: activeSlug || '',
+            bookTitle: targetBook.title,
+            bookRole: targetCatalogDef?.bookRole || 'student_book',
+            unitNumber: opts.unitNumber ?? null,
+            unitTitle: opts.unitTitle || '',
+            printedPageStart: opts.printedPageStart ?? printedPage,
+            printedPageEnd: opts.printedPageEnd ?? printedPage,
+            wbPageStart: opts.wbPageStart ?? null,
+            wbPageEnd: opts.wbPageEnd ?? null,
+            sbPageStart: opts.sbPageStart ?? null,
+            sbPageEnd: opts.sbPageEnd ?? null,
+            homeworkText: opts.homeworkText || '',
+            subUnits: Array.isArray(opts.subUnits) ? opts.subUnits : [],
+            pageOffset: resolvedOffset,
+          },
+          onOpenCatalogR2Manager: () => setR2ManagerOpen(true),
+        }
+      );
+    },
+    [resolveCatalogForBook, catalogOffsetsMap, catalogR2ReadyMap, groupBooks, openClassroomReader]
+  );
+
+  const roadmapCatalogDef = useMemo(
+    () => resolveCatalogForBook(roadmapBook),
+    [resolveCatalogForBook, roadmapBook]
+  );
+  const roadmapPairedDef = useMemo(
+    () => (roadmapCatalogDef ? getPairedCatalogBook(roadmapCatalogDef.slug) : null),
+    [roadmapCatalogDef]
+  );
+  const roadmapCatalogRevisions = useMemo(
+    () => (Array.isArray(roadmapCatalogDef?.revisions) ? roadmapCatalogDef.revisions : []),
+    [roadmapCatalogDef]
+  );
+  const activeUnitCatalogDef = useMemo(() => {
+    if (!roadmapCatalogDef) return null;
+    return roadmapCatalogDef.units.find((u) => u.unitNumber === displayedUnitNum) || null;
+  }, [roadmapCatalogDef, displayedUnitNum]);
+  const activeUnitRevisionsAfter = useMemo(() => {
+    return roadmapCatalogRevisions.filter((r) => r.afterUnitNumber === displayedUnitNum);
+  }, [roadmapCatalogRevisions, displayedUnitNum]);
+
   const handleDeleteGroupBook = async (book, ev) => {
     if (ev) ev.stopPropagation();
     if (!book?.id || !activeGroup?.id) return;
@@ -1096,15 +1286,7 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* 2. Non-blocking Telegram-Style Multi-Book Upload Queue */}
-      <GroupUploadQueueBar
-        items={uploadQueue}
-        onCancelItem={handleCancelUploadItem}
-        onCancelAll={handleCancelAllUploads}
-        onRetryItem={handleRetryUploadItem}
-      />
-
-      {/* 3. Clean "Bugungi dars" Hero Card (No 3x group name duplication, no redundant buttons) */}
+      {/* 3. Clean "Bugungi dars" Hero Card */}
       <div className="card-box p-5 sm:p-6 mb-5" data-testid="today-lesson-hero-card">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
@@ -1190,9 +1372,16 @@ export default function MyLessonsScreen() {
                     kitsByNumber[currentUnit] ||
                     null;
                   const jumpPage = Math.max(1, Number(todayKit?.page_start) || 1);
-                  openClassroomReader(primaryBook, {
-                    groupBooks,
-                    initialPage: jumpPage,
+                  openCatalogBookAtPage(primaryBook, {
+                    printedPage: jumpPage,
+                    printedPageStart: jumpPage,
+                    printedPageEnd: Number(todayKit?.page_end) || jumpPage,
+                    wbPageStart: todayKit?.wb_page_start ?? null,
+                    wbPageEnd: todayKit?.wb_page_end ?? null,
+                    sbPageStart: todayKit?.sb_page_start ?? null,
+                    sbPageEnd: todayKit?.sb_page_end ?? null,
+                    homeworkText: todayKit?.homework_text || todayKit?.frozen_homework_json?.homeworkText || '',
+                    subUnits: todayKit?.sub_units || [],
                     unitNumber: currentUnit,
                     unitTitle: todayKit?.unit_title || unitHeadingDisplay,
                   });
@@ -1204,19 +1393,15 @@ export default function MyLessonsScreen() {
               </button>
             )}
 
-            {groupBooks.length > 0 && (
-              <button
-                type="button"
-                id="btnOpenScheduleAndBooksModal"
-                data-testid="btn-open-unit-pages-modal"
-                onClick={() => openGroupModal('unit_pages')}
-                disabled={!activeGroup}
-                className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
-              >
-                <Layers size={15} />
-                <span>Unitlar va sahifalar</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="btn-open-catalog-r2-manager"
+              onClick={() => setR2ManagerOpen(true)}
+              className="btn-outline inline-flex items-center gap-2 h-10 px-3.5 rounded-xl text-[13px] font-semibold transition cursor-pointer"
+            >
+              <HardDrive size={14} />
+              <span>Katalog R2</span>
+            </button>
           </div>
         </div>
 
@@ -1246,9 +1431,12 @@ export default function MyLessonsScreen() {
                       setPreviewUnit(null);
                     }}
                     onDoubleClick={() =>
-                      openClassroomReader(book, {
-                        groupBooks,
-                        initialPage: bJumpPage,
+                      openCatalogBookAtPage(book, {
+                        printedPage: bJumpPage,
+                        printedPageStart: bJumpPage,
+                        printedPageEnd: Number(bTargetKit?.page_end) || bJumpPage,
+                        homeworkText: bTargetKit?.homework_text || '',
+                        subUnits: bTargetKit?.sub_units || [],
                         unitNumber: Number(bTargetKit?.unit_number) || bStartUnit,
                         unitTitle: bTargetKit?.unit_title || book.title,
                       })
@@ -1269,27 +1457,17 @@ export default function MyLessonsScreen() {
                     }`}
                   >
                     <BookOpen size={13} style={{ color: meta.color }} />
-                    <span className="truncate max-w-[180px]">{book.title}</span>
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        fontWeight: 800,
-                        padding: '1px 6px',
-                        borderRadius: 6,
-                        color: meta.color,
-                        background: meta.bg,
-                        border: `1px solid ${meta.border}`,
-                      }}
-                    >
-                      {meta.label}
-                    </span>
+                    <span className="truncate max-w-[200px]">{book.title}</span>
                     <button
                       type="button"
                       onClick={(ev) => {
                         ev.stopPropagation();
-                        openClassroomReader(book, {
-                          groupBooks,
-                          initialPage: bJumpPage,
+                        openCatalogBookAtPage(book, {
+                          printedPage: bJumpPage,
+                          printedPageStart: bJumpPage,
+                          printedPageEnd: Number(bTargetKit?.page_end) || bJumpPage,
+                          homeworkText: bTargetKit?.homework_text || '',
+                          subUnits: bTargetKit?.sub_units || [],
                           unitNumber: Number(bTargetKit?.unit_number) || bStartUnit,
                           unitTitle: bTargetKit?.unit_title || book.title,
                         });
@@ -1316,7 +1494,7 @@ export default function MyLessonsScreen() {
               <button
                 type="button"
                 data-testid="btn-quick-add-group-book"
-                onClick={() => openGroupModal('books')}
+                onClick={() => setCatalogPickerOpen(true)}
                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-dashed border-indigo-400/60 bg-transparent dark:bg-slate-900/60 text-indigo-600 dark:text-indigo-300 text-[12px] font-bold hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition cursor-pointer"
               >
                 <Plus size={13} />
@@ -1326,22 +1504,23 @@ export default function MyLessonsScreen() {
           ) : (
             <div className="flex items-center justify-between w-full gap-3 flex-wrap">
               <span className="text-[13px] text-slate-500 dark:text-slate-400">
-                Ushbu guruhga hali darslik kitoblar (Asosiy darslik, So&apos;z yodlash, O&apos;qish) biriktirilmagan.
+                Ushbu guruhga tayyor darsliklar katalogidan kitob biriktirilmagan.
               </span>
               <button
                 type="button"
-                onClick={() => openGroupModal('books')}
+                data-testid="btn-add-book-inline"
+                onClick={() => setCatalogPickerOpen(true)}
                 className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-bold hover:bg-indigo-600/20 dark:hover:bg-indigo-500/30 transition cursor-pointer"
               >
-                <Upload size={13} />
-                <span>+ Kitoblarni yuklash</span>
+                <Plus size={13} />
+                <span>Kitob qo&apos;shish</span>
               </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* 4. Sequential Schedule-Bound Unit Roadmap Grid (0ms Preview on Click, Zero Bounce-Back) */}
+      {/* 4. Sequential Schedule-Bound Unit Roadmap Grid */}
       {loading ? (
         <div className="card-box p-10 flex items-center justify-center gap-2 text-[14px] text-slate-500">
           <Loader2 size={18} className="animate-spin text-indigo-600" />
@@ -1353,20 +1532,29 @@ export default function MyLessonsScreen() {
             <BookOpen size={22} />
           </div>
           <h3 className="text-[18px] font-bold text-slate-900 dark:text-white">
-            {activeGroup?.name || 'Ushbu guruh'} uchun darslik kitoblar hali yuklanmagan
+            {activeGroup?.name || 'Ushbu guruh'} uchun darslik hali tanlanmagan
           </h3>
           <p className="mx-auto max-w-lg text-[14px] text-slate-500 dark:text-slate-400">
-            Guruhga Asosiy darslik, So&apos;z yodlash, O&apos;qish va Qo&apos;shimcha mashq
-            kitoblarini to&apos;g&apos;ridan-to&apos;g&apos;ri yuklang.
+            Markazlashgan 10 ta tayyor darslik katalogidan (New Round-Up, Grammarway, Laser SB+WB, Golitsinskiy)
+            kerakli kitobni 1 bosishda guruhga biriktiring — barcha Unitlar, betlar va uyga vazifalar avtomatik ochiladi.
           </p>
-          <div className="pt-1">
+          <div className="pt-1 flex items-center justify-center gap-2.5 flex-wrap">
             <button
               type="button"
-              onClick={() => openGroupModal('books')}
+              data-testid="btn-empty-add-catalog-book"
+              onClick={() => setCatalogPickerOpen(true)}
               className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold transition cursor-pointer"
             >
-              <Upload size={15} />
-              <span>Kitob yuklash</span>
+              <Plus size={15} />
+              <span>Kitob qo&apos;shish</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setR2ManagerOpen(true)}
+              className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13px] font-semibold transition cursor-pointer"
+            >
+              <HardDrive size={14} />
+              <span>Katalog R2 holati</span>
             </button>
           </div>
         </div>
@@ -1546,93 +1734,495 @@ export default function MyLessonsScreen() {
             </div>
             )}
 
-            {/* Instant 0ms Unit Preview Panel (from cached book_unit_kits) */}
-            {activeUnitKit && (
-              <div
-                data-testid="active-unit-kit-panel"
-                className="mt-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/[0.06] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
-                    <span>
-                      Unit {displayedUnitNum} tafsiloti{' '}
-                      {isPreviewingOtherUnit ? "(Ko'rilmoqda)" : '(Bugungi dars)'}
-                    </span>
-                    {activeUnitKit.page_range && (
-                      <>
+            {/* Instant 0ms Unit Detail Panel (Sub-units, Homework, Laser SB+WB 1-click & Revisions) */}
+            {activeUnitKit && (() => {
+              const unitHomework =
+                activeUnitCatalogDef?.homeworkText ||
+                activeUnitKit.homework_text ||
+                activeUnitKit.frozen_homework_json?.homeworkText ||
+                '';
+              const unitSubList =
+                Array.isArray(activeUnitCatalogDef?.subUnits) && activeUnitCatalogDef.subUnits.length > 0
+                  ? activeUnitCatalogDef.subUnits
+                  : Array.isArray(activeUnitKit.sub_units)
+                    ? activeUnitKit.sub_units
+                    : [];
+              const sbStart =
+                activeUnitCatalogDef?.sbPageStart ??
+                activeUnitKit.sb_page_start ??
+                activeUnitKit.frozen_homework_json?.sbPageStart ??
+                null;
+              const sbEnd =
+                activeUnitCatalogDef?.sbPageEnd ??
+                activeUnitKit.sb_page_end ??
+                activeUnitKit.frozen_homework_json?.sbPageEnd ??
+                null;
+              const wbStart =
+                activeUnitCatalogDef?.wbPageStart ??
+                activeUnitKit.wb_page_start ??
+                activeUnitKit.frozen_homework_json?.wbPageStart ??
+                null;
+              const wbEnd =
+                activeUnitCatalogDef?.wbPageEnd ??
+                activeUnitKit.wb_page_end ??
+                activeUnitKit.frozen_homework_json?.wbPageEnd ??
+                null;
+              const hasLaserDual = Boolean(roadmapPairedDef && sbStart && wbStart);
+              const mainPrintedStart = Math.max(1, Number(activeUnitKit?.page_start) || 1);
+              const mainPrintedEnd = Math.max(mainPrintedStart, Number(activeUnitKit?.page_end) || mainPrintedStart);
+
+              return (
+                <div
+                  data-testid="active-unit-kit-panel"
+                  className="mt-4 rounded-2xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/[0.06] p-4 sm:p-5 space-y-4"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+                    <div className="min-w-0 space-y-1.5 flex-1">
+                      <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
+                        <span>
+                          {activeUnitCatalogDef?.code || `Unit ${displayedUnitNum}`}{' '}
+                          {isPreviewingOtherUnit ? "(Ko'rilmoqda)" : '(Bugungi dars)'}
+                        </span>
                         <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">{activeUnitKit.page_range}-betlar</span>
-                      </>
-                    )}
-                  </div>
-                  <div className="text-[14.5px] font-bold text-slate-900 dark:text-white">
-                    {activeUnitKit.unit_title || `Unit ${displayedUnitNum}`}
-                  </div>
-                  {activeUnitKit.summary_uz && (
-                    <p className="text-[13px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {activeUnitKit.summary_uz}
-                    </p>
-                  )}
-                  {Array.isArray(activeUnitKit.sub_units) && activeUnitKit.sub_units.length > 0 && (
-                    <div className="flex items-center flex-wrap gap-1.5 pt-1">
-                      {activeUnitKit.sub_units.map((sub) => (
-                        <button
-                          key={sub.code}
-                          type="button"
-                          onClick={() => {
-                            if (!roadmapBook) return;
-                            openClassroomReader(roadmapBook, {
-                              groupBooks,
-                              initialPage: Math.max(1, Number(sub.pageStart || activeUnitKit.page_start) || 1),
-                              unitNumber: displayedUnitNum,
-                              unitTitle: `${sub.code} — ${sub.title || activeUnitKit.unit_title}`,
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-300/60 dark:border-indigo-400/30 bg-white dark:bg-white/[0.06] px-2.5 py-1 text-[11.5px] font-semibold text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
+                        {hasLaserDual ? (
+                          <span className="tabular-nums">
+                            SB: {sbStart}–{sbEnd}-bet · WB: {wbStart}–{wbEnd}-bet
+                          </span>
+                        ) : (
+                          <span className="tabular-nums">
+                            {mainPrintedStart}–{mainPrintedEnd}-betlar
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[16px] font-bold text-slate-900 dark:text-white leading-snug">
+                        {activeUnitKit.unit_title || `Unit ${displayedUnitNum}`}
+                      </div>
+                      {unitHomework && (
+                        <div
+                          data-testid="unit-homework-box"
+                          className="inline-flex items-start gap-2 rounded-xl border border-amber-200/80 dark:border-amber-500/25 bg-amber-50/70 dark:bg-amber-500/10 px-3 py-1.5 text-[12.5px] text-amber-900 dark:text-amber-200"
                         >
-                          <span className="tabular-nums font-bold">{sub.code}</span>
-                          {sub.pageStart && (
-                            <span className="opacity-75 tabular-nums">({sub.pageStart}-bet)</span>
-                          )}
+                          <Home size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                          <span>
+                            <strong className="font-bold">Uyga vazifa:</strong> {unitHomework}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center flex-wrap gap-2 shrink-0">
+                      {roadmapBook && hasLaserDual ? (
+                        <>
+                          <button
+                            type="button"
+                            data-testid="btn-open-selected-unit-sb"
+                            onClick={() =>
+                              openCatalogBookAtPage(roadmapBook, {
+                                variant: 'sb',
+                                printedPage: sbStart,
+                                printedPageStart: sbStart,
+                                printedPageEnd: sbEnd,
+                                sbPageStart: sbStart,
+                                sbPageEnd: sbEnd,
+                                wbPageStart: wbStart,
+                                wbPageEnd: wbEnd,
+                                homeworkText: unitHomework,
+                                subUnits: unitSubList,
+                                unitNumber: displayedUnitNum,
+                                unitTitle: activeUnitKit.unit_title || `Unit ${displayedUnitNum}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition cursor-pointer"
+                          >
+                            <Maximize2 size={13} />
+                            <span>SB ochish ({sbStart}-bet)</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="btn-open-selected-unit-wb"
+                            onClick={() =>
+                              openCatalogBookAtPage(roadmapBook, {
+                                variant: 'wb',
+                                printedPage: wbStart,
+                                printedPageStart: wbStart,
+                                printedPageEnd: wbEnd,
+                                sbPageStart: sbStart,
+                                sbPageEnd: sbEnd,
+                                wbPageStart: wbStart,
+                                wbPageEnd: wbEnd,
+                                homeworkText: unitHomework,
+                                subUnits: unitSubList,
+                                unitNumber: displayedUnitNum,
+                                unitTitle: `${activeUnitKit.unit_title || `Unit ${displayedUnitNum}`} (WB)`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-indigo-300 dark:border-indigo-400/40 bg-white dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[12.5px] font-semibold transition cursor-pointer"
+                          >
+                            <BookOpen size={13} />
+                            <span>WB ochish ({wbStart}-bet)</span>
+                          </button>
+                        </>
+                      ) : roadmapBook ? (
+                        <button
+                          type="button"
+                          data-testid="btn-open-selected-unit-page"
+                          onClick={() =>
+                            openCatalogBookAtPage(roadmapBook, {
+                              printedPage: mainPrintedStart,
+                              printedPageStart: mainPrintedStart,
+                              printedPageEnd: mainPrintedEnd,
+                              homeworkText: unitHomework,
+                              subUnits: unitSubList,
+                              unitNumber: displayedUnitNum,
+                              unitTitle: activeUnitKit.unit_title || `Unit ${displayedUnitNum}`,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition cursor-pointer"
+                        >
+                          <Maximize2 size={13} />
+                          <span>Ochish ({mainPrintedStart}-bet)</span>
                         </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {/* Sub-units structured list */}
+                  {unitSubList.length > 0 && (
+                    <div className="space-y-1.5 pt-1 border-t border-indigo-200/60 dark:border-indigo-500/20">
+                      <div className="text-[11.5px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Kichik bo&apos;limlar ({unitSubList.length})
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {unitSubList.map((sub) => {
+                          const sStart = Math.max(1, Number(sub.pageStart || sub.sbPageStart || mainPrintedStart));
+                          const sEnd = Math.max(sStart, Number(sub.pageEnd || sub.sbPageEnd || sStart));
+                          const sWbStart = sub.wbPageStart ?? null;
+                          const sWbEnd = sub.wbPageEnd ?? null;
+                          return (
+                            <div
+                              key={sub.code}
+                              className="rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-[#151A25] px-3 py-2.5 flex items-center justify-between gap-2.5"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-[12.5px] font-bold text-slate-900 dark:text-white leading-snug">
+                                  <span className="text-indigo-600 dark:text-indigo-400 mr-1.5 tabular-nums">
+                                    {sub.code}
+                                  </span>
+                                  <span>{sub.title}</span>
+                                </div>
+                                <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                                  {hasLaserDual && sWbStart ? (
+                                    <>
+                                      SB: {sub.sbPageStart}–{sub.sbPageEnd}-bet · WB: {sWbStart}
+                                      {sWbEnd && sWbEnd !== sWbStart ? `–${sWbEnd}` : ''}-bet
+                                    </>
+                                  ) : (
+                                    <>
+                                      {sStart === sEnd ? `${sStart}-bet` : `${sStart}–${sEnd}-betlar`}
+                                      {sub.exercisesNote ? ` · ${sub.exercisesNote}` : ''}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {hasLaserDual && sWbStart ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openCatalogBookAtPage(roadmapBook, {
+                                          variant: 'sb',
+                                          printedPage: sub.sbPageStart || sStart,
+                                          printedPageStart: sub.sbPageStart || sStart,
+                                          printedPageEnd: sub.sbPageEnd || sEnd,
+                                          sbPageStart: sub.sbPageStart || sStart,
+                                          sbPageEnd: sub.sbPageEnd || sEnd,
+                                          wbPageStart: sWbStart,
+                                          wbPageEnd: sWbEnd,
+                                          homeworkText: unitHomework,
+                                          subUnits: unitSubList,
+                                          unitNumber: displayedUnitNum,
+                                          unitTitle: `${sub.code}: ${sub.title}`,
+                                        })
+                                      }
+                                      className="h-7 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11.5px] font-semibold cursor-pointer transition"
+                                    >
+                                      SB
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openCatalogBookAtPage(roadmapBook, {
+                                          variant: 'wb',
+                                          printedPage: sWbStart,
+                                          printedPageStart: sWbStart,
+                                          printedPageEnd: sWbEnd || sWbStart,
+                                          sbPageStart: sub.sbPageStart || sStart,
+                                          sbPageEnd: sub.sbPageEnd || sEnd,
+                                          wbPageStart: sWbStart,
+                                          wbPageEnd: sWbEnd,
+                                          homeworkText: unitHomework,
+                                          subUnits: unitSubList,
+                                          unitNumber: displayedUnitNum,
+                                          unitTitle: `${sub.code}: ${sub.title} (WB)`,
+                                        })
+                                      }
+                                      className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                                    >
+                                      WB
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openCatalogBookAtPage(roadmapBook, {
+                                        printedPage: sStart,
+                                        printedPageStart: sStart,
+                                        printedPageEnd: sEnd,
+                                        homeworkText: unitHomework,
+                                        subUnits: unitSubList,
+                                        unitNumber: displayedUnitNum,
+                                        unitTitle: `${sub.code}: ${sub.title}`,
+                                      })
+                                    }
+                                    className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                                  >
+                                    Ochish
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Revision / Progress Check right after this Unit */}
+                  {activeUnitRevisionsAfter.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-indigo-200/60 dark:border-indigo-500/20">
+                      {activeUnitRevisionsAfter.map((rev) => (
+                        <div
+                          key={rev.id}
+                          className="rounded-xl border border-emerald-300/70 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ClipboardCheck size={15} className="text-emerald-700 dark:text-emerald-400 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-bold text-emerald-950 dark:text-emerald-100">
+                                {rev.title}
+                              </div>
+                              <div className="text-[11.5px] text-emerald-800/80 dark:text-emerald-300/80 tabular-nums">
+                                {rev.sbPageStart && rev.wbPageStart
+                                  ? `SB: ${rev.sbPageStart}–${rev.sbPageEnd}-bet · ${rev.wbLabel || 'WB'}: ${rev.wbPageStart}-bet`
+                                  : rev.revisionPageStart
+                                    ? `Progress Check: ${rev.pageStart}–${rev.pageEnd}-bet · ${rev.revisionLabel}: ${rev.revisionPageStart}–${rev.revisionPageEnd}-bet`
+                                    : `${rev.pageStart === rev.pageEnd ? `${rev.pageStart}-bet` : `${rev.pageStart}–${rev.pageEnd}-betlar`}`}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {rev.sbPageStart && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    variant: 'sb',
+                                    printedPage: rev.sbPageStart,
+                                    printedPageStart: rev.sbPageStart,
+                                    printedPageEnd: rev.sbPageEnd || rev.sbPageStart,
+                                    wbPageStart: rev.wbPageStart,
+                                    wbPageEnd: rev.wbPageEnd,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: rev.title,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                SB ({rev.sbPageStart}-bet)
+                              </button>
+                            )}
+                            {rev.wbPageStart && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    variant: 'wb',
+                                    printedPage: rev.wbPageStart,
+                                    printedPageStart: rev.wbPageStart,
+                                    printedPageEnd: rev.wbPageEnd || rev.wbPageStart,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: `${rev.title} (${rev.wbLabel || 'WB'})`,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg border border-emerald-400/70 bg-white dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-700 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                WB ({rev.wbPageStart}-bet)
+                              </button>
+                            )}
+                            {!rev.sbPageStart && !rev.wbPageStart && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    printedPage: rev.pageStart,
+                                    printedPageStart: rev.pageStart,
+                                    printedPageEnd: rev.pageEnd,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: rev.title,
+                                    homeworkText: rev.homeworkText || '',
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                Ochish ({rev.pageStart}-bet)
+                              </button>
+                            )}
+                            {rev.revisionPageStart && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    printedPage: rev.revisionPageStart,
+                                    printedPageStart: rev.revisionPageStart,
+                                    printedPageEnd: rev.revisionPageEnd || rev.revisionPageStart,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: `${rev.revisionLabel || 'Revision'} (${rev.coversUnits})`,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg border border-emerald-400/70 bg-white dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-700 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                Revision ({rev.revisionPageStart}-bet)
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}
                 </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {roadmapBook && (
-                    <button
-                      type="button"
-                      data-testid="btn-open-selected-unit-page"
-                      onClick={() => {
-                        const targetPage = Math.max(1, Number(activeUnitKit?.page_start) || 1);
-                        openClassroomReader(roadmapBook, {
-                          groupBooks,
-                          initialPage: targetPage,
-                          unitNumber: displayedUnitNum,
-                          unitTitle: activeUnitKit.unit_title || `Unit ${displayedUnitNum}`,
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition cursor-pointer"
-                    >
-                      <Maximize2 size={13} />
-                      <span>
-                        Ko&apos;rish ({Math.max(1, Number(activeUnitKit?.page_start) || 1)}-bet)
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => openGroupModal('unit_pages')}
-                    className="btn-outline inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-[12.5px] font-semibold cursor-pointer"
-                  >
-                    <span>Betlarni tahrirlash</span>
-                  </button>
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
+
+          {/* All Progress Checks & Revisions Section for Catalog Books */}
+          {roadmapCatalogRevisions.length > 0 && (
+            <div className="card-box p-5" data-testid="catalog-revisions-panel">
+              <div className="flex items-center justify-between gap-2 mb-3.5 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <ClipboardCheck size={16} className="text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-[15.5px] font-bold text-slate-900 dark:text-white">
+                    Takrorlash va Nazorat Testlari ({roadmapCatalogRevisions.length} ta)
+                  </h3>
+                </div>
+                <span className="text-[12px] text-slate-500 dark:text-slate-400">
+                  Progress Check · Revision · Yakuniy nazorat
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {roadmapCatalogRevisions.map((rev) => (
+                  <div
+                    key={rev.id}
+                    className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-[#151A25] p-3.5 flex flex-col justify-between gap-2.5"
+                  >
+                    <div>
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                        {rev.coversUnits}
+                      </div>
+                      <div className="text-[13.5px] font-bold text-slate-900 dark:text-white leading-snug mt-0.5">
+                        {rev.title}
+                      </div>
+                      <div className="text-[11.5px] text-slate-500 dark:text-slate-400 tabular-nums mt-1">
+                        {rev.sbPageStart && rev.wbPageStart
+                          ? `SB: ${rev.sbPageStart}–${rev.sbPageEnd}-bet · WB: ${rev.wbPageStart}-bet`
+                          : rev.revisionPageStart
+                            ? `PC: ${rev.pageStart}–${rev.pageEnd}-bet · Rev: ${rev.revisionPageStart}–${rev.revisionPageEnd}-bet`
+                            : `${rev.pageStart === rev.pageEnd ? `${rev.pageStart}-bet` : `${rev.pageStart}–${rev.pageEnd}-betlar`}`}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {rev.sbPageStart && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCatalogBookAtPage(roadmapBook, {
+                              variant: 'sb',
+                              printedPage: rev.sbPageStart,
+                              printedPageStart: rev.sbPageStart,
+                              printedPageEnd: rev.sbPageEnd || rev.sbPageStart,
+                              wbPageStart: rev.wbPageStart,
+                              wbPageEnd: rev.wbPageEnd,
+                              unitNumber: rev.afterUnitNumber,
+                              unitTitle: rev.title,
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[11.5px] font-semibold cursor-pointer transition"
+                        >
+                          SB ochish ({rev.sbPageStart}-bet)
+                        </button>
+                      )}
+                      {rev.wbPageStart && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCatalogBookAtPage(roadmapBook, {
+                              variant: 'wb',
+                              printedPage: rev.wbPageStart,
+                              printedPageStart: rev.wbPageStart,
+                              printedPageEnd: rev.wbPageEnd || rev.wbPageStart,
+                              unitNumber: rev.afterUnitNumber,
+                              unitTitle: `${rev.title} (${rev.wbLabel || 'WB'})`,
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                        >
+                          WB ({rev.wbPageStart}-bet)
+                        </button>
+                      )}
+                      {!rev.sbPageStart && !rev.wbPageStart && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCatalogBookAtPage(roadmapBook, {
+                              printedPage: rev.pageStart,
+                              printedPageStart: rev.pageStart,
+                              printedPageEnd: rev.pageEnd,
+                              unitNumber: rev.afterUnitNumber,
+                              unitTitle: rev.title,
+                              homeworkText: rev.homeworkText || '',
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[11.5px] font-semibold cursor-pointer transition"
+                        >
+                          Ochish ({rev.pageStart}-bet)
+                        </button>
+                      )}
+                      {rev.revisionPageStart && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCatalogBookAtPage(roadmapBook, {
+                              printedPage: rev.revisionPageStart,
+                              printedPageStart: rev.revisionPageStart,
+                              printedPageEnd: rev.revisionPageEnd || rev.revisionPageStart,
+                              unitNumber: rev.afterUnitNumber,
+                              unitTitle: `${rev.revisionLabel || 'Revision'} (${rev.coversUnits})`,
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 text-[11.5px] font-semibold cursor-pointer transition"
+                        >
+                          Revision ({rev.revisionPageStart}-bet)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Extra Units Section */}
           <div className="card-box p-5">
@@ -1692,7 +2282,24 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* Unified Dars jadvali va kitoblar Modal (Focused 3-tab modal) */}
+      {/* Centralized 10-Book Catalog Picker Modal */}
+      <CatalogBookPickerModal
+        open={catalogPickerOpen}
+        onClose={() => setCatalogPickerOpen(false)}
+        activeGroup={activeGroup}
+        attachedBooks={groupBooks}
+        onAttachBook={handleAttachCatalogBook}
+        onOpenR2Manager={() => setR2ManagerOpen(true)}
+      />
+
+      {/* Admin / Catalog Cloudflare R2 PDF Status & Upload Manager Modal */}
+      <AdminCatalogR2Modal
+        open={r2ManagerOpen}
+        onClose={() => setR2ManagerOpen(false)}
+        onStatusChanged={refreshCatalogMeta}
+      />
+
+      {/* Schedule & Unit Pages Modal (fallback editor for custom books) */}
       <GroupScheduleAndBooksModal
         open={scheduleBooksModalOpen}
         initialTab={modalInitialTab}

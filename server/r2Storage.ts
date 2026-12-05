@@ -10,11 +10,14 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
+import { ALLOWED_CATALOG_R2_KEYS } from '../shared/catalogBooksData.ts';
+
 export const R2_ALLOWED_PREFIXES = [
   'chat-media',
   'library-books',
   'course-books',
   'homework-files',
+  'catalog-books',
 ] as const;
 
 export type R2MediaPrefix = (typeof R2_ALLOWED_PREFIXES)[number];
@@ -247,6 +250,9 @@ export function normalizeR2Prefix(bucketOrPrefix?: string): R2MediaPrefix {
   const raw = String(bucketOrPrefix || '')
     .trim()
     .toLowerCase();
+  if (raw === 'catalog-books') {
+    return 'catalog-books';
+  }
   if (raw === 'course-books') {
     return 'course-books';
   }
@@ -331,6 +337,7 @@ export function validateR2StoragePath(rawPath: string): {
     'bis-avatars': 'chat-media',
     'library-books': 'library-books',
     'course-books': 'course-books',
+    'catalog-books': 'catalog-books',
     'bis-library': 'library-books',
     'homework-files': 'homework-files',
     'bis-homework': 'homework-files',
@@ -892,6 +899,122 @@ export async function headObjectInR2(storagePath: string): Promise<R2HeadObjectR
       exists: false,
       httpStatus: classified.httpStatus,
       errorCode: classified.code,
+      error: classified.message,
+    };
+  }
+}
+
+/**
+ * Strictly uploads a PDF buffer to one of the 10 allowlisted canonical catalog R2 keys
+ * (`catalog-books/<slug>.pdf`). Rejects any arbitrary or non-catalog key.
+ */
+export async function uploadExactCatalogKeyToR2Detailed(params: {
+  r2Key: string;
+  buffer: Buffer;
+  contentType?: string;
+}): Promise<R2UploadResult | R2UploadFailure> {
+  const cleanKey = String(params.r2Key || '').trim().replace(/^\/+/, '');
+  if (!ALLOWED_CATALOG_R2_KEYS.has(cleanKey)) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_CATALOG_KEY',
+      httpStatus: 400,
+      error: 'Faqat ruxsat etilgan 10 ta katalog PDF kalitlariga yuklash mumkin.',
+    };
+  }
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    return {
+      ok: false,
+      code: 'R2_NOT_CONFIGURED',
+      httpStatus: 503,
+      error: 'Cloudflare R2 sozlanmagan (env kalitlari yetishmayapti).',
+    };
+  }
+  const contentType = String(params.contentType || 'application/pdf').trim() || 'application/pdf';
+  try {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: cleanKey,
+        Body: params.buffer,
+        ContentType: contentType,
+        CacheControl: 'private, max-age=86400',
+      })
+    );
+    const signedUrl = await getR2PresignedUrl(cleanKey, 3600);
+    return {
+      ok: true,
+      storage: 'r2',
+      storagePath: cleanKey,
+      signedUrl: signedUrl || '',
+      expiresIn: 3600,
+      bucket: cfg.bucketName,
+    };
+  } catch (err: any) {
+    const classified = classifyR2Error(err, 'Katalog PDF faylini R2 ga yuklab bo‘lmadi');
+    console.error('[r2Storage] uploadExactCatalogKeyToR2Detailed failed:', classified.code, classified.message);
+    return {
+      ok: false,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      error: classified.message,
+    };
+  }
+}
+
+/**
+ * Generates a presigned PUT URL strictly for one of the 10 canonical catalog PDF keys.
+ */
+export async function createR2PresignedPutUrlForCatalogKey(params: {
+  r2Key: string;
+  contentType?: string;
+  expiresInSeconds?: number;
+}): Promise<R2PresignedPutResult> {
+  const cleanKey = String(params.r2Key || '').trim().replace(/^\/+/, '');
+  if (!ALLOWED_CATALOG_R2_KEYS.has(cleanKey)) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'FORBIDDEN_CATALOG_KEY',
+      error: 'Faqat ruxsat etilgan 10 ta katalog PDF kalitlari uchun presign yaratiladi.',
+    };
+  }
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    return {
+      ok: false,
+      httpStatus: 503,
+      code: 'R2_NOT_CONFIGURED',
+      error: 'Cloudflare R2 sozlanmagan (env kalitlari yetishmayapti).',
+    };
+  }
+  const contentType = String(params.contentType || 'application/pdf').trim() || 'application/pdf';
+  const expiresIn = Math.max(60, Math.min(3600, Math.floor(params.expiresInSeconds ?? 900)));
+  try {
+    const command = new PutObjectCommand({
+      Bucket: cfg.bucketName,
+      Key: cleanKey,
+      ContentType: contentType,
+    });
+    const uploadUrl = await getSignedUrl(client, command, { expiresIn });
+    return {
+      ok: true,
+      uploadUrl,
+      key: cleanKey,
+      storageKey: cleanKey,
+      contentType,
+      expiresIn,
+      bucket: cfg.bucketName,
+    };
+  } catch (err: any) {
+    const classified = classifyR2Error(err, 'Katalog presigned PUT yaratib bo‘lmadi');
+    return {
+      ok: false,
+      httpStatus: classified.httpStatus,
+      code: classified.code,
       error: classified.message,
     };
   }

@@ -270,6 +270,8 @@ export async function startLiveLessonForTeacher(params: {
   groupName?: string;
   scheduleType?: string;
   daysList?: string[];
+  startedAtIso?: string;
+  isAutoStart?: boolean;
 }): Promise<{ ok: boolean; session?: LiveLessonSession; error?: string }> {
   const teacherId = strVal(params.teacherId);
   const groupKey = strVal(params.groupId);
@@ -323,7 +325,8 @@ export async function startLiveLessonForTeacher(params: {
     lessonDurationMin: groupRow ? Number(groupRow.lesson_duration_min) : undefined,
   });
 
-  const startedAtMs = Date.now();
+  const parsedStartMs = params.startedAtIso ? Date.parse(params.startedAtIso) : NaN;
+  const startedAtMs = Number.isFinite(parsedStartMs) ? parsedStartMs : Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   const endsAt = new Date(startedAtMs + durationMeta.durationMinutes * 60 * 1000).toISOString();
 
@@ -518,12 +521,12 @@ export async function finishLiveLessonForTeacher(params: {
     ).catch(() => {});
   }
 
-  // Keep groups.is_live in sync when a live lesson auto-finishes or is ended manually
+  // Keep groups.is_live_now in sync when a live lesson auto-finishes or is ended manually
   if (isUUID(teacherId) && isUUID(updated.groupId)) {
     await sbRest(
       'PATCH',
       `groups?group_id=eq.${encodeURIComponent(updated.groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`,
-      { is_live: false },
+      { is_live_now: false },
       'return=minimal'
     ).catch(() => {});
   }
@@ -582,6 +585,287 @@ export async function finishLiveLessonForTeacher(params: {
     nextUnit,
     autoAdvanced,
   };
+}
+
+// ============================================================================
+// Server-Side 24/7 Auto-Start Engine (Asia/Tashkent UTC+5)
+// Works even when the teacher has completely closed the app or browser.
+// ============================================================================
+
+export interface ServerAutoStartGroupRow {
+  group_id: string;
+  group_code?: string | null;
+  main_teacher_id?: string | null;
+  schedule_type?: string | null;
+  custom_days_list?: unknown;
+  lesson_start_time?: string | null;
+  lesson_duration_min?: number | null;
+  room_number?: string | null;
+  is_live_now?: boolean | null;
+  is_archived?: boolean | null;
+  status?: string | null;
+}
+
+export interface DueAutoStartEntry {
+  groupId: string;
+  groupCode: string;
+  teacherId: string;
+  room: string;
+  scheduleType: LiveScheduleType;
+  durationMinutes: 60 | 90;
+  slotKey: string;
+  scheduledStartIso: string;
+}
+
+function getTashkentDateParts(nowMs: number): {
+  dateKey: string;
+  weekday: number; // 0=Sun..6=Sat
+  nowMin: number;
+  dayStartUtcMs: number;
+} {
+  // Asia/Tashkent is fixed UTC+5 (no DST)
+  const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+  const shifted = new Date(nowMs + TASHKENT_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth();
+  const day = shifted.getUTCDate();
+  const weekday = shifted.getUTCDay();
+  const nowMin = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+  const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const dayStartUtcMs = Date.UTC(year, month, day, 0, 0, 0) - TASHKENT_OFFSET_MS;
+  return { dateKey, weekday, nowMin, dayStartUtcMs };
+}
+
+function parseStartTimeMinutes(rawTime: unknown): number | null {
+  const s = String(rawTime || '').trim();
+  const m = s.match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
+function doesGroupRunOnWeekday(
+  scheduleType: unknown,
+  customDaysRaw: unknown,
+  weekday: number
+): boolean {
+  if (weekday === 0) return false; // Sunday rest day unless explicitly in custom_days_list
+  const raw = String(scheduleType || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[‘’`´']/g, "'");
+  const customDays = stringSliceVal(customDaysRaw).map((d) => d.toLowerCase());
+
+  if (customDays.length > 0) {
+    const dayTokensByWeekday: Record<number, string[]> = {
+      0: ['yak', 'sun', 'sunday', 'yakshanba'],
+      1: ['du', 'dush', 'mon', 'monday', 'dushanba'],
+      2: ['se', 'sesh', 'tue', 'tuesday', 'seshanba'],
+      3: ['ch', 'cho', 'chor', 'wed', 'wednesday', 'chorshanba'],
+      4: ['pa', 'pay', 'thu', 'thursday', 'payshanba'],
+      5: ['ju', 'jum', 'fri', 'friday', 'juma'],
+      6: ['sh', 'sha', 'shan', 'sat', 'saturday', 'shanba'],
+    };
+    const tokens = dayTokensByWeekday[weekday] || [];
+    return customDays.some((d) => tokens.some((t) => d === t || d.startsWith(t)));
+  }
+
+  if (
+    raw === 'daily' ||
+    raw === 'everyday' ||
+    raw === 'every_day' ||
+    raw.includes('har kun') ||
+    raw.includes('daily') ||
+    raw.includes('5 kun') ||
+    raw.includes('6 kun') ||
+    raw.includes('mon-sat') ||
+    raw.includes('dush-shan')
+  ) {
+    if (raw.includes('5 kun') || raw.includes('mon-fri') || raw.includes('du-ju')) {
+      return weekday >= 1 && weekday <= 5;
+    }
+    return weekday >= 1 && weekday <= 6;
+  }
+
+  if (
+    raw === 'odd' ||
+    raw === 'toq' ||
+    raw.includes('toq') ||
+    raw.includes('odd') ||
+    raw.includes('mwf') ||
+    raw.includes('dush-chor-jum') ||
+    raw.includes('du-cho-ju')
+  ) {
+    return weekday === 1 || weekday === 3 || weekday === 5;
+  }
+
+  if (
+    raw === 'even' ||
+    raw === 'juft' ||
+    raw.includes('juft') ||
+    raw.includes('even') ||
+    raw.includes('tts') ||
+    raw.includes('sesh-pay-shan') ||
+    raw.includes('se-pa-sha')
+  ) {
+    return weekday === 2 || weekday === 4 || weekday === 6;
+  }
+
+  return false;
+}
+
+export function findGroupsDueForServerAutoStart(
+  groups: ServerAutoStartGroupRow[],
+  nowMs: number,
+  handledGroupDayKeys: Set<string> = new Set()
+): DueAutoStartEntry[] {
+  const { dateKey, weekday, nowMin, dayStartUtcMs } = getTashkentDateParts(nowMs);
+  const due: DueAutoStartEntry[] = [];
+
+  for (const g of groups) {
+    if (!g || !g.group_id || !g.main_teacher_id) continue;
+    if (g.is_archived) continue;
+    if (g.status && String(g.status).toLowerCase() === 'archived') continue;
+    if (g.is_live_now) continue;
+
+    if (!doesGroupRunOnWeekday(g.schedule_type, g.custom_days_list, weekday)) continue;
+    const startMin = parseStartTimeMinutes(g.lesson_start_time);
+    if (startMin === null) continue;
+
+    const customDays = stringSliceVal(g.custom_days_list);
+    const durMeta = computeLessonDurationMinutes({
+      scheduleType: strVal(g.schedule_type),
+      daysList: customDays,
+      lessonDurationMin: Number(g.lesson_duration_min) || undefined,
+    });
+
+    // Only auto-start within [startMin, startMin + durationMinutes - 2)
+    // (gives at least 2 minutes remaining so we don't auto-start a class that's literally ending)
+    const endMin = startMin + durMeta.durationMinutes;
+    if (nowMin < startMin || nowMin >= endMin - 2) continue;
+
+    const groupId = strVal(g.group_id);
+    const groupCode = firstNonEmpty(g.group_code, groupId);
+    const teacherId = strVal(g.main_teacher_id);
+    const slotKey = `${groupId}:${dateKey}`;
+    const codeSlotKey = `${groupCode.toLowerCase()}:${dateKey}`;
+    if (handledGroupDayKeys.has(slotKey) || handledGroupDayKeys.has(codeSlotKey)) continue;
+
+    const scheduledStartIso = new Date(dayStartUtcMs + startMin * 60 * 1000).toISOString();
+    due.push({
+      groupId,
+      groupCode,
+      teacherId,
+      room: firstNonEmpty(g.room_number, '1-xona'),
+      scheduleType: durMeta.scheduleType,
+      durationMinutes: durMeta.durationMinutes,
+      slotKey,
+      scheduledStartIso,
+    });
+  }
+
+  return due;
+}
+
+const serverAutoStartedSlotCache = new Set<string>();
+
+export async function sweepDueAutoStartLessons(opts?: {
+  nowMs?: number;
+}): Promise<{ checkedCount: number; startedIds: string[] }> {
+  const nowMs = typeof opts?.nowMs === 'number' ? opts.nowMs : Date.now();
+  const { dateKey, dayStartUtcMs } = getTashkentDateParts(nowMs);
+  const dayStartIso = new Date(dayStartUtcMs).toISOString();
+
+  // Fetch active groups across all teachers
+  const groupRows = (await sbOptionalGet(
+    'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_archived&limit=250'
+  )) as ServerAutoStartGroupRow[];
+  if (!Array.isArray(groupRows) || groupRows.length === 0) {
+    return { checkedCount: 0, startedIds: [] };
+  }
+
+  // Collect groups that already had a live session today (live or completed) so we NEVER re-start
+  // a class the teacher already started manually or ended early today.
+  const handledKeys = new Set<string>(serverAutoStartedSlotCache);
+  const todayDbSessions = await sbOptionalGet(
+    `live_lesson_sessions?started_at=gte.${encodeURIComponent(dayStartIso)}&select=group_id,group_name,status&limit=250`
+  );
+  for (const s of todayDbSessions) {
+    if (s?.group_id) handledKeys.add(`${strVal(s.group_id)}:${dateKey}`);
+    if (s?.group_name) handledKeys.add(`${strVal(s.group_name).toLowerCase()}:${dateKey}`);
+  }
+  for (const local of readLocalLiveSessions()) {
+    const startMs = Date.parse(local.startedAt || '');
+    if (Number.isFinite(startMs) && startMs >= dayStartUtcMs) {
+      if (local.groupId) handledKeys.add(`${local.groupId}:${dateKey}`);
+      if (local.groupName) handledKeys.add(`${local.groupName.toLowerCase()}:${dateKey}`);
+    }
+  }
+
+  const dueEntries = findGroupsDueForServerAutoStart(groupRows, nowMs, handledKeys);
+  const startedIds: string[] = [];
+
+  for (const entry of dueEntries) {
+    serverAutoStartedSlotCache.add(entry.slotKey);
+    try {
+      // 1) Mark group live in DB
+      if (isUUID(entry.groupId)) {
+        await sbRest(
+          'PATCH',
+          `groups?group_id=eq.${encodeURIComponent(entry.groupId)}`,
+          { is_live_now: true },
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      // 2) Create persistent live_lesson_sessions anchored to scheduled start time
+      const started = await startLiveLessonForTeacher({
+        teacherId: entry.teacherId,
+        groupId: entry.groupId,
+        groupName: entry.groupCode,
+        scheduleType: entry.scheduleType,
+        startedAtIso: entry.scheduledStartIso,
+        isAutoStart: true,
+      });
+
+      if (!started.ok || !started.session) continue;
+      startedIds.push(entry.groupId);
+
+      // 3) Notify ONLY the owning teacher (since teacher didn't press Start manually)
+      await emitTeacherNotification({
+        teacherId: entry.teacherId,
+        groupId: entry.groupId,
+        groupCode: entry.groupCode,
+        type: 'lesson_reminder',
+        categoryTag: 'Avto dars',
+        title: `Dars avtomatik boshlandi: ${entry.groupCode}`,
+        body: `${entry.groupCode} (${entry.room}) guruhida dars jadval bo‘yicha avtomatik boshlandi (${entry.durationMinutes} daqiqalik taymer ishga tushdi).`,
+        actionUrl: '/app/home',
+      }).catch(() => {});
+
+      // 4) Push real-time WebSocket event so any open browser/phone updates immediately
+      broadcastWsEvent(
+        'lesson:auto_started',
+        {
+          groupId: entry.groupId,
+          groupName: entry.groupCode,
+          room: entry.room,
+          isLive: true,
+          autoStarted: true,
+          liveSession: started.session,
+        },
+        entry.teacherId
+      );
+    } catch {
+      // Isolate individual group failures
+    }
+  }
+
+  return { checkedCount: dueEntries.length, startedIds };
 }
 
 export async function sweepExpiredLiveLessonSessions(opts?: {
@@ -661,9 +945,10 @@ export function startLiveLessonAutoFinishScheduler(intervalMs = 30_000): () => v
     if (running) return;
     running = true;
     try {
+      await sweepDueAutoStartLessons();
       await sweepExpiredLiveLessonSessions();
     } catch (err) {
-      console.error('[LiveLesson AutoFinish Sweep Error]:', err);
+      console.error('[LiveLesson AutoScheduler Sweep Error]:', err);
     } finally {
       running = false;
     }

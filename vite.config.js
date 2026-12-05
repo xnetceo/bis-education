@@ -16,6 +16,7 @@ export default defineConfig({
     port: 3000,
     host: true,
     hmr: false,
+    ws: false,
   },
   build: {
     outDir: 'dist',

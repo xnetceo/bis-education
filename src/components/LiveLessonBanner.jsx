@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock, Square, BellRing, X, CheckCircle2 } from 'lucide-react';
+import { BellRing, X, CheckCircle2 } from 'lucide-react';
 import {
   fetchActiveLiveLesson,
   finishLiveLessonSession,
@@ -235,72 +235,8 @@ export default function LiveLessonBanner() {
     return () => clearTimeout(t);
   }, [completionToast]);
 
-  const isWarning = remainingSec > 0 && remainingSec <= 300; // Last 5 minutes
-
   return (
     <>
-      {session && session.status === 'live' && (
-        <div
-          id="liveLessonCountdownBanner"
-          data-testid="live-lesson-banner"
-          role="region"
-          aria-label="Jonli dars taymeri"
-          className="w-full border-b border-slate-200/80 dark:border-white/[0.08] bg-white/95 dark:bg-[#111622]/95 px-4 sm:px-6 py-2 flex items-center justify-between gap-3 flex-wrap"
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/10 dark:bg-emerald-500/20 px-2 py-0.5 text-[11.5px] font-bold tracking-wide text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-              <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
-              </span>
-              JONLI
-            </span>
-
-            <span className="text-[13.5px] font-bold text-slate-900 dark:text-white truncate">
-              {session.groupName}
-            </span>
-
-            <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
-              ·
-            </span>
-
-            <span
-              data-testid="live-lesson-countdown"
-              className={`inline-flex items-center gap-1.5 font-mono text-[13.5px] font-bold tabular-nums ${
-                isWarning
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-800 dark:text-slate-100'
-              }`}
-            >
-              <Clock size={14} className="shrink-0 opacity-75" />
-              {formatCountdownHMS(remainingSec)}
-            </span>
-
-            <span className="text-[11.5px] font-medium text-slate-500 dark:text-slate-400">
-              ({session.durationMinutes === 60 ? 'Har kunlik · 60 daq' : 'Haftasiga 3 kun · 90 daq'})
-            </span>
-          </div>
-
-          <button
-            type="button"
-            id="btnFinishLiveLesson"
-            data-testid="btn-finish-live-lesson"
-            disabled={finishing}
-            onClick={() => setConfirmOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-white/[0.06] px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300 dark:hover:border-rose-500/30 transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            <Square size={12} className="fill-current" />
-            <span>
-              {finishing
-                ? 'Yakunlanmoqda...'
-                : remainingSec > 60
-                  ? 'Vaqtidan oldin tugatish'
-                  : 'Darsni tugatish'}
-            </span>
-          </button>
-        </div>
-      )}
-
       {confirmOpen && session && session.status === 'live' && (
         <div
           data-testid="live-lesson-confirm-modal"
