@@ -4,6 +4,8 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
   HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -506,6 +508,83 @@ export async function deleteObjectFromR2(storagePath: string): Promise<boolean> 
   } catch {
     return false;
   }
+}
+
+/**
+ * Extracts a canonical R2 storage key from a raw path, signed R2 URL, or stream reference.
+ */
+export function extractR2KeyFromReference(rawRef: unknown): string {
+  const raw = String(rawRef || '').trim();
+  if (!raw) return '';
+  // Direct key like "course-books/teacher1/123-book.pdf" or "library-books/..."
+  const direct = validateR2StoragePath(raw);
+  if (direct.valid && direct.normalizedPath) {
+    return direct.normalizedPath;
+  }
+  // Signed R2 URL like "https://<acct>.r2.cloudflarestorage.com/<bucket>/library-books/..."
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      const parsed = new URL(raw);
+      const cleanPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
+      for (const prefix of ['course-books/', 'library-books/', 'homework-files/', 'chat-media/', 'bis-library/', 'bis-homework/', 'bis-chat-media/']) {
+        const idx = cleanPath.indexOf(prefix);
+        if (idx >= 0) {
+          const candidate = cleanPath.slice(idx);
+          const check = validateR2StoragePath(candidate);
+          if (check.valid && check.normalizedPath) return check.normalizedPath;
+        }
+      }
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return '';
+}
+
+/**
+ * Deletes all cached objects under a safe prefix (e.g., `book-pages-cache/<bookId>/`).
+ */
+export async function deletePrefixFromR2(prefixPath: string): Promise<number> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!client) return 0;
+
+  const clean = String(prefixPath || '').trim().replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || !clean.startsWith('book-pages-cache/')) {
+    return 0;
+  }
+
+  let deletedCount = 0;
+  let continuationToken: string | undefined;
+  try {
+    for (let page = 0; page < 10; page += 1) {
+      const listOut = await client.send(
+        new ListObjectsV2Command({
+          Bucket: cfg.bucketName,
+          Prefix: clean,
+          MaxKeys: 500,
+          ContinuationToken: continuationToken,
+        })
+      );
+      const keys = (listOut.Contents || [])
+        .map((obj) => obj.Key)
+        .filter((k): k is string => Boolean(k));
+      if (keys.length > 0) {
+        await client.send(
+          new DeleteObjectsCommand({
+            Bucket: cfg.bucketName,
+            Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: true },
+          })
+        );
+        deletedCount += keys.length;
+      }
+      if (!listOut.IsTruncated || !listOut.NextContinuationToken) break;
+      continuationToken = listOut.NextContinuationToken;
+    }
+  } catch {
+    // non-fatal cache cleanup
+  }
+  return deletedCount;
 }
 
 export interface R2RoundtripResult {

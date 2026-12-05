@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META } from '../platform/mockData';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
@@ -10,7 +10,6 @@ import {
   formatStudentParentLabel,
 } from '../finance/financeUtils';
 import {
-  fetchActiveLiveLesson,
   fetchBookUnitKits,
   fetchGroupLibraryBooks,
 } from '../../services/nvidiaAiService';
@@ -35,6 +34,7 @@ import {
   Wallet,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Coins,
   Layers,
   Play,
@@ -54,15 +54,6 @@ const UZ_MONTH_NAMES = [
   'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun',
   'Iyul', 'Avgust', 'Sentyabr', 'Oktyabr', 'Noyabr', 'Dekabr',
 ];
-
-function buildDynamicMonthsUz(baseDate = new Date()) {
-  return [-1, 0, 1].map((offset) => {
-    const d = new Date(baseDate.getFullYear(), baseDate.getMonth() + offset, 1);
-    return `${UZ_MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
-  });
-}
-
-const MONTHS_UZ = buildDynamicMonthsUz();
 
 const MONTH_CALENDAR_COLS = [
   [
@@ -170,14 +161,16 @@ export default function HomeScreen() {
     openClassroomReader,
     jumpToFinanceTab,
     showToast,
+    activeLiveSession,
+    formattedLiveCountdown,
   } = usePlatform();
 
   const [homeBentoSched, setHomeBentoSched] = useState('all');
-  const [monthIdx, setMonthIdx] = useState(1);
+  const [monthOffset, setMonthOffset] = useState(0);
   const [groupBooksList, setGroupBooksList] = useState([]);
-  const [primaryKits, setPrimaryKits] = useState([]);
-  const [liveCountdownSec, setLiveCountdownSec] = useState(0);
-  const [liveEndsAtMs, setLiveEndsAtMs] = useState(0);
+  const [unitKitsByBookId, setUnitKitsByBookId] = useState({});
+  const [bookPopoverOpen, setBookPopoverOpen] = useState(false);
+  const bookPopoverRef = useRef(null);
 
   const todayName = WEEKDAYS_UZ[new Date().getDay()];
 
@@ -198,16 +191,44 @@ export default function HomeScreen() {
 
   const currGroup = groups.find((g) => g.id === homeGroupId) || groups[0] || null;
   const displayUnitTitle = currGroup?.unitCode || 'Unit 1';
-  const isLessonLive = Boolean(currGroup?.isLive);
+  const isActiveLiveForGroup =
+    activeLiveSession?.status === 'live' &&
+    Boolean(currGroup) &&
+    (activeLiveSession.groupId === currGroup.id ||
+      String(activeLiveSession.groupName || '').toLowerCase() ===
+        String(currGroup.name || '').toLowerCase());
+  const isLessonLive = Boolean(currGroup?.isLive) || isActiveLiveForGroup;
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
 
-  // Hydrate active group's books & unit kits from shared 0ms cache (silently fetch only if absent)
+  useEffect(() => {
+    setBookPopoverOpen(false);
+  }, [currGroup?.id]);
+
+  useEffect(() => {
+    if (!bookPopoverOpen) return undefined;
+    const onOutside = (ev) => {
+      if (bookPopoverRef.current && !bookPopoverRef.current.contains(ev.target)) {
+        setBookPopoverOpen(false);
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') setBookPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [bookPopoverOpen]);
+
+  // Hydrate active group's books & ALL attached books' unit kits from shared 0ms cache
   useEffect(() => {
     const gid = currGroup?.id;
     if (!gid) {
       setGroupBooksList([]);
-      setPrimaryKits([]);
+      setUnitKitsByBookId({});
       return undefined;
     }
     let active = true;
@@ -222,27 +243,41 @@ export default function HomeScreen() {
       if (!active) return;
       const ownBooks = books.filter((b) => b?.id && b.isCenterBook !== true);
       setGroupBooksList(ownBooks);
-      const mainBook =
-        ownBooks.find((b) => (b.bookType || b.book_type) === 'main_textbook') ||
-        ownBooks.find((b) => b.isPrimary) ||
-        ownBooks[0] ||
-        null;
-      if (!mainBook?.id) {
-        setPrimaryKits([]);
+      if (ownBooks.length === 0) {
+        setUnitKitsByBookId({});
         return;
       }
-      const cachedKits = readCachedBookUnitKits(mainBook.id);
-      if (Array.isArray(cachedKits) && cachedKits.length > 0) {
-        setPrimaryKits(cachedKits);
-        return;
+      const nextKitsMap = {};
+      const missingIds = [];
+      for (const bk of ownBooks) {
+        const ck = readCachedBookUnitKits(bk.id);
+        if (Array.isArray(ck) && ck.length > 0) {
+          nextKitsMap[bk.id] = ck;
+        } else {
+          missingIds.push(bk.id);
+        }
       }
-      const res = await fetchBookUnitKits(mainBook.id).catch(() => ({ kits: [] }));
+      setUnitKitsByBookId((prev) => ({ ...prev, ...nextKitsMap }));
+      if (missingIds.length === 0) return;
+
+      const fetchedEntries = await Promise.all(
+        missingIds.map(async (bookId) => {
+          const res = await fetchBookUnitKits(bookId).catch(() => ({ kits: [] }));
+          const list = Array.isArray(res?.kits) ? res.kits : [];
+          if (list.length > 0) writeCachedBookUnitKits(bookId, list);
+          return [bookId, list];
+        })
+      );
       if (!active) return;
-      const list = Array.isArray(res?.kits) ? res.kits : [];
-      if (list.length > 0) {
-        writeCachedBookUnitKits(mainBook.id, list);
-      }
-      setPrimaryKits(list);
+      setUnitKitsByBookId((prev) => {
+        const updated = { ...prev };
+        for (const [bid, list] of fetchedEntries) {
+          if (list.length > 0 || !updated[bid]) {
+            updated[bid] = list;
+          }
+        }
+        return updated;
+      });
     };
     void loadBooksAndKits();
     return () => {
@@ -250,57 +285,7 @@ export default function HomeScreen() {
     };
   }, [currGroup?.id]);
 
-  // Sync live lesson countdown specifically for the active group on Home screen
-  useEffect(() => {
-    if (!currGroup?.id || !isLessonLive) {
-      setLiveCountdownSec(0);
-      setLiveEndsAtMs(0);
-      return undefined;
-    }
-    let active = true;
-    const syncLive = () => {
-      fetchActiveLiveLesson()
-        .then((res) => {
-          if (!active) return;
-          const sess = res?.session;
-          if (
-            sess &&
-            sess.status === 'live' &&
-            (sess.groupId === currGroup.id ||
-              String(sess.groupName || '').toLowerCase() === String(currGroup.name || '').toLowerCase())
-          ) {
-            const endMs = Date.parse(sess.endsAt);
-            const rem =
-              typeof res.remainingSeconds === 'number'
-                ? Math.max(0, res.remainingSeconds)
-                : Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
-            setLiveCountdownSec(rem);
-            setLiveEndsAtMs(Date.now() + rem * 1000);
-          } else {
-            setLiveCountdownSec(0);
-            setLiveEndsAtMs(0);
-          }
-        })
-        .catch(() => {});
-    };
-    syncLive();
-    window.addEventListener('bis:live-lesson-changed', syncLive);
-    return () => {
-      active = false;
-      window.removeEventListener('bis:live-lesson-changed', syncLive);
-    };
-  }, [currGroup?.id, currGroup?.name, isLessonLive]);
-
-  useEffect(() => {
-    if (!liveEndsAtMs || !isLessonLive) return undefined;
-    const tick = () => {
-      const rem = Math.max(0, Math.ceil((liveEndsAtMs - Date.now()) / 1000));
-      setLiveCountdownSec(rem);
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [liveEndsAtMs, isLessonLive]);
+  // Live countdown now comes directly from PlatformContext single source of truth (never resets on tab switch)
 
   const primaryBook = useMemo(() => {
     return (
@@ -310,6 +295,11 @@ export default function HomeScreen() {
       null
     );
   }, [groupBooksList]);
+
+  const primaryKits = useMemo(
+    () => (primaryBook?.id ? unitKitsByBookId[primaryBook.id] || [] : []),
+    [primaryBook?.id, unitKitsByBookId]
+  );
 
   const activeUnitNum = Math.max(
     1,
@@ -324,9 +314,10 @@ export default function HomeScreen() {
     );
   }, [primaryKits, activeUnitNum]);
 
-  const handleOpenBookAtUnit = (targetPage, targetUnitNum, targetTitle) => {
-    if (!primaryBook || typeof openClassroomReader !== 'function') return;
-    openClassroomReader(primaryBook, {
+  const handleOpenBookAtUnit = (targetPage, targetUnitNum, targetTitle, targetBook = primaryBook) => {
+    const bookToOpen = targetBook || primaryBook;
+    if (!bookToOpen || typeof openClassroomReader !== 'function') return;
+    openClassroomReader(bookToOpen, {
       groupBooks: groupBooksList,
       initialPage: Math.max(1, Number(targetPage) || 1),
       unitNumber: Number(targetUnitNum) || activeUnitNum,
@@ -361,40 +352,65 @@ export default function HomeScreen() {
 
   const dynamicStatusCounts = computeHomeKpiCounts(students);
 
-  // Build real book-linked 7-column calendar when this group has an attached book + kits
+  const selectedMonthDate = useMemo(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
+  }, [monthOffset]);
+
+  const selectedMonthLabel = `${UZ_MONTH_NAMES[selectedMonthDate.getMonth()]} ${selectedMonthDate.getFullYear()}`;
+  const selectedMonthStartIso = `${selectedMonthDate.getFullYear()}-${String(
+    selectedMonthDate.getMonth() + 1
+  ).padStart(2, '0')}-01`;
+
+  // Build real weekly-schedule calendar columns synced with selected month & group's real schedule days
   const adaptiveBookCalendarCols = useMemo(() => {
-    if (!primaryBook || primaryKits.length === 0) return null;
+    if (!currGroup) return null;
     const pacingMode = readGroupPacingMode(currGroup?.id);
+    const maxKitUnit = primaryKits.reduce((mx, k) => Math.max(mx, Number(k?.unit_number) || 0), 0);
+    const rawTargetStartUnit = Math.max(1, activeUnitNum + monthOffset * 4);
+    const startingUnitForMonth =
+      primaryKits.length > 0 && maxKitUnit > 0
+        ? Math.max(1, Math.min(maxKitUnit, rawTargetStartUnit))
+        : rawTargetStartUnit;
+
+    const effectiveUnits =
+      primaryKits.length > 0
+        ? primaryKits
+        : Array.from({ length: 12 }, (_, idx) => {
+            const uNum = startingUnitForMonth + idx;
+            return {
+              unit_number: uNum,
+              unit_title: `Unit ${uNum}`,
+              page_start: 1,
+              page_end: 6,
+              page_range: '',
+            };
+          });
+
     const schedule = buildAdaptivePacingSchedule({
-      units: primaryKits,
+      units: effectiveUnits,
       scheduleDays: currGroup?.sched || currGroup?.daysUz || 'odd',
-      startingUnit: Math.max(1, activeUnitNum),
+      startDateIso: selectedMonthStartIso,
+      startingUnit: startingUnitForMonth,
       pacingMode,
       includeWeeklyTests: true,
-      maxSlots: 24,
     });
-    const offset = Math.max(0, (monthIdx - 1) * 5);
-    const cols = buildJournalCalendarFromSchedule(schedule.slice(offset), activeUnitNum);
+    const cols = buildJournalCalendarFromSchedule(
+      schedule,
+      monthOffset === 0 ? activeUnitNum : startingUnitForMonth
+    );
     return cols.length > 0 ? cols : null;
-  }, [primaryBook, primaryKits, currGroup?.id, currGroup?.sched, currGroup?.daysUz, activeUnitNum, monthIdx]);
+  }, [currGroup, primaryKits, activeUnitNum, monthOffset, selectedMonthStartIso]);
 
+  const fallbackMonthIdx = ((monthOffset + 1) % 3 + 3) % 3;
   const calendarCols =
     adaptiveBookCalendarCols ||
-    calendarColsByMonth?.[monthIdx] ||
-    MONTH_CALENDAR_COLS[monthIdx] ||
+    calendarColsByMonth?.[fallbackMonthIdx] ||
+    MONTH_CALENDAR_COLS[fallbackMonthIdx] ||
     MONTH_CALENDAR_COLS[1];
   const isMergedActive = Boolean(
     mergedUnitsText || (Array.isArray(currGroup?.mergedUnitCodes) && currGroup.mergedUnitCodes.length > 0)
   );
-
-  const formattedLiveCountdown = (() => {
-    const safe = Math.max(0, Math.floor(Number(liveCountdownSec) || 0));
-    if (safe <= 0) return '';
-    const h = Math.floor(safe / 3600);
-    const m = Math.floor((safe % 3600) / 60);
-    const s = safe % 60;
-    return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
-  })();
 
   const getScoreForMonth = (baseVal) => Number(baseVal) || 0;
 
@@ -515,21 +531,123 @@ export default function HomeScreen() {
         </div>
       ) : (
       <div id="homeInterNationWorkspace">
-        {/* Active group controlled from single central Group Selector in header */}
+        {/* Elevated Home Group Selector with Schedule Filter Tabs */}
+        {groups.length > 0 && (
+          <div
+            data-testid="home-group-switcher"
+            className="mb-3.5 flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div
+                role="tablist"
+                aria-label="Guruhlar jadvali filtri"
+                className="inline-flex items-center flex-wrap gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] p-1"
+              >
+                {[
+                  { id: 'today', label: `Bugungi darslarim (${todayName})` },
+                  { id: 'odd', label: 'Du · Chor · Ju' },
+                  { id: 'even', label: 'Se · Pay · Sha' },
+                  { id: 'daily', label: 'Har kuni' },
+                  { id: 'all', label: `Barchasi (${groups.length})` },
+                ].map((tab) => {
+                  const isActive = homeBentoSched === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      data-testid={`home-sched-filter-${tab.id}`}
+                      onClick={() => setHomeBentoSched(tab.id)}
+                      className={`h-8 px-3 rounded-lg text-[12px] font-bold transition cursor-pointer ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {filteredGroups.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] px-4 py-2.5 text-[12.5px] font-semibold text-slate-500 dark:text-slate-400">
+                Ushbu kunlar uchun guruh topilmadi.
+              </div>
+            ) : (
+              <div className="flex items-stretch gap-2 overflow-x-auto pb-0.5">
+                {filteredGroups.map((g) => {
+                  const isSelected = g.id === currGroup?.id;
+                  const gLive =
+                    Boolean(g.isLive) ||
+                    (activeLiveSession?.status === 'live' && activeLiveSession?.groupId === g.id);
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      data-testid={`home-group-card-${g.id}`}
+                      onClick={() => setActiveGroupId(g.id)}
+                      className={`shrink-0 min-w-[185px] max-w-[235px] text-left rounded-xl border px-3.5 py-2.5 transition cursor-pointer ${
+                        isSelected
+                          ? 'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-950/70 shadow-sm'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111622] hover:border-indigo-300 dark:hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          {gLive && (
+                            <span
+                              className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
+                              title="Dars jonli ketmoqda"
+                            />
+                          )}
+                          <span
+                            className={`text-[13px] font-extrabold truncate ${
+                              isSelected
+                                ? 'text-indigo-800 dark:text-indigo-200'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {g.name}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10.5px] font-bold text-indigo-600 dark:text-indigo-300">
+                          {g.unitCode || 'Unit 1'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 truncate">
+                        {g.time || '—'} · {g.room || '1-xona'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 4 BENTO CARDS */}
         <div className="in-bento-4-grid">
           <div
+            ref={bookPopoverRef}
             className="in-bento-card"
             data-testid="home-unit-reader-card"
             role={primaryBook ? 'button' : undefined}
             tabIndex={primaryBook ? 0 : undefined}
             title={
-              primaryBook
+              groupBooksList.length >= 2
+                ? `${groupBooksList.length} ta kitobni ko'rish va ochish`
+                : primaryBook
                 ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-betni ochish`
                 : undefined
             }
             onClick={() => {
+              if (groupBooksList.length >= 2) {
+                setBookPopoverOpen((prev) => !prev);
+                return;
+              }
               if (primaryBook) {
                 handleOpenBookAtUnit(
                   activeUnitKit?.page_start || 1,
@@ -541,17 +659,23 @@ export default function HomeScreen() {
             onKeyDown={(e) => {
               if (primaryBook && (e.key === 'Enter' || e.key === ' ')) {
                 e.preventDefault();
-                handleOpenBookAtUnit(
-                  activeUnitKit?.page_start || 1,
-                  activeUnitNum,
-                  activeUnitKit?.unit_title || displayUnitTitle
-                );
+                if (groupBooksList.length >= 2) {
+                  setBookPopoverOpen((prev) => !prev);
+                } else {
+                  handleOpenBookAtUnit(
+                    activeUnitKit?.page_start || 1,
+                    activeUnitNum,
+                    activeUnitKit?.unit_title || displayUnitTitle
+                  );
+                }
               }
             }}
             style={{
+              position: 'relative',
+              overflow: 'visible',
               justifyContent: 'center',
               alignItems: 'center',
-              gap: 8,
+              gap: 6,
               cursor: primaryBook ? 'pointer' : 'default',
             }}
           >
@@ -567,7 +691,7 @@ export default function HomeScreen() {
                 style={{
                   fontSize: 11.5,
                   color: 'var(--text-secondary)',
-                  fontWeight: 800,
+                  fontWeight: 700,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -584,67 +708,154 @@ export default function HomeScreen() {
                   {currGroup.level} • {currGroup.daysUz}
                 </span>
               </div>
+
+              {/* < Unit X > Interactive Switcher Row */}
               <div
-                data-testid="home-active-unit-title"
                 style={{
-                  fontSize: 15,
-                  fontWeight: 800,
-                  marginTop: 4,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  color: 'var(--text-main)',
-                  display: 'inline-flex',
+                  marginTop: 5,
+                  display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: 5,
-                  maxWidth: '100%',
+                  gap: 8,
                 }}
               >
-                {primaryBook && (
-                  <BookOpen size={13} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
-                )}
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {displayUnitTitle}
-                </span>
-              </div>
-              {isLessonLive && formattedLiveCountdown ? (
+                <button
+                  type="button"
+                  data-testid="home-prev-unit-btn"
+                  aria-label="Oldingi unit"
+                  title="Oldingi unitga o'tish"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    prevUnit();
+                  }}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer shrink-0"
+                >
+                  <ChevronLeft size={14} strokeWidth={2.4} />
+                </button>
                 <div
-                  data-testid="home-live-countdown-badge"
+                  data-testid="home-active-unit-title"
                   style={{
-                    fontSize: 11.5,
-                    color: '#E11D48',
+                    fontSize: 15,
                     fontWeight: 800,
-                    marginTop: 3,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    color: 'var(--text-main)',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 4,
-                    fontVariantNumeric: 'tabular-nums',
+                    justifyContent: 'center',
+                    gap: 5,
+                    minWidth: 74,
                   }}
                 >
-                  <Clock size={11} />
-                  <span>LIVE · {formattedLiveCountdown}</span>
+                  {primaryBook && (
+                    <BookOpen size={13} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+                  )}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {displayUnitTitle}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid="home-next-unit-btn"
+                  aria-label="Keyingi unit"
+                  title="Keyingi unitga o'tish"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    nextUnit();
+                  }}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition cursor-pointer shrink-0"
+                >
+                  <ChevronRight size={14} strokeWidth={2.4} />
+                </button>
+              </div>
+
+              {/* Compact Multi-Book Trigger (expands popover ONLY on click) */}
+              {groupBooksList.length >= 2 ? (
+                <div className="mt-1.5 flex justify-center">
+                  <button
+                    type="button"
+                    data-testid="home-multi-book-trigger"
+                    aria-expanded={bookPopoverOpen}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setBookPopoverOpen((prev) => !prev);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/70 px-2.5 py-1 text-[11.5px] font-bold text-indigo-700 dark:text-indigo-200 hover:border-indigo-400 transition cursor-pointer"
+                  >
+                    <BookOpen size={12} />
+                    <span>{groupBooksList.length} ta kitob · Ochish</span>
+                    <ChevronDown
+                      size={12}
+                      className={`transition-transform ${bookPopoverOpen ? 'rotate-180' : ''}`}
+                    />
+                  </button>
                 </div>
               ) : (
-                currGroup.time && (
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: 'var(--text-secondary)',
-                      fontWeight: 700,
-                      marginTop: 2,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {primaryBook
-                      ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-bet`
-                      : `${currGroup.time} • ${currGroup.room || '1-xona'}`}
-                  </div>
-                )
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--text-secondary)',
+                    fontWeight: 700,
+                    marginTop: 4,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {primaryBook
+                    ? `${primaryBook.title} · ${activeUnitKit?.page_start || 1}-bet`
+                    : `${currGroup.time || ''} • ${currGroup.room || '1-xona'}`}
+                </div>
               )}
             </div>
+
+            {groupBooksList.length >= 2 && bookPopoverOpen && (
+              <div
+                data-testid="home-multi-book-popover"
+                onClick={(ev) => ev.stopPropagation()}
+                className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C2C] p-2 shadow-xl space-y-1.5"
+              >
+                <div className="px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 text-left">
+                  Kitobni tanlang ({displayUnitTitle})
+                </div>
+                {groupBooksList.map((bk) => {
+                  const bkKits = unitKitsByBookId[bk.id] || [];
+                  const bkUnitNum = Math.max(1, Number(bk.startingUnit || activeUnitNum));
+                  const bkKit =
+                    bkKits.find((k) => Number(k?.unit_number) === activeUnitNum) ||
+                    bkKits.find((k) => Number(k?.unit_number) === bkUnitNum) ||
+                    bkKits[0] ||
+                    null;
+                  const bkPage = Math.max(1, Number(bkKit?.page_start) || 1);
+                  const bkU = Number(bkKit?.unit_number) || activeUnitNum;
+                  return (
+                    <button
+                      key={bk.id}
+                      type="button"
+                      data-testid={`home-book-chip-${bk.id}`}
+                      onClick={(ev) => {
+                        ev.stopPropagation();
+                        setBookPopoverOpen(false);
+                        handleOpenBookAtUnit(
+                          bkPage,
+                          bkU,
+                          bkKit?.unit_title || `Unit ${bkU}`,
+                          bk
+                        );
+                      }}
+                      className="flex items-center justify-between gap-2 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-2 text-left text-[12px] font-bold text-slate-800 dark:text-slate-100 hover:border-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition cursor-pointer"
+                      title={`${bk.title} · Unit ${bkU} · ${bkPage}-betni ochish`}
+                    >
+                      <span className="truncate flex-1">{bk.title}</span>
+                      <span className="shrink-0 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 tabular-nums">
+                        U{bkU} · {bkPage}-bet
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div
@@ -869,35 +1080,44 @@ export default function HomeScreen() {
                 id="btnPrevMonth"
                 className="matrix-month-arrow"
                 aria-label="Oldingi oy"
-                onClick={() =>
-                  setMonthIdx((prev) => (prev - 1 + MONTHS_UZ.length) % MONTHS_UZ.length)
-                }
+                onClick={() => setMonthOffset((prev) => prev - 1)}
               >
                 <ChevronLeft size={14} strokeWidth={2.4} />
               </button>
-              <span className="matrix-month-label">{MONTHS_UZ[monthIdx]}</span>
+              <span className="matrix-month-label" data-testid="home-month-label">
+                {selectedMonthLabel}
+              </span>
               <button
                 type="button"
                 id="btnNextMonth"
                 className="matrix-month-arrow"
                 aria-label="Keyingi oy"
-                onClick={() => setMonthIdx((prev) => (prev + 1) % MONTHS_UZ.length)}
+                onClick={() => setMonthOffset((prev) => prev + 1)}
               >
                 <ChevronRight size={14} strokeWidth={2.4} />
               </button>
             </div>
 
             <div className="matrix-toolbar-right">
-              <span
-                className={`matrix-sched-badge ${
-                  isLessonLive ? 'is-live' : lessonEligibility.allowed ? 'is-ready' : 'is-locked'
-                }`}
-                title={lessonEligibility.message}
-              >
-                {isLessonLive
-                  ? 'Jonli dars faol'
-                  : lessonEligibility.shortHint || lessonEligibility.message}
-              </span>
+              {isLessonLive && (
+                <span
+                  data-testid="home-toolbar-live-countdown"
+                  className="matrix-sched-badge is-live"
+                  title="Jonli dars vaqti"
+                >
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    <Clock size={12} />
+                    <span>{formattedLiveCountdown || '01:30:00'}</span>
+                  </span>
+                </span>
+              )}
               <button
                 type="button"
                 id="btnMergeUnits"

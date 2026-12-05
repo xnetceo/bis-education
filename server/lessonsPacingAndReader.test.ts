@@ -4,7 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isGarbledBinaryText, sanitizeExtractedText } from './ragEngine.ts';
-import { buildSubUnitsForUnit, extractBookStructureAndPages } from './bookStructureExtractor.ts';
+import {
+  buildSubUnitsForUnit,
+  extractBookStructureAndPages,
+  parseTocTextToUnits,
+} from './bookStructureExtractor.ts';
+import { extractR2KeyFromReference } from './r2Storage.ts';
 import { enqueuePdfRenderTask, getPdfRenderQueueStats } from './pdfRenderService.ts';
 import {
   computeActualDurationMinutes,
@@ -245,3 +250,123 @@ test('live lesson early finish logs actualDurationMinutes and offline sweep auto
   assert.equal(sweepRes.finishedIds.length, 1);
   assert.equal(capturedAutoSweep, true);
 });
+
+test('parseTocTextToUnits extracts exact 14 units of Laser A1+ WB with pageOffset -1 and ignores Check your progress rows', () => {
+  const laserContentsText = `
+Contents
+1 This is Me! page 4
+2 On the Farm! 10
+Check your progress! | Units 1-2 16
+3 All About Sport! 17
+4 Let's Celebrate! 23
+Check your progress! | Units 3-4 29
+5 In the City 30
+6 Shopping Time! 36
+Check your progress! | Units 5-6 42
+7 Out and About 43
+8 Lucky Escapes! 49
+Check your progress! | Units 7-8 55
+9 It's a Mystery! 56
+10 All in a Day's Work 62
+Check your progress! | Units 9-10 68
+11 Out of this World 69
+12 Lights! Camera! Action! 75
+Check your progress! | Units 11-12 81
+13 Raising Money! 82
+14 Looking Ahead! 88
+Check your progress! | Units 13-14 94
+`;
+
+  const units = parseTocTextToUnits(laserContentsText, 95, -1);
+  assert.equal(units.length, 14, `Expected 14 units, got ${units.length}`);
+  assert.equal(units[0].unitNumber, 1);
+  assert.match(units[0].title, /This is Me!/i);
+  assert.equal(units[0].pageStart, 3); // printed 4 + (-1) = PDF page 3
+  assert.equal(units[0].pageEnd, 8);
+
+  const unit8 = units.find((u) => u.unitNumber === 8);
+  assert.ok(unit8);
+  assert.match(unit8.title, /Lucky Escapes!/i);
+  assert.equal(unit8.pageStart, 48); // printed 49 + (-1) = PDF page 48
+
+  const unit12 = units.find((u) => u.unitNumber === 12);
+  assert.ok(unit12);
+  assert.match(unit12.title, /Lights! Camera! Action!/i);
+  assert.equal(unit12.pageStart, 74); // printed 75 + (-1) = PDF page 74
+
+  const unit14 = units.find((u) => u.unitNumber === 14);
+  assert.ok(unit14);
+  assert.match(unit14.title, /Looking Ahead!/i);
+  assert.equal(unit14.pageStart, 87);
+  assert.equal(unit14.pageEnd, 95);
+
+  assert.equal(
+    units.some((u) => /check your progress/i.test(u.title)),
+    false,
+    'Review rows must never be parsed as units'
+  );
+});
+
+test('extractR2KeyFromReference resolves raw keys, R2 URLs, and rejects non-storage URLs', () => {
+  assert.equal(
+    extractR2KeyFromReference('course-books/2026/laser-a1-wb.pdf'),
+    'course-books/2026/laser-a1-wb.pdf'
+  );
+  assert.equal(
+    extractR2KeyFromReference('/course-books/2026/book_1.pdf'),
+    'course-books/2026/book_1.pdf'
+  );
+  assert.equal(
+    extractR2KeyFromReference(
+      'https://abc123.r2.cloudflarestorage.com/bis-library/course-books/1234_book%201.pdf?X-Amz-Signature=deadbeef'
+    ),
+    'course-books/1234_book 1.pdf'
+  );
+  assert.equal(
+    extractR2KeyFromReference('https://pub-xyz.r2.dev/library-books/teacher-1/vocab.pdf'),
+    'library-books/teacher-1/vocab.pdf'
+  );
+  assert.equal(extractR2KeyFromReference('data:application/pdf;base64,AAAA'), '');
+  assert.equal(extractR2KeyFromReference('https://www.youtube.com/watch?v=123'), '');
+});
+
+test('buildAdaptivePacingSchedule generates real month dates when switching to January 2027 or November 2026', () => {
+  const units = Array.from({ length: 12 }, (_, idx) => ({
+    unit_number: idx + 1,
+    unit_title: `Unit ${idx + 1}`,
+    page_start: idx * 6 + 1,
+    page_end: idx * 6 + 6,
+  }));
+
+  const janSchedule = buildAdaptivePacingSchedule({
+    units,
+    scheduleDays: 'odd',
+    startDateIso: '2027-01-01',
+    startingUnit: 5,
+    pacingMode: 'balanced',
+    includeWeeklyTests: true,
+  });
+  const janCols = buildJournalCalendarFromSchedule(janSchedule, 5);
+  assert.ok(janCols.length >= 5);
+  assert.ok(
+    janCols.every((c) => /Yan$/i.test(c.date)),
+    `Expected all January 2027 columns to show Yan dates, got: ${janCols.map((c) => c.date).join(', ')}`
+  );
+
+  const novSchedule = buildAdaptivePacingSchedule({
+    units,
+    scheduleDays: 'even',
+    startDateIso: '2026-11-01',
+    startingUnit: 1,
+    pacingMode: 'balanced',
+    includeWeeklyTests: true,
+  });
+  const novCols = buildJournalCalendarFromSchedule(novSchedule, 1);
+  assert.ok(novCols.length >= 5);
+  assert.ok(
+    novCols.every((c) => /Noy$/i.test(c.date)),
+    `Expected all November 2026 columns to show Noy dates, got: ${novCols.map((c) => c.date).join(', ')}`
+  );
+});
+
+

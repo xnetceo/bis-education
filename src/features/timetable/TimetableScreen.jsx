@@ -366,30 +366,11 @@ export default function TimetableScreen() {
                                         <span>{stCount} nafar</span>
                                         {g.room && <span className="tt-lesson-room">• {g.room}</span>}
                                       </span>
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openCurriculumEditorModal(g.id);
-                                        }}
-                                        title="Dars rejasi va mavzuni tahrirlash"
-                                        style={{
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: 3,
-                                          padding: '2px 6px',
-                                          borderRadius: 6,
-                                          border: '1px solid var(--border)',
-                                          background: 'var(--bg-card)',
-                                          color: 'var(--text-main)',
-                                          fontSize: 10.5,
-                                          fontWeight: 700,
-                                          cursor: 'pointer',
-                                        }}
-                                      >
-                                        <BookOpen size={10} />
-                                        <span>{plannedCount > 0 ? `Reja (${plannedCount})` : 'Reja'}</span>
-                                      </button>
+                                      {g.unitCode && (
+                                        <span className="text-[10.5px] font-bold opacity-80">
+                                          {g.unitCode}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                 );

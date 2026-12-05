@@ -420,7 +420,7 @@ export default function LibraryUploadModal({
       });
     } catch (err) {
       if (err?.name !== 'AbortError') {
-        setInlineError(err?.message || 'Fayl yuklanmadi — R2 ulanishini tekshiring');
+        setInlineError(err?.message || "Faylni yuklab bo'lmadi — internet aloqasini tekshiring");
       }
     } finally {
       delete abortControllersRef.current[stateKey];

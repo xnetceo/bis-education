@@ -1,6 +1,13 @@
 import type { Express, Request, Response } from 'express';
 import express from 'express';
-import { getR2PresignedUrl, isR2Configured, validateR2StoragePath } from './r2Storage.ts';
+import {
+  deleteObjectFromR2,
+  deletePrefixFromR2,
+  extractR2KeyFromReference,
+  getR2PresignedUrl,
+  isR2Configured,
+  validateR2StoragePath,
+} from './r2Storage.ts';
 import { broadcastWsEvent } from './wsHub.ts';
 import {
   boolVal,
@@ -15,6 +22,11 @@ import {
   resolveGroupScoped,
 } from './supabaseFallbackMutations.ts';
 import { emitTeacherNotification } from './notificationScheduler.ts';
+import {
+  findActiveLiveSessionForTeacher,
+  finishLiveLessonForTeacher,
+  startLiveLessonForTeacher,
+} from './liveLessonRoutes.ts';
 import { handleDirectSupabaseFallback } from './supabaseFallback.ts';
 import {
   deleteTeacherChatSession,
@@ -908,9 +920,17 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         return;
       }
 
-      // Best-effort cleanup of Supabase Storage files if stored in our buckets
-      for (const fileRef of [row.file_url, row.cover_url]) {
-        const refStr = String(fileRef || '');
+      // Delete files from Cloudflare R2 (when stored in R2) AND best-effort legacy Supabase Storage cleanup
+      let r2Deleted = false;
+      const r2KeysToDelete = new Set<string>();
+      for (const fileRef of [row.file_url, row.cover_url, (row as any).file_path, (row as any).storage_path]) {
+        const refStr = String(fileRef || '').trim();
+        if (!refStr) continue;
+        const r2Key = extractR2KeyFromReference(refStr);
+        if (r2Key) {
+          r2KeysToDelete.add(r2Key);
+          continue;
+        }
         const marker = '/storage/v1/object/public/';
         const idx = refStr.indexOf(marker);
         if (idx !== -1) {
@@ -941,7 +961,24 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       );
       if (!del.ok) return next();
 
-      res.json({ ok: true, deletedId: materialId, message: "Material o'chirildi" });
+      if (isR2Configured()) {
+        for (const key of r2KeysToDelete) {
+          const [otherBooks, otherMats] = await Promise.all([
+            sbRest(cfg, 'GET', `library_books?file_path=eq.${encodeURIComponent(key)}&select=id&limit=1`).catch(() => ({ ok: false, data: [] })),
+            sbRest(cfg, 'GET', `library_materials?file_url=eq.${encodeURIComponent(key)}&select=material_id&limit=1`).catch(() => ({ ok: false, data: [] })),
+          ]);
+          const stillUsed =
+            (otherBooks.ok && Array.isArray(otherBooks.data) && otherBooks.data.length > 0) ||
+            (otherMats.ok && Array.isArray(otherMats.data) && otherMats.data.length > 0);
+          if (!stillUsed) {
+            const ok = await deleteObjectFromR2(key);
+            if (ok) r2Deleted = true;
+          }
+        }
+        deletePrefixFromR2(`book-pages-cache/${materialId.replace(/[^a-zA-Z0-9._-]/g, '_')}/`).catch(() => {});
+      }
+
+      res.json({ ok: true, deletedId: materialId, r2Deleted, message: "Material o'chirildi" });
     } catch {
       return next();
     }
@@ -1292,8 +1329,20 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     const room = firstNonEmpty(row.room_number, '1-xona');
-    let unmarkedSummary = await computeGroupUnmarkedAttendance(groupUUID).catch(() => null);
+    const unmarkedSummary = await computeGroupUnmarkedAttendance(groupUUID).catch(() => null);
+    let liveSessionPayload: any = null;
+    let finishedMeta: any = null;
+
     if (nextLive) {
+      // Persist canonical server-backed LiveLessonSession so countdown survives tab switches & app restarts
+      const startedRes = await startLiveLessonForTeacher({
+        teacherId: teacherUUID,
+        groupId: groupCode,
+        groupName: groupCode,
+        scheduleType: firstNonEmpty(row.schedule_type, row.schedule_days, 'odd'),
+      }).catch(() => null);
+      liveSessionPayload = startedRes?.session || null;
+
       const absentNames: string[] = Array.isArray(unmarkedSummary?.unmarkedNames)
         ? unmarkedSummary.unmarkedNames.filter(Boolean)
         : [];
@@ -1314,22 +1363,57 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         },
         'return=minimal'
       ).catch(() => {});
-    } else if (unmarkedSummary && unmarkedSummary.unmarkedCount > 0 && teacherUUID) {
-      await emitTeacherNotification({
-        teacherId: teacherUUID,
-        groupId: groupUUID,
-        groupCode,
-        type: 'attendance_alert',
-        categoryTag: 'Davomat',
-        title: `${groupCode}: ${unmarkedSummary.unmarkedCount} ta o‘quvchining davomati belgilanmagan`,
-        body: unmarkedSummary.reminderText || `${groupCode} guruhida davomat to‘liq belgilanmadi.`,
-        actionUrl: '/app/journal',
-      }).catch(() => {});
+
+      if (teacherUUID) {
+        await emitTeacherNotification({
+          teacherId: teacherUUID,
+          groupId: groupUUID,
+          groupCode,
+          type: 'lesson_started',
+          categoryTag: 'Dars',
+          title: `Dars boshlandi: ${groupCode}`,
+          body: `${groupCode} (${room}) darsi boshlandi — taymer ishga tushdi.`,
+          actionUrl: '/app/journal',
+        }).catch(() => {});
+      }
+    } else {
+      const existingActive = await findActiveLiveSessionForTeacher(teacherUUID).catch(() => null);
+      if (
+        existingActive &&
+        (existingActive.groupId === groupCode ||
+          existingActive.groupId === groupUUID ||
+          existingActive.groupName.toLowerCase() === groupCode.toLowerCase())
+      ) {
+        finishedMeta = await finishLiveLessonForTeacher({
+          teacherId: teacherUUID,
+          sessionId: existingActive.id,
+          endedEarly: Boolean(req.body?.endedEarly),
+          advanceToNextUnit: req.body?.advanceToNextUnit !== false,
+        }).catch(() => null);
+      }
+
+      if (unmarkedSummary && unmarkedSummary.unmarkedCount > 0 && teacherUUID) {
+        await emitTeacherNotification({
+          teacherId: teacherUUID,
+          groupId: groupUUID,
+          groupCode,
+          type: 'attendance_alert',
+          categoryTag: 'Davomat',
+          title: `${groupCode}: ${unmarkedSummary.unmarkedCount} ta o‘quvchining davomati belgilanmagan`,
+          body: unmarkedSummary.reminderText || `${groupCode} guruhida davomat to‘liq belgilanmadi.`,
+          actionUrl: '/app/journal',
+        }).catch(() => {});
+      }
     }
 
     broadcastWsEvent(
       'group:live_toggled',
-      { groupId: groupCode, groupUuid: groupUUID, live: nextLive },
+      {
+        groupId: groupCode,
+        groupUuid: groupUUID,
+        live: nextLive,
+        liveSession: liveSessionPayload,
+      },
       [teacherUUID]
     );
 
@@ -1338,6 +1422,9 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       live: nextLive,
       isLive: nextLive,
       groupId: groupCode,
+      liveSession: liveSessionPayload,
+      nextUnit: finishedMeta?.nextUnit ?? null,
+      actualDurationMinutes: finishedMeta?.actualDurationMinutes ?? null,
       unmarkedCount: unmarkedSummary?.unmarkedCount ?? 0,
       attendanceReminder: unmarkedSummary?.reminderText ?? '',
       message: nextLive ? `${groupCode} darsi boshlandi` : `${groupCode} darsi yakunlandi`,

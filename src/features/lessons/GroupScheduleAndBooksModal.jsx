@@ -91,7 +91,9 @@ export default function GroupScheduleAndBooksModal({
   onSaveBookUnitKits,
   onDeleteBook,
 }) {
-  const [activeTab, setActiveTab] = useState(initialTab || 'books');
+  const [activeTab, setActiveTab] = useState(
+    initialTab === 'unit_pages' ? 'unit_pages' : 'books'
+  );
 
   const parsedTimes = parseTimeRange(activeGroup?.time);
   const [level, setLevel] = useState(activeGroup?.level || 'Pre-Intermediate B1');
@@ -131,7 +133,7 @@ export default function GroupScheduleAndBooksModal({
 
   useEffect(() => {
     if (!open) return;
-    setActiveTab(initialTab || 'books');
+    setActiveTab(initialTab === 'unit_pages' ? 'unit_pages' : 'books');
   }, [open, initialTab]);
 
   useEffect(() => {
@@ -374,12 +376,11 @@ export default function GroupScheduleAndBooksModal({
           </button>
         </div>
 
-        {/* Focused 3-Tab Segmented Switcher */}
+        {/* Focused 2-Tab Segmented Switcher (Books & Units only) */}
         <div className="px-6 pt-4">
-          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.03] p-1">
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.03] p-1">
             {[
               { id: 'books', label: 'Kitob yuklash', icon: Upload, testId: 'tab-upload-books' },
-              { id: 'schedule', label: 'Dars jadvali', icon: Calendar, testId: 'tab-schedule-only' },
               { id: 'unit_pages', label: `Unitlar (${groupBooks.length})`, icon: Layers, testId: 'tab-unit-page-ranges' },
             ].map((tab) => {
               const Icon = tab.icon;

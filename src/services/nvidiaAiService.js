@@ -859,7 +859,7 @@ export async function requestPresignedUpload({
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data?.ok === false || !data?.uploadUrl || !data?.storageKey) {
     const err = new Error(
-      data?.error || 'R2 ulanish/CORS xatosi: Presigned URL yaratib bo‘lmadi'
+      data?.error || 'Yuklashni boshlab bo‘lmadi — qayta urinib ko‘ring'
     );
     err.code = data?.code || 'R2_CONFIG_ERROR';
     err.status = response.status;
@@ -881,7 +881,7 @@ export function uploadFileDirectToR2({
 } = {}) {
   return new Promise((resolve, reject) => {
     if (!uploadUrl || !file) {
-      reject(new Error('R2 ulanish/CORS xatosi: Yuklash havolasi yoki fayl topilmadi'));
+      reject(new Error('Yuklash fayli topilmadi'));
       return;
     }
     if (signal?.aborted) {
@@ -941,7 +941,7 @@ export function uploadFileDirectToR2({
         const r2Code = xmlCodeMatch ? xmlCodeMatch[1].trim() : 'R2_PUT_HTTP_ERROR';
         const r2Detail = xmlMsgMatch ? ` — ${xmlMsgMatch[1].trim().slice(0, 120)}` : '';
         const err = new Error(
-          `R2 xatosi (HTTP ${xhr.status} · ${r2Code})${r2Detail}`
+          `Faylni yuklab bo‘lmadi (HTTP ${xhr.status})${r2Detail}`
         );
         err.code = r2Code;
         err.status = xhr.status;
@@ -955,9 +955,9 @@ export function uploadFileDirectToR2({
       const err = new Error(
         isOffline
           ? 'Internet aloqasini tekshiring'
-          : 'R2 ulanish/CORS xatosi yoki internet uzildi'
+          : 'Yuklashda tarmoq xatosi yuz berdi, qayta urinib ko‘ring'
       );
-      err.code = isOffline ? 'NETWORK_OFFLINE' : 'R2_CORS_OR_NETWORK_ERROR';
+      err.code = isOffline ? 'NETWORK_OFFLINE' : 'UPLOAD_NETWORK_ERROR';
       reject(err);
     };
 
@@ -966,7 +966,45 @@ export function uploadFileDirectToR2({
 }
 
 /**
- * 1-Hop Direct Presigned PUT Step 3: Confirm object in R2 via HeadObject and persist lightweight metadata to Supabase DB.
+ * Computes a fast browser-side SHA-256 hex fingerprint of a File/Blob for instant deduplication.
+ */
+export async function computeFileSha256Hex(file) {
+  try {
+    if (!file || typeof crypto === 'undefined' || !crypto.subtle) return '';
+    // Only hash up to 80MB files to keep browser memory safe
+    if (Number(file.size || 0) > 80 * 1024 * 1024) return '';
+    const buf = await file.arrayBuffer();
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Checks if an identical file (by SHA-256 + size) already exists in storage; if so,
+ * instantly attaches it and clones its already-extracted Units without re-uploading!
+ */
+export async function checkDuplicateLibraryBook(payload = {}, { signal } = {}) {
+  try {
+    const response = await fetch(resolveApiUrl('/api/library/books/check-duplicate'), {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload || {}),
+      signal,
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data?.ok === false) return { deduplicated: false };
+    return data;
+  } catch {
+    return { deduplicated: false };
+  }
+}
+
+/**
+ * 1-Hop Direct Presigned PUT Step 3: Confirm uploaded file and persist metadata to DB.
  */
 export async function confirmLibraryBookUpload(payload = {}, { signal } = {}) {
   const response = await fetch(resolveApiUrl('/api/library/books/confirm'), {
@@ -978,9 +1016,9 @@ export async function confirmLibraryBookUpload(payload = {}, { signal } = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data?.ok === false) {
     const err = new Error(
-      data?.error || data?.message || 'R2 ulanish/CORS xatosi: Kitob tasdiqlanmadi'
+      data?.error || data?.message || 'Kitobni saqlab bo‘lmadi, qayta urinib ko‘ring'
     );
-    err.code = data?.code || 'R2_CONFIRM_FAILED';
+    err.code = data?.code || 'UPLOAD_CONFIRM_FAILED';
     err.status = response.status;
     throw err;
   }

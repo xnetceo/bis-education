@@ -51,6 +51,8 @@ import {
   getR2PresignedUrl,
   getObjectBufferFromR2,
   deleteObjectFromR2,
+  deletePrefixFromR2,
+  extractR2KeyFromReference,
   isR2Configured,
   normalizeR2Prefix,
   createR2PresignedPutUrl,
@@ -2545,18 +2547,22 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       workbook: "Qo'shimcha mashqlar",
     };
 
+    const fileSha256 = String(body.fileSha256 || body.sha256 || '').trim().toLowerCase();
     const startingUnit = Math.max(1, Math.min(60, Number(body.startingUnit || body.starting_unit) || 1));
+    const requestedTotalUnits = Number(body.totalUnits || body.total_units) || 0;
+    const initialUnitsCount = requestedTotalUnits > 0 ? Math.min(60, requestedTotalUnits) : 1;
     const initialAnalysis = {
       bookType,
       book_type: bookType,
       bookTypeLabel: bookTypeLabelMap[bookType] || 'Asosiy darslik',
       fileSizeBytes: headCheck.contentLength || Number(body.fileSize || 0) || 0,
+      fileSha256: fileSha256 || undefined,
       mimeType: headCheck.contentType || mimeType,
       r2_key: canonicalStorageKey,
       startingUnit,
       starting_unit: startingUnit,
-      totalUnits,
-      total_units: totalUnits,
+      totalUnits: initialUnitsCount,
+      total_units: initialUnitsCount,
       curriculumSource: isCenterBook ? 'center_standard' : 'teacher',
       courseDurationMonths: Number(body.courseDurationMonths || 0) || undefined,
       levelCode: String(body.level || '').trim() || undefined,
@@ -2569,7 +2575,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       is_center_book: isCenterBook,
       title: safeTitle,
       file_path: canonicalStorageKey,
-      total_units: totalUnits,
+      total_units: initialUnitsCount,
       total_lessons: totalLessons,
       status: 'indexing',
       analysis_json: initialAnalysis,
@@ -2759,11 +2765,14 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
         if (persistedToSupabase) {
           if (chunkRows.length > 0) {
+            await sbRest(cfg, 'DELETE', `library_chunks?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {});
             for (let i = 0; i < chunkRows.length; i += 25) {
               await sbRest(cfg, 'POST', 'library_chunks', chunkRows.slice(i, i + 25), 'return=minimal').catch(() => {});
             }
           }
           if (frozenKits.length > 0) {
+            // Wipe any stale/old kit rows first so exact real unit count (e.g. 14 or 20) replaces everything cleanly
+            await sbRest(cfg, 'DELETE', `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {});
             await sbRest(
               cfg,
               'POST',
@@ -2772,7 +2781,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
               'resolution=merge-duplicates,return=minimal'
             ).catch(() => {});
           }
-          await sbRest(
+          const patchRes = await sbRest(
             cfg,
             'PATCH',
             `library_books?id=eq.${encodeURIComponent(bookId)}`,
@@ -2782,7 +2791,17 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
               analysis_json: frozenAnalysis,
             },
             'return=minimal'
-          ).catch(() => {});
+          ).catch(() => ({ ok: false }));
+          if (!patchRes.ok) {
+            // Retry without analysis_json if older schema doesn't expose it, so status NEVER gets stuck on 'indexing'!
+            await sbRest(
+              cfg,
+              'PATCH',
+              `library_books?id=eq.${encodeURIComponent(bookId)}`,
+              { status: 'ready', total_units: finalUnitsCount },
+              'return=minimal'
+            ).catch(() => {});
+          }
         }
 
         // Automatically bind main_textbook total_units & startingUnit to group_unit_progress
@@ -2818,8 +2837,181 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
             'return=minimal'
           ).catch(() => {});
         }
+        const st = readLocalStore();
+        const bIdx = st.books.findIndex((b) => b.id === bookId);
+        if (bIdx >= 0) {
+          st.books[bIdx].status = 'ready';
+          writeLocalStore(st);
+        }
       }
     })();
+  });
+
+  // SHA-256 Content-Hash Deduplication: if identical book file already exists in R2/DB,
+  // bind it & clone its already-scanned book_unit_kits in <300ms WITHOUT re-uploading a single byte!
+  app.post('/api/library/books/check-duplicate', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherId = resolveTeacherUuid(user);
+    const body = req.body || {};
+    const sha256 = String(body.sha256 || body.fileSha256 || '').trim().toLowerCase();
+    const fileSize = Number(body.fileSize || body.fileSizeBytes || 0);
+    const groupId = String(body.groupId || '').trim() || null;
+    const attachIfFound = body.attachIfFound !== false;
+
+    if (!sha256 || sha256.length < 32) {
+      res.json({ ok: true, deduplicated: false });
+      return;
+    }
+
+    const cfg = deps.resolveSupabaseConfig();
+    let matchedBook: any = null;
+
+    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+      const bRes = await sbRest(
+        cfg,
+        'GET',
+        `library_books?or=(teacher_id.eq.${encodeURIComponent(teacherId)},is_center_book.eq.true)&order=created_at.desc&limit=120`
+      );
+      if (bRes.ok && Array.isArray(bRes.data)) {
+        matchedBook = bRes.data.find((b: any) => {
+          const storedHash = String(b?.analysis_json?.fileSha256 || '').trim().toLowerCase();
+          if (!storedHash || storedHash !== sha256) return false;
+          const storedSize = Number(b?.analysis_json?.fileSizeBytes || 0);
+          return !fileSize || !storedSize || storedSize === fileSize;
+        });
+      }
+    }
+
+    if (!matchedBook) {
+      const localStore = readLocalStore();
+      matchedBook = localStore.books.find((b: any) => {
+        const storedHash = String(b?.analysis_json?.fileSha256 || '').trim().toLowerCase();
+        if (!storedHash || storedHash !== sha256) return false;
+        const storedSize = Number(b?.analysis_json?.fileSizeBytes || 0);
+        return !fileSize || !storedSize || storedSize === fileSize;
+      });
+    }
+
+    if (!matchedBook) {
+      res.json({ ok: true, deduplicated: false });
+      return;
+    }
+
+    const canonicalKey = extractR2KeyFromReference(matchedBook?.analysis_json?.r2_key || matchedBook?.file_path);
+    if (!canonicalKey) {
+      res.json({ ok: true, deduplicated: false });
+      return;
+    }
+
+    // Verify object genuinely still exists in R2 before deduplicating
+    if (isR2Configured()) {
+      const head = await headObjectInR2(canonicalKey);
+      if (!head.exists) {
+        res.json({ ok: true, deduplicated: false });
+        return;
+      }
+    }
+
+    if (!attachIfFound || !groupId) {
+      res.json({ ok: true, deduplicated: true, existingBook: matchedBook });
+      return;
+    }
+
+    // Reuse existing R2 file + clone already-extracted book_unit_kits immediately!
+    const newBookId = crypto.randomUUID();
+    const rawBookType = String(body.bookType || body.book_type || matchedBook?.analysis_json?.bookType || 'main_textbook').toLowerCase();
+    const allowedBookTypes = new Set(['main_textbook', 'vocabulary', 'reading', 'workbook']);
+    const bookType = allowedBookTypes.has(rawBookType) ? rawBookType : 'main_textbook';
+    const startingUnit = Math.max(1, Math.min(60, Number(body.startingUnit || body.starting_unit) || 1));
+    const safeTitle = String(body.title || matchedBook.title || 'Darslik').trim();
+    const nowIso = getTashkentNow().iso;
+
+    const clonedAnalysis = {
+      ...(matchedBook.analysis_json || {}),
+      bookType,
+      book_type: bookType,
+      startingUnit,
+      starting_unit: startingUnit,
+      r2_key: canonicalKey,
+      fileSha256: sha256,
+      deduplicatedFromBookId: matchedBook.id,
+    };
+
+    const clonedRecord = {
+      id: newBookId,
+      teacher_id: teacherId,
+      group_id: groupId,
+      is_center_book: false,
+      title: safeTitle,
+      file_path: canonicalKey,
+      total_units: Math.max(1, Number(matchedBook.total_units || clonedAnalysis.totalUnits) || 1),
+      total_lessons: Math.max(1, Number(matchedBook.total_lessons) || 12),
+      status: 'ready',
+      analysis_json: clonedAnalysis,
+      created_at: nowIso,
+    };
+
+    let copiedKitsCount = 0;
+    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+      const ins = await sbRest(cfg, 'POST', 'library_books', clonedRecord, 'return=representation');
+      if (!ins.ok && !isMissingTableError(ins)) {
+        const { analysis_json: _omit, ...minRec } = clonedRecord;
+        await sbRest(cfg, 'POST', 'library_books', minRec, 'return=minimal').catch(() => {});
+      }
+      if (isUuid(matchedBook.id)) {
+        const srcKits = await sbRest(
+          cfg,
+          'GET',
+          `book_unit_kits?book_id=eq.${encodeURIComponent(matchedBook.id)}&order=unit_number.asc&limit=60`
+        );
+        if (srcKits.ok && Array.isArray(srcKits.data) && srcKits.data.length > 0) {
+          const clonedKits = srcKits.data.map((k: any) => ({
+            ...k,
+            id: crypto.randomUUID(),
+            book_id: newBookId,
+            book_title: safeTitle,
+          }));
+          copiedKitsCount = clonedKits.length;
+          await sbRest(
+            cfg,
+            'POST',
+            'book_unit_kits?on_conflict=book_id,unit_number',
+            clonedKits,
+            'resolution=merge-duplicates,return=minimal'
+          ).catch(() => {});
+        }
+      }
+      if (bookType === 'main_textbook') {
+        await upsertGroupUnitProgress(cfg, teacherId, {
+          groupId,
+          bookId: newBookId,
+          currentUnit: Math.min(clonedRecord.total_units, startingUnit),
+          totalUnits: clonedRecord.total_units,
+          bookTitle: safeTitle,
+        }).catch(() => {});
+      }
+    }
+
+    const st = readLocalStore();
+    st.books.unshift(clonedRecord);
+    writeLocalStore(st);
+
+    res.status(201).json({
+      ok: true,
+      deduplicated: true,
+      copiedKitsCount,
+      book: {
+        ...clonedRecord,
+        bookType,
+        book_type: bookType,
+        r2_key: canonicalKey,
+        streamUrl: `/api/media/stream/${encodeURIComponent(newBookId)}`,
+      },
+    });
   });
 
   // Delete book + R2 object + DB rows (supports cancel/cleanup and library removal)
@@ -2840,6 +3032,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let filePath = '';
+    let r2KeyCandidate = '';
 
     if (cfg.url && cfg.serviceKey && isUuid(bookId)) {
       const existing = await sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`);
@@ -2850,6 +3043,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           return;
         }
         filePath = String(row.file_path || '').trim();
+        r2KeyCandidate = extractR2KeyFromReference(row?.analysis_json?.r2_key || filePath);
         await Promise.all([
           sbRest(cfg, 'DELETE', `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {}),
           sbRest(cfg, 'DELETE', `library_chunks?book_id=eq.${encodeURIComponent(bookId)}`, undefined, 'return=minimal').catch(() => {}),
@@ -2863,20 +3057,48 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const localBook = store.books.find((b) => b.id === bookId);
     if (localBook && (isAdmin || localBook.teacher_id === teacherId)) {
       if (!filePath) filePath = String(localBook.file_path || '').trim();
+      if (!r2KeyCandidate) {
+        r2KeyCandidate = extractR2KeyFromReference((localBook as any)?.analysis_json?.r2_key || filePath);
+      }
       store.books = store.books.filter((b) => b.id !== bookId);
       store.chunks = store.chunks.filter((c) => c.book_id !== bookId);
       store.schedules = store.schedules.filter((s) => s.book_id !== bookId);
       writeLocalStore(store);
     }
 
+    // Reference-counted R2 deletion: delete original PDF from R2 if NO other group/book references it,
+    // and ALWAYS purge this book's rendered page cache prefix from R2!
     let r2Deleted = false;
-    if (filePath && !filePath.startsWith('http://') && !filePath.startsWith('https://')) {
-      if (isR2Configured()) {
-        r2Deleted = await deleteObjectFromR2(filePath);
+    let r2CacheDeleted = 0;
+    if (isR2Configured()) {
+      const cleanBookSeg = bookId.replace(/[^a-zA-Z0-9._-]/g, '_');
+      r2CacheDeleted = await deletePrefixFromR2(`book-pages-cache/${cleanBookSeg}/`);
+      const targetKey = r2KeyCandidate || extractR2KeyFromReference(filePath);
+      if (targetKey) {
+        let stillReferencedElsewhere = false;
+        if (cfg.url && cfg.serviceKey) {
+          const refs = await sbRest(
+            cfg,
+            'GET',
+            `library_books?file_path=eq.${encodeURIComponent(targetKey)}&select=id&limit=1`
+          ).catch(() => ({ ok: false, data: [] }));
+          if (refs.ok && Array.isArray(refs.data) && refs.data.length > 0) {
+            stillReferencedElsewhere = true;
+          }
+        }
+        if (!stillReferencedElsewhere) {
+          const stNow = readLocalStore();
+          if (stNow.books.some((b) => b.id !== bookId && extractR2KeyFromReference(b.file_path) === targetKey)) {
+            stillReferencedElsewhere = true;
+          }
+        }
+        if (!stillReferencedElsewhere) {
+          r2Deleted = await deleteObjectFromR2(targetKey);
+        }
       }
     }
 
-    res.json({ ok: true, id: bookId, r2Deleted });
+    res.json({ ok: true, id: bookId, r2Deleted, r2CacheDeleted });
   });
 
   app.get('/api/library/books', async (req: Request, res: Response) => {
@@ -3191,8 +3413,9 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     cfg: { url: string; serviceKey: string },
     bookId: string,
     bookTitleFallback = 'Darslik',
-    totalUnitsFallback = 12,
-    knownUnitTitles: string[] = []
+    totalUnitsFallback = 1,
+    knownUnitTitles: string[] = [],
+    totalPagesFallback = 1
   ): Promise<any[]> {
     if (isUuid(bookId)) {
       const existingRes = await sbRest(
@@ -3237,27 +3460,34 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         return upgraded;
       }
 
-      // Seed once from existing chunks or book metadata
+      // Seed ONLY if book is not currently indexing; NEVER invent fake 12-unit / 96-page ranges!
       const chunksRes = await sbRest(
         cfg,
         'GET',
         `library_chunks?book_id=eq.${encodeURIComponent(bookId)}&select=unit_number,page_number,content,metadata&order=page_number.asc&limit=80`
       );
       const dbChunks = chunksRes.ok && Array.isArray(chunksRes.data) ? chunksRes.data : [];
+      const realTotalPages = Math.max(1, Number(totalPagesFallback) || 1);
       const unitCount = Math.max(
         1,
-        Math.min(40, knownUnitTitles.length || Number(totalUnitsFallback) || 12)
+        Math.min(40, knownUnitTitles.length || Number(totalUnitsFallback) || 1)
       );
+      const pagesPerUnit = Math.max(1, Math.floor(realTotalPages / unitCount));
       const unitsToBuild = Array.from({ length: unitCount }, (_, idx) => {
         const uNum = idx + 1;
         const unitCh = dbChunks.find((c: any) => Number(c.unit_number) === uNum);
+        const calcStart = Number(unitCh?.page_number) || idx * pagesPerUnit + 1;
+        const calcEnd =
+          idx === unitCount - 1
+            ? Math.max(calcStart, realTotalPages)
+            : Math.max(calcStart, Math.min(realTotalPages, (idx + 1) * pagesPerUnit));
         return {
           unitNumber: uNum,
           title:
             knownUnitTitles[idx] ||
             String(unitCh?.metadata?.unitLabel || `Unit ${uNum}`),
-          pageStart: Number(unitCh?.page_number) || idx * 8 + 1,
-          pageEnd: (Number(unitCh?.page_number) || idx * 8 + 1) + 7,
+          pageStart: Math.min(realTotalPages, calcStart),
+          pageEnd: Math.min(realTotalPages, calcEnd),
           sampleExcerpt: String(unitCh?.content || '').slice(0, 240),
         };
       });
@@ -3282,16 +3512,18 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       return seeded;
     }
 
-    // Non-UUID library material fallback (deterministic, 0 AI tokens)
-    const safeCount = Math.max(1, Math.min(24, knownUnitTitles.length || Number(totalUnitsFallback) || 12));
+    // Non-UUID library material fallback (deterministic, 0 AI tokens, honest page span)
+    const realTotalPages = Math.max(1, Number(totalPagesFallback) || 1);
+    const safeCount = Math.max(1, Math.min(40, knownUnitTitles.length || Number(totalUnitsFallback) || 1));
+    const perUnit = Math.max(1, Math.floor(realTotalPages / safeCount));
     return buildFrozenBookUnitKits({
       bookId,
       bookTitle: bookTitleFallback,
       units: Array.from({ length: safeCount }, (_, idx) => ({
         unitNumber: idx + 1,
         title: knownUnitTitles[idx] || `Unit ${idx + 1}`,
-        pageStart: idx * 8 + 1,
-        pageEnd: (idx + 1) * 8,
+        pageStart: Math.min(realTotalPages, idx * perUnit + 1),
+        pageEnd: idx === safeCount - 1 ? realTotalPages : Math.min(realTotalPages, (idx + 1) * perUnit),
       })),
       chunks: [],
     });
@@ -3311,7 +3543,9 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
     const cfg = deps.resolveSupabaseConfig();
     let bookTitle = 'Darslik';
-    let totalUnits = 12;
+    let totalUnits = 1;
+    let totalPages = 1;
+    let bookStatus = 'ready';
     let knownTitles: string[] = [];
 
     if (isUuid(bookId)) {
@@ -3326,7 +3560,15 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         return;
       }
       bookTitle = String(bk?.title || mat?.title || bookTitle);
-      totalUnits = Number(bk?.total_units || bk?.analysis_json?.total_units || bk?.analysis_json?.totalUnits || 12);
+      bookStatus = String(bk?.status || 'ready').toLowerCase();
+      totalPages = Math.max(
+        1,
+        Number(bk?.analysis_json?.totalPages || bk?.analysis_json?.total_pages || mat?.pages || 1)
+      );
+      totalUnits = Math.max(
+        1,
+        Number(bk?.total_units || bk?.analysis_json?.total_units || bk?.analysis_json?.totalUnits || 1)
+      );
       if (Array.isArray(bk?.analysis_json?.unitTitles)) {
         knownTitles = bk.analysis_json.unitTitles;
       } else if (Array.isArray(bk?.analysis_json?.units)) {
@@ -3334,9 +3576,29 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       } else if (Array.isArray(mat?.analysis_json?.units)) {
         knownTitles = mat.analysis_json.units.map((u: any) => String(u?.title || '').trim()).filter(Boolean);
       }
+
+      // If book is still indexing in background, NEVER poison book_unit_kits with fake 12-unit/96-page rows!
+      if (bookStatus === 'indexing') {
+        const curRes = await sbRest(
+          cfg,
+          'GET',
+          `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}&order=unit_number.asc&limit=60`
+        );
+        if (!curRes.ok || !Array.isArray(curRes.data) || curRes.data.length === 0) {
+          res.json({
+            ok: true,
+            bookId,
+            bookTitle,
+            indexing: true,
+            totalUnits: 0,
+            kits: [],
+          });
+          return;
+        }
+      }
     }
 
-    const rawKits = await loadOrSeedFrozenUnitKits(cfg, bookId, bookTitle, totalUnits, knownTitles);
+    const rawKits = await loadOrSeedFrozenUnitKits(cfg, bookId, bookTitle, totalUnits, knownTitles, totalPages);
     // Scrub any legacy binary/Latin-1 garbled summary_uz rows on read and hydrate sub_units
     const kits = rawKits.map((k: any) => {
       const uNum = Math.max(1, Number(k?.unit_number) || 1);
@@ -3369,6 +3631,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       ok: true,
       bookId,
       bookTitle,
+      indexing: false,
       totalUnits: kits.length || totalUnits,
       kits,
     });

@@ -11,6 +11,35 @@ if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
 
 const MAX_OBJECT_URL_CACHE = 28;
 const DEFAULT_RENDER_DPI = 200;
+const MAX_PDF_BUFFER_CACHE = 5;
+const globalPdfBufferCache = new Map();
+
+function readCachedPdfBytes(cacheKey) {
+  if (!cacheKey || !globalPdfBufferCache.has(cacheKey)) return null;
+  const hit = globalPdfBufferCache.get(cacheKey);
+  globalPdfBufferCache.delete(cacheKey);
+  globalPdfBufferCache.set(cacheKey, hit);
+  // Return a fresh copy so pdf.js worker transfer never detaches our cached Uint8Array
+  return hit.slice(0);
+}
+
+function writeCachedPdfBytes(cacheKey, arrayBuffer) {
+  if (!cacheKey || !arrayBuffer) return;
+  try {
+    const copy = new Uint8Array(arrayBuffer).slice(0);
+    if (copy.byteLength < 64) return;
+    if (globalPdfBufferCache.has(cacheKey)) {
+      globalPdfBufferCache.delete(cacheKey);
+    }
+    globalPdfBufferCache.set(cacheKey, copy);
+    while (globalPdfBufferCache.size > MAX_PDF_BUFFER_CACHE) {
+      const oldest = globalPdfBufferCache.keys().next().value;
+      globalPdfBufferCache.delete(oldest);
+    }
+  } catch {
+    // ignore cache write failure
+  }
+}
 
 function hexToRgba(hex, alpha) {
   const clean = String(hex || '#FACC15').replace('#', '');
@@ -81,7 +110,7 @@ export default function PdfPageViewer({
   const totalPagesRef = useRef(totalPages);
   totalPagesRef.current = totalPages;
 
-  const [renderMode, setRenderMode] = useState('server'); // 'server' | 'pdfjs'
+  const [renderMode, setRenderMode] = useState('pdfjs'); // 'pdfjs' primary (full book loaded once -> instant page flips) | 'server' fallback
   const [leftImageUrl, setLeftImageUrl] = useState('');
   const [rightImageUrl, setRightImageUrl] = useState('');
   const [serverLoading, setServerLoading] = useState(false);
@@ -116,14 +145,14 @@ export default function PdfPageViewer({
     return () => window.removeEventListener('resize', update);
   }, [layoutDepsKey]);
 
-  // Reset render mode & caches cleanly when switching books
+  // Reset render mode & caches cleanly when switching books (primary = instant full-book pdfjs)
   useEffect(() => {
     setViewerError('');
     setLeftImageUrl('');
     setRightImageUrl('');
-    setRenderMode(canUseServerRender ? 'server' : 'pdfjs');
+    setRenderMode('pdfjs');
     pageTextCacheRef.current = {};
-  }, [bookId, canUseServerRender]);
+  }, [bookId, storagePath]);
 
   // Revoke all object URLs on unmount
   useEffect(() => {
@@ -345,10 +374,10 @@ export default function PdfPageViewer({
     if (alreadyCached) {
       void loadCurrentPages();
     } else {
-      // Short 75ms debounce coalesces rapid consecutive clicks (e.g. clicking Next 5 times fast)
+      // Short 45ms debounce coalesces rapid consecutive clicks without sluggish lag
       debounceTimer = window.setTimeout(() => {
         void loadCurrentPages();
-      }, 75);
+      }, 45);
     }
 
     return () => {
@@ -380,8 +409,11 @@ export default function PdfPageViewer({
 
     const loadPdfJsDoc = async () => {
       try {
-        let arrayBuffer = null;
-        if (storagePath || bookId) {
+        const bufferCacheKey = bookId || storagePath || (rawUrl ? rawUrl.slice(0, 120) : '');
+        const cachedBytes = readCachedPdfBytes(bufferCacheKey);
+        let arrayBuffer = cachedBytes ? cachedBytes.buffer : null;
+
+        if (!arrayBuffer && (storagePath || bookId)) {
           try {
             arrayBuffer = await fetchMediaStreamBuffer(storagePath, bookId);
           } catch {
@@ -407,6 +439,10 @@ export default function PdfPageViewer({
           throw new Error('PDF fayli topilmadi');
         }
 
+        if (!cachedBytes && bufferCacheKey) {
+          writeCachedPdfBytes(bufferCacheKey, arrayBuffer);
+        }
+
         const loadingTask = pdfjsLib.getDocument(buildPdfJsDocumentOptions(arrayBuffer));
         const doc = await loadingTask.promise;
         if (cancelled) {
@@ -416,11 +452,16 @@ export default function PdfPageViewer({
         pdfDocRef.current?.destroy?.();
         pdfDocRef.current = doc;
         onTotalPagesChange?.(doc.numPages || 1);
-        onRenderEngineInfo?.({ mode: 'pdfjs', engine: 'pdfjs-wasm-hidpi' });
+        onRenderEngineInfo?.({ mode: 'pdfjs', engine: 'pdfjs-instant-fullbook' });
         setPdfjsReady(true);
       } catch (err) {
         if (!cancelled) {
-          setViewerError(err?.message || "PDF hujjatini ochib bo'lmadi");
+          if (canUseServerRender) {
+            setRenderMode('server');
+            setViewerError('');
+          } else {
+            setViewerError(err?.message || "PDF hujjatini ochib bo'lmadi");
+          }
         }
       } finally {
         if (!cancelled) setPdfjsLoading(false);
@@ -431,7 +472,7 @@ export default function PdfPageViewer({
     return () => {
       cancelled = true;
     };
-  }, [renderMode, storagePath, bookId, rawUrl, onTotalPagesChange, onRenderEngineInfo]);
+  }, [renderMode, storagePath, bookId, rawUrl, canUseServerRender, onTotalPagesChange, onRenderEngineInfo]);
 
   // Fallback pdfjs-dist >= 2x HiDPI Canvas Renderer
   const renderFallbackCanvases = useCallback(async () => {

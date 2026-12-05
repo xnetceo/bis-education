@@ -520,25 +520,47 @@ body.theme-dark .gradebook-table thead th.matrix-date-th {
 }
 
 .btn-green {
-  background: #10B981 !important;
-  color: #FFFFFF !important;
-  border-color: #059669 !important;
+  background: rgba(16, 185, 129, 0.12) !important;
+  color: #047857 !important;
+  border: 1px solid rgba(16, 185, 129, 0.35) !important;
 }
 
 .btn-green:hover {
-  background: #059669 !important;
-  color: #FFFFFF !important;
+  background: rgba(16, 185, 129, 0.2) !important;
+  color: #065F46 !important;
+}
+
+body.theme-dark .btn-green {
+  background: rgba(16, 185, 129, 0.18) !important;
+  color: #6EE7B7 !important;
+  border: 1px solid rgba(52, 211, 153, 0.38) !important;
+}
+
+body.theme-dark .btn-green:hover {
+  background: rgba(16, 185, 129, 0.28) !important;
+  color: #A7F3D0 !important;
 }
 
 .btn-red {
-  background: #E11D48 !important;
-  color: #FFFFFF !important;
-  border-color: #BE123C !important;
+  background: rgba(244, 63, 94, 0.1) !important;
+  color: #BE123C !important;
+  border: 1px solid rgba(244, 63, 94, 0.32) !important;
 }
 
 .btn-red:hover {
-  background: #BE123C !important;
-  color: #FFFFFF !important;
+  background: rgba(244, 63, 94, 0.18) !important;
+  color: #9F1239 !important;
+}
+
+body.theme-dark .btn-red {
+  background: rgba(244, 63, 94, 0.16) !important;
+  color: #FDA4AF !important;
+  border: 1px solid rgba(251, 113, 133, 0.38) !important;
+}
+
+body.theme-dark .btn-red:hover {
+  background: rgba(244, 63, 94, 0.26) !important;
+  color: #FECDD3 !important;
 }
 
 .in-day-pill.active {
@@ -1038,9 +1060,9 @@ body.theme-dark .matrix-merge-btn.is-active {
 }
 
 .matrix-sched-badge.is-live {
-  background: #FEF2F2;
-  border-color: #FECDD3;
-  color: #BE123C;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.32);
+  color: #047857;
 }
 
 .matrix-sched-badge.is-ready {
@@ -1062,9 +1084,9 @@ body.theme-dark .matrix-sched-badge {
 }
 
 body.theme-dark .matrix-sched-badge.is-live {
-  background: rgba(225, 29, 72, 0.16);
-  border-color: rgba(244, 63, 94, 0.45);
-  color: #FDA4AF;
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.38);
+  color: #6EE7B7;
 }
 
 body.theme-dark .matrix-sched-badge.is-ready {

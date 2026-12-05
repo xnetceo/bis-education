@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   ZoomIn,
@@ -34,6 +35,7 @@ import { extractStoragePath } from '../../services/chatMediaCache';
 import { getYouTubeEmbedUrl } from './libraryUtils';
 import { ReaderArtifactViewer } from './ReaderArtifactViewer';
 import { getBookTypeMeta } from './lessonUploadUtils';
+import { readCachedBookUnitKits } from './MyLessonsScreen';
 import PdfPageViewer from './PdfPageViewer';
 import BookAiSidePanel from './BookAiSidePanel';
 
@@ -174,12 +176,8 @@ export default function FullscreenClassroomReader({
     };
   }, [material?.id]);
 
-  // Enter browser Fullscreen API automatically when opened
+  // Track browser Fullscreen state (native fullscreen entered only via user click to avoid console warnings)
   useEffect(() => {
-    const el = containerRef.current;
-    if (el && typeof el.requestFullscreen === 'function' && !document.fullscreenElement) {
-      el.requestFullscreen().catch(() => {});
-    }
     const handleFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', handleFsChange);
     return () => {
@@ -345,38 +343,46 @@ export default function FullscreenClassroomReader({
 
   if (!material) return null;
 
-  return (
+  const readerNode = (
     <div
       ref={containerRef}
       id="fullscreenClassroomReader"
       data-testid="fullscreen-classroom-reader"
-      className="fixed inset-0 z-[1500] flex flex-col bg-[#0D1117] text-slate-100 select-none"
+      className="fixed inset-0 z-[1500] w-screen h-screen max-w-none overflow-hidden flex flex-col bg-[#0D1117] text-slate-100 select-none"
     >
-      {/* Compact Pro Classroom Header */}
-      <header className="flex items-center justify-between gap-1.5 px-3 py-1.5 border-b border-white/[0.08] bg-[#161B22] shrink-0 flex-wrap">
+      {/* Compact Pro Classroom Header — Zero Left/Right Clipping */}
+      <header
+        data-testid="reader-topbar-header"
+        className="w-full min-w-0 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.08] bg-[#161B22] shrink-0 overflow-x-auto"
+      >
         {/* Left: Book Title + Group + Multi-Book Switcher */}
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        <div className="flex items-center gap-2 min-w-0 shrink overflow-hidden">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
             <BookOpen size={14} />
           </div>
-          <div className="min-w-0">
-            <div className="text-[12.5px] font-bold text-white truncate max-w-[155px] xl:max-w-[190px]">
+          <div className="min-w-0 overflow-hidden">
+            <div
+              data-testid="reader-book-title"
+              className="text-[12.5px] font-bold text-white truncate max-w-[160px] xl:max-w-[210px]"
+            >
               {material.title}
             </div>
-            <div className="flex items-center gap-1 text-[10.5px] text-slate-400 truncate">
+            <div className="flex items-center gap-1 text-[10.5px] text-slate-400 min-w-0 overflow-hidden">
               <Users size={10} className="text-indigo-300 shrink-0" />
-              <span className="font-semibold text-indigo-200">{activeGroup?.name || 'Darslik'}</span>
+              <span className="font-semibold text-indigo-200 truncate max-w-[105px]">
+                {activeGroup?.name || 'Darslik'}
+              </span>
               {activeUnitBadge ? (
                 <>
-                  <span>·</span>
-                  <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
+                  <span className="shrink-0">·</span>
+                  <span className="text-emerald-300 font-semibold truncate max-w-[130px]">
                     {activeUnitBadge}
                   </span>
                 </>
               ) : (
                 <>
-                  <span>·</span>
-                  <span className="text-sky-300 font-semibold tabular-nums">{page}-bet</span>
+                  <span className="shrink-0">·</span>
+                  <span className="text-sky-300 font-semibold tabular-nums shrink-0">{page}-bet</span>
                 </>
               )}
             </div>
@@ -385,7 +391,7 @@ export default function FullscreenClassroomReader({
           {Array.isArray(groupBooks) && groupBooks.length > 1 && (
             <div
               data-testid="reader-group-books-switcher"
-              className="inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] p-1 ml-1 flex-wrap"
+              className="inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5 ml-1 shrink-0"
             >
               {groupBooks.map((gb) => {
                 const isSelected = gb?.id === material?.id;
@@ -395,18 +401,25 @@ export default function FullscreenClassroomReader({
                     key={gb.id}
                     type="button"
                     onClick={() => {
+                      const targetU = Number(initialUnit || activeGroup?.currentUnit || 1);
+                      const cachedKits = readCachedBookUnitKits(gb.id) || [];
+                      const matchedKit =
+                        cachedKits.find((k) => Number(k?.unit_number) === targetU) ||
+                        cachedKits[0] ||
+                        null;
+                      const jumpP = Math.max(1, Number(matchedKit?.page_start) || 1);
                       setActiveMaterial(gb);
-                      setPage(1);
-                      setPageInput('1');
+                      setPage(jumpP);
+                      setPageInput(String(jumpP));
                     }}
-                    className={`inline-flex items-center gap-1.5 h-6 px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-indigo-600 text-white'
                         : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
                     }`}
                   >
-                    <span className="truncate max-w-[120px]">{gb.title}</span>
-                    <span className="text-[9.5px] opacity-80">({meta.label})</span>
+                    <span className="truncate max-w-[100px]">{gb.title}</span>
+                    <span className="text-[9.5px] opacity-80 hidden 2xl:inline">({meta.label})</span>
                   </button>
                 );
               })}
@@ -414,8 +427,8 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread, Optional Scan Enhance */}
-        <div className="flex items-center gap-1.5 flex-wrap">
+        {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
             <button
               type="button"
@@ -536,8 +549,8 @@ export default function FullscreenClassroomReader({
           </div>
         </div>
 
-        {/* Right: Timer, 3-Mode Layout Switcher, Fullscreen & Close */}
-        <div className="flex items-center gap-1.5 relative">
+        {/* Right: Timer, Assistant, Fullscreen & Close */}
+        <div className="flex items-center gap-1.5 relative shrink-0">
           <div className="relative">
             <button
               type="button"
@@ -850,4 +863,8 @@ export default function FullscreenClassroomReader({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' && document.body
+    ? createPortal(readerNode, document.body)
+    : readerNode;
 }

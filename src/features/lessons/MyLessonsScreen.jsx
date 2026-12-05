@@ -20,6 +20,8 @@ import {
 import { usePlatform } from '../platform/PlatformContext';
 import {
   attachExistingBookToGroup,
+  checkDuplicateLibraryBook,
+  computeFileSha256Hex,
   confirmLibraryBookUpload,
   deleteLibraryBook,
   deleteMediaObject,
@@ -213,54 +215,62 @@ export default function MyLessonsScreen() {
     );
   }, [groups, groupSearch]);
 
+  // Keep latest context callback in ref so loadData identity ONLY changes when activeGroup.id changes
+  const syncProgressRef = useRef(syncGroupUnitProgressToContext);
+  syncProgressRef.current = syncGroupUnitProgressToContext;
+  const loadedGroupIdRef = useRef('');
+
   const loadData = useCallback(
-    async ({ force = false } = {}) => {
-      if (!activeGroup?.id) {
+    async ({ force = false, silent = false } = {}) => {
+      const targetGid = activeGroup?.id || '';
+      if (!targetGid) {
+        loadedGroupIdRef.current = '';
         setGroupBooksApi([]);
         setUnitProgress(null);
         setLoading(false);
         return;
       }
-      const cached = !force ? groupLessonsCache.get(activeGroup.id) : null;
-      if (cached) {
+      const cached = groupLessonsCache.get(targetGid) || null;
+      const alreadyShowingGroup = loadedGroupIdRef.current === targetGid;
+      if (cached && !force) {
+        loadedGroupIdRef.current = targetGid;
         setGroupBooksApi(cached.books);
         setUnitProgress(cached.progress);
         setLoading(false);
-        // Skip unnecessary network round-trip if cache is still fresh (< 5 min) and no book is indexing
         const isFresh = Date.now() - Number(cached.updatedAt || 0) < CACHE_FRESH_TTL_MS;
         const hasIndexing = Array.isArray(cached.books) && cached.books.some((b) => b.status === 'indexing');
         if (isFresh && !hasIndexing) {
           return;
         }
-      } else {
+      } else if (!silent && !cached && !alreadyShowingGroup) {
         setLoading(true);
       }
+
       const seq = requestGuardRef.current.nextSeq();
       try {
         const [booksRes, progressRes] = await Promise.all([
-          fetchGroupLibraryBooks(activeGroup.id, 'group').catch(() => []),
-          fetchGroupUnitProgress(activeGroup.id).catch(() => null),
+          fetchGroupLibraryBooks(targetGid, 'group').catch(() => []),
+          fetchGroupUnitProgress(targetGid).catch(() => null),
         ]);
         const normalized = Array.isArray(booksRes) ? booksRes.map(normalizeGroupBook) : [];
-        // Only apply if no newer mutation happened while loading
         if (!requestGuardRef.current.isLatest(seq)) {
-          setGroupBooksApi(normalized);
           return;
         }
-        writeCachedGroupLessons(activeGroup.id, {
+        loadedGroupIdRef.current = targetGid;
+        writeCachedGroupLessons(targetGid, {
           books: normalized,
           progress: progressRes,
         });
         setGroupBooksApi(normalized);
         setUnitProgress(progressRes);
-        if (progressRes && typeof syncGroupUnitProgressToContext === 'function') {
-          syncGroupUnitProgressToContext(activeGroup.id, progressRes);
+        if (progressRes && typeof syncProgressRef.current === 'function') {
+          syncProgressRef.current(targetGid, progressRes);
         }
       } finally {
         setLoading(false);
       }
     },
-    [activeGroup?.id, syncGroupUnitProgressToContext]
+    [activeGroup?.id]
   );
 
   useEffect(() => {
@@ -275,7 +285,7 @@ export default function MyLessonsScreen() {
       if (targetId) groupLessonsCache.delete(targetId);
       else groupLessonsCache.clear();
       if (!targetId || targetId === activeGroup?.id) {
-        loadData({ force: true });
+        loadData({ force: true, silent: true });
       }
     };
     window.addEventListener('bis:curriculum-synced', onCurriculumSynced);
@@ -340,16 +350,32 @@ export default function MyLessonsScreen() {
     };
   }, [groupBooks]);
 
-  // Auto-poll while any newly uploaded book is indexing in background
+  // Silent bounded poll while any newly uploaded book is extracting real Units in background (NEVER flashes full-page loader!)
+  const indexingBookSignature = useMemo(
+    () =>
+      groupBooks
+        .filter((b) => b.status === 'indexing')
+        .map((b) => b.id)
+        .sort()
+        .join(','),
+    [groupBooks]
+  );
+
   useEffect(() => {
-    const indexingBooks = groupBooks.filter((b) => b.status === 'indexing');
-    if (indexingBooks.length === 0) return;
+    if (!indexingBookSignature) return undefined;
+    const ids = indexingBookSignature.split(',').filter(Boolean);
+    let ticks = 0;
     const timer = setInterval(() => {
-      indexingBooks.forEach((b) => bookUnitKitsCache.delete(b.id));
-      loadData({ force: true });
-    }, 3500);
+      ticks += 1;
+      if (ticks > 12) {
+        clearInterval(timer);
+        return;
+      }
+      ids.forEach((id) => bookUnitKitsCache.delete(id));
+      loadData({ force: true, silent: true });
+    }, 4000);
     return () => clearInterval(timer);
-  }, [groupBooks, loadData]);
+  }, [indexingBookSignature, loadData]);
 
   // Each book maintains its OWN independent Unit list (never mixed with another book)
   const roadmapBook = useMemo(() => {
@@ -616,7 +642,7 @@ export default function MyLessonsScreen() {
           updateItem({
             status: 'compressing',
             progress: 4,
-            statusText: 'Rasm WebP formatga siqilmoqda...',
+            statusText: 'Tayyorlanmoqda...',
           });
           const compressedRes = await compressImageToWebP(queueItem.file, 0.78);
           const compressed = compressedRes?.file || compressedRes;
@@ -629,14 +655,52 @@ export default function MyLessonsScreen() {
 
         if (controller.signal.aborted) return;
 
-        // 2) Request 1-hop Cloudflare R2 presigned PUT URL
+        // 1B) Instant SHA-256 content-hash deduplication: if this exact file already exists,
+        // attach & clone its already-extracted Units immediately with 0 bytes re-uploaded!
         updateItem({
           status: 'uploading',
           progress: 6,
           fileSize: uploadBlob.size,
-          statusText: 'R2 bulutli xotiraga ulanilmoqda...',
+          statusText: 'Tayyorlanmoqda...',
         });
+        const fileSha256 = await computeFileSha256Hex(uploadBlob);
+        if (controller.signal.aborted) return;
 
+        if (fileSha256) {
+          const dedup = await checkDuplicateLibraryBook(
+            {
+              sha256: fileSha256,
+              fileSize: uploadBlob.size,
+              fileName: uploadFileName,
+              groupId: targetGroupId,
+              title: queueItem.title,
+              bookType: queueItem.bookType,
+              startingUnit: Math.max(1, Number(queueItem.startingUnit) || 1),
+              level: queueItem.groupLevel || 'Pre-Intermediate',
+              attachIfFound: true,
+            },
+            { signal: controller.signal }
+          );
+          if (controller.signal.aborted) return;
+          if (dedup?.deduplicated && dedup?.book) {
+            const dedupId = dedup.book.id || '';
+            updateItem({
+              status: 'done',
+              progress: 100,
+              bookId: dedupId,
+              statusText: 'Tayyor',
+            });
+            if (dedupId) bookUnitKitsCache.delete(dedupId);
+            groupLessonsCache.delete(targetGroupId);
+            await loadData({ force: true, silent: true });
+            setTimeout(() => {
+              setUploadQueue((prev) => prev.filter((it) => it.id !== itemId || it.status !== 'done'));
+            }, 3000);
+            return;
+          }
+        }
+
+        // 2) Request presigned upload URL
         const presign = await requestPresignedUpload({
           fileName: uploadFileName,
           contentType: uploadMime,
@@ -650,7 +714,7 @@ export default function MyLessonsScreen() {
         orphanStorageKey = presign.storageKey;
         updateItem({ storageKey: orphanStorageKey });
 
-        // 3) Upload directly from browser to Cloudflare R2 via XHR PUT (1-hop, zero backend double-hop!)
+        // 3) Upload directly via XHR PUT
         await uploadFileDirectToR2({
           uploadUrl: presign.uploadUrl,
           file: uploadBlob,
@@ -671,11 +735,11 @@ export default function MyLessonsScreen() {
           return;
         }
 
-        // 4) Confirm R2 object via HeadObject & save lightweight metadata to Supabase DB
+        // 4) Save metadata & start background real TOC/Unit extraction
         updateItem({
           status: 'confirming',
           progress: 96,
-          statusText: 'Tasdiqlanmoqda va Unitlar ajratilmoqda...',
+          statusText: 'Saqlanmoqda...',
         });
 
         const sizeLabel =
@@ -686,6 +750,7 @@ export default function MyLessonsScreen() {
         const confirmed = await confirmLibraryBookUpload(
           {
             storageKey: orphanStorageKey,
+            fileSha256: fileSha256 || undefined,
             title: queueItem.title,
             bookType: queueItem.bookType,
             startingUnit: Math.max(1, Number(queueItem.startingUnit) || 1),
@@ -710,19 +775,19 @@ export default function MyLessonsScreen() {
           status: 'done',
           progress: 100,
           bookId: createdBookId,
-          statusText: 'Saqlandi · Fonda indekslanmoqda',
+          statusText: 'Tayyor',
         });
 
         if (createdBookId) {
           bookUnitKitsCache.delete(createdBookId);
         }
         groupLessonsCache.delete(targetGroupId);
-        await loadData({ force: true });
+        await loadData({ force: true, silent: true });
 
-        // Auto-remove completed queue item after 4 seconds
+        // Auto-remove completed queue item after 3 seconds
         setTimeout(() => {
           setUploadQueue((prev) => prev.filter((it) => it.id !== itemId || it.status !== 'done'));
-        }, 4000);
+        }, 3000);
       } catch (err) {
         if (err?.name === 'AbortError' || controller.signal.aborted) {
           if (orphanStorageKey) {
@@ -866,7 +931,7 @@ export default function MyLessonsScreen() {
       });
       groupLessonsCache.delete(activeGroup.id);
       persistGroupLessonsCache();
-      await loadData({ force: true });
+      await loadData({ force: true, silent: true });
       showToast('Kitob ushbu guruhga biriktirildi', 'success');
     } catch (err) {
       showToast(err?.message || "Kitobni biriktirib bo'lmadi", 'error');
@@ -891,7 +956,7 @@ export default function MyLessonsScreen() {
         groupLessonsCache.delete(activeGroup.id);
         persistGroupLessonsCache();
       }
-      await loadData({ force: true });
+      await loadData({ force: true, silent: true });
       showToast(
         `Kitobning ${savedKits.length} ta Unit va betlar oralig'i saqlandi`,
         'success'
@@ -908,7 +973,7 @@ export default function MyLessonsScreen() {
       await deleteLibraryBook(book.id);
       bookUnitKitsCache.delete(book.id);
       groupLessonsCache.delete(activeGroup.id);
-      await loadData({ force: true });
+      await loadData({ force: true, silent: true });
       showToast(`"${book.title}" kitobi o'chirildi`, 'info');
     } catch (err) {
       showToast(err?.message || "Kitobni o'chirib bo'lmadi", 'error');
@@ -1043,7 +1108,7 @@ export default function MyLessonsScreen() {
       <div className="card-box p-5 sm:p-6 mb-5" data-testid="today-lesson-hero-card">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4 min-w-0">
-            <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/25">
+            <div className="flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
               <BookMarked size={24} strokeWidth={2.1} />
             </div>
 
@@ -1084,8 +1149,8 @@ export default function MyLessonsScreen() {
                     onClick={handleToggleMergeNextSequentialUnit}
                     className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-lg text-[12px] font-bold transition cursor-pointer ${
                       isNextUnitMerged
-                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35'
-                        : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25 hover:bg-indigo-500/20'
+                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/40'
+                        : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 hover:bg-indigo-500/20'
                     }`}
                   >
                     <GitMerge size={12} />
@@ -1139,17 +1204,19 @@ export default function MyLessonsScreen() {
               </button>
             )}
 
-            <button
-              type="button"
-              id="btnOpenScheduleAndBooksModal"
-              data-testid="btn-open-schedule-and-books"
-              onClick={() => openGroupModal('schedule')}
-              disabled={!activeGroup}
-              className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
-            >
-              <Calendar size={15} />
-              <span>Dars jadvali</span>
-            </button>
+            {groupBooks.length > 0 && (
+              <button
+                type="button"
+                id="btnOpenScheduleAndBooksModal"
+                data-testid="btn-open-unit-pages-modal"
+                onClick={() => openGroupModal('unit_pages')}
+                disabled={!activeGroup}
+                className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13.5px] font-semibold transition cursor-pointer"
+              >
+                <Layers size={15} />
+                <span>Unitlar va sahifalar</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1197,8 +1264,8 @@ export default function MyLessonsScreen() {
                     }}
                     className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-[12.5px] font-bold transition cursor-pointer ${
                       isSelectedRoadmap
-                        ? 'border-indigo-500/60 bg-indigo-50/85 dark:bg-indigo-500/18 text-slate-900 dark:text-white shadow-xs'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/70 text-slate-800 dark:text-slate-200 hover:border-indigo-400'
+                        ? 'border-indigo-500/60 dark:border-indigo-400/60 bg-indigo-50 dark:bg-indigo-950/80 text-slate-900 dark:text-slate-100 shadow-sm'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 hover:border-indigo-400'
                     }`}
                   >
                     <BookOpen size={13} style={{ color: meta.color }} />
@@ -1229,7 +1296,7 @@ export default function MyLessonsScreen() {
                       }}
                       title="Kitobni ochish"
                       aria-label={`${book.title} kitobini ochish`}
-                      className="text-indigo-600 dark:text-indigo-300 hover:text-indigo-800 transition cursor-pointer"
+                      className="inline-flex items-center justify-center p-1 rounded-md text-indigo-600 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition cursor-pointer"
                     >
                       <Maximize2 size={12} />
                     </button>
@@ -1238,7 +1305,7 @@ export default function MyLessonsScreen() {
                       onClick={(ev) => handleDeleteGroupBook(book, ev)}
                       title="Kitobni o'chirish"
                       aria-label={`${book.title} kitobini o'chirish`}
-                      className="ml-0.5 text-slate-400 hover:text-rose-500 transition cursor-pointer"
+                      className="inline-flex items-center justify-center p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 transition cursor-pointer"
                     >
                       <Trash2 size={12} />
                     </button>
@@ -1250,7 +1317,7 @@ export default function MyLessonsScreen() {
                 type="button"
                 data-testid="btn-quick-add-group-book"
                 onClick={() => openGroupModal('books')}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-dashed border-indigo-400/50 text-indigo-600 dark:text-indigo-300 text-[12px] font-bold hover:bg-indigo-500/10 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-dashed border-indigo-400/60 bg-transparent dark:bg-slate-900/60 text-indigo-600 dark:text-indigo-300 text-[12px] font-bold hover:bg-indigo-50 dark:hover:bg-indigo-500/20 transition cursor-pointer"
               >
                 <Plus size={13} />
                 <span>Kitob qo&apos;shish</span>
@@ -1264,7 +1331,7 @@ export default function MyLessonsScreen() {
               <button
                 type="button"
                 onClick={() => openGroupModal('books')}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-bold hover:bg-indigo-600/25 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-xl bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[12.5px] font-bold hover:bg-indigo-600/20 dark:hover:bg-indigo-500/30 transition cursor-pointer"
               >
                 <Upload size={13} />
                 <span>+ Kitoblarni yuklash</span>
@@ -1282,7 +1349,7 @@ export default function MyLessonsScreen() {
         </div>
       ) : groupBooks.length === 0 ? (
         <div className="card-box p-10 text-center space-y-3" data-testid="my-lessons-empty-book">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300">
             <BookOpen size={22} />
           </div>
           <h3 className="text-[18px] font-bold text-slate-900 dark:text-white">
@@ -1347,14 +1414,14 @@ export default function MyLessonsScreen() {
                     type="button"
                     data-testid="btn-return-to-today-unit"
                     onClick={() => setPreviewUnit(null)}
-                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-3 py-1 text-[12px] font-bold text-amber-700 dark:text-amber-300 border border-amber-500/30 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 dark:bg-amber-500/20 px-3 py-1 text-[12px] font-bold text-amber-700 dark:text-amber-300 border border-amber-500/30 cursor-pointer"
                   >
                     <span>Unit {displayedUnitNum} · Bugungiga qaytish</span>
                   </button>
                 )}
                 <span
                   data-testid="roadmap-current-unit-pill"
-                  className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 px-3 py-1 text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 px-3 py-1 text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300"
                 >
                   <Layers size={13} />
                   Bugun: {canonicalUnitDisplay.unitCode}
@@ -1362,6 +1429,39 @@ export default function MyLessonsScreen() {
               </div>
             </div>
 
+            {roadmapBook?.status === 'indexing' && unitKits.length === 0 ? (
+              <div
+                data-testid="book-indexing-placeholder"
+                className="rounded-2xl border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50/60 dark:bg-indigo-500/10 p-6 flex items-center justify-between gap-4 flex-wrap"
+              >
+                <div className="flex items-center gap-3">
+                  <Loader2 size={18} className="animate-spin text-indigo-600 dark:text-indigo-400 shrink-0" />
+                  <div>
+                    <div className="text-[14px] font-bold text-slate-900 dark:text-white">
+                      Kitob mundarijasi va Unitlar aniqlanmoqda...
+                    </div>
+                    <div className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Sahifalar va bob nomlari tayyor bo&apos;lishi bilan avtomatik chiqadi. Ungacha kitobni ochib dars o&apos;tishingiz mumkin.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openClassroomReader(roadmapBook, {
+                      groupBooks,
+                      initialPage: 1,
+                      unitNumber: currentUnit,
+                      unitTitle: roadmapBook.title,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[12.5px] font-semibold cursor-pointer"
+                >
+                  <BookOpen size={14} />
+                  <span>Kitobni ochish</span>
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
               {Array.from({ length: totalUnits }).map((_, idx) => {
                 const uNum = idx + 1;
@@ -1394,7 +1494,7 @@ export default function MyLessonsScreen() {
                     }}
                     className={`rounded-2xl border p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
                       isTodayActive
-                        ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-500/15 shadow-sm'
+                        ? 'border-indigo-600 dark:border-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/70 shadow-sm'
                         : isPreviewSelected
                           ? 'border-amber-500 bg-amber-50/60 dark:bg-amber-500/10'
                           : isDone
@@ -1416,7 +1516,7 @@ export default function MyLessonsScreen() {
                       </span>
                       {isDone && (
                         <span
-                          className="h-5 w-5 rounded-full bg-emerald-600/15 text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center"
+                          className="h-5 w-5 rounded-full bg-emerald-600/20 text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center"
                           title="Jadval bo'yicha yakunlangan"
                         >
                           <CheckCircle2 size={12} />
@@ -1444,6 +1544,7 @@ export default function MyLessonsScreen() {
                 );
               })}
             </div>
+            )}
 
             {/* Instant 0ms Unit Preview Panel (from cached book_unit_kits) */}
             {activeUnitKit && (
@@ -1579,7 +1680,7 @@ export default function MyLessonsScreen() {
                       type="button"
                       onClick={() => handleRemoveExtraUnit(ex.id)}
                       aria-label="O'chirish"
-                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 hover:text-rose-600 transition cursor-pointer shrink-0"
+                      className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-500/20 hover:text-rose-600 transition cursor-pointer shrink-0"
                     >
                       <X size={14} />
                     </button>

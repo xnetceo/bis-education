@@ -55,7 +55,7 @@ export default function GroupUploadQueueBar({
           />
           <span style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-main)' }}>
             {activeItems.length > 0
-              ? `Kitoblar bulutli xotiraga to'g'ridan-to'g'ri yuklanmoqda (${activeItems.length} ta faol)`
+              ? `Kitoblar yuklanmoqda (${activeItems.length} ta faol)`
               : 'Yuklash navbati'}
           </span>
         </div>

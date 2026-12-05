@@ -136,20 +136,38 @@ export function buildUnitsFromOutlineEntries(
   });
 }
 
+const SKIP_TOC_ROW_RE =
+  /^(?:check\s+your\s+progress|progress\s+check|review\s+units?|revision|self[- ]check|answer\s+key|irregular\s+verbs|word\s*list|grammar\s+reference|contents?|table\s+of\s+contents)\b/i;
+
+function normalizeCircledNumbers(raw: string): string {
+  const map: Record<string, string> = {
+    '①': '1 ', '②': '2 ', '③': '3 ', '④': '4 ', '⑤': '5 ',
+    '⑥': '6 ', '⑦': '7 ', '⑧': '8 ', '⑨': '9 ', '⑩': '10 ',
+    '⑪': '11 ', '⑫': '12 ', '⑬': '13 ', '⑭': '14 ', '⑮': '15 ',
+    '⑯': '16 ', '⑰': '17 ', '⑱': '18 ', '⑲': '19 ', '⑳': '20 ',
+  };
+  return String(raw || '').replace(/[①-⑳]/g, (ch) => map[ch] || ch);
+}
+
 /**
  * Pure parser: extracts Table of Contents lines from pages 1–8 text
  * Supports formats like:
  *   "Unit 1 Present Simple .................... 4"
- *   "1  Present Continuous / Present Simple  6"
+ *   "1  This is Me!  page 4"
+ *   "2  On the Farm!  10"
  *   "Lesson 3: Past Simple  24"
  *   "Module 2 - Daily Routines  18"
+ * Optionally applies `pageOffset` (`pdfPage = printedPage + pageOffset`) for books where
+ * front cover/contents shift printed page numbers relative to PDF page indices.
  */
 export function parseTocTextToUnits(
   tocText: string,
-  totalPages: number
+  totalPages: number,
+  pageOffset = 0
 ): ExtractedBookUnit[] {
   const safeTotal = Math.max(1, Number(totalPages) || 1);
-  const lines = String(tocText || '')
+  const safeOffset = Number.isFinite(pageOffset) ? Math.trunc(pageOffset) : 0;
+  const lines = normalizeCircledNumbers(tocText)
     .split(/\r?\n/)
     .map((l) => l.replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 4 && l.length <= 180);
@@ -158,50 +176,58 @@ export function parseTocTextToUnits(
   const seenNum = new Set<number>();
 
   for (const line of lines) {
-    // Pattern A: "Unit 1 Present Simple .... 4" or "Lesson 2: Daily Life 12"
+    if (SKIP_TOC_ROW_RE.test(line)) continue;
+
+    // Pattern A: "Unit 1 Present Simple .... page 4" or "Lesson 2: Daily Life 12"
     let m = line.match(
-      /^(?:unit|module|chapter|lesson|topic)\s+(\d{1,2})\b\s*[:.\-–—]?\s*(.*?)\s*(?:\.{2,}|\s+)\s*(\d{1,3})$/i
+      /^(?:unit|module|chapter|lesson|topic)\s+(\d{1,2})\b\s*[:.\-–—)]?\s*(.*?)\s*(?:\.{2,}|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
     );
     if (m) {
       const uNum = Number(m[1]);
       const topic = String(m[2] || '').replace(/\.+$/, '').trim();
-      const pageNum = Number(m[3]);
+      const rawPage = Number(m[3]);
+      const pdfPage = Math.max(1, Math.min(safeTotal, rawPage + safeOffset));
       if (
         uNum >= 1 &&
         uNum <= 45 &&
-        pageNum >= 1 &&
-        pageNum <= safeTotal &&
+        rawPage >= 1 &&
+        rawPage <= safeTotal + 12 &&
+        !SKIP_TOC_ROW_RE.test(topic) &&
         !seenNum.has(uNum)
       ) {
         seenNum.add(uNum);
         candidates.push({
           unitNumber: uNum,
           title: topic ? `Unit ${uNum}: ${topic}` : `Unit ${uNum}`,
-          pageStart: pageNum,
+          pageStart: pdfPage,
         });
       }
       continue;
     }
 
-    // Pattern B: "1 Present Simple .... 6" (numbered TOC row common in Grammarway / Round-Up / Murphy)
-    m = line.match(/^(\d{1,2})\s+([A-Za-z][A-Za-z0-9\s,'’\-/&()?:]{2,90}?)\s*(?:\.{2,}|\s+)\s*(\d{1,3})$/);
+    // Pattern B: "1 This is Me! page 4" or "2. On the Farm! 10" (Laser / Grammarway / Round-Up / Murphy)
+    m = line.match(
+      /^(\d{1,2})\s*[.)\-–—:]?\s+([A-Za-z][A-Za-z0-9\s,'’!\-/&()?:]{2,90}?)\s*(?:\.{2,}|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
+    );
     if (m) {
       const uNum = Number(m[1]);
       const topic = String(m[2] || '').replace(/\.+$/, '').trim();
-      const pageNum = Number(m[3]);
+      const rawPage = Number(m[3]);
+      const pdfPage = Math.max(1, Math.min(safeTotal, rawPage + safeOffset));
       if (
         uNum >= 1 &&
         uNum <= 45 &&
-        pageNum >= 1 &&
-        pageNum <= safeTotal &&
+        rawPage >= 1 &&
+        rawPage <= safeTotal + 12 &&
         !SKIP_OUTLINE_RE.test(topic) &&
+        !SKIP_TOC_ROW_RE.test(topic) &&
         !seenNum.has(uNum)
       ) {
         seenNum.add(uNum);
         candidates.push({
           unitNumber: uNum,
           title: `Unit ${uNum}: ${topic}`,
-          pageStart: pageNum,
+          pageStart: pdfPage,
         });
       }
     }
@@ -454,6 +480,184 @@ async function extractUnitsWithAiFromToc(params: {
   }
 }
 
+interface VisionProviderSlot {
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  models: string[];
+}
+
+function getNonGeminiVisionProviders(env: NodeJS.ProcessEnv = process.env): VisionProviderSlot[] {
+  const slots: VisionProviderSlot[] = [];
+  const openaiKey = String(env.OPENAI_API_KEY || '').trim();
+  const groqKey = String(env.GROQ_API_KEY || '').trim();
+  const deepinfraKey = String(env.DEEPINFRA_API_KEY || '').trim();
+  const nvidiaKey = String(env.NVIDIA_API_KEY || env.VITE_NVIDIA_API_KEY || '').trim();
+
+  if (openaiKey) {
+    slots.push({
+      name: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: openaiKey,
+      models: ['gpt-4o-mini', 'gpt-4o'],
+    });
+  }
+  if (groqKey) {
+    slots.push({
+      name: 'groq',
+      baseUrl: 'https://api.groq.com/openai/v1',
+      apiKey: groqKey,
+      models: ['meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.2-90b-vision-preview'],
+    });
+  }
+  if (deepinfraKey) {
+    slots.push({
+      name: 'deepinfra',
+      baseUrl: 'https://api.deepinfra.com/v1/openai',
+      apiKey: deepinfraKey,
+      models: ['Qwen/Qwen2.5-VL-72B-Instruct', 'meta-llama/Llama-3.2-90B-Vision-Instruct'],
+    });
+  }
+  if (nvidiaKey) {
+    const nvBase = String(env.NVIDIA_NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1')
+      .trim()
+      .replace(/\/+$/, '');
+    slots.push({
+      name: 'nvidia',
+      baseUrl: nvBase,
+      apiKey: nvidiaKey,
+      models: [
+        'meta/llama-3.2-90b-vision-instruct',
+        'meta/llama-3.2-11b-vision-instruct',
+        'nvidia/nemotron-parse',
+      ],
+    });
+  }
+  return slots;
+}
+
+/**
+ * Sends rendered Contents/first pages (e.g. PDF pages 2, 3, 4) to available non-Gemini Vision LLMs
+ * to extract the REAL unit count, REAL unit titles, and exact printed-to-PDF page offset.
+ */
+export async function extractUnitsViaMultiProviderVisionToc(params: {
+  bookTitle: string;
+  totalPages: number;
+  renderedPages: Array<{ pageNum: number; buffer: Buffer; mimeType: string }>;
+}): Promise<ExtractedBookUnit[]> {
+  const providers = getNonGeminiVisionProviders();
+  if (providers.length === 0 || params.renderedPages.length === 0) return [];
+
+  const safeTotal = Math.max(1, Number(params.totalPages) || 1);
+  // Send up to 3 rendered pages (typically PDF page 2 = Contents, page 3 = Unit 1 start, page 4 = next)
+  const pagesToSend = params.renderedPages.slice(0, 3);
+  const contentParts: any[] = [
+    {
+      type: 'text',
+      text: [
+        `Book title: "${params.bookTitle}" (Total PDF pages: ${safeTotal}).`,
+        `The attached images are PDF pages: ${pagesToSend.map((p) => `PDF page ${p.pageNum}`).join(', ')}.`,
+        'Find the Table of Contents (Contents / Mundarija) page and extract ALL real Units/Chapters/Modules with their exact title and starting printed page number.',
+        'Do NOT include "Check your progress" / "Review" rows as separate units; extract only the main numbered Units (e.g. 1..14 or 1..20).',
+        'ALSO inspect the next page image (e.g. PDF page 3) to see what printed page number appears at its bottom/top corner, and compute page_offset = pdf_page - printed_page (for example, if PDF page 3 has printed number 4, page_offset is -1; if they match, page_offset is 0).',
+        'Return ONLY valid JSON with this exact schema:',
+        '{"page_offset": -1, "units": [{"unit_number": 1, "title": "This is Me!", "printed_page": 4}]}',
+      ].join('\n'),
+    },
+  ];
+  for (const rp of pagesToSend) {
+    const b64 = rp.buffer.toString('base64');
+    contentParts.push({
+      type: 'image_url',
+      image_url: { url: `data:${rp.mimeType || 'image/png'};base64,${b64}` },
+    });
+  }
+
+  for (const slot of providers) {
+    for (const model of slot.models) {
+      try {
+        const resp = await fetch(`${slot.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${slot.apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: contentParts }],
+            max_tokens: 2048,
+            temperature: 0,
+          }),
+          signal: AbortSignal.timeout(28000),
+        });
+        if (!resp.ok) continue;
+        const data: any = await resp.json().catch(() => ({}));
+        const rawContent = data?.choices?.[0]?.message?.content;
+        const raw = (
+          Array.isArray(rawContent)
+            ? rawContent.map((p: any) => p?.text || '').join('\n')
+            : String(rawContent || '')
+        )
+          .trim()
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        if (!raw) continue;
+        const startIdx = raw.indexOf('{');
+        const endIdx = raw.lastIndexOf('}');
+        const parsed = JSON.parse(startIdx >= 0 && endIdx > startIdx ? raw.slice(startIdx, endIdx + 1) : raw);
+        const list = Array.isArray(parsed?.units) ? parsed.units : [];
+        if (list.length < 2) continue;
+
+        const rawOffset = Number(parsed?.page_offset ?? parsed?.printed_page_offset ?? 0);
+        const pageOffset = Number.isFinite(rawOffset) && Math.abs(rawOffset) <= 15 ? Math.trunc(rawOffset) : 0;
+
+        const mapped = list
+          .map((u: any, idx: number) => {
+            const uNum = Math.max(1, Math.floor(Number(u?.unit_number) || idx + 1));
+            const rawTitle = String(u?.title || u?.unit_title || '').trim();
+            const printedStart = Math.floor(Number(u?.printed_page ?? u?.page_start) || 1);
+            const pdfStart = Math.max(
+              1,
+              Math.min(
+                safeTotal,
+                Number.isFinite(Number(u?.pdf_page))
+                  ? Math.floor(Number(u.pdf_page))
+                  : printedStart + pageOffset
+              )
+            );
+            return {
+              unitNumber: idx + 1,
+              label: `Unit ${idx + 1}`,
+              title: rawTitle
+                ? /^unit\s+\d+/i.test(rawTitle)
+                  ? rawTitle
+                  : `Unit ${idx + 1}: ${rawTitle}`
+                : `Unit ${idx + 1}`,
+              pageStart: pdfStart,
+              pageEnd: pdfStart,
+              sampleExcerpt: '',
+            };
+          })
+          .filter((u: any) => !SKIP_TOC_ROW_RE.test(u.title.replace(/^unit\s*\d+\s*[:.\-–—]?\s*/i, '')))
+          .slice(0, 45);
+
+        if (mapped.length < 2) continue;
+        for (let i = 0; i < mapped.length; i += 1) {
+          const next = mapped[i + 1];
+          mapped[i].pageEnd = next ? Math.max(mapped[i].pageStart, next.pageStart - 1) : safeTotal;
+        }
+        return mapped;
+      } catch {
+        // try next model / provider
+      }
+    }
+  }
+  return [];
+}
+
 /**
  * Main entry point: extracts exact page count, per-page text, and REAL unit boundaries
  * from any PDF/DOCX/TXT book buffer. Never forces a fake 12-unit template.
@@ -570,8 +774,9 @@ export async function extractBookStructureAndPages(
         }
       }
 
-      // 5) Scanned PDF fallback: render lightweight TOC pages (2..6) via Ghostscript at 140 DPI PNG
-      //    so even large 13–50 MB scanned PDFs (like Laser A1+ WB) can be OCR'd cleanly via Nemotron Parse!
+      // 5) Scanned PDF fallback: render lightweight TOC + first-unit pages via Ghostscript at 140 DPI PNG
+      //    and call multi-provider Vision OCR (OpenAI / Groq / DeepInfra / NVIDIA NIM — zero Gemini!)
+      //    to extract REAL unit count, REAL titles, and exact PDF-vs-printed page offset!
       if (units.length < 2 && isScanned && opts.useAiToc !== false) {
         let tmpPdfPath = '';
         try {
@@ -584,7 +789,7 @@ export async function extractBookStructureAndPages(
               `bis_toc_scan_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.pdf`
             );
             fs.writeFileSync(tmpPdfPath, buffer);
-            const ocrParts: string[] = [];
+            const renderedPages: Array<{ pageNum: number; buffer: Buffer; mimeType: string }> = [];
             for (const pNum of tocCandidatePages.slice(0, 4)) {
               const rendered = await renderLocalPdfPage({
                 pdfFilePath: tmpPdfPath,
@@ -594,22 +799,47 @@ export async function extractBookStructureAndPages(
                 preferredFormat: 'png',
               });
               if (rendered.ok && rendered.buffer && rendered.buffer.length > 256) {
-                const pageOcrRaw = await callNvidiaParseDocument({
-                  fileName: `toc_page_${pNum}.png`,
-                  mimeType: rendered.mimeType || 'image/png',
+                renderedPages.push({
+                  pageNum: pNum,
                   buffer: rendered.buffer,
+                  mimeType: rendered.mimeType || 'image/png',
+                });
+              }
+            }
+
+            // 5A) Direct Vision JSON TOC extraction across all configured non-Gemini Vision providers
+            if (renderedPages.length > 0) {
+              const visionUnits = await extractUnitsViaMultiProviderVisionToc({
+                bookTitle: opts.bookTitle,
+                totalPages,
+                renderedPages,
+              });
+              if (visionUnits.length >= 2) {
+                units = visionUnits;
+                extractionMethod = 'nemotron_parse';
+              }
+            }
+
+            // 5B) Fallback per-page Nemotron Parse OCR -> regex/AI TOC parser
+            if (units.length < 2 && renderedPages.length > 0) {
+              const ocrParts: string[] = [];
+              for (const rp of renderedPages.slice(0, 3)) {
+                const pageOcrRaw = await callNvidiaParseDocument({
+                  fileName: `toc_page_${rp.pageNum}.png`,
+                  mimeType: rp.mimeType,
+                  buffer: rp.buffer,
                 }).catch(() => null);
                 const pageOcr = sanitizeExtractedText(pageOcrRaw || '');
                 if (pageOcr.length >= 25) {
-                  ocrParts.push(`--- PAGE ${pNum} ---\n${pageOcr}`);
-                  pageTexts.set(pNum, pageOcr);
+                  ocrParts.push(`--- PAGE ${rp.pageNum} ---\n${pageOcr}`);
+                  pageTexts.set(rp.pageNum, pageOcr);
                 }
               }
+              ocrCombined = ocrParts.join('\n\n');
             }
-            ocrCombined = ocrParts.join('\n\n');
           }
 
-          if (!ocrCombined && buffer.length <= 8 * 1024 * 1024) {
+          if (units.length < 2 && !ocrCombined && buffer.length <= 8 * 1024 * 1024) {
             const directOcr = await callNvidiaParseDocument({
               fileName: opts.fileName || `${opts.bookTitle}.pdf`,
               mimeType: 'application/pdf',
@@ -618,7 +848,7 @@ export async function extractBookStructureAndPages(
             ocrCombined = sanitizeExtractedText(directOcr || '');
           }
 
-          if (ocrCombined.length >= 30) {
+          if (units.length < 2 && ocrCombined.length >= 30) {
             const regexUnits = parseTocTextToUnits(ocrCombined, totalPages);
             const ocrUnits =
               regexUnits.length >= 2

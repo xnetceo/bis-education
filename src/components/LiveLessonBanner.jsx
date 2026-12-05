@@ -46,13 +46,29 @@ function playGentleCompletionChime() {
 
 export default function LiveLessonBanner() {
   const navigate = useNavigate();
-  const { groups, refreshPlatformState } = usePlatform();
+  const {
+    groups,
+    refreshPlatformState,
+    activeLiveSession,
+    liveRemainingSec,
+    persistActiveLiveSession,
+  } = usePlatform();
 
-  const [session, setSession] = useState(null);
-  const [remainingSec, setRemainingSec] = useState(0);
+  const [session, setSession] = useState(activeLiveSession || null);
+  const [remainingSec, setRemainingSec] = useState(liveRemainingSec || 0);
   const [finishing, setFinishing] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [completionToast, setCompletionToast] = useState(null);
+
+  useEffect(() => {
+    if (activeLiveSession && activeLiveSession.status === 'live') {
+      setSession(activeLiveSession);
+      setRemainingSec(liveRemainingSec);
+    } else if (!activeLiveSession) {
+      setSession(null);
+      setRemainingSec(0);
+    }
+  }, [activeLiveSession, liveRemainingSec]);
 
   const serverOffsetMsRef = useRef(0);
   const autoFinishedIdsRef = useRef(new Set());
@@ -232,12 +248,12 @@ export default function LiveLessonBanner() {
           className="w-full border-b border-slate-200/80 dark:border-white/[0.08] bg-white/95 dark:bg-[#111622]/95 px-4 sm:px-6 py-2 flex items-center justify-between gap-3 flex-wrap"
         >
           <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/12 dark:bg-rose-500/20 px-2 py-0.5 text-[11.5px] font-bold tracking-wide text-rose-600 dark:text-rose-400">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/10 dark:bg-emerald-500/20 px-2 py-0.5 text-[11.5px] font-bold tracking-wide text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
               <span className="relative flex h-2 w-2">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-500 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-rose-600 dark:bg-rose-400" />
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600 dark:bg-emerald-400" />
               </span>
-              LIVE
+              JONLI
             </span>
 
             <span className="text-[13.5px] font-bold text-slate-900 dark:text-white truncate">
@@ -271,7 +287,7 @@ export default function LiveLessonBanner() {
             data-testid="btn-finish-live-lesson"
             disabled={finishing}
             onClick={() => setConfirmOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-white/[0.06] px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-500/15 dark:hover:text-rose-300 dark:hover:border-rose-500/30 transition-colors disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-white/[0.06] px-3 py-1.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 dark:hover:bg-rose-500/20 dark:hover:text-rose-300 dark:hover:border-rose-500/30 transition-colors disabled:opacity-50 cursor-pointer"
           >
             <Square size={12} className="fill-current" />
             <span>
@@ -361,7 +377,7 @@ export default function LiveLessonBanner() {
           className="fixed top-[72px] right-5 z-[1500] w-[calc(100vw-32px)] max-w-[380px] rounded-2xl border border-emerald-500/30 bg-white dark:bg-[#141926] p-4 shadow-2xl"
         >
           <div className="flex items-start gap-3">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
               <CheckCircle2 size={18} />
             </span>
             <div className="min-w-0 flex-1">

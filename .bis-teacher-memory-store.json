@@ -208,6 +208,96 @@
   "facts": [],
   "progress": [
     {
+      "id": "869ae856-4673-4cd8-ae44-61e276de1a87",
+      "teacher_id": "test-teacher-1796416427749",
+      "group_id": "test-group-1796416427749-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:33:47+05:00"
+    },
+    {
+      "id": "628656c3-7762-4406-beaf-e30de34cc669",
+      "teacher_id": "test-teacher-1796416427749",
+      "group_id": "test-group-1796416427749",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:33:47+05:00"
+    },
+    {
+      "id": "1808da5d-816d-4ab3-b501-d3108978b396",
+      "teacher_id": "test-teacher-1796416374802",
+      "group_id": "test-group-1796416374802-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:32:54+05:00"
+    },
+    {
+      "id": "03d5a630-1c00-4e5b-b5f4-aa8cd79f3f0b",
+      "teacher_id": "test-teacher-1796416374802",
+      "group_id": "test-group-1796416374802",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:32:54+05:00"
+    },
+    {
+      "id": "dfa67848-def1-4769-8a77-da5c7a1fd79a",
+      "teacher_id": "test-teacher-1796416012257",
+      "group_id": "test-group-1796416012257-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:26:52+05:00"
+    },
+    {
+      "id": "c71ff968-6976-4918-9056-991201b6a984",
+      "teacher_id": "test-teacher-1796416012257",
+      "group_id": "test-group-1796416012257",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-05T01:26:52+05:00"
+    },
+    {
       "id": "4772efd8-666e-4285-88c9-94c6b8cad1b4",
       "teacher_id": "test-teacher-1796397158823",
       "group_id": "test-group-1796397158823-offline",

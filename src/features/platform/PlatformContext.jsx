@@ -14,7 +14,9 @@ import { isTemporaryLocalUrl } from '../../services/chatMediaCache';
 import { socketService } from '../../services/socket';
 import {
   askNvidiaAI,
+  fetchActiveLiveLesson,
   fetchAllGroupsUnitProgress,
+  finishLiveLessonSession,
   saveGroupUnitProgress,
 } from '../../services/nvidiaAiService';
 import {
@@ -297,6 +299,62 @@ export function PlatformProvider({ children }) {
   const [drawerState, setDrawerState] = useState(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
 
+  // Persistent Live Lesson Countdown State (single source of truth across Home, Journal, Topbar & reloads)
+  const LIVE_SESSION_STORAGE_KEY = 'bis_active_live_lesson_v2';
+  const [activeLiveSession, setActiveLiveSession] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = localStorage.getItem('bis_active_live_lesson_v2');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.groupId && parsed?.endsAt && Date.parse(parsed.endsAt) > Date.now() - 5000) {
+            return parsed;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
+  const [liveRemainingSec, setLiveRemainingSec] = useState(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = localStorage.getItem('bis_active_live_lesson_v2');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.endsAt) {
+            return Math.max(0, Math.ceil((Date.parse(parsed.endsAt) - Date.now()) / 1000));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  });
+
+  const persistActiveLiveSession = useCallback((nextSession) => {
+    setActiveLiveSession(nextSession || null);
+    if (nextSession?.endsAt) {
+      const rem = Math.max(0, Math.ceil((Date.parse(nextSession.endsAt) - Date.now()) / 1000));
+      setLiveRemainingSec(rem);
+    } else {
+      setLiveRemainingSec(0);
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        if (nextSession && nextSession.status === 'live') {
+          localStorage.setItem(LIVE_SESSION_STORAGE_KEY, JSON.stringify(nextSession));
+        } else {
+          localStorage.removeItem(LIVE_SESSION_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const syncTimerRef = useRef(null);
   const themeSyncedOnceRef = useRef(false);
   const seenNotifIdsRef = useRef(new Set());
@@ -306,6 +364,7 @@ export function PlatformProvider({ children }) {
   const serverTimeOffsetMsRef = useRef(0);
   const autoStartInFlightRef = useRef(new Set());
   const autoStartFailedNotifiedRef = useRef(new Set());
+  const autoFinishedLiveIdsRef = useRef(new Set());
 
   const readTodaySlotSet = (storageKey) => {
     const todayIso = getTashkentClockInfo(new Date()).dateIso;
@@ -1065,22 +1124,62 @@ export function PlatformProvider({ children }) {
     [navigate, rawGroups, staffUsers]
   );
 
-  // Group & Curriculum Unit actions
+  // Group & Curriculum Unit actions — syncs active group's real currentUnit across Home, Journal & Darslarim
+  const stepActiveGroupUnit = useCallback(
+    async (delta) => {
+      setMergedUnitsText('');
+      const targetGroup = rawGroups.find((g) => g.id === activeGroupId) || rawGroups[0] || null;
+      if (!targetGroup) {
+        setUnitIndex((prev) => {
+          const len = Math.max(curriculumUnits.length, 1);
+          return (prev + delta + len) % len;
+        });
+        return;
+      }
+      const curU = Math.max(
+        1,
+        Number(targetGroup.currentUnit || parseUnitNumberFromCode(targetGroup.unitCode) || 1)
+      );
+      const maxU = Math.max(curU, Number(targetGroup.totalUnits || 24), 1);
+      const nextU = Math.max(1, Math.min(maxU, curU + delta));
+      if (nextU === curU) return;
+
+      const nextCode = `Unit ${nextU}`;
+      setRawGroups((prev) =>
+        prev.map((g) =>
+          g.id === targetGroup.id ? { ...g, currentUnit: nextU, unitCode: nextCode } : g
+        )
+      );
+      setUnitIndex(Math.max(0, nextU - 1));
+      try {
+        const savedProg = await saveGroupUnitProgress(targetGroup.id, {
+          currentUnit: nextU,
+          mergedUnits: [],
+        });
+        if (savedProg) {
+          syncGroupUnitProgressToContext(targetGroup.id, savedProg);
+        }
+      } catch {
+        // Optimistic state remains intact
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('bis:curriculum-synced', {
+            detail: { groupId: targetGroup.id, currentUnit: nextU },
+          })
+        );
+      }
+    },
+    [activeGroupId, curriculumUnits.length, rawGroups, syncGroupUnitProgressToContext]
+  );
+
   const prevUnit = useCallback(() => {
-    setMergedUnitsText('');
-    setUnitIndex((prev) => {
-      const len = Math.max(curriculumUnits.length, 1);
-      return (prev - 1 + len) % len;
-    });
-  }, [curriculumUnits.length]);
+    void stepActiveGroupUnit(-1);
+  }, [stepActiveGroupUnit]);
 
   const nextUnit = useCallback(() => {
-    setMergedUnitsText('');
-    setUnitIndex((prev) => {
-      const len = Math.max(curriculumUnits.length, 1);
-      return (prev + 1) % len;
-    });
-  }, [curriculumUnits.length]);
+    void stepActiveGroupUnit(1);
+  }, [stepActiveGroupUnit]);
 
   const createGroup = useCallback(
     async (payload) => {
@@ -1249,16 +1348,80 @@ export function PlatformProvider({ children }) {
     [rawGroups, teacherFetch, applyBackendState, showToast]
   );
 
+  const buildLocalLessonSummary = useCallback(
+    (groupObj, nextUnitNum = null) => {
+      const gid = groupObj?.id;
+      const gStudents = Array.isArray(students) ? students.filter((s) => s.group === gid) : [];
+      const presentCount = gStudents.filter((s) => s.att === 'present' || s.att === 'late').length;
+      const absentCount = gStudents.filter((s) => s.att === 'absent').length;
+      const unmarkedCount = gStudents.filter((s) => !s.att || s.att === 'unmarked').length;
+      const hwNotDoneCount = gStudents.filter((s) => !s.hwDone).length;
+      const curU = Math.max(
+        1,
+        Number(groupObj?.currentUnit || parseUnitNumberFromCode(groupObj?.unitCode) || 1)
+      );
+      const nextU = Number(nextUnitNum) > 0 ? Number(nextUnitNum) : curU + 1;
+      const summaryLine =
+        gStudents.length > 0
+          ? `Keldi: ${presentCount} · Kelmadi: ${absentCount + unmarkedCount} · Vazifasiz: ${hwNotDoneCount} · Keyingi: Unit ${nextU}`
+          : `O'tilgan: Unit ${curU} · Keyingi: Unit ${nextU}`;
+      return {
+        presentCount,
+        absentCount,
+        unmarkedCount,
+        hwNotDoneCount,
+        currentUnit: curU,
+        nextUnit: nextU,
+        summaryLine,
+      };
+    },
+    [students]
+  );
+
+  // Sync canonical active live lesson session from backend on login/boot so timer survives app restarts
+  useEffect(() => {
+    if (!isAuthenticated || !accessToken) return undefined;
+    let active = true;
+    const hydrateLiveSession = async () => {
+      try {
+        const res = await fetchActiveLiveLesson();
+        if (!active) return;
+        const sess = res?.session;
+        if (sess && sess.status === 'live' && sess.endsAt) {
+          persistActiveLiveSession(sess);
+        } else if (res && res.ok !== false && !sess) {
+          // Only clear local session if no group is marked live in state
+          const hasAnyLiveGroup = rawGroups.some((g) => g?.isLive);
+          if (!hasAnyLiveGroup) {
+            persistActiveLiveSession(null);
+          }
+        }
+      } catch {
+        // keep cached local session if offline
+      }
+    };
+    void hydrateLiveSession();
+    const onSync = () => {
+      void hydrateLiveSession();
+    };
+    window.addEventListener('bis:live-lesson-changed', onSync);
+    return () => {
+      active = false;
+      window.removeEventListener('bis:live-lesson-changed', onSync);
+    };
+  }, [isAuthenticated, accessToken, persistActiveLiveSession, rawGroups.length]);
+
   const toggleGroupLiveMode = useCallback(
-    async (groupId) => {
+    async (groupId, opts = {}) => {
       const targetGroup = rawGroups.find((g) => g.id === groupId);
+      if (!targetGroup) return false;
       const eligibility = evaluateLessonStartEligibility(targetGroup, new Date());
-      if (!eligibility.allowed) {
+      if (!eligibility.allowed && !targetGroup.isLive) {
         showToast(eligibility.message, 'warning');
         return false;
       }
 
-      const nextLive = !targetGroup.isLive;
+      const nextLive = typeof opts?.forceLive === 'boolean' ? opts.forceLive : !targetGroup.isLive;
       const unmarkedBeforeClose = !nextLive
         ? getUnmarkedAttendanceReminder(students, groupId)
         : null;
@@ -1267,15 +1430,45 @@ export function PlatformProvider({ children }) {
         prev.map((g) => (g.id === groupId ? { ...g, isLive: nextLive } : g))
       );
 
+      // Optimistically start/clear canonical countdown session immediately (0ms sync across Home & Journal!)
+      const durationMin =
+        targetGroup.sched === 'daily' ||
+        String(targetGroup.daysUz || '').toLowerCase().includes('har kun')
+          ? 60
+          : 90;
+      const prevSession = activeLiveSession;
+      if (nextLive) {
+        const nowIso = new Date().toISOString();
+        const endsAtIso = new Date(Date.now() + durationMin * 60 * 1000).toISOString();
+        persistActiveLiveSession({
+          id: `local-${groupId}-${Date.now()}`,
+          groupId: targetGroup.id,
+          groupName: targetGroup.name,
+          durationMinutes: durationMin,
+          startedAt: nowIso,
+          endsAt: endsAtIso,
+          status: 'live',
+        });
+      } else {
+        persistActiveLiveSession(null);
+      }
+
       try {
         const res = await teacherFetch(`/api/groups/${encodeURIComponent(groupId)}/toggle-live`, {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            live: nextLive,
+            endedEarly: !nextLive && liveRemainingSec > 60,
+            advanceToNextUnit: !nextLive,
+          }),
         });
         const d = await res.json().catch(() => ({}));
         if (!res.ok || d?.ok === false) {
           setRawGroups((prev) =>
             prev.map((g) => (g.id === groupId ? { ...g, isLive: targetGroup.isLive } : g))
           );
+          persistActiveLiveSession(prevSession);
           showToast(
             humanizeApiError(d?.error || d?.message, "Dars holatini o'zgartirib bo'lmadi, qayta urinib ko'ring"),
             'error'
@@ -1283,6 +1476,12 @@ export function PlatformProvider({ children }) {
           return false;
         }
         if (d?.state) applyBackendState(d.state);
+
+        if (nextLive && d?.liveSession?.endsAt) {
+          persistActiveLiveSession(d.liveSession);
+        } else if (!nextLive) {
+          persistActiveLiveSession(null);
+        }
 
         const syncedNow = new Date(Date.now() + serverTimeOffsetMsRef.current);
         const slotKey = getCurrentGroupSlotKey(targetGroup, syncedNow);
@@ -1296,31 +1495,133 @@ export function PlatformProvider({ children }) {
           }
         }
 
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('bis:live-lesson-changed'));
+        }
+
         if (nextLive) {
+          triggerLiveNotifBanner({
+            title: `Dars boshlandi: ${targetGroup.name}`,
+            text: `${targetGroup.name} (${targetGroup.room || '1-xona'}) · ${durationMin} daqiqalik taymer boshlandi.`,
+          });
           showToast(
-            d?.message || `${targetGroup.name}: Dars boshlandi — o'quvchilarga bildirishnoma yuborildi`,
+            d?.message || `${targetGroup.name}: Dars boshlandi`,
             'success'
           );
         } else {
+          const summary = buildLocalLessonSummary(targetGroup, d?.nextUnit);
+          triggerLiveNotifBanner({
+            title: `Dars yakunlandi: ${targetGroup.name}`,
+            text: summary.summaryLine,
+          });
           const reminderText =
             d?.unmarkedSummary?.reminderText || unmarkedBeforeClose?.reminderText || '';
-          if (reminderText) {
-            showToast(`${targetGroup.name} darsi yakunlandi. ${reminderText}`, 'warning');
-          } else {
-            showToast(d?.message || `${targetGroup.name}: Dars yakunlandi va saqlandi`, 'success');
-          }
+          showToast(
+            reminderText
+              ? `${targetGroup.name} darsi yakunlandi · ${summary.summaryLine}`
+              : `${targetGroup.name} darsi yakunlandi · ${summary.summaryLine}`,
+            reminderText ? 'warning' : 'success'
+          );
         }
         return true;
       } catch {
         setRawGroups((prev) =>
           prev.map((g) => (g.id === groupId ? { ...g, isLive: targetGroup.isLive } : g))
         );
+        persistActiveLiveSession(prevSession);
         showToast("Saqlanmadi, qayta urinib ko'ring", 'error');
         return false;
       }
     },
-    [rawGroups, students, showToast, applyBackendState, teacherFetch]
+    [
+      rawGroups,
+      students,
+      activeLiveSession,
+      liveRemainingSec,
+      persistActiveLiveSession,
+      buildLocalLessonSummary,
+      triggerLiveNotifBanner,
+      showToast,
+      applyBackendState,
+      teacherFetch,
+    ]
   );
+
+  // Single persistent 1-second timer in PlatformContext: NEVER resets on route switches and auto-finishes at 00:00:00
+  useEffect(() => {
+    if (!activeLiveSession || activeLiveSession.status !== 'live' || !activeLiveSession.endsAt) {
+      setLiveRemainingSec(0);
+      return undefined;
+    }
+
+    const tick = () => {
+      const endMs = Date.parse(activeLiveSession.endsAt);
+      if (!Number.isFinite(endMs)) return;
+      const rem = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
+      setLiveRemainingSec(rem);
+      if (rem <= 0 && !autoFinishedLiveIdsRef.current.has(activeLiveSession.id)) {
+        autoFinishedLiveIdsRef.current.add(activeLiveSession.id);
+        const sess = activeLiveSession;
+        const targetGroup =
+          rawGroups.find(
+            (g) =>
+              g.id === sess.groupId ||
+              String(g.name || '').toLowerCase() === String(sess.groupName || '').toLowerCase()
+          ) || null;
+        persistActiveLiveSession(null);
+        if (targetGroup) {
+          setRawGroups((prev) =>
+            prev.map((g) => (g.id === targetGroup.id ? { ...g, isLive: false } : g))
+          );
+          if (sess.id && !String(sess.id).startsWith('local-')) {
+            finishLiveLessonSession(sess.id, {
+              endedEarly: false,
+              advanceToNextUnit: true,
+            })
+              .then((res) => {
+                const summary = buildLocalLessonSummary(targetGroup, res?.nextUnit);
+                triggerLiveNotifBanner({
+                  title: `Dars tugatildi: ${targetGroup.name}`,
+                  text: summary.summaryLine,
+                });
+                showToast(`Dars tugatildi: ${targetGroup.name} · ${summary.summaryLine}`, 'success');
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('bis:live-lesson-changed'));
+                }
+              })
+              .catch(() => {});
+          } else {
+            const summary = buildLocalLessonSummary(targetGroup);
+            triggerLiveNotifBanner({
+              title: `Dars tugatildi: ${targetGroup.name}`,
+              text: summary.summaryLine,
+            });
+            showToast(`Dars tugatildi: ${targetGroup.name} · ${summary.summaryLine}`, 'success');
+          }
+        }
+      }
+    };
+
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [
+    activeLiveSession,
+    rawGroups,
+    persistActiveLiveSession,
+    buildLocalLessonSummary,
+    triggerLiveNotifBanner,
+    showToast,
+  ]);
+
+  const formattedLiveCountdown = (() => {
+    const safe = Math.max(0, Math.floor(Number(liveRemainingSec) || 0));
+    if (safe <= 0) return '';
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    const s = safe % 60;
+    return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  })();
 
   const closeGroupLesson = useCallback(
     async (groupId) => {
@@ -1418,7 +1719,29 @@ export function PlatformProvider({ children }) {
             );
           }
 
+          if (d?.liveSession?.endsAt) {
+            persistActiveLiveSession(d.liveSession);
+          } else {
+            const durMin = entry.group.sched === 'daily' ? 60 : 90;
+            persistActiveLiveSession({
+              id: `auto-${gid}-${Date.now()}`,
+              groupId: gid,
+              groupName: gName,
+              durationMinutes: durMin,
+              startedAt: new Date().toISOString(),
+              endsAt: new Date(Date.now() + durMin * 60 * 1000).toISOString(),
+              status: 'live',
+            });
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('bis:live-lesson-changed'));
+          }
+
           if (!d?.alreadyLive) {
+            triggerLiveNotifBanner({
+              title: `Dars avtomatik boshlandi: ${gName}`,
+              text: `${gName} (${room}) darsi jadval bo'yicha avtomatik boshlandi va taymer ishga tushdi.`,
+            });
             showToast(`${gName}: Dars jadval bo'yicha avtomatik boshlandi`, 'success');
           }
         } catch (err) {
@@ -2397,6 +2720,62 @@ export function PlatformProvider({ children }) {
       const wasEnabled = Boolean(teacher?.notificationsEnabled);
       const prevLead = Number(teacher?.notifyBeforeMinutes || teacher?.notifyBeforeMin || 10);
 
+      // MUST run synchronously inside the click gesture (before any await) for iOS Safari / Android Chrome permission prompt!
+      let browserPerm = 'unsupported';
+      try {
+        if (typeof window !== 'undefined' && 'Notification' in window) {
+          browserPerm = Notification.permission;
+          if (browserPerm === 'default') {
+            const req = Notification.requestPermission((cbResult) => {
+              if (cbResult === 'granted') {
+                try {
+                  new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+                    body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
+                  });
+                } catch {
+                  // ignore
+                }
+              }
+            });
+            if (req && typeof req.then === 'function') {
+              req
+                .then((resPerm) => {
+                  if (resPerm === 'granted') {
+                    try {
+                      new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+                        body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
+                      });
+                    } catch {
+                      // ignore
+                    }
+                  } else if (resPerm === 'denied') {
+                    showToast(
+                      "Brauzer bildirishnomasi rad etildi. Telefon sozlamalaridan ruxsat bering.",
+                      'warning'
+                    );
+                  }
+                })
+                .catch(() => {});
+            }
+          } else if (browserPerm === 'granted' && !wasEnabled) {
+            try {
+              new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+                body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
+              });
+            } catch {
+              // ignore
+            }
+          } else if (browserPerm === 'denied') {
+            showToast(
+              "Brauzerda bildirishnoma bloklangan — sayt sozlamasidan 'Ruxsat berish' ni yoqing.",
+              'warning'
+            );
+          }
+        }
+      } catch {
+        // ignore
+      }
+
       // Optimistic 0ms UI update so switching 5 / 10 / 15 daq feels instant
       setTeacher((prev) => ({
         ...prev,
@@ -2404,15 +2783,6 @@ export function PlatformProvider({ children }) {
         notifyBeforeMin: safeLead,
         notifyBeforeMinutes: safeLead,
       }));
-
-      // Request browser permission asynchronously without blocking UI or API save
-      try {
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-          Notification.requestPermission().catch(() => {});
-        }
-      } catch {
-        // ignore
-      }
 
       try {
         const res = await teacherFetch('/api/teacher/notifications', {
@@ -2435,7 +2805,7 @@ export function PlatformProvider({ children }) {
           return false;
         }
         if (data?.state) applyBackendState(data.state);
-        if (!wasEnabled) {
+        if (!wasEnabled && browserPerm !== 'denied') {
           showToast(`Dars ogohlantirishlari yoqildi (${safeLead} daqiqa oldin)`, 'success');
         }
         return true;
@@ -3507,6 +3877,10 @@ export function PlatformProvider({ children }) {
     deleteGroup,
     toggleGroupLiveMode,
     closeGroupLesson,
+    activeLiveSession,
+    liveRemainingSec,
+    formattedLiveCountdown,
+    persistActiveLiveSession,
     createStudent,
     updateStudent,
     recordStudentPayment,

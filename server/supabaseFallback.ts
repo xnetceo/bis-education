@@ -2217,21 +2217,33 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   // Teacher notification preferences
   if (method === 'POST' && pathname === '/api/teacher/notifications') {
-    const prefRes = await sbRest(
+    const enabledVal = Boolean(body.notificationsEnabled ?? body.enabled ?? true);
+    const minutesVal = numVal(body.notifyBeforeMinutes, 10);
+    let prefRes = await sbRest(
       'PATCH',
       `users?user_id=eq.${encodeURIComponent(teacherUUID)}`,
       {
-        notifications_enabled: Boolean(body.notificationsEnabled ?? body.enabled ?? true),
-        notify_before_minutes: numVal(body.notifyBeforeMinutes, 10),
+        notifications_enabled: enabledVal,
+        notify_before_minutes: minutesVal,
         updated_at: new Date().toISOString(),
       },
       'return=minimal'
     );
-    if (!sbWriteOrFail(res, prefRes, 'POST /api/teacher/notifications', "Bildirishnoma sozlamasini saqlab bo'lmadi")) {
-      return true;
+    if (!prefRes.ok) {
+      // Retry with only notify_before_minutes if notifications_enabled/updated_at column is absent
+      prefRes = await sbRest(
+        'PATCH',
+        `users?user_id=eq.${encodeURIComponent(teacherUUID)}`,
+        { notify_before_minutes: minutesVal },
+        'return=minimal'
+      );
     }
     invalidateDirectSessionCache(sha256Hex(bearer));
-    await respondFreshState(res, teacherUUID, { message: 'Bildirishnoma sozlamasi saqlandi' });
+    await respondFreshState(res, teacherUUID, {
+      message: 'Bildirishnoma sozlamasi saqlandi',
+      notificationsEnabled: enabledVal,
+      notifyBeforeMinutes: minutesVal,
+    });
     return true;
   }
 
