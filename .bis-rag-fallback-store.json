@@ -429,7 +429,7 @@
       "created_at": "2026-12-06T09:03:38.827Z"
     },
     {
-      "id": "50f86fad-ecdb-481f-aa01-fad97152849a",
+      "id": "037e25f0-5353-460c-85cd-526c1cef03ff",
       "teacher_id": "teacher-1",
       "group_id": "TEST-GRP-3DAY",
       "is_center_book": false,
@@ -854,7 +854,7 @@
           }
         ]
       },
-      "created_at": "2026-12-06T09:06:42.646Z"
+      "created_at": "2026-12-06T10:16:41.959Z"
     },
     {
       "id": "b61fa928-de6b-42ed-ba50-78ea64e42b17",

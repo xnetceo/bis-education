@@ -208,6 +208,36 @@
   "facts": [],
   "progress": [
     {
+      "id": "281c4666-bf27-482c-84bd-8616b8b4df99",
+      "teacher_id": "test-teacher-1796552205459",
+      "group_id": "Offline Auto-Advance Group",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-06T15:16:45+05:00"
+    },
+    {
+      "id": "b65a1e26-55f0-4d0c-a25d-7d7f2e76fdb6",
+      "teacher_id": "test-teacher-1796552205459",
+      "group_id": "Test IELTS Group",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-06T15:16:45+05:00"
+    },
+    {
       "id": "1e937729-b03e-4dcb-9cb8-1947d3550dca",
       "teacher_id": "test-teacher-1796548004056",
       "group_id": "Offline Auto-Advance Group",
@@ -319,7 +349,7 @@
       "id": "12a141fa-6f5f-419a-88f5-15c062ede06e",
       "teacher_id": "teacher-1",
       "group_id": "TEST-GRP-3DAY",
-      "book_id": "50f86fad-ecdb-481f-aa01-fad97152849a",
+      "book_id": "037e25f0-5353-460c-85cd-526c1cef03ff",
       "book_title": "New Round-Up 1 (Students' Book)",
       "current_unit": 5,
       "merged_units": [],
@@ -331,7 +361,7 @@
         4
       ],
       "extra_units": [],
-      "updated_at": "2026-12-06T14:06:42+05:00"
+      "updated_at": "2026-12-06T15:16:41+05:00"
     },
     {
       "id": "18e1e05b-51f1-4f5f-b20a-5811924a8acd",
