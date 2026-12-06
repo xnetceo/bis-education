@@ -123,3 +123,9 @@ dist/
 backend/bin/
 public/assets/aistudio/
 .bis-*.json
+
+# --- Build binaries, AI Studio artifacts & local runtime JSON stores ---
+.aistudio/
+backend/bin/
+public/assets/aistudio/
+.bis-*.json
