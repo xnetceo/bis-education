@@ -358,7 +358,12 @@ export default function LibraryMaterialViewer({
                 type="button"
                 id="btnViewerOpenFullscreenReader"
                 className="btn btn-indigo btn-sm"
-                onClick={() => onOpenClassroomReader(item)}
+                onClick={() =>
+                  onOpenClassroomReader({
+                    ...item,
+                    fileUrl: effectiveFileUrl || item.fileUrl,
+                  })
+                }
               >
                 <Maximize2 size={14} />
                 <span>To&apos;liq ekranda o&apos;qish</span>
@@ -754,8 +759,13 @@ export default function LibraryMaterialViewer({
                       {onOpenClassroomReader && (
                         <button
                           type="button"
-                          onClick={() => onOpenClassroomReader(item)}
-                          className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold transition cursor-pointer"
+                          onClick={() =>
+                            onOpenClassroomReader({
+                              ...item,
+                              fileUrl: effectiveFileUrl || item.fileUrl,
+                            })
+                          }
+                          className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13px] font-semibold transition-colors cursor-pointer"
                         >
                           <Maximize2 size={14} />
                           <span>Test faylini to&apos;liq ekranda ochish</span>

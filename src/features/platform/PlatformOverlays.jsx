@@ -152,8 +152,13 @@ export default function PlatformOverlays() {
           activeGroup={activeGroupForReader}
           todaysUnit={todaysUnitForReader}
           initialPage={classroomReader?.initialPage || 1}
+          initialPrintedPage={classroomReader?.printedPage || null}
+          initialPageOffset={classroomReader?.pageOffset ?? 0}
+          catalogSlug={classroomReader?.catalogSlug || ''}
           initialUnit={classroomReader?.unitNumber || null}
           initialUnitTitle={classroomReader?.unitTitle || ''}
+          initialUnitContext={classroomReader?.unitContext || null}
+          onOpenCatalogR2Manager={classroomReader?.onOpenCatalogR2Manager || null}
           onClose={closeClassroomReader}
         />
       )}

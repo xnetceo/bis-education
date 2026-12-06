@@ -2,8 +2,6 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom';
 import {
   X,
-  ZoomIn,
-  ZoomOut,
   ChevronLeft,
   ChevronRight,
   Maximize2,
@@ -11,7 +9,7 @@ import {
   Highlighter,
   PenTool,
   Eraser,
-  MousePointer2,
+  Hand,
   Crosshair,
   Undo2,
   Trash2,
@@ -28,14 +26,32 @@ import {
   FileText,
   Scan,
   Maximize,
+  SlidersHorizontal,
+  Minus,
+  Plus,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
-import { getMaterialAccessUrl } from '../../services/nvidiaAiService';
+import {
+  getMaterialAccessUrl,
+  updateCatalogBookOffset,
+} from '../../services/nvidiaAiService';
+import {
+  getCatalogBookBySlug,
+  getCatalogBookByR2Key,
+  getPairedCatalogBook,
+  computePdfPage,
+  computePrintedPage,
+  clampCatalogPageOffset,
+  resolveUnitContextForPrintedPage,
+} from '../../../shared/catalogBooksData';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 import { extractStoragePath } from '../../services/chatMediaCache';
 import { getYouTubeEmbedUrl } from './libraryUtils';
 import { ReaderArtifactViewer } from './ReaderArtifactViewer';
 import { getBookTypeMeta } from './lessonUploadUtils';
 import { readCachedBookUnitKits } from './MyLessonsScreen';
+import { clampZoom, stepZoom } from './readerInteractionUtils';
 import PdfPageViewer from './PdfPageViewer';
 import BookAiSidePanel from './BookAiSidePanel';
 
@@ -69,8 +85,13 @@ export default function FullscreenClassroomReader({
   activeGroup,
   todaysUnit,
   initialPage = 1,
+  initialPrintedPage = null,
+  initialPageOffset = 0,
+  catalogSlug = '',
   initialUnit = null,
   initialUnitTitle = '',
+  initialUnitContext = null,
+  onOpenCatalogR2Manager = null,
   onClose,
 }) {
   const safeStartPage = Math.max(1, Math.floor(Number(initialPage) || 1));
@@ -78,10 +99,25 @@ export default function FullscreenClassroomReader({
   const [page, setPage] = useState(safeStartPage);
   const [totalPages, setTotalPages] = useState(Math.max(1, safeStartPage));
   const [pageInput, setPageInput] = useState(String(safeStartPage));
+  const [offsetBySlug, setOffsetBySlug] = useState(() => {
+    const slug = String(
+      initialMaterial?.catalogSlug || initialMaterial?.catalog_slug || catalogSlug || ''
+    ).trim();
+    const rawOff = Number(initialPageOffset ?? initialMaterial?.pageOffset ?? 0);
+    return slug && Number.isFinite(rawOff) ? { [slug]: Math.trunc(rawOff) } : {};
+  });
+  const [savingOffset, setSavingOffset] = useState(false);
 
   useEffect(() => {
     setActiveMaterial(initialMaterial);
-  }, [initialMaterial]);
+    const slug = String(
+      initialMaterial?.catalogSlug || initialMaterial?.catalog_slug || catalogSlug || ''
+    ).trim();
+    const rawOff = Number(initialPageOffset ?? initialMaterial?.pageOffset ?? 0);
+    if (slug && Number.isFinite(rawOff)) {
+      setOffsetBySlug((prev) => ({ ...prev, [slug]: Math.trunc(rawOff) }));
+    }
+  }, [initialMaterial, catalogSlug, initialPageOffset]);
 
   useEffect(() => {
     const nextStart = Math.max(1, Math.floor(Number(initialPage) || 1));
@@ -89,6 +125,19 @@ export default function FullscreenClassroomReader({
     setPageInput(String(nextStart));
     setTotalPages((prev) => Math.max(prev, nextStart));
   }, [initialPage, initialMaterial?.id]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onOffsetEvent = (ev) => {
+      const slug = String(ev?.detail?.slug || '').trim();
+      const nextOffset = Number(ev?.detail?.pageOffset);
+      if (slug && Number.isFinite(nextOffset)) {
+        setOffsetBySlug((prev) => ({ ...prev, [slug]: Math.trunc(nextOffset) }));
+      }
+    };
+    window.addEventListener('bis:catalog-offset-updated', onOffsetEvent);
+    return () => window.removeEventListener('bis:catalog-offset-updated', onOffsetEvent);
+  }, []);
 
   const material = activeMaterial || initialMaterial;
   const containerRef = useRef(null);
@@ -99,11 +148,12 @@ export default function FullscreenClassroomReader({
   const [pageMode, setPageMode] = useState('single'); // 'single' | 'double'
   const [signedUrl, setSignedUrl] = useState('');
 
-  // Pro annotation tools (per-page vector strokes locked to page coordinates)
-  const [tool, setTool] = useState('pointer'); // 'pointer' | 'highlighter' | 'pen' | 'laser' | 'eraser'
+  // Classroom annotation & navigation tools — Hand ('hand') is default active tool
+  const [tool, setTool] = useState('hand'); // 'hand' | 'highlighter' | 'pen' | 'laser' | 'eraser'
   const [activeColor, setActiveColor] = useState(ANNOTATION_COLORS[0].value);
   const [widthId, setWidthId] = useState('medium');
   const [strokesByPage, setStrokesByPage] = useState({});
+  const [undoHistoryByPage, setUndoHistoryByPage] = useState({});
 
   // Lesson timer state
   const [timerOpen, setTimerOpen] = useState(false);
@@ -111,33 +161,165 @@ export default function FullscreenClassroomReader({
   const [timerInitialSeconds, setTimerInitialSeconds] = useState(15 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // Clean Classroom Assistant drawer & optional visual artifact modal
+  // Clean Classroom Assistant drawer, optional visual artifact modal, collapsible Row 2 tools (default OPEN)
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState(null);
   const [artifactMode, setArtifactMode] = useState('presentation'); // 'split' | 'presentation'
-  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const [toolsBarOpen, setToolsBarOpen] = useState(true);
 
-  // Force single-page view on narrow screens so mobile reading is crisp & readable
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const syncViewport = () => {
-      if (window.innerWidth < 768) {
-        setPageMode('single');
-      }
-    };
-    syncViewport();
-    window.addEventListener('resize', syncViewport);
-    return () => window.removeEventListener('resize', syncViewport);
-  }, []);
-
-  // Live visible page text hint (when client fallback pdfjs extracts text)
+  // Live visible page text hint (when client pdfjs extracts text)
   const [currentPageText, setCurrentPageText] = useState('');
   const [visualLoading, setVisualLoading] = useState(false);
 
   const rawUrl = signedUrl || material?.fileUrl || material?.url || material?.videoUrl || '';
   const storagePath = useMemo(
-    () => material?.storagePath || material?.storage_path || extractStoragePath(rawUrl) || '',
-    [material?.storagePath, material?.storage_path, rawUrl]
+    () =>
+      material?.storagePath ||
+      material?.storage_path ||
+      material?.r2_key ||
+      material?.file_path ||
+      extractStoragePath(rawUrl) ||
+      '',
+    [
+      material?.storagePath,
+      material?.storage_path,
+      material?.r2_key,
+      material?.file_path,
+      rawUrl,
+    ]
+  );
+
+  const catalogDef = useMemo(() => {
+    const slug = String(
+      material?.catalogSlug || material?.catalog_slug || catalogSlug || ''
+    ).trim();
+    if (slug) {
+      const bySlug = getCatalogBookBySlug(slug);
+      if (bySlug) return bySlug;
+    }
+    if (storagePath) {
+      const byKey = getCatalogBookByR2Key(storagePath);
+      if (byKey) return byKey;
+    }
+    return null;
+  }, [material?.catalogSlug, material?.catalog_slug, catalogSlug, storagePath]);
+
+  const pairedCatalogDef = useMemo(
+    () => (catalogDef ? getPairedCatalogBook(catalogDef.slug) : null),
+    [catalogDef]
+  );
+
+  const pageOffset = useMemo(() => {
+    if (!catalogDef) return 0;
+    const mapped = offsetBySlug[catalogDef.slug];
+    if (Number.isFinite(Number(mapped))) return clampCatalogPageOffset(Number(mapped));
+    const matOff = Number(material?.pageOffset ?? material?.page_offset);
+    if (Number.isFinite(matOff)) return clampCatalogPageOffset(matOff);
+    return clampCatalogPageOffset(catalogDef.defaultPageOffset || 0);
+  }, [catalogDef, offsetBySlug, material?.pageOffset, material?.page_offset]);
+
+  const printedPage = useMemo(() => {
+    if (!catalogDef) return initialPrintedPage || page;
+    return computePrintedPage(page, pageOffset);
+  }, [catalogDef, initialPrintedPage, page, pageOffset]);
+
+  const liveUnitContext = useMemo(() => {
+    if (catalogDef) {
+      const resolved = resolveUnitContextForPrintedPage(catalogDef, printedPage, pageOffset);
+      if (resolved) return resolved;
+    }
+    if (initialUnitContext) {
+      return {
+        ...initialUnitContext,
+        pageOffset,
+      };
+    }
+    return null;
+  }, [catalogDef, printedPage, pageOffset, initialUnitContext]);
+
+  const handleAdjustPageOffset = useCallback(
+    async (delta) => {
+      if (!catalogDef || savingOffset) return;
+      const nextOffset = clampCatalogPageOffset(pageOffset + delta);
+      if (nextOffset === pageOffset) return;
+      const keepPrinted = computePrintedPage(page, pageOffset);
+      const nextPdfPage = computePdfPage(keepPrinted, nextOffset);
+      setOffsetBySlug((prev) => ({ ...prev, [catalogDef.slug]: nextOffset }));
+      setPage(nextPdfPage);
+      setPageInput(String(nextPdfPage));
+      setTotalPages((prev) => Math.max(prev, nextPdfPage));
+      setSavingOffset(true);
+      try {
+        await updateCatalogBookOffset(catalogDef.slug, nextOffset);
+      } catch {
+        // local state remains usable even if network fails transiently
+      } finally {
+        setSavingOffset(false);
+      }
+    },
+    [catalogDef, savingOffset, pageOffset, page]
+  );
+
+  const handleSwitchPairedBook = useCallback(
+    (targetRole) => {
+      if (!catalogDef || !pairedCatalogDef) return;
+      const currentIsWb = catalogDef.bookRole === 'workbook';
+      if ((targetRole === 'wb' && currentIsWb) || (targetRole === 'sb' && !currentIsWb)) {
+        return;
+      }
+      const targetDef = pairedCatalogDef;
+      const targetOffset = clampCatalogPageOffset(
+        Number(offsetBySlug[targetDef.slug] ?? targetDef.defaultPageOffset ?? 0)
+      );
+      const activeUnitNum = Number(
+        liveUnitContext?.unitNumber || initialUnit || activeGroup?.currentUnit || 1
+      );
+      const matchingUnit =
+        targetDef.units.find((u) => Number(u.unitNumber) === activeUnitNum) ||
+        targetDef.units[0] ||
+        null;
+
+      let targetPrinted = 1;
+      if (targetRole === 'wb') {
+        targetPrinted =
+          Number(liveUnitContext?.wbPageStart) ||
+          Number(matchingUnit?.wbPageStart) ||
+          Number(matchingUnit?.pageStart) ||
+          1;
+      } else {
+        targetPrinted =
+          Number(liveUnitContext?.sbPageStart) ||
+          Number(matchingUnit?.sbPageStart) ||
+          Number(matchingUnit?.pageStart) ||
+          1;
+      }
+      const nextPdfPage = computePdfPage(targetPrinted, targetOffset);
+      setActiveMaterial({
+        ...material,
+        id: targetDef.slug,
+        title: targetDef.title,
+        storagePath: targetDef.r2Key,
+        r2_key: targetDef.r2Key,
+        file_path: targetDef.r2Key,
+        catalogSlug: targetDef.slug,
+        catalog_slug: targetDef.slug,
+        pairedCatalogSlug: catalogDef.slug,
+        pageOffset: targetOffset,
+        totalPages: targetDef.totalPrintedPages,
+      });
+      setPage(nextPdfPage);
+      setPageInput(String(nextPdfPage));
+      setTotalPages(Math.max(nextPdfPage, targetDef.totalPrintedPages || 1));
+    },
+    [
+      catalogDef,
+      pairedCatalogDef,
+      offsetBySlug,
+      liveUnitContext,
+      initialUnit,
+      activeGroup?.currentUnit,
+      material,
+    ]
   );
 
   const isPdf = useMemo(() => {
@@ -145,12 +327,13 @@ export default function FullscreenClassroomReader({
     const fn = String(material?.fileName || '').toLowerCase();
     const sp = String(storagePath || '').toLowerCase();
     return (
+      Boolean(catalogDef) ||
       u.includes('.pdf') ||
       fn.endsWith('.pdf') ||
       sp.endsWith('.pdf') ||
       u.startsWith('data:application/pdf')
     );
-  }, [rawUrl, material?.fileName, storagePath]);
+  }, [catalogDef, rawUrl, material?.fileName, storagePath]);
 
   const isImage = useMemo(() => {
     const u = String(rawUrl || '').toLowerCase();
@@ -202,6 +385,26 @@ export default function FullscreenClassroomReader({
     };
   }, []);
 
+  const handleZoomIn = useCallback(() => {
+    setFitMode('custom');
+    setZoom((z) => stepZoom(z, 1));
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    setFitMode('custom');
+    setZoom((z) => stepZoom(z, -1));
+  }, []);
+
+  const handleZoomReset = useCallback(() => {
+    setFitMode('fit-width');
+    setZoom(100);
+  }, []);
+
+  const handleInteractiveZoomChange = useCallback((nextZoomValue) => {
+    setFitMode('custom');
+    setZoom(clampZoom(nextZoomValue));
+  }, []);
+
   // Keyboard navigation shortcuts
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -219,16 +422,16 @@ export default function FullscreenClassroomReader({
       } else if (e.key === 'ArrowLeft') {
         setPage((p) => Math.max(1, p - step));
       } else if (e.key === '+' || e.key === '=') {
-        setFitMode('custom');
-        setZoom((z) => Math.min(220, z + 15));
+        handleZoomIn();
       } else if (e.key === '-') {
-        setFitMode('custom');
-        setZoom((z) => Math.max(60, z - 15));
+        handleZoomOut();
+      } else if (e.key === '0') {
+        handleZoomReset();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, pageMode, totalPages, activeArtifact]);
+  }, [onClose, pageMode, totalPages, activeArtifact, handleZoomIn, handleZoomOut, handleZoomReset]);
 
   useEffect(() => {
     setPageInput(String(page));
@@ -267,14 +470,38 @@ export default function FullscreenClassroomReader({
     if (extractedText) setCurrentPageText(extractedText);
   }, []);
 
-  const handleStrokesChange = useCallback((targetPage, nextStrokes) => {
-    setStrokesByPage((prev) => ({
-      ...prev,
-      [targetPage]: nextStrokes,
-    }));
+  const handleStrokesChange = useCallback((targetPage, nextStrokes, prevSnapshot = null) => {
+    setStrokesByPage((prev) => {
+      const previous = Array.isArray(prevSnapshot) ? prevSnapshot : prev[targetPage] || [];
+      setUndoHistoryByPage((hist) => {
+        const stack = hist[targetPage] || [];
+        return {
+          ...hist,
+          [targetPage]: [...stack.slice(-24), previous],
+        };
+      });
+      return {
+        ...prev,
+        [targetPage]: nextStrokes,
+      };
+    });
   }, []);
 
+  const pageUndoStack = useMemo(() => undoHistoryByPage[page] || [], [undoHistoryByPage, page]);
+
   const handleUndoStroke = () => {
+    if (pageUndoStack.length > 0) {
+      const prevStrokes = pageUndoStack[pageUndoStack.length - 1];
+      setUndoHistoryByPage((hist) => ({
+        ...hist,
+        [page]: (hist[page] || []).slice(0, -1),
+      }));
+      setStrokesByPage((prev) => ({
+        ...prev,
+        [page]: prevStrokes,
+      }));
+      return;
+    }
     setStrokesByPage((prev) => {
       const current = prev[page] || [];
       if (current.length === 0) return prev;
@@ -283,7 +510,8 @@ export default function FullscreenClassroomReader({
   };
 
   const handleClearPageStrokes = () => {
-    setStrokesByPage((prev) => ({ ...prev, [page]: [] }));
+    if (pageStrokes.length === 0) return;
+    handleStrokesChange(page, [], pageStrokes);
   };
 
   const handleOpenPresentation = useCallback((artifact) => {
@@ -343,11 +571,18 @@ export default function FullscreenClassroomReader({
   };
 
   const activeUnitBadge = useMemo(() => {
+    if (liveUnitContext?.unitTitle) return String(liveUnitContext.unitTitle);
     if (initialUnitTitle) return String(initialUnitTitle);
     if (Number(initialUnit) > 0) return `Unit ${Number(initialUnit)}`;
     if (!material?.isLibraryExtra && todaysUnit?.unitLabel) return String(todaysUnit.unitLabel);
     return '';
-  }, [initialUnitTitle, initialUnit, material?.isLibraryExtra, todaysUnit?.unitLabel]);
+  }, [
+    liveUnitContext?.unitTitle,
+    initialUnitTitle,
+    initialUnit,
+    material?.isLibraryExtra,
+    todaysUnit?.unitLabel,
+  ]);
 
   const handlePageSubmit = (e) => {
     e.preventDefault();
@@ -362,50 +597,90 @@ export default function FullscreenClassroomReader({
       ref={containerRef}
       id="fullscreenClassroomReader"
       data-testid="fullscreen-classroom-reader"
-      className="fixed inset-0 z-[1500] w-screen h-[100dvh] max-w-none overflow-hidden flex flex-col bg-[#0D1117] text-slate-100 select-none"
+      className="fixed inset-0 z-[1500] w-screen h-[100dvh] max-w-none overflow-hidden flex flex-col bg-[#0B0F17] text-slate-100 select-none"
     >
-      {/* Compact Pro Classroom Header — Clean on Desktop & Mobile */}
+      {/* Row 1: Navigation & View Header — Never hides controls on narrow screens or split-view */}
       <header
         data-testid="reader-topbar-header"
-        className="w-full min-w-0 flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.08] bg-[#161B22] shrink-0"
+        className="w-full min-w-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-3 py-2 border-b border-white/[0.08] bg-[#161B26] shrink-0"
       >
-        {/* Left: Book Title + Group + Multi-Book Switcher */}
-        <div className="flex items-center gap-2 min-w-0 flex-1 md:flex-initial overflow-hidden">
-          <div className="hidden sm:flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
-            <BookOpen size={14} />
+        {/* Left: Book Title + Compact Metadata + SB/WB or Multi-Book Switcher */}
+        <div className="flex items-center gap-2 min-w-0 max-w-full sm:max-w-[320px] xl:max-w-[360px]">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
+            <BookOpen size={15} />
           </div>
           <div className="min-w-0 overflow-hidden">
             <div
               data-testid="reader-book-title"
-              className="text-[12.5px] font-bold text-white truncate max-w-[155px] sm:max-w-[190px] xl:max-w-[220px]"
+              className="text-[13px] font-bold text-white truncate leading-tight"
             >
               {material.title}
             </div>
-            <div className="flex items-center gap-1 text-[10.5px] text-slate-400 min-w-0 overflow-hidden">
+            <div className="flex items-center gap-1 text-[11px] text-slate-400 min-w-0 overflow-hidden">
               <Users size={10} className="text-indigo-300 shrink-0" />
-              <span className="font-semibold text-indigo-200 truncate max-w-[105px]">
+              <span className="font-medium text-slate-300 truncate max-w-[100px]">
                 {activeGroup?.name || 'Darslik'}
               </span>
               {activeUnitBadge ? (
                 <>
-                  <span className="shrink-0">·</span>
-                  <span className="text-emerald-300 font-semibold truncate max-w-[130px]">
+                  <span aria-hidden="true" className="shrink-0">
+                    ·
+                  </span>
+                  <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
                     {activeUnitBadge}
                   </span>
                 </>
               ) : (
                 <>
-                  <span className="shrink-0">·</span>
-                  <span className="text-sky-300 font-semibold tabular-nums shrink-0">{page}-bet</span>
+                  <span aria-hidden="true" className="shrink-0">
+                    ·
+                  </span>
+                  <span className="text-sky-300 font-semibold tabular-nums shrink-0">
+                    {page}-bet
+                  </span>
                 </>
               )}
             </div>
           </div>
 
-          {Array.isArray(groupBooks) && groupBooks.length > 1 && (
+          {pairedCatalogDef && catalogDef && (
+            <div
+              data-testid="reader-laser-sb-wb-switch"
+              className="inline-flex items-center rounded-lg border border-white/[0.12] bg-white/[0.04] p-0.5 ml-1 shrink-0"
+              role="group"
+              aria-label="Student's Book va Workbook almashtirgich"
+            >
+              <button
+                type="button"
+                data-testid="btn-reader-switch-sb"
+                onClick={() => handleSwitchPairedBook('sb')}
+                className={`h-7 px-2.5 rounded-md text-[11.5px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  catalogDef.bookRole !== 'workbook'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                }`}
+              >
+                SB
+              </button>
+              <button
+                type="button"
+                data-testid="btn-reader-switch-wb"
+                onClick={() => handleSwitchPairedBook('wb')}
+                className={`h-7 px-2.5 rounded-md text-[11.5px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  catalogDef.bookRole === 'workbook'
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                }`}
+              >
+                WB
+              </button>
+            </div>
+          )}
+
+          {Array.isArray(groupBooks) && groupBooks.length > 1 && !pairedCatalogDef && (
             <div
               data-testid="reader-group-books-switcher"
-              className="inline-flex items-center gap-1 rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5 ml-1 shrink-0"
+              className="hidden lg:inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 ml-1 shrink-0"
             >
               {groupBooks.map((gb) => {
                 const isSelected = gb?.id === material?.id;
@@ -426,14 +701,14 @@ export default function FullscreenClassroomReader({
                       setPage(jumpP);
                       setPageInput(String(jumpP));
                     }}
-                    className={`inline-flex items-center gap-1 h-6 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                       isSelected
                         ? 'bg-indigo-600 text-white'
                         : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
                     }`}
                   >
-                    <span className="truncate max-w-[100px]">{gb.title}</span>
-                    <span className="text-[9.5px] opacity-80 hidden 2xl:inline">({meta.label})</span>
+                    <span className="truncate max-w-[96px]">{gb.title}</span>
+                    <span className="text-[10px] opacity-80 hidden 2xl:inline">({meta.label})</span>
                   </button>
                 );
               })}
@@ -441,18 +716,30 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Center: Fit modes, Zoom, Page Nav, Single/Double Spread (Desktop/Tablet) */}
-        <div className="hidden md:flex items-center gap-1.5 shrink-0">
-          <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
+        {/* Center: Always-Visible View Controls (Fit Width/Page, Zoom, Page Nav, 1-bet/2-bet, Offset) */}
+        <div
+          data-testid="reader-view-controls"
+          className="flex flex-wrap items-center gap-1.5 min-w-0"
+        >
+          {/* Fit Mode: Eniga | Sahifa */}
+          <div
+            className="inline-flex items-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 shrink-0"
+            role="group"
+            aria-label="Sahifa o'lchami rejimi"
+          >
             <button
               type="button"
+              data-testid="btn-reader-fit-width"
+              aria-pressed={fitMode === 'fit-width'}
               onClick={() => {
                 setFitMode('fit-width');
                 setZoom(100);
               }}
               title="Eniga moslash"
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
-                fitMode === 'fit-width' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                fitMode === 'fit-width'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               <Maximize size={12} />
@@ -460,13 +747,17 @@ export default function FullscreenClassroomReader({
             </button>
             <button
               type="button"
+              data-testid="btn-reader-fit-page"
+              aria-pressed={fitMode === 'fit-page'}
               onClick={() => {
                 setFitMode('fit-page');
                 setZoom(100);
               }}
-              title="Sahifaga moslash"
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
-                fitMode === 'fit-page' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+              title="Sahifaga to'liq moslash"
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                fitMode === 'fit-page'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               <Scan size={12} />
@@ -474,41 +765,60 @@ export default function FullscreenClassroomReader({
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
+          {/* Zoom: - | 100% (click resets to 100%) | + */}
+          <div
+            className="inline-flex items-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 shrink-0"
+            role="group"
+            aria-label="Yaqinlashtirish boshqaruvi"
+          >
             <button
               type="button"
-              onClick={() => {
-                setFitMode('custom');
-                setZoom((z) => Math.max(60, z - 15));
-              }}
-              title="Kichiklashtirish"
-              className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              data-testid="btn-reader-zoom-out"
+              onClick={handleZoomOut}
+              disabled={zoom <= 50}
+              aria-label="Kichiklashtirish"
+              title="Kichiklashtirish (-)"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-200 hover:bg-white/[0.1] hover:text-white disabled:opacity-35 cursor-pointer transition-colors"
             >
-              <ZoomOut size={14} />
+              <Minus size={14} />
             </button>
-            <span className="px-1.5 text-[11.5px] font-semibold tabular-nums text-slate-200 min-w-[40px] text-center">
-              {zoom}%
-            </span>
             <button
               type="button"
-              onClick={() => {
-                setFitMode('custom');
-                setZoom((z) => Math.min(220, z + 15));
-              }}
-              title="Kattalashtirish"
-              className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              data-testid="btn-reader-zoom-reset"
+              onClick={handleZoomReset}
+              title="100% ga qaytarish (0)"
+              aria-label={`Masshtab ${zoom}%, 100% ga qaytarish`}
+              className={`h-7 px-2 rounded-md text-[12px] font-semibold tabular-nums min-w-[48px] text-center cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                zoom !== 100
+                  ? 'bg-indigo-500/25 text-indigo-100 hover:bg-indigo-500/35'
+                  : 'text-slate-100 hover:bg-white/[0.1]'
+              }`}
             >
-              <ZoomIn size={14} />
+              {zoom}%
+            </button>
+            <button
+              type="button"
+              data-testid="btn-reader-zoom-in"
+              onClick={handleZoomIn}
+              disabled={zoom >= 250}
+              aria-label="Kattalashtirish"
+              title="Kattalashtirish (+)"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-200 hover:bg-white/[0.1] hover:text-white disabled:opacity-35 cursor-pointer transition-colors"
+            >
+              <Plus size={14} />
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
+          {/* Page Navigation: < [page] / total > */}
+          <div className="inline-flex items-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 shrink-0">
             <button
               type="button"
               data-testid="reader-prev-page"
               onClick={() => setPage((p) => Math.max(1, p - (pageMode === 'double' ? 2 : 1)))}
-              title="Oldingi sahifa"
-              className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              disabled={page <= 1}
+              aria-label="Oldingi sahifa"
+              title="Oldingi sahifa (←)"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-200 hover:bg-white/[0.1] hover:text-white disabled:opacity-35 cursor-pointer transition-colors"
             >
               <ChevronLeft size={15} />
             </button>
@@ -516,13 +826,14 @@ export default function FullscreenClassroomReader({
               <input
                 type="text"
                 inputMode="numeric"
+                data-testid="reader-page-input"
                 value={pageInput}
                 onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
                 onBlur={handlePageSubmit}
                 aria-label="Sahifa raqami"
-                className="w-9 h-6 rounded-md bg-white/[0.08] text-center text-[12px] font-semibold text-white outline-none tabular-nums"
+                className="w-10 h-6 rounded bg-white/[0.09] text-center text-[12px] font-semibold text-white outline-none focus:ring-1 focus:ring-indigo-400 tabular-nums"
               />
-              <span className="ml-1 text-[11.5px] text-slate-400 tabular-nums">
+              <span className="ml-1 text-[12px] text-slate-400 tabular-nums whitespace-nowrap">
                 / {totalPages}
               </span>
             </form>
@@ -532,19 +843,30 @@ export default function FullscreenClassroomReader({
               onClick={() =>
                 setPage((p) => Math.min(totalPages, p + (pageMode === 'double' ? 2 : 1)))
               }
-              title="Keyingi sahifa"
-              className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              disabled={page >= totalPages}
+              aria-label="Keyingi sahifa"
+              title="Keyingi sahifa (→)"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-200 hover:bg-white/[0.1] hover:text-white disabled:opacity-35 cursor-pointer transition-colors"
             >
               <ChevronRight size={15} />
             </button>
           </div>
 
-          <div className="inline-flex items-center rounded-xl border border-white/[0.1] bg-white/[0.04] p-0.5">
+          {/* Spread Mode: 1-bet | 2-bet (Always available) */}
+          <div
+            className="inline-flex items-center rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 shrink-0"
+            role="group"
+            aria-label="Sahifa ko'rinishi: 1-bet yoki 2-bet"
+          >
             <button
               type="button"
+              data-testid="btn-reader-mode-single"
+              aria-pressed={pageMode === 'single'}
               onClick={() => setPageMode('single')}
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
-                pageMode === 'single' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                pageMode === 'single'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               <Square size={11} />
@@ -552,41 +874,89 @@ export default function FullscreenClassroomReader({
             </button>
             <button
               type="button"
+              data-testid="btn-reader-mode-double"
+              aria-pressed={pageMode === 'double'}
               onClick={() => setPageMode('double')}
-              className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg text-[11.5px] font-semibold cursor-pointer ${
-                pageMode === 'double' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                pageMode === 'double'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
               }`}
             >
               <Columns2 size={11} />
               <span>2-bet</span>
             </button>
           </div>
+
+          {/* Catalog Printed-to-PDF Page Calibration */}
+          {catalogDef && (
+            <div
+              data-testid="reader-page-offset-control"
+              title="Bosma kitob betini PDF sahifasiga moslash"
+              className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-1.5 py-0.5 shrink-0"
+            >
+              <SlidersHorizontal size={11} className="text-indigo-300 mr-0.5 shrink-0" />
+              <span className="text-[11px] font-semibold text-slate-300 whitespace-nowrap hidden sm:inline">
+                Moslash
+              </span>
+              <button
+                type="button"
+                data-testid="btn-reader-offset-minus"
+                disabled={savingOffset}
+                onClick={() => handleAdjustPageOffset(-1)}
+                aria-label="Bet moslash -1"
+                className="h-6 w-6 inline-flex items-center justify-center rounded text-slate-300 hover:bg-white/[0.1] hover:text-white disabled:opacity-40 cursor-pointer"
+              >
+                <Minus size={12} />
+              </button>
+              <span
+                data-testid="reader-offset-value"
+                className="min-w-[26px] text-center text-[11.5px] font-bold tabular-nums text-indigo-200"
+              >
+                {pageOffset > 0 ? `+${pageOffset}` : String(pageOffset)}
+              </span>
+              <button
+                type="button"
+                data-testid="btn-reader-offset-plus"
+                disabled={savingOffset}
+                onClick={() => handleAdjustPageOffset(1)}
+                aria-label="Bet moslash +1"
+                className="h-6 w-6 inline-flex items-center justify-center rounded text-slate-300 hover:bg-white/[0.1] hover:text-white disabled:opacity-40 cursor-pointer"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Right: Mobile Draw Toggle, Timer, Assistant, Fullscreen & Close */}
+        {/* Right: Tools Toggle, Timer, AI Assistant, Fullscreen, Exit */}
         <div className="flex items-center gap-1.5 relative shrink-0">
           {isPdf && (
             <button
               type="button"
-              data-testid="btn-toggle-mobile-draw-tools"
-              onClick={() => setMobileToolsOpen((prev) => !prev)}
-              aria-label="Chizish vositalari"
-              title="Chizish vositalari"
-              className={`md:hidden inline-flex items-center justify-center h-9 w-9 rounded-xl border transition cursor-pointer ${
-                mobileToolsOpen || tool !== 'pointer'
-                  ? 'border-indigo-400/60 bg-indigo-600 text-white'
-                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200'
+              data-testid="btn-toggle-annotation-toolbar"
+              aria-expanded={toolsBarOpen}
+              onClick={() => setToolsBarOpen((prev) => !prev)}
+              title={toolsBarOpen ? "Asboblar panelini yig'ish" : 'Asboblar panelini ochish'}
+              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                toolsBarOpen
+                  ? 'border-indigo-400/45 bg-indigo-500/20 text-indigo-100'
+                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
               }`}
             >
-              <PenTool size={15} />
+              <PenTool size={13} />
+              <span className="hidden sm:inline">Asboblar</span>
+              {toolsBarOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
             </button>
           )}
 
-          <div className="relative hidden md:block">
+          <div className="relative">
             <button
               type="button"
+              data-testid="btn-reader-timer"
               onClick={() => setTimerOpen((p) => !p)}
-              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] font-semibold tabular-nums transition cursor-pointer ${
+              aria-label="Dars taymeri"
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold tabular-nums transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 timerRunning
                   ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
                   : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
@@ -597,7 +967,7 @@ export default function FullscreenClassroomReader({
             </button>
 
             {timerOpen && (
-              <div className="absolute right-0 top-10 z-40 w-64 rounded-2xl border border-white/[0.12] bg-[#161B22] p-3.5 shadow-2xl space-y-3">
+              <div className="absolute right-0 top-10 z-50 w-64 rounded-xl border border-white/[0.12] bg-[#161B26] p-3.5 shadow-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[12.5px] font-semibold text-slate-200">Dars taymeri</span>
                   <span className="text-[16px] font-bold tabular-nums text-white">
@@ -624,7 +994,7 @@ export default function FullscreenClassroomReader({
                   <button
                     type="button"
                     onClick={() => setTimerRunning((r) => !r)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 h-8 rounded-xl bg-indigo-600 text-[12px] font-semibold text-white hover:bg-indigo-500 cursor-pointer"
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 h-8 rounded-lg bg-indigo-600 text-[12px] font-semibold text-white hover:bg-indigo-500 cursor-pointer"
                   >
                     {timerRunning ? <Pause size={13} /> : <Play size={13} />}
                     <span>{timerRunning ? "To'xtatish" : 'Boshlash'}</span>
@@ -636,7 +1006,7 @@ export default function FullscreenClassroomReader({
                       setTimerSeconds(timerInitialSeconds);
                     }}
                     title="Qayta boshlash"
-                    className="h-8 w-8 inline-flex items-center justify-center rounded-xl border border-white/[0.1] bg-white/[0.05] text-slate-300 hover:text-white cursor-pointer"
+                    className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.05] text-slate-300 hover:text-white cursor-pointer"
                   >
                     <RotateCcw size={13} />
                   </button>
@@ -645,7 +1015,6 @@ export default function FullscreenClassroomReader({
             )}
           </div>
 
-          {/* Single Clean Assistant Toggle */}
           <button
             type="button"
             data-testid="btn-toggle-book-assistant"
@@ -654,139 +1023,180 @@ export default function FullscreenClassroomReader({
               setActiveArtifact(null);
               setAiPanelOpen((prev) => !prev);
             }}
-            className={`inline-flex items-center justify-center gap-1.5 h-9 md:h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold transition cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               aiPanelOpen
                 ? 'border-indigo-400/60 bg-indigo-600 text-white'
                 : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
             }`}
           >
             {aiPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-            <span className="hidden sm:inline">Yordamchi</span>
+            <span>Yordamchi</span>
           </button>
 
           <button
             type="button"
+            data-testid="btn-reader-fullscreen"
             onClick={toggleNativeFullscreen}
+            aria-label={isNativeFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
             title={isNativeFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
-            className="hidden md:inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] cursor-pointer"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] cursor-pointer transition-colors shrink-0"
           >
-            {isNativeFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {isNativeFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
 
           <button
             type="button"
+            data-testid="btn-reader-close"
             onClick={onClose}
             aria-label="Yopish"
-            className="inline-flex items-center justify-center gap-1 h-9 md:h-8 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-[11.5px] font-semibold text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-[12px] font-semibold text-white cursor-pointer transition-colors whitespace-nowrap shrink-0"
           >
-            <X size={15} />
-            <span className="hidden sm:inline">Chiqish</span>
+            <X size={14} />
+            <span>Chiqish</span>
           </button>
         </div>
       </header>
 
-      {/* Main Workspace: Maximized Book Stage + Collapsible Live-Page Book Assistant */}
-      <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        <div className="flex-1 flex flex-col min-w-0 relative bg-[#0B0F17]">
-          {/* Pro Annotation Toolbar: Always visible on desktop, collapsible on mobile */}
-          {isPdf && (
-            <div
-              data-testid="reader-annotation-toolbar"
-              className={`${
-                mobileToolsOpen ? 'flex' : 'hidden md:flex'
-              } items-center justify-start md:justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.07] bg-[#121721] overflow-x-auto md:flex-wrap shrink-0`}
-            >
-              {[
-                { id: 'pointer', label: 'Kursor', icon: MousePointer2 },
-                { id: 'highlighter', label: 'Marker', icon: Highlighter },
-                { id: 'pen', label: 'Qalam', icon: PenTool },
-                { id: 'laser', label: 'Lazer', icon: Crosshair },
-                { id: 'eraser', label: "O'chirgich", icon: Eraser },
-              ].map((item) => {
-                const Icon = item.icon;
-                const active = tool === item.id;
-                return (
+      {/* Row 2: Classroom Tools Bar (Always open by default, collapses in 1 click, never hidden behind split-screen) */}
+      {isPdf && toolsBarOpen && (
+        <div
+          data-testid="reader-annotation-toolbar"
+          className="w-full flex flex-wrap items-center justify-start sm:justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 border-b border-white/[0.07] bg-[#111622] shrink-0"
+        >
+          <div
+            className="flex flex-wrap items-center gap-0.5 sm:gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] p-0.5 max-w-full"
+            role="group"
+            aria-label="Dars asboblari"
+          >
+            {[
+              {
+                id: 'hand',
+                label: "Qo'l",
+                icon: Hand,
+                hint: "Qo'l — sahifani ushlab surish (yoki Space)",
+              },
+              {
+                id: 'highlighter',
+                label: 'Marker',
+                icon: Highlighter,
+                hint: 'Marker — matnni belgilash',
+              },
+              {
+                id: 'pen',
+                label: 'Qalam',
+                icon: PenTool,
+                hint: 'Qalam — erkin chizish',
+              },
+              {
+                id: 'laser',
+                label: 'Lazer',
+                icon: Crosshair,
+                hint: "Lazer ko'rsatkich — sinf e'tiborini qaratish",
+              },
+              {
+                id: 'eraser',
+                label: "O'chirgich",
+                icon: Eraser,
+                hint: "O'chirgich — chizilgan chiziqni aniq o'chirish",
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = tool === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`btn-tool-${item.id}`}
+                  aria-pressed={active}
+                  title={item.hint}
+                  onClick={() => setTool(item.id)}
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 h-7 sm:h-8 px-2 sm:px-2.5 rounded-md text-[11.5px] sm:text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    active
+                      ? item.id === 'laser'
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-indigo-600 text-white'
+                      : 'text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                  }`}
+                >
+                  <Icon size={13} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(tool === 'pen' || tool === 'highlighter') && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:pl-2 sm:ml-1 sm:border-l sm:border-white/[0.1] max-w-full">
+              {ANNOTATION_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  data-testid={`btn-color-${c.id}`}
+                  onClick={() => setActiveColor(c.value)}
+                  title={c.label}
+                  aria-label={`Rang: ${c.label}`}
+                  className={`h-5 w-5 rounded-full border-2 transition-transform cursor-pointer shrink-0 ${
+                    activeColor === c.value
+                      ? 'border-white scale-110 ring-2 ring-white/45'
+                      : c.id === 'black'
+                        ? 'border-white/70 opacity-95 hover:opacity-100 hover:scale-105'
+                        : 'border-white/40 opacity-90 hover:opacity-100 hover:scale-105'
+                  }`}
+                  style={{ backgroundColor: c.value }}
+                />
+              ))}
+
+              <div className="inline-flex items-center gap-0.5 pl-1.5 ml-0.5 border-l border-white/[0.1] shrink-0">
+                {STROKE_WIDTHS.map((w) => (
                   <button
-                    key={item.id}
+                    key={w.id}
                     type="button"
-                    onClick={() => setTool(item.id)}
-                    className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-[12px] font-semibold transition cursor-pointer ${
-                      active
-                        ? item.id === 'laser'
-                          ? 'bg-rose-600 text-white shadow-sm'
-                          : 'bg-indigo-600 text-white shadow-sm'
-                        : 'border border-white/[0.08] bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                    data-testid={`btn-width-${w.id}`}
+                    onClick={() => setWidthId(w.id)}
+                    title={`Qalinlik: ${w.label}`}
+                    className={`h-7 px-2 rounded-md text-[11.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      widthId === w.id
+                        ? 'bg-white/20 text-white'
+                        : 'text-slate-400 hover:text-white hover:bg-white/[0.06]'
                     }`}
                   >
-                    <Icon size={13} />
-                    <span>{item.label}</span>
+                    {w.label}
                   </button>
-                );
-              })}
-
-              {(tool === 'pen' || tool === 'highlighter') && (
-                <div className="flex items-center gap-1.5 pl-2 ml-1 border-l border-white/[0.1]">
-                  {ANNOTATION_COLORS.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => setActiveColor(c.value)}
-                      title={c.label}
-                      aria-label={c.label}
-                      className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
-                        activeColor === c.value
-                          ? 'border-white scale-110 ring-2 ring-white/40'
-                          : 'border-white/25 opacity-80 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: c.value }}
-                    />
-                  ))}
-
-                  <div className="inline-flex items-center gap-1 pl-2 ml-1 border-l border-white/[0.1]">
-                    {STROKE_WIDTHS.map((w) => (
-                      <button
-                        key={w.id}
-                        type="button"
-                        onClick={() => setWidthId(w.id)}
-                        title={w.label}
-                        className={`h-7 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                          widthId === w.id
-                            ? 'bg-white/20 text-white'
-                            : 'text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {w.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="flex items-center gap-1 pl-2 ml-1 border-l border-white/[0.1]">
-                <button
-                  type="button"
-                  onClick={handleUndoStroke}
-                  disabled={pageStrokes.length === 0}
-                  title="Oxirgi chizmani qaytarish"
-                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-white/[0.08] bg-white/[0.03] text-[12px] font-semibold text-slate-300 hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer"
-                >
-                  <Undo2 size={13} />
-                  <span>Orqaga</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearPageStrokes}
-                  disabled={pageStrokes.length === 0}
-                  title="Joriy sahifadagi chizmalarni tozalash"
-                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-[12px] font-semibold text-rose-300 hover:bg-rose-500/20 disabled:opacity-35 cursor-pointer"
-                >
-                  <Trash2 size={13} />
-                  <span>Tozalash</span>
-                </button>
+                ))}
               </div>
             </div>
           )}
 
+          <div className="flex items-center gap-1 sm:pl-2 sm:ml-1 sm:border-l sm:border-white/[0.1] shrink-0">
+            <button
+              type="button"
+              data-testid="btn-tool-undo"
+              onClick={handleUndoStroke}
+              disabled={pageStrokes.length === 0 && pageUndoStack.length === 0}
+              title="Oxirgi amalni qaytarish"
+              className="inline-flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-white/[0.08] bg-white/[0.04] text-[11.5px] sm:text-[12px] font-semibold text-slate-200 hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              <Undo2 size={13} />
+              <span>Orqaga</span>
+            </button>
+            <button
+              type="button"
+              data-testid="btn-tool-clear"
+              onClick={handleClearPageStrokes}
+              disabled={pageStrokes.length === 0}
+              title="Joriy sahifadagi barcha chizmalarni tozalash"
+              className="inline-flex items-center gap-1 h-7 sm:h-8 px-2 sm:px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/12 text-[11.5px] sm:text-[12px] font-semibold text-rose-200 hover:bg-rose-500/22 disabled:opacity-35 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 size={13} />
+              <span>Tozalash</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace: Maximized Book Stage + Collapsible Live-Page Book Assistant */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        <div className="flex-1 flex flex-col min-w-0 relative bg-[#0B0F17]">
           {/* Document Stage */}
           {material.kind === 'video' && ytEmbed ? (
             <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
@@ -814,10 +1224,23 @@ export default function FullscreenClassroomReader({
               rawUrl={rawUrl}
               storagePath={storagePath}
               page={page}
+              printedPage={printedPage}
+              pageOffset={pageOffset}
+              catalogBookDef={catalogDef}
+              unitContext={liveUnitContext}
+              onOpenCatalogR2Manager={
+                onOpenCatalogR2Manager
+                  ? () => {
+                      onClose?.();
+                      onOpenCatalogR2Manager();
+                    }
+                  : null
+              }
               totalPages={totalPages}
               pageMode={pageMode}
               fitMode={fitMode}
               zoom={zoom}
+              onZoomChange={handleInteractiveZoomChange}
               enhanceScan={false}
               tool={tool}
               activeColor={activeColor}
@@ -826,10 +1249,10 @@ export default function FullscreenClassroomReader({
               onStrokesChange={handleStrokesChange}
               onTotalPagesChange={handleTotalPagesChange}
               onPageTextExtracted={handlePageTextExtracted}
-              layoutDepsKey={`${aiPanelOpen}-${Boolean(activeArtifact)}-${artifactMode}`}
+              layoutDepsKey={`${aiPanelOpen}-${toolsBarOpen}-${Boolean(activeArtifact)}-${artifactMode}`}
             />
           ) : isImage && rawUrl ? (
-            <div className="flex-1 overflow-auto p-4 flex justify-center items-start">
+            <div className="flex-1 overflow-auto p-4 flex items-start">
               <img
                 src={rawUrl}
                 alt={material.title}
@@ -838,7 +1261,7 @@ export default function FullscreenClassroomReader({
                   transformOrigin: 'top center',
                   imageRendering: 'high-quality',
                 }}
-                className="max-w-full max-h-[84vh] rounded-xl border border-white/[0.1] object-contain shadow-2xl bg-white"
+                className="mx-auto max-w-full max-h-[84vh] rounded-xl border border-white/[0.1] object-contain shadow-2xl bg-white"
               />
             </div>
           ) : (
@@ -883,10 +1306,12 @@ export default function FullscreenClassroomReader({
             material={material}
             activeGroup={activeGroup}
             page={page}
+            printedPage={printedPage}
             totalPages={totalPages}
             pageMode={pageMode}
             storagePath={storagePath}
             pageTextHint={currentPageText}
+            unitContext={liveUnitContext}
             onOpenPresentation={handleOpenPresentation}
             onGenerateVisual={handleGenerateClassroomVisual}
             visualLoading={visualLoading}
@@ -894,85 +1319,6 @@ export default function FullscreenClassroomReader({
           />
         )}
       </div>
-
-      {/* Thumb-Friendly Mobile Bottom Navigation Bar for Books */}
-      {isPdf && (
-        <div
-          data-testid="reader-mobile-bottom-bar"
-          className="md:hidden flex items-center justify-between gap-2 px-3 py-2 border-t border-white/[0.08] bg-[#161B22] shrink-0"
-          style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }}
-        >
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              disabled={page <= 1}
-              aria-label="Oldingi sahifa"
-              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-white disabled:opacity-35 cursor-pointer"
-            >
-              <ChevronLeft size={18} />
-            </button>
-            <form onSubmit={handlePageSubmit} className="inline-flex items-center px-1.5">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={pageInput}
-                onChange={(e) => setPageInput(e.target.value.replace(/\D/g, ''))}
-                onBlur={handlePageSubmit}
-                aria-label="Sahifa raqami"
-                className="w-11 h-9 rounded-lg bg-white/[0.09] text-center text-[13px] font-bold text-white outline-none tabular-nums"
-              />
-              <span className="ml-1.5 text-[12px] font-semibold text-slate-400 tabular-nums">
-                / {totalPages}
-              </span>
-            </form>
-            <button
-              type="button"
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              disabled={page >= totalPages}
-              aria-label="Keyingi sahifa"
-              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-white disabled:opacity-35 cursor-pointer"
-            >
-              <ChevronRight size={18} />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setFitMode('custom');
-                setZoom((z) => Math.max(60, z - 15));
-              }}
-              aria-label="Kichiklashtirish"
-              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-slate-200 cursor-pointer"
-            >
-              <ZoomOut size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFitMode('fit-width');
-                setZoom(100);
-              }}
-              className="h-10 px-2.5 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-[12px] font-bold text-slate-200 tabular-nums cursor-pointer"
-            >
-              {fitMode === 'fit-width' ? 'Mos' : `${zoom}%`}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setFitMode('custom');
-                setZoom((z) => Math.min(220, z + 15));
-              }}
-              aria-label="Kattalashtirish"
-              className="h-10 w-10 inline-flex items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.05] text-slate-200 cursor-pointer"
-            >
-              <ZoomIn size={16} />
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 

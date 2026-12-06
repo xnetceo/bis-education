@@ -284,10 +284,12 @@ export default function BookAiSidePanel({
   material,
   activeGroup,
   page = 1,
+  printedPage = null,
   totalPages = 1,
   pageMode = 'single',
   storagePath = '',
   pageTextHint = '',
+  unitContext = null,
   onOpenPresentation,
   onLatestArtifactChange,
   onGenerateVisual,
@@ -494,6 +496,7 @@ export default function BookAiSidePanel({
             bookTitle: material?.title || 'Darslik',
             storagePath,
             pageTextHint,
+            unitContext: unitContext || undefined,
           }),
         }
       );
@@ -615,7 +618,9 @@ export default function BookAiSidePanel({
             <span>
               {rangeMode
                 ? `Oraliq: ${effectivePageStart} — ${effectivePageEnd}-bet`
-                : `Ochiq: ${contextLabel}`}
+                : printedPage && printedPage !== page
+                  ? `Bosma: ${printedPage}-bet (PDF ${contextLabel})`
+                  : `Ochiq: ${contextLabel}`}
             </span>
           </div>
 
@@ -666,6 +671,30 @@ export default function BookAiSidePanel({
               className="w-14 h-7 rounded-md border border-white/[0.14] bg-[#0B0F17] px-2 text-center text-[12px] font-semibold text-white outline-none focus:border-indigo-400 tabular-nums"
             />
             <span className="text-slate-400">-bet (maks. 10 bet)</span>
+          </div>
+        )}
+
+        {unitContext?.unitTitle && (
+          <div
+            data-testid="book-ai-unit-context-strip"
+            className="rounded-lg border border-indigo-400/20 bg-indigo-500/10 px-2.5 py-1.5 text-[11px] leading-snug space-y-0.5"
+          >
+            <div className="font-semibold text-indigo-100 truncate">
+              {unitContext.unitTitle}
+              {unitContext.printedPageStart
+                ? ` · ${unitContext.printedPageStart}${
+                    unitContext.printedPageEnd &&
+                    unitContext.printedPageEnd !== unitContext.printedPageStart
+                      ? `–${unitContext.printedPageEnd}`
+                      : ''
+                  }-bet`
+                : ''}
+            </div>
+            {unitContext.homeworkText && (
+              <div className="text-slate-300 line-clamp-2">
+                Uyga vazifa: {unitContext.homeworkText}
+              </div>
+            )}
           </div>
         )}
       </div>

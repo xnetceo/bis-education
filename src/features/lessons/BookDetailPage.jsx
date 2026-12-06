@@ -813,8 +813,16 @@ export default function BookDetailPage() {
               <button
                 type="button"
                 id="btnBookDetailFullscreenRead"
-                onClick={() => openClassroomReader({ ...mergedBook, isLibraryExtra: true })}
-                className="inline-flex items-center gap-2 h-11 px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[14.5px] font-semibold shadow-sm transition cursor-pointer"
+                onClick={() =>
+                  openClassroomReader(
+                    { ...mergedBook, isLibraryExtra: true },
+                    {
+                      catalogSlug: mergedBook.catalogSlug || mergedBook.catalog_slug || '',
+                      pageOffset: Number(mergedBook.pageOffset ?? mergedBook.page_offset ?? 0) || 0,
+                    }
+                  )
+                }
+                className="inline-flex items-center gap-2 h-11 px-6 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[14.5px] font-semibold shadow-sm transition-colors cursor-pointer"
               >
                 <Maximize2 size={16} />
                 <span>To&apos;liq ekranda o&apos;qish / Dars o&apos;tish</span>

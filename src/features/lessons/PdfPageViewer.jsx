@@ -1,13 +1,19 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { BookOpen, Loader2 } from 'lucide-react';
+import { BookOpen, Loader2, UploadCloud, FileText } from 'lucide-react';
 import { fetchMediaStreamBuffer } from '../../services/nvidiaAiService';
 import {
   readSessionCachedPdfBytes,
   writeSessionCachedPdfBytes,
 } from '../../services/pdfSessionCache';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
+import {
+  clampZoom,
+  computePanScrollTarget,
+  computePinchZoom,
+  eraseStrokesAtPoint,
+} from './readerInteractionUtils';
 
 if (typeof window !== 'undefined' && pdfjsLib?.GlobalWorkerOptions) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -47,12 +53,18 @@ export default function PdfPageViewer({
   rawUrl = '',
   storagePath = '',
   page = 1,
+  printedPage = null,
+  pageOffset = 0,
+  catalogBookDef = null,
+  unitContext = null,
+  onOpenCatalogR2Manager = null,
   totalPages = 1,
   pageMode = 'single',
   fitMode = 'fit-width',
   zoom = 100,
+  onZoomChange,
   enhanceScan = false,
-  tool = 'pointer',
+  tool = 'hand',
   activeColor = '#FACC15',
   activeStrokeWidth = { pen: 4.5, marker: 24 },
   strokesByPage = {},
@@ -71,12 +83,32 @@ export default function PdfPageViewer({
 
   const isDrawingRef = useRef(false);
   const activeStrokeRef = useRef(null);
+  const eraseSessionRef = useRef({ active: false, originalStrokes: null, currentStrokes: null, dirty: false });
   const laserTrailRef = useRef([]);
   const laserRafRef = useRef(0);
+
+  // Hand drag-to-pan & 2-finger pinch-zoom refs
+  const panStateRef = useRef({
+    active: false,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startScrollLeft: 0,
+    startScrollTop: 0,
+  });
+  const activeTouchPointersRef = useRef(new Map());
+  const pinchStateRef = useRef({
+    active: false,
+    initialDistance: 0,
+    initialZoom: 100,
+  });
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
 
   const pdfDocRef = useRef(null);
   const renderTaskRef = useRef([]);
   const pageTextCacheRef = useRef({});
+  const serverFallbackTriedRef = useRef(false);
 
   // LRU cache of server-rendered HD object URLs (key -> objectUrl)
   const pageImageCacheRef = useRef(new Map());
@@ -93,12 +125,19 @@ export default function PdfPageViewer({
   const [pdfjsLoading, setPdfjsLoading] = useState(false);
   const [pdfjsReady, setPdfjsReady] = useState(false);
   const [viewerError, setViewerError] = useState('');
+  const [missingR2State, setMissingR2State] = useState(null);
   const [stageSize, setStageSize] = useState({ width: 980, height: 740 });
+  const [isPanning, setIsPanning] = useState(false);
+  const [isSpacePressed, setIsSpacePressed] = useState(false);
 
   const bookId = String(material?.id || '').trim();
-  const canUseServerRender = Boolean(bookId) && !String(rawUrl || '').startsWith('data:application/pdf');
+  const isCatalogStoragePath =
+    Boolean(catalogBookDef) || String(storagePath || '').startsWith('catalog-books/');
+  const canUseServerRender =
+    Boolean(bookId) && !String(rawUrl || '').startsWith('data:application/pdf');
 
   const pageStrokes = useMemo(() => strokesByPage[page] || [], [strokesByPage, page]);
+  const effectiveTool = isSpacePressed ? 'hand' : tool === 'pointer' ? 'hand' : tool;
 
   // Observe outer stage dimensions so image & fallback canvas fit cleanly
   useEffect(() => {
@@ -120,12 +159,52 @@ export default function PdfPageViewer({
     return () => window.removeEventListener('resize', update);
   }, [layoutDepsKey]);
 
+  // Hold Space bar anywhere (except text inputs) to temporarily activate Hand drag-to-pan
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.code !== 'Space') return;
+      const tag = String(e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+      e.preventDefault();
+      setIsSpacePressed(true);
+    };
+    const onKeyUp = (e) => {
+      if (e.code !== 'Space') return;
+      setIsSpacePressed(false);
+    };
+    const onBlur = () => setIsSpacePressed(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Smooth Ctrl/Meta + mousewheel zoom on stage
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof onZoomChange !== 'function') return undefined;
+    const onWheel = (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 15 : -15;
+      onZoomChange(clampZoom(zoomRef.current + delta));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [onZoomChange]);
+
   // Reset render mode & caches cleanly when switching books (primary = instant full-book pdfjs)
   useEffect(() => {
     setViewerError('');
+    setMissingR2State(null);
     setLeftImageUrl('');
     setRightImageUrl('');
     setRenderMode('pdfjs');
+    serverFallbackTriedRef.current = false;
     pageTextCacheRef.current = {};
   }, [bookId, storagePath]);
 
@@ -307,11 +386,13 @@ export default function PdfPageViewer({
 
         if (!isStale()) setServerLoading(false);
 
-        // Wait 400ms after the user settles on a page before background prefetching neighbors
+        // Wait 350ms after the user settles on a page before background prefetching ±2 neighbors
         prefetchTimer = window.setTimeout(() => {
           if (isStale()) return;
           const neighbors =
-            pageMode === 'double' ? [page + 2, page + 3, page - 1] : [page + 1, page + 2, page - 1];
+            pageMode === 'double'
+              ? [page + 2, page + 3, page - 1, page - 2]
+              : [page + 1, page + 2, page - 1, page - 2];
           const maxBound = resolvedTotal > 1 ? resolvedTotal : 9999;
           const toPrefetch = neighbors.filter((p) => p >= 1 && p <= maxBound);
           for (const nPage of toPrefetch) {
@@ -321,10 +402,18 @@ export default function PdfPageViewer({
               prefetch: true,
             }).catch(() => {});
           }
-        }, 400);
+        }, 350);
       } catch (err) {
         if (isStale() || err?.name === 'AbortError') return;
-        // Retry once cleanly before falling back to client pdfjs-dist so transient contention never breaks server HD mode
+        if (err?.status === 404 && isCatalogStoragePath) {
+          setServerLoading(false);
+          setMissingR2State({
+            r2Key: catalogBookDef?.r2Key || storagePath,
+            title: catalogBookDef?.title || material?.title || 'Darslik',
+          });
+          return;
+        }
+        // Retry once cleanly before stopping
         try {
           const retryResult = await fetchServerRenderedPage(page, {
             enhance: enhanceScan,
@@ -340,9 +429,16 @@ export default function PdfPageViewer({
         } catch (retryErr) {
           if (isStale() || retryErr?.name === 'AbortError') return;
         }
-        // Genuine permanent failure -> seamless fallback to pdfjs-dist with full WASM + HiDPI
+        serverFallbackTriedRef.current = true;
         setServerLoading(false);
-        setRenderMode('pdfjs');
+        if (isCatalogStoragePath) {
+          setMissingR2State({
+            r2Key: catalogBookDef?.r2Key || storagePath,
+            title: catalogBookDef?.title || material?.title || 'Darslik',
+          });
+        } else {
+          setViewerError("PDF hujjatini ko'rsatib bo'lmadi. Qayta urinib ko'ring.");
+        }
       }
     };
 
@@ -380,6 +476,7 @@ export default function PdfPageViewer({
     let cancelled = false;
     setPdfjsLoading(true);
     setViewerError('');
+    setMissingR2State(null);
     setPdfjsReady(false);
 
     const loadPdfJsDoc = async () => {
@@ -391,7 +488,19 @@ export default function PdfPageViewer({
         if (!arrayBuffer && (storagePath || bookId)) {
           try {
             arrayBuffer = await fetchMediaStreamBuffer(storagePath, bookId);
-          } catch {
+          } catch (streamErr) {
+            if (
+              streamErr?.code === 'R2_PDF_NOT_UPLOADED' ||
+              (streamErr?.status === 404 && isCatalogStoragePath)
+            ) {
+              if (!cancelled) {
+                setMissingR2State({
+                  r2Key: streamErr?.r2Key || catalogBookDef?.r2Key || storagePath,
+                  title: catalogBookDef?.title || material?.title || 'Darslik',
+                });
+              }
+              return;
+            }
             arrayBuffer = null;
           }
         }
@@ -405,12 +514,30 @@ export default function PdfPageViewer({
             arrayBuffer = bytes.buffer;
           } else {
             const resp = await fetch(rawUrl);
+            if (resp.status === 404 && isCatalogStoragePath) {
+              if (!cancelled) {
+                setMissingR2State({
+                  r2Key: catalogBookDef?.r2Key || storagePath,
+                  title: catalogBookDef?.title || material?.title || 'Darslik',
+                });
+              }
+              return;
+            }
             if (!resp.ok) throw new Error(`PDF yuklanmadi (${resp.status})`);
             arrayBuffer = await resp.arrayBuffer();
           }
         }
 
         if (!arrayBuffer) {
+          if (isCatalogStoragePath) {
+            if (!cancelled) {
+              setMissingR2State({
+                r2Key: catalogBookDef?.r2Key || storagePath,
+                title: catalogBookDef?.title || material?.title || 'Darslik',
+              });
+            }
+            return;
+          }
           throw new Error('PDF fayli topilmadi');
         }
 
@@ -431,9 +558,15 @@ export default function PdfPageViewer({
         setPdfjsReady(true);
       } catch (err) {
         if (!cancelled) {
-          if (canUseServerRender) {
+          if (canUseServerRender && !serverFallbackTriedRef.current && !isCatalogStoragePath) {
+            serverFallbackTriedRef.current = true;
             setRenderMode('server');
             setViewerError('');
+          } else if (isCatalogStoragePath) {
+            setMissingR2State({
+              r2Key: catalogBookDef?.r2Key || storagePath,
+              title: catalogBookDef?.title || material?.title || 'Darslik',
+            });
           } else {
             setViewerError(err?.message || "PDF hujjatini ochib bo'lmadi");
           }
@@ -447,7 +580,18 @@ export default function PdfPageViewer({
     return () => {
       cancelled = true;
     };
-  }, [renderMode, storagePath, bookId, rawUrl, canUseServerRender, onTotalPagesChange, onRenderEngineInfo]);
+  }, [
+    renderMode,
+    storagePath,
+    bookId,
+    rawUrl,
+    canUseServerRender,
+    isCatalogStoragePath,
+    catalogBookDef,
+    material?.title,
+    onTotalPagesChange,
+    onRenderEngineInfo,
+  ]);
 
   // Fallback pdfjs-dist >= 2x HiDPI Canvas Renderer
   const renderFallbackCanvases = useCallback(async () => {
@@ -481,7 +625,7 @@ export default function PdfPageViewer({
       } else {
         cssScale = (targetWidth / baseViewport.width) * (zoom / 100);
       }
-      cssScale = Math.max(0.45, Math.min(3.0, cssScale));
+      cssScale = Math.max(0.4, Math.min(4.0, cssScale));
 
       const displayViewport = pdfPage.getViewport({ scale: cssScale });
       const renderViewport = pdfPage.getViewport({ scale: cssScale * dpr });
@@ -507,6 +651,14 @@ export default function PdfPageViewer({
     if (pageMode === 'double' && page + 1 <= doc.numPages) {
       await renderSingleCanvas(page + 1, pdfCanvasRightRef.current, perPageWidth);
     }
+
+    // Quietly pre-warm ±2 adjacent pages in pdfjs page cache for instant flipping
+    const neighbors = [page + 1, page + 2, page - 1, page - 2].filter(
+      (n) => n >= 1 && n <= doc.numPages && n !== page && !(pageMode === 'double' && n === page + 1)
+    );
+    neighbors.forEach((n) => {
+      doc.getPage(n).catch(() => {});
+    });
   }, [renderMode, pdfjsReady, stageSize.width, stageSize.height, page, pageMode, fitMode, zoom]);
 
   useEffect(() => {
@@ -568,7 +720,7 @@ export default function PdfPageViewer({
     }
 
     if (fitMode === 'custom') {
-      const targetW = Math.round(perPageW * (Math.max(55, Math.min(240, zoom)) / 100));
+      const targetW = Math.round(perPageW * (clampZoom(zoom) / 100));
       return {
         imageRendering: 'high-quality',
         width: `${targetW}px`,
@@ -608,24 +760,34 @@ export default function PdfPageViewer({
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    const list = activeStrokeRef.current
-      ? [...pageStrokes, activeStrokeRef.current]
+    const baseList = eraseSessionRef.current.active && Array.isArray(eraseSessionRef.current.currentStrokes)
+      ? eraseSessionRef.current.currentStrokes
       : pageStrokes;
 
-    list.forEach((stroke) => {
+    const list = activeStrokeRef.current
+      ? [...baseList, activeStrokeRef.current]
+      : baseList;
+
+    // Render translucent highlighters first, then opaque pen strokes on top so text stays legible
+    const ordered = [
+      ...list.filter((s) => s?.tool === 'highlighter'),
+      ...list.filter((s) => s?.tool !== 'highlighter'),
+    ];
+
+    ordered.forEach((stroke) => {
       if (!stroke?.points?.length) return;
       ctx.save();
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       // Scale stroke thickness proportionally with page width so zoom feels natural
-      const scaleFactor = Math.max(0.65, Math.min(2.2, canvas.width / 820));
+      const scaleFactor = Math.max(0.65, Math.min(2.4, canvas.width / 820));
       if (stroke.tool === 'eraser') {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.strokeStyle = 'rgba(0,0,0,1)';
         ctx.lineWidth = (stroke.width || 28) * scaleFactor;
       } else if (stroke.tool === 'highlighter') {
         ctx.globalCompositeOperation = 'source-over';
-        ctx.strokeStyle = hexToRgba(stroke.color, 0.32);
+        ctx.strokeStyle = hexToRgba(stroke.color, 0.38);
         ctx.lineWidth = (stroke.width || 24) * scaleFactor;
       } else {
         ctx.globalCompositeOperation = 'source-over';
@@ -664,30 +826,33 @@ export default function PdfPageViewer({
     return () => window.removeEventListener('resize', onResize);
   }, [redrawAnnotations, leftImageUrl, rightImageUrl, pdfjsReady, pageMode, fitMode, zoom, page]);
 
-  // Smooth fading laser pointer loop
+  // Smooth fading classroom laser pointer loop (~1.4s glow dissolve so students follow easily)
   useEffect(() => {
-    if (tool !== 'laser') {
+    if (effectiveTool !== 'laser') {
       laserTrailRef.current = [];
       const lc = laserCanvasRef.current;
       lc?.getContext('2d')?.clearRect(0, 0, lc.width, lc.height);
       return undefined;
     }
 
+    const TRAIL_DURATION_MS = 1400;
     const animate = () => {
       const lc = laserCanvasRef.current;
       const ctx = lc?.getContext('2d');
       if (lc && ctx) {
         ctx.clearRect(0, 0, lc.width, lc.height);
         const now = performance.now();
-        laserTrailRef.current = laserTrailRef.current.filter((p) => now - p.t < 420);
+        laserTrailRef.current = laserTrailRef.current.filter(
+          (p) => now - p.t < TRAIL_DURATION_MS
+        );
         const pts = laserTrailRef.current;
         if (pts.length > 1) {
           for (let i = 1; i < pts.length; i += 1) {
-            const age = (now - pts[i].t) / 420;
+            const age = (now - pts[i].t) / TRAIL_DURATION_MS;
             const alpha = Math.max(0, 1 - age);
             ctx.beginPath();
-            ctx.strokeStyle = `rgba(239, 68, 68, ${alpha * 0.7})`;
-            ctx.lineWidth = Math.max(2, (1 - age) * 7);
+            ctx.strokeStyle = `rgba(239, 68, 68, ${alpha * 0.8})`;
+            ctx.lineWidth = Math.max(2, (1 - age) * 7.5);
             ctx.lineCap = 'round';
             ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
             ctx.lineTo(pts[i].x, pts[i].y);
@@ -696,25 +861,29 @@ export default function PdfPageViewer({
         }
         if (pts.length > 0) {
           const head = pts[pts.length - 1];
-          ctx.save();
-          ctx.shadowColor = '#EF4444';
-          ctx.shadowBlur = 14;
-          ctx.fillStyle = '#EF4444';
-          ctx.beginPath();
-          ctx.arc(head.x, head.y, 7, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.arc(head.x, head.y, 2.8, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          const headAlpha = Math.max(0, 1 - (now - head.t) / TRAIL_DURATION_MS);
+          if (headAlpha > 0.05) {
+            ctx.save();
+            ctx.globalAlpha = headAlpha;
+            ctx.shadowColor = '#EF4444';
+            ctx.shadowBlur = 16;
+            ctx.fillStyle = '#EF4444';
+            ctx.beginPath();
+            ctx.arc(head.x, head.y, 7.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(head.x, head.y, 3, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
         }
       }
       laserRafRef.current = requestAnimationFrame(animate);
     };
     laserRafRef.current = requestAnimationFrame(animate);
     return () => cancelAnimationFrame(laserRafRef.current);
-  }, [tool]);
+  }, [effectiveTool]);
 
   const getNormalizedPoint = (e) => {
     const canvas = annoCanvasRef.current;
@@ -733,67 +902,237 @@ export default function PdfPageViewer({
     };
   };
 
-  const handlePointerDown = (e) => {
-    if (tool === 'pointer') return;
+  // Stage-level Hand Drag-to-Pan + 2-finger Touch Pinch-to-Zoom
+  const handleStagePointerDown = (e) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activeTouchPointersRef.current.size === 2) {
+        const pts = Array.from(activeTouchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchStateRef.current = {
+          active: true,
+          initialDistance: dist,
+          initialZoom: zoomRef.current,
+        };
+        panStateRef.current.active = false;
+        setIsPanning(false);
+        return;
+      }
+    }
+
+    if (effectiveTool !== 'hand') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('button, a, input, select, textarea')) {
+      return;
+    }
+
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
+    panStateRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: stageEl.scrollLeft,
+      startScrollTop: stageEl.scrollTop,
+    };
+    setIsPanning(true);
+    try {
+      stageEl.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore if synthetic pointerId cannot be captured
+    }
+  };
+
+  const handleStagePointerMove = (e) => {
+    if (e.pointerType === 'touch' && activeTouchPointersRef.current.has(e.pointerId)) {
+      activeTouchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinchStateRef.current.active && activeTouchPointersRef.current.size === 2) {
+        const pts = Array.from(activeTouchPointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const nextZ = computePinchZoom(
+          pinchStateRef.current.initialZoom,
+          pinchStateRef.current.initialDistance,
+          dist
+        );
+        onZoomChange?.(nextZ);
+        return;
+      }
+    }
+
+    const pan = panStateRef.current;
+    if (!pan.active) return;
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
+    const target = computePanScrollTarget({
+      startScrollLeft: pan.startScrollLeft,
+      startScrollTop: pan.startScrollTop,
+      startX: pan.startX,
+      startY: pan.startY,
+      currentX: e.clientX,
+      currentY: e.clientY,
+    });
+    stageEl.scrollLeft = target.scrollLeft;
+    stageEl.scrollTop = target.scrollTop;
+  };
+
+  const handleStagePointerUp = (e) => {
+    if (e.pointerType === 'touch') {
+      activeTouchPointersRef.current.delete(e.pointerId);
+      if (activeTouchPointersRef.current.size < 2) {
+        pinchStateRef.current.active = false;
+      }
+    }
+    if (panStateRef.current.active) {
+      const stageEl = stageRef.current;
+      try {
+        if (stageEl?.hasPointerCapture?.(e.pointerId)) {
+          stageEl.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      panStateRef.current.active = false;
+      panStateRef.current.pointerId = null;
+      setIsPanning(false);
+    }
+  };
+
+  // Overlay Canvas Drawing / Precision Erasing / Laser Pointer Handlers
+  const handleAnnoPointerDown = (e) => {
+    if (effectiveTool === 'hand') return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+
     const pt = getNormalizedPoint(e);
-    if (tool === 'laser') {
+    if (effectiveTool === 'laser') {
       isDrawingRef.current = true;
       laserTrailRef.current.push({ x: pt.px, y: pt.py, t: performance.now() });
       return;
     }
+
+    if (effectiveTool === 'eraser') {
+      isDrawingRef.current = true;
+      const hit = eraseStrokesAtPoint(pageStrokes, pt.nx, pt.ny, 0.028);
+      eraseSessionRef.current = {
+        active: true,
+        originalStrokes: pageStrokes,
+        currentStrokes: hit.nextStrokes,
+        dirty: hit.removedCount > 0,
+      };
+      redrawAnnotations();
+      return;
+    }
+
     isDrawingRef.current = true;
     activeStrokeRef.current = {
-      tool,
+      tool: effectiveTool,
       color: activeColor,
       width:
-        tool === 'eraser'
-          ? 28
-          : tool === 'highlighter'
-            ? activeStrokeWidth.marker
-            : activeStrokeWidth.pen,
+        effectiveTool === 'highlighter'
+          ? activeStrokeWidth.marker
+          : activeStrokeWidth.pen,
       points: [{ x: pt.nx, y: pt.ny }],
     };
     redrawAnnotations();
   };
 
-  const handlePointerMove = (e) => {
+  const handleAnnoPointerMove = (e) => {
+    if (effectiveTool === 'hand') return;
     const pt = getNormalizedPoint(e);
-    if (tool === 'laser') {
+    if (effectiveTool === 'laser') {
       laserTrailRef.current.push({ x: pt.px, y: pt.py, t: performance.now() });
       return;
     }
-    if (!isDrawingRef.current || !activeStrokeRef.current) return;
+    if (!isDrawingRef.current) return;
+
+    if (effectiveTool === 'eraser' && eraseSessionRef.current.active) {
+      const base = eraseSessionRef.current.currentStrokes || pageStrokes;
+      const hit = eraseStrokesAtPoint(base, pt.nx, pt.ny, 0.028);
+      if (hit.removedCount > 0) {
+        eraseSessionRef.current.currentStrokes = hit.nextStrokes;
+        eraseSessionRef.current.dirty = true;
+        redrawAnnotations();
+      }
+      return;
+    }
+
+    if (!activeStrokeRef.current) return;
     activeStrokeRef.current.points.push({ x: pt.nx, y: pt.ny });
     redrawAnnotations();
   };
 
-  const handlePointerUp = () => {
-    if (tool === 'laser') {
+  const handleAnnoPointerUp = (e) => {
+    try {
+      if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (effectiveTool === 'laser') {
       isDrawingRef.current = false;
       return;
     }
+
+    if (eraseSessionRef.current.active) {
+      const { dirty, originalStrokes, currentStrokes } = eraseSessionRef.current;
+      eraseSessionRef.current = {
+        active: false,
+        originalStrokes: null,
+        currentStrokes: null,
+        dirty: false,
+      };
+      isDrawingRef.current = false;
+      if (dirty && Array.isArray(currentStrokes)) {
+        onStrokesChange?.(page, currentStrokes, originalStrokes);
+      }
+      return;
+    }
+
     if (isDrawingRef.current && activeStrokeRef.current) {
       const finished = activeStrokeRef.current;
       activeStrokeRef.current = null;
-      onStrokesChange?.(page, [...pageStrokes, finished]);
+      onStrokesChange?.(page, [...pageStrokes, finished], pageStrokes);
     }
     isDrawingRef.current = false;
   };
 
-  const isLoading = (renderMode === 'server' && serverLoading && !leftImageUrl) || (renderMode === 'pdfjs' && pdfjsLoading);
+  const isLoading =
+    (renderMode === 'server' && serverLoading && !leftImageUrl) ||
+    (renderMode === 'pdfjs' && pdfjsLoading);
+
+  const stageCursorClass =
+    effectiveTool === 'hand'
+      ? isPanning
+        ? 'cursor-grabbing'
+        : 'cursor-grab'
+      : '';
 
   return (
     <div
       ref={stageRef}
       data-testid="pdf-page-viewer-stage"
       data-render-mode={renderMode}
+      data-active-tool={effectiveTool}
+      data-panning={isPanning ? '1' : '0'}
       data-enhance-scan={enhanceScan ? '1' : '0'}
-      className={`flex-1 relative overflow-auto p-1.5 sm:p-3.5 flex items-start justify-center bg-[#0B0F17] ${
-        tool === 'pointer' ? 'touch-pan-x touch-pan-y' : 'touch-none'
-      }`}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+      onPointerCancel={handleStagePointerUp}
+      className={`flex-1 relative overflow-auto p-2 sm:p-4 flex items-start bg-[#0B0F17] touch-none ${stageCursorClass}`}
     >
       {isLoading && (
-        <div className="flex items-center gap-2.5 py-24 text-[14px] text-slate-300">
+        <div className="mx-auto flex items-center gap-2.5 py-24 text-[14px] text-slate-300">
           <Loader2 size={20} className="animate-spin text-indigo-400" />
           <span>Sahifa ochilmoqda...</span>
         </div>
@@ -809,8 +1148,86 @@ export default function PdfPageViewer({
         </div>
       )}
 
-      {viewerError && !isLoading && (
-        <div className="max-w-lg my-12 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center space-y-3">
+      {missingR2State && !isLoading && (
+        <div
+          data-testid="catalog-r2-missing-notice"
+          className="w-full max-w-2xl my-8 mx-auto rounded-2xl border border-amber-400/30 bg-[#161B26] p-6 sm:p-7 shadow-2xl space-y-5 select-text"
+        >
+          <div className="flex items-start gap-3.5">
+            <div className="h-11 w-11 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+              <FileText size={20} />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h3 className="text-[17px] font-bold text-white leading-snug">
+                {missingR2State.title} — PDF fayl hali R2 ga yuklanmagan
+              </h3>
+              <p className="text-[13px] text-slate-300 leading-relaxed">
+                Ushbu darslikning barcha Unit rejasi, sahifa oraliqlari va uyga vazifalari tayyor.
+                Sahifalarni HD ko&apos;rinishda ochish uchun rasmiy PDF faylni Cloudflare R2
+                omboriga yuklang.
+              </p>
+              <div className="pt-1 text-[12px] font-mono text-amber-200/90 break-all">
+                R2 manzil: {missingR2State.r2Key || storagePath}
+              </div>
+            </div>
+          </div>
+
+          {unitContext?.unitTitle && (
+            <div className="rounded-xl border border-white/[0.08] bg-[#0D1117] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-[14px] font-bold text-indigo-200">
+                  {unitContext.unitTitle}
+                </div>
+                <div className="text-[12px] font-semibold text-slate-400 tabular-nums">
+                  {printedPage ? `Bosma bet: ${printedPage}` : `PDF bet: ${page}`}
+                  {pageOffset ? ` (moslash: ${pageOffset > 0 ? `+${pageOffset}` : pageOffset})` : ''}
+                </div>
+              </div>
+              {Array.isArray(unitContext.subUnits) && unitContext.subUnits.length > 0 && (
+                <ul className="space-y-1 text-[12.5px] text-slate-300">
+                  {unitContext.subUnits.map((su, idx) => (
+                    <li key={`${su.code || idx}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {su.code ? `${su.code} — ` : ''}
+                        {su.title}
+                      </span>
+                      {su.pageStart && (
+                        <span className="text-[11.5px] text-slate-400 tabular-nums shrink-0">
+                          {su.pageStart}
+                          {su.pageEnd && su.pageEnd !== su.pageStart ? `–${su.pageEnd}` : ''}-bet
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {unitContext.homeworkText && (
+                <div className="pt-2 border-t border-white/[0.07] text-[12.5px] text-emerald-200">
+                  <span className="font-semibold text-emerald-300">Uyga vazifa: </span>
+                  {unitContext.homeworkText}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 flex-wrap">
+            {typeof onOpenCatalogR2Manager === 'function' && (
+              <button
+                type="button"
+                data-testid="btn-open-r2-from-missing-notice"
+                onClick={onOpenCatalogR2Manager}
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-[13px] font-semibold text-white transition-colors cursor-pointer"
+              >
+                <UploadCloud size={15} />
+                <span>R2 ga PDF yuklash</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {viewerError && !missingR2State && !isLoading && (
+        <div className="max-w-lg my-12 mx-auto rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center space-y-3">
           <div className="text-[15px] font-bold text-rose-200">{viewerError}</div>
           {rawUrl && (
             <a
@@ -826,11 +1243,11 @@ export default function PdfPageViewer({
         </div>
       )}
 
-      {!viewerError && !isLoading && (
+      {!viewerError && !missingR2State && !isLoading && (
         <div
           ref={pageFrameRef}
           data-testid="pdf-page-frame"
-          className="relative inline-flex items-start justify-center gap-3 shrink-0"
+          className="relative mx-auto inline-flex items-start justify-center gap-3 shrink-0"
         >
           {renderMode === 'server' ? (
             <>
@@ -878,19 +1295,17 @@ export default function PdfPageViewer({
           <canvas
             ref={annoCanvasRef}
             data-testid="pdf-annotation-overlay"
-            onMouseDown={handlePointerDown}
-            onMouseMove={handlePointerMove}
-            onMouseUp={handlePointerUp}
-            onMouseLeave={handlePointerUp}
-            onTouchStart={handlePointerDown}
-            onTouchMove={handlePointerMove}
-            onTouchEnd={handlePointerUp}
+            data-stroke-count={String(pageStrokes.length)}
+            onPointerDown={handleAnnoPointerDown}
+            onPointerMove={handleAnnoPointerMove}
+            onPointerUp={handleAnnoPointerUp}
+            onPointerCancel={handleAnnoPointerUp}
             className={`absolute inset-0 w-full h-full z-20 ${
-              tool === 'pointer'
+              effectiveTool === 'hand'
                 ? 'pointer-events-none'
-                : tool === 'eraser'
+                : effectiveTool === 'eraser'
                   ? 'cursor-cell pointer-events-auto touch-none'
-                  : tool === 'laser'
+                  : effectiveTool === 'laser'
                     ? 'cursor-none pointer-events-auto touch-none'
                     : 'cursor-crosshair pointer-events-auto touch-none'
             }`}
@@ -899,6 +1314,7 @@ export default function PdfPageViewer({
           {/* Page-Locked Laser Pointer Canvas */}
           <canvas
             ref={laserCanvasRef}
+            data-testid="pdf-laser-overlay"
             className="absolute inset-0 w-full h-full z-30 pointer-events-none"
           />
         </div>

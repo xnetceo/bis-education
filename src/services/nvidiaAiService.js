@@ -682,7 +682,22 @@ export async function fetchMediaStreamBuffer(storagePath, materialId = '') {
     headers: getAuthHeaders({ Accept: '*/*' }),
   });
   if (!response.ok) {
-    throw new Error(`Faylni yuklab bo'lmadi (${response.status})`);
+    let errBody = {};
+    try {
+      const ct = response.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        errBody = await response.json();
+      }
+    } catch {
+      errBody = {};
+    }
+    const err = new Error(
+      errBody?.error || `Faylni yuklab bo'lmadi (${response.status})`
+    );
+    err.status = response.status;
+    if (errBody?.code) err.code = errBody.code;
+    if (errBody?.r2Key) err.r2Key = errBody.r2Key;
+    throw err;
   }
   return await response.arrayBuffer();
 }

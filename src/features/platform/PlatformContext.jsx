@@ -274,8 +274,13 @@ export function PlatformProvider({ children }) {
     material: null,
     groupBooks: [],
     initialPage: 1,
+    printedPage: null,
+    pageOffset: 0,
+    catalogSlug: '',
     unitNumber: null,
     unitTitle: '',
+    unitContext: null,
+    onOpenCatalogR2Manager: null,
   });
 
   // Messenger state (100% live from DB + WS + Supabase Realtime)
@@ -3822,9 +3827,28 @@ export function PlatformProvider({ children }) {
     const groupBooks = Array.isArray(extraOptions?.groupBooks) ? extraOptions.groupBooks : [];
     const rawPage = Number(extraOptions?.initialPage ?? extraOptions?.page ?? 1);
     const initialPage = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 1;
+    const rawPrinted = Number(extraOptions?.printedPage);
+    const printedPage =
+      Number.isFinite(rawPrinted) && rawPrinted >= 1 ? Math.floor(rawPrinted) : null;
+    const rawOffset = Number(extraOptions?.pageOffset ?? materialOrId?.pageOffset ?? 0);
+    const pageOffset = Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0;
+    const catalogSlug = String(
+      extraOptions?.catalogSlug ||
+        materialOrId?.catalogSlug ||
+        materialOrId?.catalog_slug ||
+        ''
+    ).trim();
     const rawUnit = Number(extraOptions?.unitNumber ?? extraOptions?.unit ?? 0);
     const unitNumber = Number.isFinite(rawUnit) && rawUnit >= 1 ? Math.floor(rawUnit) : null;
     const unitTitle = String(extraOptions?.unitTitle || '').trim();
+    const unitContext =
+      extraOptions?.unitContext && typeof extraOptions.unitContext === 'object'
+        ? extraOptions.unitContext
+        : null;
+    const onOpenCatalogR2Manager =
+      typeof extraOptions?.onOpenCatalogR2Manager === 'function'
+        ? extraOptions.onOpenCatalogR2Manager
+        : null;
     if (materialOrId && typeof materialOrId === 'object') {
       setClassroomReader({
         open: true,
@@ -3832,8 +3856,13 @@ export function PlatformProvider({ children }) {
         material: materialOrId,
         groupBooks,
         initialPage,
+        printedPage,
+        pageOffset,
+        catalogSlug,
         unitNumber,
         unitTitle,
+        unitContext,
+        onOpenCatalogR2Manager,
       });
     } else {
       setClassroomReader({
@@ -3842,8 +3871,13 @@ export function PlatformProvider({ children }) {
         material: null,
         groupBooks,
         initialPage,
+        printedPage,
+        pageOffset,
+        catalogSlug,
         unitNumber,
         unitTitle,
+        unitContext,
+        onOpenCatalogR2Manager,
       });
     }
   }, []);
@@ -3855,8 +3889,13 @@ export function PlatformProvider({ children }) {
         material: null,
         groupBooks: [],
         initialPage: 1,
+        printedPage: null,
+        pageOffset: 0,
+        catalogSlug: '',
         unitNumber: null,
         unitTitle: '',
+        unitContext: null,
+        onOpenCatalogR2Manager: null,
       }),
     []
   );
