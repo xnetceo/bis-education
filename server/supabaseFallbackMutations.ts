@@ -200,8 +200,13 @@ export async function computeGroupUnmarkedAttendance(
 export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Promise<boolean> {
   const { method, pathname, body, teacherUUID, userRole, res, respondFreshState, nextStudentCode } = ctx;
 
-  // 1. Diagnostics (honest per-table status — never hides errors as 0)
+  // 1. Diagnostics (strictly admin/director only — never exposes internals to regular users)
   if (method === 'GET' && pathname === '/api/supabase/diagnostics') {
+    const normalizedRole = String(userRole || '').trim().toLowerCase();
+    if (!['admin', 'director', 'super_admin', 'owner'].includes(normalizedRole)) {
+      res.status(403).json({ ok: false, error: "Faqat admin yoki direktor diagnostikani ko'ra oladi" });
+      return true;
+    }
     const tables = [
       'users',
       'groups',
@@ -212,25 +217,18 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       'teacher_notifications',
       'library_materials',
     ];
-    const counts: Record<string, number> = {};
-    const tableHealth: Record<string, { ok: boolean; status: number; rows: number; error?: string }> = {};
+    const tableHealth: Record<string, { ok: boolean; status: number }> = {};
     let allOk = true;
     await Promise.all(
       tables.map(async (t) => {
         const r = await sbRest<any[]>('GET', `${t}?select=*&limit=1`);
-        const rows = r.ok && Array.isArray(r.data) ? r.data.length : 0;
-        counts[t] = rows;
-        tableHealth[t] = r.ok
-          ? { ok: true, status: r.status, rows }
-          : { ok: false, status: r.status, rows: 0, error: r.errorText.slice(0, 180) };
+        tableHealth[t] = { ok: r.ok, status: r.status };
         if (!r.ok) allOk = false;
       })
     );
     res.status(allOk ? 200 : 503).json({
       ok: allOk,
-      mode: 'direct_supabase',
       connected: allOk,
-      tables: counts,
       tableHealth,
       ...getTashkentTimeMeta(),
     });

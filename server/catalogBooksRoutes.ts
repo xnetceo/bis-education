@@ -31,6 +31,8 @@ import {
 } from './r2Storage.ts';
 import { sbRest } from './supabaseFallbackHelpers.ts';
 import { upsertGroupUnitProgress } from './teacherMemory.ts';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
+import { validateUploadedBuffer } from './uploadValidation.ts';
 
 export interface CatalogRouteDeps {
   resolveSupabaseConfig: () => { url: string; serviceKey: string };
@@ -88,82 +90,63 @@ export function isCatalogAdminRole(user: any): { allowed: boolean; isAdmin: bool
 }
 
 function readCatalogStateFile(): CatalogPersistedState {
-  try {
-    if (fs.existsSync(CATALOG_STATE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(CATALOG_STATE_FILE, 'utf8'));
-      return {
-        offsets: parsed && typeof parsed.offsets === 'object' ? parsed.offsets : {},
-        updatedAt: String(parsed?.updatedAt || new Date().toISOString()),
-      };
-    }
-  } catch {
-    // ignore corrupt fallback file
+  const parsed = readLocalJsonStore<Partial<CatalogPersistedState> | null>(CATALOG_STATE_FILE, null);
+  if (parsed && typeof parsed === 'object') {
+    return {
+      offsets: parsed.offsets && typeof parsed.offsets === 'object' ? parsed.offsets : {},
+      updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+    };
   }
   return { offsets: {}, updatedAt: new Date().toISOString() };
 }
 
 function writeCatalogStateFile(state: CatalogPersistedState): void {
-  try {
-    fs.writeFileSync(CATALOG_STATE_FILE, JSON.stringify(state, null, 2), 'utf8');
-  } catch {
-    // ignore disk write errors in read-only runtimes
-  }
+  writeLocalJsonStoreAtomic(CATALOG_STATE_FILE, state);
 }
 
 function upsertBookIntoRagLocalStore(bookRecord: Record<string, any>): void {
-  try {
-    let store: any = {
-      books: [],
-      chunks: [],
-      schedules: [],
-      assignments: [],
-      submissions: [],
-      reviews: [],
-      comments: [],
-    };
-    if (fs.existsSync(RAG_LOCAL_STORE_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(RAG_LOCAL_STORE_PATH, 'utf8'));
-      store = { ...store, ...(raw || {}) };
-      if (!Array.isArray(store.books)) store.books = [];
-    }
-    const idx = store.books.findIndex(
-      (b: any) =>
-        b.id === bookRecord.id ||
-        (b.group_id === bookRecord.group_id &&
-          b.teacher_id === bookRecord.teacher_id &&
-          (b.catalog_slug === bookRecord.catalog_slug || b.file_path === bookRecord.file_path))
-    );
-    if (idx >= 0) {
-      store.books[idx] = { ...store.books[idx], ...bookRecord };
-    } else {
-      store.books.unshift(bookRecord);
-    }
-    fs.writeFileSync(RAG_LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
-  } catch {
-    // non-fatal local mirror
+  const empty: any = {
+    books: [],
+    chunks: [],
+    schedules: [],
+    assignments: [],
+    submissions: [],
+    reviews: [],
+    comments: [],
+  };
+  const raw = readLocalJsonStore<any>(RAG_LOCAL_STORE_PATH, null);
+  const store = raw && typeof raw === 'object' ? { ...empty, ...raw } : empty;
+  if (!Array.isArray(store.books)) store.books = [];
+  const idx = store.books.findIndex(
+    (b: any) =>
+      b.id === bookRecord.id ||
+      (b.group_id === bookRecord.group_id &&
+        b.teacher_id === bookRecord.teacher_id &&
+        (b.catalog_slug === bookRecord.catalog_slug || b.file_path === bookRecord.file_path))
+  );
+  if (idx >= 0) {
+    store.books[idx] = { ...store.books[idx], ...bookRecord };
+  } else {
+    store.books.unshift(bookRecord);
   }
+  writeLocalJsonStoreAtomic(RAG_LOCAL_STORE_PATH, store);
 }
 
 function updateOffsetInRagLocalStore(slug: string, pageOffset: number): void {
-  try {
-    if (!fs.existsSync(RAG_LOCAL_STORE_PATH)) return;
-    const store = JSON.parse(fs.readFileSync(RAG_LOCAL_STORE_PATH, 'utf8'));
-    if (!Array.isArray(store?.books)) return;
-    let changed = false;
-    for (const b of store.books) {
-      if (b?.catalog_slug === slug || b?.analysis_json?.catalogSlug === slug) {
-        b.page_offset = pageOffset;
-        if (b.analysis_json && typeof b.analysis_json === 'object') {
-          b.analysis_json.pageOffset = pageOffset;
-        }
-        changed = true;
+  const store = readLocalJsonStore<any>(RAG_LOCAL_STORE_PATH, null);
+  if (!Array.isArray(store?.books)) return;
+  let changed = false;
+  for (const b of store.books) {
+    if (b?.catalog_slug === slug || b?.analysis_json?.catalogSlug === slug) {
+      b.page_offset = pageOffset;
+      if (b.analysis_json && typeof b.analysis_json === 'object') {
+        b.analysis_json.pageOffset = pageOffset;
       }
+      changed = true;
     }
-    if (changed) {
-      fs.writeFileSync(RAG_LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
-    }
-  } catch {
-    // ignore
+  }
+  if (changed) {
+    writeLocalJsonStoreAtomic(RAG_LOCAL_STORE_PATH, store);
   }
 }
 
@@ -840,18 +823,19 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     }
 
     const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (bodyBuf.length === 0) {
-      res.status(400).json({ ok: false, error: 'PDF fayl bo‘sh keldi' });
-      return;
-    }
-    if (bodyBuf.length > MAX_CATALOG_PDF_BYTES) {
-      res.status(413).json({ ok: false, error: 'PDF fayl hajmi 100 MB dan oshmasligi kerak' });
-      return;
-    }
-    // Validate PDF magic header (%PDF-)
-    const headerAscii = bodyBuf.subarray(0, 8).toString('ascii');
-    if (!headerAscii.startsWith('%PDF-')) {
-      res.status(400).json({ ok: false, error: 'Faqat haqiqiy PDF (.pdf) faylini yuklash mumkin' });
+    const validatedPdf = validateUploadedBuffer({
+      buffer: bodyBuf,
+      fileName: `${book.slug}.pdf`,
+      mimeType: 'application/pdf',
+      maxBytes: MAX_CATALOG_PDF_BYTES,
+      allowedCategories: ['pdf'],
+    });
+    if (!validatedPdf.ok) {
+      res.status(validatedPdf.httpStatus).json({
+        ok: false,
+        code: validatedPdf.code,
+        error: validatedPdf.httpStatus === 413 ? validatedPdf.error : 'Faqat haqiqiy PDF (.pdf) faylini yuklash mumkin',
+      });
       return;
     }
 

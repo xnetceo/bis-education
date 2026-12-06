@@ -14,6 +14,7 @@ import {
   uploadBufferToR2,
   uploadBufferToR2Detailed,
 } from './r2Storage.ts';
+import { validateUploadedBuffer } from './uploadValidation.ts';
 import {
   PLAN_META_PREFIX,
   UUID_RE,
@@ -1666,21 +1667,6 @@ async function handleLoginDirect(req: Request, res: Response) {
   if (!passwordOk && strVal(matched.email)) {
     passwordOk = await verifyViaSupabaseAuth(strVal(matched.email), password);
   }
-  if (!passwordOk && !storedHash) {
-    const initialPwd = strVal(process.env.INITIAL_TEACHER_PASSWORD);
-    const uPhoneDigits = digitsOnly(matched.phone);
-    if (
-      (initialPwd && timingSafeStringEqual(password, initialPwd)) ||
-      timingSafeStringEqual(password, 'bis2026') ||
-      (uPhoneDigits.length >= 7 &&
-        (password === uPhoneDigits ||
-          digitsOnly(password) === uPhoneDigits ||
-          (digitsOnly(password).length >= 7 && uPhoneDigits.endsWith(digitsOnly(password)))))
-    ) {
-      passwordOk = true;
-      needsHashUpgrade = true;
-    }
-  }
 
   if (!passwordOk) {
     return res.status(401).json({
@@ -2156,7 +2142,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     return true;
   }
 
-  // Avatar upload (100% Cloudflare R2 — ZERO Supabase Storage fallback)
+  // Avatar upload (100% Cloudflare R2 — strict raster image magic-bytes check, blocks SVG/HTML)
   if (method === 'POST' && pathname === '/api/storage/avatar') {
     const dataUrl = strVal(body.dataUrl);
     const commaIdx = dataUrl.indexOf(',');
@@ -2164,11 +2150,16 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       res.status(400).json({ ok: false, error: 'Rasm formati noto‘g‘ri' });
       return true;
     }
-    const mime = dataUrl.slice(5, commaIdx).split(';')[0].trim().toLowerCase();
-    const ext = mime.includes('png') ? '.png' : mime.includes('webp') ? '.webp' : '.jpg';
+    const rawMime = dataUrl.slice(5, commaIdx).split(';')[0].trim().toLowerCase();
     const buf = Buffer.from(dataUrl.slice(commaIdx + 1), 'base64');
-    if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
-      res.status(400).json({ ok: false, error: 'Rasm hajmi 8 MB dan oshmasligi kerak' });
+    const validated = validateUploadedBuffer({
+      buffer: buf,
+      mimeType: rawMime,
+      maxBytes: 8 * 1024 * 1024,
+      allowedCategories: ['image'],
+    });
+    if (!validated.ok) {
+      res.status(validated.httpStatus).json({ ok: false, error: validated.error });
       return true;
     }
 
@@ -2183,8 +2174,8 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     const r2Res = await uploadBufferToR2Detailed({
       prefix: 'avatars',
       ownerId: teacherUUID,
-      fileName: `avatar-${Date.now()}${ext}`,
-      mimeType: mime,
+      fileName: `avatar-${Date.now()}${validated.ext}`,
+      mimeType: validated.mimeType,
       buffer: buf,
     });
     if (!r2Res.ok || !r2Res.storagePath) {

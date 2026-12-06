@@ -122,7 +122,7 @@ test('getHighPerformingStudents returns students with rating >= 70 sorted descen
 });
 
 test('getAttentionNeededStudents identifies students needing pedagogical or attendance/payment attention', () => {
-  const attentionList = getAttentionNeededStudents(INITIAL_STUDENTS);
+  const attentionList = getAttentionNeededStudents(INITIAL_STUDENTS, '2026-11-15');
   assert.equal(attentionList.length, 4);
   const names = attentionList.map((s) => s.name);
   assert.equal(names.includes('Aliyev Sardor'), true);

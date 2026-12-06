@@ -37,6 +37,7 @@ import {
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LOCAL_FEEDBACK_FILE = path.resolve(process.cwd(), 'uploads', '.ai-feedback-store.json');
@@ -59,24 +60,12 @@ interface StoredFeedbackRow {
 }
 
 function readLocalFeedbackStore(): StoredFeedbackRow[] {
-  try {
-    if (!fs.existsSync(LOCAL_FEEDBACK_FILE)) return [];
-    const raw = fs.readFileSync(LOCAL_FEEDBACK_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const parsed = readLocalJsonStore<StoredFeedbackRow[]>(LOCAL_FEEDBACK_FILE, []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeLocalFeedbackStore(rows: StoredFeedbackRow[]) {
-  try {
-    const dir = path.dirname(LOCAL_FEEDBACK_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(LOCAL_FEEDBACK_FILE, JSON.stringify(rows.slice(0, 500), null, 2), 'utf8');
-  } catch {
-    // ignore disk write issues
-  }
+  writeLocalJsonStoreAtomic(LOCAL_FEEDBACK_FILE, rows.slice(0, 500));
 }
 
 export interface FastPathDeps {

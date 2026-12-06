@@ -20,6 +20,7 @@ import {
   getTashkentNow,
   type ParsedToolCall,
 } from './nvidiaClient.ts';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import {
   firstNonEmpty,
   isUUID,
@@ -147,18 +148,10 @@ export interface AttendanceToolDeps {
 const LOCAL_RECEPTION_ALERTS_FILE = path.resolve(process.cwd(), '.bis-reception-alerts-store.json');
 
 function appendLocalReceptionAlert(alert: ReceptionAlertRecord): void {
-  try {
-    let list: ReceptionAlertRecord[] = [];
-    if (fs.existsSync(LOCAL_RECEPTION_ALERTS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_RECEPTION_ALERTS_FILE, 'utf8'));
-      if (Array.isArray(parsed)) list = parsed;
-    }
-    list.unshift(alert);
-    if (list.length > 300) list = list.slice(0, 300);
-    fs.writeFileSync(LOCAL_RECEPTION_ALERTS_FILE, JSON.stringify(list, null, 2), 'utf8');
-  } catch {
-    // non-fatal mirror
-  }
+  const existing = readLocalJsonStore<ReceptionAlertRecord[]>(LOCAL_RECEPTION_ALERTS_FILE, []);
+  const list = Array.isArray(existing) ? [...existing] : [];
+  list.unshift(alert);
+  writeLocalJsonStoreAtomic(LOCAL_RECEPTION_ALERTS_FILE, list.slice(0, 300));
 }
 
 // ============================================================================

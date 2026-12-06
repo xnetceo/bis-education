@@ -23,6 +23,7 @@ import {
   strVal,
   stringSliceVal,
 } from './supabaseFallbackHelpers.ts';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import { emitTeacherNotification } from './notificationScheduler.ts';
 import { broadcastWsEvent } from './wsHub.ts';
 import { getGroupUnitProgress, upsertGroupUnitProgress } from './teacherMemory.ts';
@@ -56,23 +57,12 @@ export interface LessonDurationClassification {
 const LOCAL_LIVE_SESSIONS_FILE = path.resolve(process.cwd(), '.bis-live-lesson-sessions.json');
 
 function readLocalLiveSessions(): LiveLessonSession[] {
-  try {
-    if (fs.existsSync(LOCAL_LIVE_SESSIONS_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_LIVE_SESSIONS_FILE, 'utf8'));
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore corrupt fallback file
-  }
-  return [];
+  const parsed = readLocalJsonStore<LiveLessonSession[]>(LOCAL_LIVE_SESSIONS_FILE, []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeLocalLiveSessions(list: LiveLessonSession[]): void {
-  try {
-    fs.writeFileSync(LOCAL_LIVE_SESSIONS_FILE, JSON.stringify(list.slice(0, 120), null, 2), 'utf8');
-  } catch {
-    // non-fatal
-  }
+  writeLocalJsonStoreAtomic(LOCAL_LIVE_SESSIONS_FILE, list.slice(0, 120));
 }
 
 function upsertLocalLiveSession(session: LiveLessonSession): void {

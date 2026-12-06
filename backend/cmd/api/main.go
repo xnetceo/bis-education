@@ -100,8 +100,9 @@ func main() {
 		uid, _ := u["uuid"].(string)
 		email, _ := u["email"].(string)
 		dbRole, _ := u["dbRole"].(string)
-		if dbRole == "" {
-			dbRole = "main_teacher"
+		dbRole = strings.TrimSpace(dbRole)
+		if strings.TrimSpace(uid) == "" || dbRole == "" {
+			return nil, errors.New("session profile missing user_id or role")
 		}
 		return &middleware.AuthenticatedUser{
 			UserID: uid,

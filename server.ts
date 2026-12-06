@@ -39,6 +39,12 @@ import {
 import { registerFastPathRoutes } from './server/fastPathHandlers.ts';
 import { registerRagAndHomeworkRoutes } from './server/ragRoutes.ts';
 import {
+  isPublicAvatarFileName,
+  signLocalUploadUrl,
+  validateUploadedBuffer,
+  verifyLocalUploadSignature,
+} from './server/uploadValidation.ts';
+import {
   buildAdaptiveSystemPrompt,
   callNvidiaChat,
   detectAdaptiveReplyMode,
@@ -120,7 +126,6 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/png': '.png',
   'image/gif': '.gif',
   'image/webp': '.webp',
-  'image/svg+xml': '.svg',
   'image/heic': '.heic',
   'image/heif': '.heif',
   'video/mp4': '.mp4',
@@ -144,8 +149,6 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/rtf': '.rtf',
   'text/rtf': '.rtf',
   'application/epub+zip': '.epub',
-  'image/vnd.djvu': '.djvu',
-  'application/x-mobipocket-ebook': '.mobi',
   'application/zip': '.zip',
   'application/x-rar-compressed': '.rar',
   'application/x-7z-compressed': '.7z',
@@ -156,16 +159,13 @@ const MIME_TO_EXT: Record<string, string> = {
 };
 
 const BLOCKED_EXECUTABLE_EXTS = new Set([
+  '.svg', '.svgz', '.html', '.htm', '.xhtml', '.xml',
   '.exe', '.bat', '.cmd', '.com', '.msi', '.dll', '.scr', '.pif',
   '.sh', '.bash', '.zsh', '.ps1', '.vbs', '.vbe', '.wsf', '.hta',
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php', '.py', '.rb', '.pl', '.jar',
 ]);
 
-const SAFE_EXTENSIONS = new Set([
-  ...Object.values(MIME_TO_EXT),
-  '.fb2', '.azw', '.azw3', '.djvu', '.mobi', '.pages', '.key', '.numbers',
-  '.wps', '.xps', '.oxps', '.tex', '.yaml', '.yml', '.xml',
-]);
+const SAFE_EXTENSIONS = new Set([...Object.values(MIME_TO_EXT)]);
 
 const ALLOWED_STORAGE_BUCKETS = new Set([
   'chat-media',
@@ -305,11 +305,7 @@ function sanitizeExt(fileName: string, mimeType: string): string {
   if (MIME_TO_EXT[baseMime]) {
     return MIME_TO_EXT[baseMime];
   }
-  // Allow any non-executable alphanumeric document extension (e.g. .cbr, .cbz, .lit, .lrf)
-  if (rawExt && /^\.[a-z0-9]{2,8}$/.test(rawExt)) {
-    return rawExt;
-  }
-  return baseMime ? '.bin' : '';
+  return '';
 }
 
 async function verifyBearerWithGo(authHeader: string): Promise<any | null> {
@@ -599,20 +595,39 @@ function buildStrictEnglishSystemPrompt(dbSnapshot: Record<string, any>): string
 async function startServer() {
   const app = express();
 
-  // Serve uploaded chat/library media safely with proper Range support for audio/video
-  app.get('/uploads/:filename', (req, res) => {
+  // Serve uploaded chat/library media safely:
+  // - Public avatars (`avatar-*.{png,jpg,jpeg,webp,gif}`) remain publicly readable
+  // - All private chat/document uploads require valid Bearer auth OR HMAC signed temporary URL (`?exp=&sig=`)
+  app.get('/uploads/:filename', async (req, res) => {
     const safeName = path.basename(String(req.params.filename || ''));
     if (!safeName || safeName.includes('..') || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
       res.status(400).json({ ok: false, error: 'Noto‘g‘ri fayl nomi' });
       return;
     }
-    const fullPath = path.join(UPLOADS_DIR, safeName);
-    if (!fullPath.startsWith(UPLOADS_DIR) || !fs.existsSync(fullPath)) {
+    const isPublicAvatar = isPublicAvatarFileName(safeName);
+    if (!isPublicAvatar) {
+      const hasValidSig = verifyLocalUploadSignature(safeName, req.query.exp, req.query.sig);
+      if (!hasValidSig) {
+        const authHeader = String(req.headers.authorization || '');
+        const user = await verifyBearerWithGo(authHeader);
+        if (!user) {
+          res.status(401).json({ ok: false, error: 'Avtorizatsiya yoki imzolangan havola talab qilinadi' });
+          return;
+        }
+      }
+    }
+    const resolvedUploadsRoot = path.resolve(UPLOADS_DIR);
+    const fullPath = path.resolve(resolvedUploadsRoot, safeName);
+    if (!fullPath.startsWith(resolvedUploadsRoot + path.sep) || !fs.existsSync(fullPath)) {
       res.status(404).json({ ok: false, error: 'Fayl topilmadi' });
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader(
+      'Cache-Control',
+      isPublicAvatar ? 'public, max-age=86400' : 'private, max-age=3600'
+    );
     res.sendFile(fullPath);
   });
 
@@ -692,23 +707,21 @@ async function startServer() {
           return;
         }
         const headerPart = dataUrl.slice(5, commaIdx); // e.g. image/png;base64
-        const detectedMime = String(mimeType || headerPart.split(';')[0] || '').trim().toLowerCase();
-        const ext = sanitizeExt(String(fileName || ''), detectedMime);
-        if (!ext) {
-          res.status(400).json({ ok: false, error: 'Bu turdagi faylni yuklab bo‘lmaydi' });
-          return;
-        }
-
+        const claimedMime = String(mimeType || headerPart.split(';')[0] || '').trim().toLowerCase();
         const base64Data = dataUrl.slice(commaIdx + 1);
         const buf = Buffer.from(base64Data, 'base64');
-        if (buf.length === 0) {
-          res.status(400).json({ ok: false, error: 'Bo‘sh fayl yuklanmaydi' });
+        const validated = validateUploadedBuffer({
+          buffer: buf,
+          fileName: String(fileName || ''),
+          mimeType: claimedMime,
+          maxBytes: MAX_UPLOAD_BYTES,
+        });
+        if (!validated.ok) {
+          res.status(validated.httpStatus).json({ ok: false, code: validated.code, error: validated.error });
           return;
         }
-        if (buf.length > MAX_UPLOAD_BYTES) {
-          res.status(413).json({ ok: false, error: 'Fayl hajmi 100 MB dan oshmasligi kerak' });
-          return;
-        }
+        const ext = validated.ext;
+        const detectedMime = validated.mimeType;
 
         const targetBucket = ALLOWED_STORAGE_BUCKETS.has(String(requestedBucket || '').trim())
           ? String(requestedBucket).trim()
@@ -792,10 +805,12 @@ async function startServer() {
         // Tertiary Fallback: Local uploads directory when cloud storage is unavailable
         const destPath = path.join(UPLOADS_DIR, storedName);
         await fs.promises.writeFile(destPath, buf);
+        const signedLocalUrl = signLocalUploadUrl(storedName, 7 * 24 * 3600);
 
         res.json({
           ok: true,
-          url: `/uploads/${storedName}`,
+          url: signedLocalUrl,
+          signedUrl: signedLocalUrl,
           storage: 'local',
           fileName: String(fileName || storedName),
           mimeType: detectedMime,
@@ -839,17 +854,24 @@ async function startServer() {
         } catch {
           decodedName = rawNameHeader;
         }
-        const detectedMime = String(
+        const claimedMime = String(
           req.headers['x-file-mime'] || req.headers['content-type'] || ''
         )
           .split(';')[0]
           .trim()
           .toLowerCase();
-        const ext = sanitizeExt(decodedName, detectedMime);
-        if (!ext) {
-          res.status(400).json({ ok: false, error: 'Xavfsizlik sababli bu turdagi ijro faylini yuklab bo‘lmaydi' });
+        const validated = validateUploadedBuffer({
+          buffer: buf,
+          fileName: decodedName,
+          mimeType: claimedMime,
+          maxBytes: MAX_UPLOAD_BYTES,
+        });
+        if (!validated.ok) {
+          res.status(validated.httpStatus).json({ ok: false, code: validated.code, error: validated.error });
           return;
         }
+        const ext = validated.ext;
+        const detectedMime = validated.mimeType;
 
         const requestedBucket = String(req.headers['x-storage-bucket'] || req.query.bucket || '').trim();
         const targetBucket = ALLOWED_STORAGE_BUCKETS.has(requestedBucket)
@@ -928,10 +950,12 @@ async function startServer() {
 
         const destPath = path.join(UPLOADS_DIR, storedName);
         await fs.promises.writeFile(destPath, buf);
+        const signedLocalUrl = signLocalUploadUrl(storedName, 7 * 24 * 3600);
 
         res.json({
           ok: true,
-          url: `/uploads/${storedName}`,
+          url: signedLocalUrl,
+          signedUrl: signedLocalUrl,
           storage: 'local',
           fileName: decodedName || storedName,
           mimeType: detectedMime,
@@ -1650,33 +1674,59 @@ async function startServer() {
   );
 
   // =========================================================================
-  // SYSTEM HEALTH DIAGNOSTICS (Supabase DB + Cloudflare R2 roundtrip + NVIDIA)
-  // Never leaks API keys or secrets!
+  // SYSTEM HEALTH DIAGNOSTICS
+  // - Unauthenticated callers receive ONLY `{ ok, status }`
+  // - Verified admin/director Bearer tokens receive boolean-only config & table health
+  //   (NEVER leaks key prefixes/formats, bucket names, hostnames, or raw secrets)
   // =========================================================================
-  app.get('/api/health/system', async (_req, res) => {
+  app.get('/api/health/system', async (req, res) => {
     const startedAt = Date.now();
+    const authHeader = String(req.headers.authorization || '').trim();
+    let isAdmin = false;
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      const user = await verifyBearerWithGo(authHeader).catch(() => null);
+      const role = String(user?.dbRole || user?.role || '').trim().toLowerCase();
+      isAdmin = Boolean(user && ['admin', 'director', 'super_admin', 'owner'].includes(role));
+    }
+
     const sbCfg = resolveDirectSupabaseConfig();
     const anonKey = String(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
     const nvidiaKey = getNvidiaApiKey();
     const nvidiaBase = String(process.env.NVIDIA_NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/+$/, '');
 
-    // 1) Live Supabase DB check + Phase 1 tables check
+    // Minimal fast check for unauthenticated probes (zero internal topology or key hints)
+    if (!isAdmin) {
+      let coreOk = false;
+      if (sbCfg.url || process.env.DATABASE_URL) {
+        const probe = await sbUnifiedRest<any[]>('GET', 'users?select=user_id&limit=1').catch(() => ({
+          ok: false,
+          status: 503,
+          data: null,
+          errorText: '',
+        }));
+        coreOk = Boolean(probe.ok);
+      }
+      res.status(coreOk ? 200 : 503).json({
+        ok: coreOk,
+        status: coreOk ? 'healthy' : 'degraded',
+      });
+      return;
+    }
+
+    // Admin-only detailed health diagnostics (boolean flags only — zero key formats/prefixes/secrets)
     const supabaseCheck = await (async () => {
       const t0 = Date.now();
-      const keyInfo = {
+      const flags = {
         urlConfigured: Boolean(sbCfg.url),
         anonKeyConfigured: Boolean(anonKey),
-        anonKeyFormat: anonKey ? (anonKey.startsWith('eyJ') ? 'jwt' : anonKey.startsWith('sb_publishable_') ? 'sb_publishable' : 'custom') : 'missing',
         serviceRoleConfigured: Boolean(sbCfg.serviceKey),
-        serviceRoleFormat: sbCfg.serviceKey ? (sbCfg.serviceKey.startsWith('eyJ') ? 'jwt' : sbCfg.serviceKey.startsWith('sb_secret_') ? 'sb_secret' : 'custom') : 'missing',
       };
       if (!sbCfg.url && !process.env.DATABASE_URL) {
         return {
           connected: false,
           latencyMs: Date.now() - t0,
-          ...keyInfo,
+          ...flags,
           tables: {},
-          error: 'SUPABASE_URL va DATABASE_URL sozlanmagan',
         };
       }
       const coreTables = [
@@ -1696,7 +1746,7 @@ async function startServer() {
             ok: false,
             status: 503,
             data: null,
-            errorText: 'connection_error',
+            errorText: '',
           }));
           tableResults[tbl] = { ok: r.ok, status: r.status };
         })
@@ -1705,16 +1755,18 @@ async function startServer() {
       return {
         connected: coreOk,
         latencyMs: Date.now() - t0,
-        ...keyInfo,
+        ...flags,
         tables: tableResults,
-        error: coreOk ? undefined : 'Supabase asosiy jadvallariga ulanib bo‘lmadi',
       };
     })();
 
-    // 2) Live Cloudflare R2 Put -> Get -> Delete roundtrip
-    const r2Check = await testR2Roundtrip();
+    const rawR2Check = await testR2Roundtrip();
+    const r2Check = {
+      configured: Boolean(rawR2Check.configured),
+      connected: Boolean(rawR2Check.connected),
+      latencyMs: Number(rawR2Check.latencyMs || 0),
+    };
 
-    // 3) Live NVIDIA API /models connectivity
     const nvidiaCheck = await (async () => {
       const t0 = Date.now();
       if (!nvidiaKey) {
@@ -1722,8 +1774,6 @@ async function startServer() {
           configured: false,
           connected: false,
           latencyMs: 0,
-          modelsCount: 0,
-          error: 'NVIDIA_API_KEY sozlanmagan',
         };
       }
       try {
@@ -1735,31 +1785,16 @@ async function startServer() {
           },
           signal: AbortSignal.timeout(7000),
         });
-        if (!resp.ok) {
-          return {
-            configured: true,
-            connected: false,
-            latencyMs: Date.now() - t0,
-            modelsCount: 0,
-            status: resp.status,
-            error: `NVIDIA /models HTTP ${resp.status}`,
-          };
-        }
-        const json: any = await resp.json().catch(() => ({}));
-        const count = Array.isArray(json?.data) ? json.data.length : 0;
         return {
           configured: true,
-          connected: true,
+          connected: resp.ok,
           latencyMs: Date.now() - t0,
-          modelsCount: count,
         };
-      } catch (err: any) {
+      } catch {
         return {
           configured: true,
           connected: false,
           latencyMs: Date.now() - t0,
-          modelsCount: 0,
-          error: String(err?.message || err || 'NVIDIA API timeout').slice(0, 180),
         };
       }
     })();
@@ -1877,8 +1912,19 @@ async function startServer() {
   // Frontend serving (Vite dev middleware in dev, dist/ static bundle in prod)
   let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV !== 'production') {
+    const disableHmr = Boolean(
+      process.env.AISTUDIO ||
+      process.env.DISABLE_HMR === 'true' ||
+      process.env.DISABLE_HMR === '1' ||
+      process.env.K_SERVICE ||
+      process.env.CONTROL_PLANE_PORT
+    );
     viteServer = await createViteServer({
-      server: { middlewareMode: true, ws: false, hmr: false },
+      server: {
+        middlewareMode: true,
+        ws: !disableHmr,
+        hmr: disableHmr ? false : true,
+      },
       appType: 'spa',
     });
     app.use(viteServer.middlewares);

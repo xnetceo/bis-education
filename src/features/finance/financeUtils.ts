@@ -550,7 +550,10 @@ export function isStudentNotPassed(s: StudentRecord): boolean {
   return Number(s.rating) < 70 || s.hwDone === false;
 }
 
-export function getAttentionNeededStudents(students: StudentRecord[]): StudentRecord[] {
+export function getAttentionNeededStudents(
+  students: StudentRecord[],
+  todayIso = getTodayIsoDate()
+): StudentRecord[] {
   return [...students]
     .filter(
       (s) =>
@@ -558,7 +561,7 @@ export function getAttentionNeededStudents(students: StudentRecord[]): StudentRe
         s.hwDone === false ||
         s.att === 'absent' ||
         s.att === 'late' ||
-        isStudentDebtor(s)
+        isStudentDebtor(s, todayIso)
     )
     .sort((a, b) => a.rating - b.rating);
 }

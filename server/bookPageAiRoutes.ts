@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import {
   buildGroundedExercisesFromPassages,
   extractKeyVocabularyFromChunks,
@@ -181,23 +182,11 @@ function parseJsonSafely(raw: string): any {
 // ============================================================================
 
 function readJsonFile<T>(filePath: string, fallback: T): T {
-  try {
-    if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      if (parsed !== null && parsed !== undefined) return parsed as T;
-    }
-  } catch {
-    // ignore corrupt cache
-  }
-  return fallback;
+  return readLocalJsonStore<T>(filePath, fallback);
 }
 
 function writeJsonFile(filePath: string, data: unknown): void {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-  } catch {
-    // non-fatal
-  }
+  writeLocalJsonStoreAtomic(filePath, data);
 }
 
 function getLocalOcrText(bookId: string, page: number): string {

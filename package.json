@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "start": "tsx server.ts",
     "build": "vite build",
     "lint": "vite build",
     "test": "tsx --test src/features/finance/financeUtils.test.ts src/features/ai/aiRouterUtils.test.ts src/services/chatMediaCache.test.ts src/features/lessons/libraryUtils.test.ts",

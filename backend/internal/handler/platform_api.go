@@ -29,9 +29,8 @@ func NewPlatformAPIHandler(store *platform.Store, logger *slog.Logger) *Platform
 }
 
 func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
-	// Public health, diagnostics & WebSocket upgrade
+	// Public health & WebSocket upgrade
 	r.Get("/api/health", p.handleHealth)
-	r.Get("/api/supabase/diagnostics", p.handleDiagnostics)
 	r.Get("/api/ws", p.handleWebSocket)
 
 	// Public auth routes
@@ -44,6 +43,7 @@ func (p *PlatformAPIHandler) RegisterPlatformRoutes(r chi.Router) {
 	r.Group(func(pr chi.Router) {
 		pr.Use(p.requireSessionAuth)
 
+		pr.Get("/api/supabase/diagnostics", p.handleDiagnostics)
 		pr.Get("/api/auth/me", p.handleMe)
 		pr.Post("/api/auth/change-password", p.handleChangePassword)
 
@@ -262,6 +262,13 @@ func (p *PlatformAPIHandler) handleHealth(w http.ResponseWriter, r *http.Request
 }
 
 func (p *PlatformAPIHandler) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	_, _, _, u := getPlatformUser(r)
+	dbRole, _ := u["dbRole"].(string)
+	dbRole = strings.ToLower(strings.TrimSpace(dbRole))
+	if dbRole != "admin" && dbRole != "director" && dbRole != "super_admin" && dbRole != "owner" {
+		p.writeErr(w, http.StatusForbidden, "Faqat admin yoki direktor diagnostikani ko'ra oladi")
+		return
+	}
 	diag, err := p.store.GetDiagnostics(r.Context())
 	if err != nil {
 		p.handlePlatformErr(w, "GetDiagnostics", err)

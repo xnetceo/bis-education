@@ -64,12 +64,9 @@ type jwksResponse struct {
 // SessionVerifier verifies bis_at_* session tokens against auth_sessions_and_ip_logs.
 type SessionVerifier func(ctx context.Context, token string) (*AuthenticatedUser, error)
 
-// ParseUserRole maps a string role to models.UserRole.
+// ParseUserRole maps a string role to models.UserRole without elevating unknown/empty roles.
 func ParseUserRole(r string) models.UserRole {
-	if r == "" {
-		return models.RoleMainTeacher
-	}
-	return models.UserRole(r)
+	return models.UserRole(strings.TrimSpace(r))
 }
 
 // Authenticator verifies BIS session tokens (bis_at_*) or Supabase JWT tokens (HS256 / ES256)
@@ -119,7 +116,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		// Support BIS session tokens (bis_at_*) verified against Supabase auth_sessions_and_ip_logs
 		if strings.HasPrefix(rawToken, "bis_at_") && a.sessionVerifier != nil {
 			authUser, err := a.sessionVerifier(r.Context(), rawToken)
-			if err != nil || authUser == nil {
+			if err != nil || authUser == nil || strings.TrimSpace(authUser.UserID) == "" || authUser.Role == "" {
 				writeAuthError(w, http.StatusUnauthorized, "invalid or expired session token")
 				return
 			}
@@ -153,57 +150,52 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		sub, _ := claims["sub"].(string)
 		email, _ := claims["email"].(string)
 		userIDClaim, _ := claims["user_id"].(string)
-		roleClaim, _ := claims["user_role"].(string)
-		if roleClaim == "" {
-			if appMeta, ok := claims["app_metadata"].(map[string]any); ok {
-				if rStr, ok := appMeta["role"].(string); ok {
-					roleClaim = rStr
-				}
-			}
+
+		lookupID := strings.TrimSpace(sub)
+		if strings.TrimSpace(userIDClaim) != "" {
+			lookupID = strings.TrimSpace(userIDClaim)
+		}
+		if lookupID == "" && strings.TrimSpace(email) == "" {
+			writeAuthError(w, http.StatusUnauthorized, "token missing sub/user_id claim")
+			return
+		}
+		if a.resolver == nil {
+			a.logger.Error("auth_resolver_missing")
+			writeAuthError(w, http.StatusUnauthorized, "authentication profile resolver unavailable")
+			return
 		}
 
-		lookupID := sub
-		if userIDClaim != "" {
-			lookupID = userIDClaim
+		dbUser, resolveErr := a.resolver.ResolveUserForAuth(r.Context(), lookupID, strings.TrimSpace(email))
+		if resolveErr != nil || dbUser == nil || strings.TrimSpace(dbUser.UserID) == "" {
+			a.logger.Warn("jwt_user_profile_not_found",
+				slog.String("lookup_id", lookupID),
+				slog.String("error", fmt.Sprintf("%v", resolveErr)),
+			)
+			writeAuthError(w, http.StatusForbidden, "user profile not found or access denied")
+			return
+		}
+		if !dbUser.IsActive {
+			writeAuthError(w, http.StatusForbidden, "user account is inactive")
+			return
+		}
+		if dbUser.Role == "" || dbUser.Role == "authenticated" {
+			writeAuthError(w, http.StatusForbidden, "user role is not assigned")
+			return
 		}
 
-		var authUser AuthenticatedUser
-		if a.resolver != nil && (lookupID != "" || email != "") {
-			dbUser, err := a.resolver.ResolveUserForAuth(r.Context(), lookupID, email)
-			if err == nil && dbUser != nil {
-				authUID := sub
-				if dbUser.AuthUID != nil && *dbUser.AuthUID != "" {
-					authUID = *dbUser.AuthUID
-				}
-				userEmail := email
-				if dbUser.Email != nil && *dbUser.Email != "" {
-					userEmail = *dbUser.Email
-				}
-				authUser = AuthenticatedUser{
-					UserID:  dbUser.UserID,
-					AuthUID: authUID,
-					Role:    dbUser.Role,
-					Email:   userEmail,
-				}
-			}
+		authUID := sub
+		if dbUser.AuthUID != nil && *dbUser.AuthUID != "" {
+			authUID = *dbUser.AuthUID
 		}
-
-		// Fallback to verified JWT claims if user resolver didn't match or in unit tests
-		if authUser.UserID == "" {
-			if lookupID == "" {
-				writeAuthError(w, http.StatusUnauthorized, "token missing sub/user_id claim")
-				return
-			}
-			resolvedRole := models.UserRole(roleClaim)
-			if resolvedRole == "" || resolvedRole == "authenticated" {
-				resolvedRole = models.RoleMainTeacher
-			}
-			authUser = AuthenticatedUser{
-				UserID:  lookupID,
-				AuthUID: sub,
-				Role:    resolvedRole,
-				Email:   email,
-			}
+		userEmail := email
+		if dbUser.Email != nil && *dbUser.Email != "" {
+			userEmail = *dbUser.Email
+		}
+		authUser := AuthenticatedUser{
+			UserID:  dbUser.UserID,
+			AuthUID: authUID,
+			Role:    dbUser.Role,
+			Email:   userEmail,
 		}
 
 		ctx := WithAuthenticatedUser(r.Context(), authUser)

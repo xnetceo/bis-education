@@ -32,6 +32,7 @@ import {
   isR2Configured,
 } from './r2Storage.ts';
 import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
+import { readLocalJsonStore } from './localStoreGuard.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -339,16 +340,9 @@ function isAllowedRemoteStorageUrl(rawUrl: string, supabaseUrl: string): boolean
 }
 
 function readLocalRagStoreBooks(): any[] {
-  try {
-    const p = path.resolve(process.cwd(), '.bis-rag-fallback-store.json');
-    if (fs.existsSync(p)) {
-      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-      if (Array.isArray(parsed?.books)) return parsed.books;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  const p = path.resolve(process.cwd(), '.bis-rag-fallback-store.json');
+  const parsed = readLocalJsonStore<{ books?: any[] } | null>(p, null);
+  return Array.isArray(parsed?.books) ? parsed.books : [];
 }
 
 /**

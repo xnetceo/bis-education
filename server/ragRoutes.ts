@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { buildSupabaseAuthHeaders, sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
+import { validateUploadedBuffer } from './uploadValidation.ts';
 import {
   extractTextFromBuffer,
   detectUnitsAndChunkText,
@@ -426,6 +428,7 @@ export function buildFrozenBookUnitKits(params: {
 }
 
 const BLOCKED_EXECUTABLE_EXTS = new Set([
+  '.svg', '.svgz', '.html', '.htm', '.xhtml', '.xml',
   '.exe', '.bat', '.cmd', '.com', '.msi', '.dll', '.scr', '.pif',
   '.sh', '.bash', '.zsh', '.ps1', '.vbs', '.vbe', '.wsf', '.hta',
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.php', '.py', '.rb', '.pl', '.jar',
@@ -434,9 +437,9 @@ const BLOCKED_EXECUTABLE_EXTS = new Set([
 const ALLOWED_EXTENSIONS = new Set([
   '.pdf', '.docx', '.doc', '.ppt', '.pptx', '.xls', '.xlsx',
   '.odt', '.ods', '.odp', '.rtf', '.txt', '.md', '.csv', '.json',
-  '.epub', '.djvu', '.fb2', '.mobi', '.azw', '.azw3', '.pages', '.key', '.numbers',
+  '.epub', '.djvu', '.fb2',
   '.zip', '.rar', '.7z',
-  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.svg',
+  '.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif',
   '.mp3', '.wav', '.m4a', '.ogg', '.webm', '.mp4', '.mov',
 ]);
 
@@ -454,31 +457,30 @@ interface LocalFallbackStore {
 }
 
 function readLocalStore(): LocalFallbackStore {
-  try {
-    if (fs.existsSync(LOCAL_STORE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_STORE_PATH, 'utf8'));
-      return {
-        books: Array.isArray(parsed?.books) ? parsed.books : [],
-        chunks: Array.isArray(parsed?.chunks) ? parsed.chunks : [],
-        schedules: Array.isArray(parsed?.schedules) ? parsed.schedules : [],
-        assignments: Array.isArray(parsed?.assignments) ? parsed.assignments : [],
-        submissions: Array.isArray(parsed?.submissions) ? parsed.submissions : [],
-        reviews: Array.isArray(parsed?.reviews) ? parsed.reviews : [],
-        comments: Array.isArray(parsed?.comments) ? parsed.comments : [],
-      };
-    }
-  } catch {
-    // ignore corrupted local cache
-  }
-  return { books: [], chunks: [], schedules: [], assignments: [], submissions: [], reviews: [], comments: [] };
+  const empty: LocalFallbackStore = {
+    books: [],
+    chunks: [],
+    schedules: [],
+    assignments: [],
+    submissions: [],
+    reviews: [],
+    comments: [],
+  };
+  const parsed = readLocalJsonStore<Partial<LocalFallbackStore> | null>(LOCAL_STORE_PATH, null);
+  if (!parsed || typeof parsed !== 'object') return empty;
+  return {
+    books: Array.isArray(parsed.books) ? parsed.books : [],
+    chunks: Array.isArray(parsed.chunks) ? parsed.chunks : [],
+    schedules: Array.isArray(parsed.schedules) ? parsed.schedules : [],
+    assignments: Array.isArray(parsed.assignments) ? parsed.assignments : [],
+    submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+    reviews: Array.isArray(parsed.reviews) ? parsed.reviews : [],
+    comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+  };
 }
 
 function writeLocalStore(store: LocalFallbackStore): void {
-  try {
-    fs.writeFileSync(LOCAL_STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
-  } catch {
-    // non-fatal
-  }
+  writeLocalJsonStoreAtomic(LOCAL_STORE_PATH, store);
 }
 
 function isUuid(val: string): boolean {
@@ -537,8 +539,7 @@ export function resolveSafeExt(fileName: string, mimeType: string): string {
   };
   const m = String(mimeType || '').split(';')[0].trim().toLowerCase();
   if (mimeMap[m]) return mimeMap[m];
-  if (ext && /^\.[a-z0-9]{2,8}$/.test(ext)) return ext;
-  return m ? '.bin' : '';
+  return '';
 }
 
 export function validateStoragePath(rawPath: string): {
@@ -1081,16 +1082,18 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(400).json({ ok: false, error: "Bo'sh fayl yuklanmaydi" });
       return;
     }
-    if (buffer.length > MAX_FILE_BYTES) {
-      res.status(413).json({ ok: false, error: 'Fayl hajmi 50 MB dan oshmasligi kerak' });
+    const validated = validateUploadedBuffer({
+      buffer,
+      fileName,
+      mimeType,
+      maxBytes: MAX_FILE_BYTES,
+    });
+    if (!validated.ok) {
+      res.status(validated.httpStatus).json({ ok: false, code: validated.code, error: validated.error });
       return;
     }
-
-    const ext = resolveSafeExt(fileName, mimeType);
-    if (!ext) {
-      res.status(400).json({ ok: false, error: "Bu turdagi faylni yuklab bo'lmaydi" });
-      return;
-    }
+    const ext = validated.ext;
+    mimeType = validated.mimeType;
 
     const bucket = PRIVATE_MEDIA_BUCKETS.has(requestedBucket) ? requestedBucket : 'chat-media';
     const safeOrigName = sanitizeFileName(fileName);
@@ -2141,11 +2144,23 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let storageProvider: 'r2' | 'supabase' | 'external' = storagePath ? 'r2' : 'external';
 
     if (fileBuffer && fileBuffer.length > 0) {
-      if (fileBuffer.length > MAX_FILE_BYTES) {
-        res.status(413).json({ ok: false, error: 'Kitob fayli 100 MB dan oshmasligi kerak' });
+      const validatedBook = validateUploadedBuffer({
+        buffer: fileBuffer,
+        fileName,
+        mimeType,
+        maxBytes: MAX_FILE_BYTES,
+        allowedCategories: ['pdf', 'document'],
+      });
+      if (!validatedBook.ok) {
+        res.status(validatedBook.httpStatus).json({
+          ok: false,
+          code: validatedBook.code,
+          error: validatedBook.error,
+        });
         return;
       }
-      const ext = resolveSafeExt(fileName, mimeType) || '.pdf';
+      const ext = validatedBook.ext;
+      mimeType = validatedBook.mimeType;
       const bookFileName = `${bookId}-${sanitizeFileName(fileName).replace(/\.[^.]+$/, '')}${ext}`;
       try {
         const uploaded = await uploadMediaR2First(
@@ -4988,11 +5003,27 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       if (comma > 0) {
         const mime = audioDataUrl.slice(5, comma).split(';')[0] || 'audio/webm';
         const buf = Buffer.from(audioDataUrl.slice(comma + 1), 'base64');
-        if (buf.length > 0 && buf.length <= MAX_FILE_BYTES) {
-          const ext = resolveSafeExt('voice.webm', mime) || '.webm';
-          const up = await uploadMediaR2First(deps, 'homework-files', ownerFolder, `hw-audio${ext}`, buf, mime, 3600);
-          if (up) resolvedAudioPath = up.storagePath;
+        const validatedAudio = validateUploadedBuffer({
+          buffer: buf,
+          fileName: 'voice.webm',
+          mimeType: mime,
+          maxBytes: 25 * 1024 * 1024,
+          allowedCategories: ['audio', 'video'],
+        });
+        if (!validatedAudio.ok) {
+          res.status(validatedAudio.httpStatus).json({ ok: false, error: validatedAudio.error });
+          return;
         }
+        const up = await uploadMediaR2First(
+          deps,
+          'homework-files',
+          ownerFolder,
+          `hw-audio${validatedAudio.ext}`,
+          buf,
+          validatedAudio.mimeType,
+          3600
+        );
+        if (up) resolvedAudioPath = up.storagePath;
       }
     }
 
@@ -5001,21 +5032,26 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       if (comma > 0) {
         const mime = fileDataUrl.slice(5, comma).split(';')[0] || 'application/octet-stream';
         const buf = Buffer.from(fileDataUrl.slice(comma + 1), 'base64');
-        if (buf.length > 0 && buf.length <= MAX_FILE_BYTES) {
-          const ext = resolveSafeExt(String(fileName || 'homework.bin'), mime);
-          if (ext) {
-            const up = await uploadMediaR2First(
-              deps,
-              'homework-files',
-              ownerFolder,
-              sanitizeFileName(String(fileName || `hw-file${ext}`)),
-              buf,
-              mime,
-              3600
-            );
-            if (up) resolvedFilePath = up.storagePath;
-          }
+        const validatedFile = validateUploadedBuffer({
+          buffer: buf,
+          fileName: String(fileName || ''),
+          mimeType: mime,
+          maxBytes: 25 * 1024 * 1024,
+        });
+        if (!validatedFile.ok) {
+          res.status(validatedFile.httpStatus).json({ ok: false, error: validatedFile.error });
+          return;
         }
+        const up = await uploadMediaR2First(
+          deps,
+          'homework-files',
+          ownerFolder,
+          sanitizeFileName(String(fileName || `hw-file${validatedFile.ext}`)),
+          buf,
+          validatedFile.mimeType,
+          3600
+        );
+        if (up) resolvedFilePath = up.storagePath;
       }
     }
 

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { callNvidiaChat, getTashkentNow } from './nvidiaClient.ts';
 import { sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
+import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 
 export interface SupabaseCfg {
   url: string;
@@ -126,29 +127,20 @@ interface LocalMemoryStore {
 const LOCAL_MEMORY_FILE = path.resolve(process.cwd(), '.bis-teacher-memory-store.json');
 
 function readLocalMemoryStore(): LocalMemoryStore {
-  try {
-    if (fs.existsSync(LOCAL_MEMORY_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_MEMORY_FILE, 'utf8'));
-      return {
-        sessions: Array.isArray(parsed?.sessions) ? parsed.sessions : [],
-        messages: Array.isArray(parsed?.messages) ? parsed.messages : [],
-        facts: Array.isArray(parsed?.facts) ? parsed.facts : [],
-        progress: Array.isArray(parsed?.progress) ? parsed.progress : [],
-        feedbackLessons: Array.isArray(parsed?.feedbackLessons) ? parsed.feedbackLessons : [],
-      };
-    }
-  } catch {
-    // ignore corrupt local fallback
-  }
-  return { sessions: [], messages: [], facts: [], progress: [], feedbackLessons: [] };
+  const empty: LocalMemoryStore = { sessions: [], messages: [], facts: [], progress: [], feedbackLessons: [] };
+  const parsed = readLocalJsonStore<Partial<LocalMemoryStore> | null>(LOCAL_MEMORY_FILE, null);
+  if (!parsed || typeof parsed !== 'object') return empty;
+  return {
+    sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+    messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+    facts: Array.isArray(parsed.facts) ? parsed.facts : [],
+    progress: Array.isArray(parsed.progress) ? parsed.progress : [],
+    feedbackLessons: Array.isArray(parsed.feedbackLessons) ? parsed.feedbackLessons : [],
+  };
 }
 
 function writeLocalMemoryStore(store: LocalMemoryStore): void {
-  try {
-    fs.writeFileSync(LOCAL_MEMORY_FILE, JSON.stringify(store, null, 2), 'utf8');
-  } catch {
-    // non-fatal
-  }
+  writeLocalJsonStoreAtomic(LOCAL_MEMORY_FILE, store);
 }
 
 function isUuid(val: string): boolean {

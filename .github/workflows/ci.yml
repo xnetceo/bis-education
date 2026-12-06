@@ -1,0 +1,81 @@
+name: BIS Education CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend-node:
+    name: Frontend Build & Node Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Run frontend unit tests
+        run: npm test
+
+      - name: Run server & security hardening tests
+        run: npx tsx --test server/*.test.ts
+
+  go-backend:
+    name: Go Backend Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Run Go unit tests
+        run: go test -v ./...
+
+      - name: Build Go API binary
+        run: go build -o /tmp/bis-api ./cmd/api
+
+  python-ai-engine:
+    name: Python AI Engine Lint & Router Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile-check Python AI engine modules
+        run: python3 -m py_compile ai-engine/python/*.py
+
+      - name: Run Python router unit tests
+        run: python3 ai-engine/python/test_router.py

@@ -356,25 +356,10 @@ func (s *Store) Login(ctx context.Context, identifier, password string, meta Cli
 		passwordOK, needsHashUpgrade = VerifyPasswordHash(storedHash, pwdClean)
 	} else {
 		// password_hash column is not yet populated/migrated on this row:
-		// 1. Try Supabase GoTrue email+password verification if email exists.
+		// Only verify via Supabase GoTrue email+password authentication.
 		userEmail := strings.TrimSpace(strVal(matched["email"]))
 		if userEmail != "" && s.anonKey != "" {
 			passwordOK = s.verifyViaSupabaseAuth(ctx, userEmail, pwdClean)
-		}
-		// 2. If env INITIAL_TEACHER_PASSWORD is set, verify against it.
-		if !passwordOK && s.initialTeacherPassword != "" && pwdClean == s.initialTeacherPassword {
-			passwordOK = true
-			needsHashUpgrade = true
-		}
-		// 3. For unmigrated initial accounts (password_hash column absent/null), accept registered phone digits or initial setup code "bis2026"
-		// and immediately try to persist a bcrypt hash so future logins enforce bcrypt strictly.
-		if !passwordOK {
-			phoneDigits := digitsOnly(strVal(matched["phone"]))
-			if (phoneDigits != "" && (pwdClean == phoneDigits || strings.HasSuffix(phoneDigits, pwdClean) && len(pwdClean) >= 7)) ||
-				pwdClean == "bis2026" {
-				passwordOK = true
-				needsHashUpgrade = true
-			}
 		}
 	}
 

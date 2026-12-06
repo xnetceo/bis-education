@@ -2,6 +2,14 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+const disableHmr = Boolean(
+  process.env.AISTUDIO ||
+  process.env.DISABLE_HMR === 'true' ||
+  process.env.DISABLE_HMR === '1' ||
+  process.env.K_SERVICE ||
+  process.env.CONTROL_PLANE_PORT
+);
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -15,8 +23,8 @@ export default defineConfig({
   server: {
     port: 3000,
     host: true,
-    hmr: false,
-    ws: false,
+    hmr: disableHmr ? false : true,
+    ws: !disableHmr,
   },
   build: {
     outDir: 'dist',
