@@ -25,7 +25,7 @@ function formatSize(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export default function AdminCatalogR2Modal({ open, onClose, onStatusChanged }) {
+export default function AdminCatalogR2Modal({ open, isAdmin = false, onClose, onStatusChanged }) {
   const [books, setBooks] = useState(() =>
     CATALOG_BOOKS.map((b) => ({
       ...b,
@@ -68,12 +68,12 @@ export default function AdminCatalogR2Modal({ open, onClose, onStatusChanged }) 
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !isAdmin) return;
     setSuccessMsg('');
     loadStatuses(true);
-  }, [open]);
+  }, [open, isAdmin]);
 
-  if (!open) return null;
+  if (!open || !isAdmin) return null;
 
   const readyCount = books.filter((b) => b.r2Exists).length;
 

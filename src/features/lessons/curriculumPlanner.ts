@@ -128,12 +128,83 @@ function toIsoDate(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-export function resolveScheduleWeekdays(scheduleDays?: string): number[] {
-  const raw = String(scheduleDays || '').toLowerCase().trim();
+export function getTashkentTodayIso(nowMs: number = Date.now()): string {
+  const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+  const shifted = new Date(nowMs + TASHKENT_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function resolveScheduleWeekdays(scheduleDays?: string | string[]): number[] {
+  if (Array.isArray(scheduleDays) && scheduleDays.length > 0) {
+    const tokenMap: Array<[number, string[]]> = [
+      [1, ['du', 'dush', 'mon', 'dushanba']],
+      [2, ['se', 'sesh', 'tue', 'seshanba']],
+      [3, ['ch', 'cho', 'chor', 'wed', 'chorshanba']],
+      [4, ['pa', 'pay', 'thu', 'payshanba']],
+      [5, ['ju', 'jum', 'fri', 'juma']],
+      [6, ['sh', 'sha', 'shan', 'sat', 'shanba']],
+      [0, ['ya', 'yak', 'sun', 'yakshanba']],
+    ];
+    const parsed = new Set<number>();
+    for (const item of scheduleDays) {
+      const low = String(item || '').trim().toLowerCase();
+      if (!low) continue;
+      for (const [dayNum, tokens] of tokenMap) {
+        if (tokens.some((t) => low === t || low.startsWith(t))) {
+          parsed.add(dayNum);
+        }
+      }
+    }
+    if (parsed.size > 0) return Array.from(parsed).sort((a, b) => a - b);
+  }
+
+  const raw = String(scheduleDays || '')
+    .toLowerCase()
+    .replace(/[‘’`´']/g, "'")
+    .trim();
   if (!raw) return WEEKDAY_MAP.odd;
-  if (raw === 'odd' || raw.includes('toq') || raw.includes('dush')) return WEEKDAY_MAP.odd;
-  if (raw === 'even' || raw.includes('juft') || raw.includes('sesh')) return WEEKDAY_MAP.even;
-  if (raw === 'daily' || raw.includes('har kun')) return WEEKDAY_MAP.daily;
+
+  // Check daily / 5-6 days BEFORE checking 'dush' (since 'Dush-Shan' contains 'dush')
+  if (
+    raw === 'daily' ||
+    raw === 'everyday' ||
+    raw === 'every_day' ||
+    raw.includes('har kun') ||
+    raw.includes('harkun') ||
+    raw.includes('6 kun') ||
+    raw.includes('dush-shan') ||
+    raw.includes('dush–shan') ||
+    raw.includes('du-sha') ||
+    raw.includes('mon-sat')
+  ) {
+    return WEEKDAY_MAP.daily;
+  }
+  if (raw.includes('5 kun') || raw.includes('mon-fri') || raw.includes('du-ju')) {
+    return [1, 2, 3, 4, 5];
+  }
+  if (
+    raw === 'even' ||
+    raw === 'juft' ||
+    raw.includes('juft') ||
+    raw.includes('sesh') ||
+    raw.includes('se-pa-sha') ||
+    raw.includes('tts')
+  ) {
+    return WEEKDAY_MAP.even;
+  }
+  if (
+    raw === 'odd' ||
+    raw === 'toq' ||
+    raw.includes('toq') ||
+    raw.includes('dush') ||
+    raw.includes('chor') ||
+    raw.includes('mwf')
+  ) {
+    return WEEKDAY_MAP.odd;
+  }
   return WEEKDAY_MAP.odd;
 }
 
@@ -270,11 +341,24 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
         12
     ) || 12
   );
+  const startingUnitResolved = Math.max(
+    1,
+    Math.min(
+      totalUnits,
+      Number(raw.starting_unit ?? raw.startingUnit ?? analysisObj?.startingUnit ?? 1) || 1
+    )
+  );
   const currentUnit = Math.max(
     1,
     Math.min(
       totalUnits,
-      Number(raw.currentUnit ?? raw.current_unit ?? plan.currentUnit ?? plan.current_unit ?? 1) || 1
+      Number(
+        raw.currentUnit ??
+          raw.current_unit ??
+          plan.currentUnit ??
+          plan.current_unit ??
+          startingUnitResolved
+      ) || startingUnitResolved
     )
   );
 
@@ -734,3 +818,185 @@ export function buildJournalCalendarFromSchedule(
     };
   });
 }
+
+const UZ_MONTHS_SHORT = [
+  'Yan',
+  'Fev',
+  'Mar',
+  'Apr',
+  'May',
+  'Iyun',
+  'Iyul',
+  'Avg',
+  'Sen',
+  'Okt',
+  'Noy',
+  'Dek',
+];
+const UZ_WEEKDAYS_SHORT = ['Yak', 'Dush', 'Sesh', 'Chor', 'Pay', 'Jum', 'Shan'];
+
+export function formatUzLessonDate(isoDate?: string | null): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return '';
+  const d = parseIsoDate(isoDate);
+  const dayNum = d.getUTCDate();
+  const monShort = UZ_MONTHS_SHORT[d.getUTCMonth()] || '';
+  const wdShort = UZ_WEEKDAYS_SHORT[d.getUTCDay()] || '';
+  return `${dayNum} ${monShort} · ${wdShort}`.trim();
+}
+
+export interface ScheduledUnitEntry {
+  unitNumber: number;
+  status: 'completed' | 'active' | 'merged' | 'upcoming';
+  dateIso: string | null;
+  displayDate: string;
+  weekdayShort: string;
+  isTodayLesson: boolean;
+}
+
+export interface ScheduledRevisionEntry {
+  revisionId: string;
+  afterUnitNumber: number;
+  dateIso: string | null;
+  displayDate: string;
+}
+
+export interface UnitWeeklyScheduleResult {
+  todayIso: string;
+  weekdays: number[];
+  unitScheduleMap: Record<number, ScheduledUnitEntry>;
+  revisionScheduleMap: Record<string, ScheduledRevisionEntry>;
+  activeLessonDateIso: string | null;
+  activeLessonDisplayDate: string;
+}
+
+/**
+ * Distributes all textbook Units starting from `currentUnit` across the group's real weekly
+ * lesson days in Asia/Tashkent timezone (e.g., 3-day odd group: Dush -> Unit 5, Chor -> Unit 6,
+ * Jum -> Unit 7).
+ *
+ * - Units `< currentUnit` are marked `'completed'` (already finished before starting unit).
+ * - `currentUnit` (and `currentUnit + 1` if merged via `mergedUnits`) lands on the first valid
+ *   scheduled lesson date `>= todayIso`.
+ * - Every subsequent Unit lands on the next real lesson date in sequence; merging 2 units or
+ *   changing `currentUnit` immediately recalculates all downstream dates.
+ */
+export function buildUnitWeeklySchedule(params: {
+  totalUnits: number;
+  currentUnit: number;
+  mergedUnits?: number[];
+  scheduleDays?: string | string[];
+  revisions?: Array<{ id: string; afterUnitNumber: number }>;
+  todayIso?: string;
+}): UnitWeeklyScheduleResult {
+  const total = Math.max(1, Math.floor(Number(params.totalUnits) || 1));
+  const curUnit = Math.max(1, Math.min(total, Math.floor(Number(params.currentUnit) || 1)));
+  const todayIso =
+    params.todayIso && /^\d{4}-\d{2}-\d{2}/.test(params.todayIso)
+      ? params.todayIso.slice(0, 10)
+      : getTashkentTodayIso();
+
+  const weekdays = resolveScheduleWeekdays(params.scheduleDays);
+  const validMerged = (Array.isArray(params.mergedUnits) ? params.mergedUnits : [])
+    .map((n) => Math.floor(Number(n)))
+    .filter((n) => Number.isFinite(n) && (n === curUnit || n === curUnit + 1) && n <= total);
+  const isMergedNext = validMerged.includes(curUnit) && validMerged.includes(curUnit + 1);
+
+  // Count how many distinct future lesson dates we need from curUnit..total
+  const remainingUnitsCount = Math.max(1, total - curUnit + 1);
+  const neededSlots = Math.max(1, remainingUnitsCount - (isMergedNext ? 1 : 0));
+
+  // Generate exact lesson dates >= todayIso on matching weekdays
+  const lessonDates: string[] = [];
+  const cursor = parseIsoDate(todayIso);
+  let guard = 0;
+  while (lessonDates.length < neededSlots && guard < 1500) {
+    if (weekdays.includes(cursor.getUTCDay())) {
+      lessonDates.push(toIsoDate(cursor));
+    }
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    guard += 1;
+  }
+
+  const unitScheduleMap: Record<number, ScheduledUnitEntry> = {};
+  let slotIdx = 0;
+
+  for (let u = 1; u <= total; u += 1) {
+    if (u < curUnit) {
+      unitScheduleMap[u] = {
+        unitNumber: u,
+        status: 'completed',
+        dateIso: null,
+        displayDate: '',
+        weekdayShort: '',
+        isTodayLesson: false,
+      };
+      continue;
+    }
+
+    if (u === curUnit) {
+      const iso = lessonDates[0] || todayIso;
+      const d = parseIsoDate(iso);
+      unitScheduleMap[u] = {
+        unitNumber: u,
+        status: 'active',
+        dateIso: iso,
+        displayDate: formatUzLessonDate(iso),
+        weekdayShort: UZ_WEEKDAYS_SHORT[d.getUTCDay()] || '',
+        isTodayLesson: iso === todayIso,
+      };
+      slotIdx = 1;
+      continue;
+    }
+
+    if (isMergedNext && u === curUnit + 1) {
+      const iso = lessonDates[0] || todayIso;
+      const d = parseIsoDate(iso);
+      unitScheduleMap[u] = {
+        unitNumber: u,
+        status: 'merged',
+        dateIso: iso,
+        displayDate: formatUzLessonDate(iso),
+        weekdayShort: UZ_WEEKDAYS_SHORT[d.getUTCDay()] || '',
+        isTodayLesson: iso === todayIso,
+      };
+      continue;
+    }
+
+    const iso = lessonDates[slotIdx] || lessonDates[lessonDates.length - 1] || todayIso;
+    const d = parseIsoDate(iso);
+    unitScheduleMap[u] = {
+      unitNumber: u,
+      status: 'upcoming',
+      dateIso: iso,
+      displayDate: formatUzLessonDate(iso),
+      weekdayShort: UZ_WEEKDAYS_SHORT[d.getUTCDay()] || '',
+      isTodayLesson: iso === todayIso,
+    };
+    slotIdx += 1;
+  }
+
+  const revisionScheduleMap: Record<string, ScheduledRevisionEntry> = {};
+  if (Array.isArray(params.revisions)) {
+    for (const rev of params.revisions) {
+      if (!rev?.id) continue;
+      const anchor = unitScheduleMap[rev.afterUnitNumber];
+      revisionScheduleMap[rev.id] = {
+        revisionId: rev.id,
+        afterUnitNumber: rev.afterUnitNumber,
+        dateIso: anchor?.dateIso ?? null,
+        displayDate: anchor?.displayDate ?? '',
+      };
+    }
+  }
+
+  const activeEntry = unitScheduleMap[curUnit];
+  return {
+    todayIso,
+    weekdays,
+    unitScheduleMap,
+    revisionScheduleMap,
+    activeLessonDateIso: activeEntry?.dateIso ?? null,
+    activeLessonDisplayDate: activeEntry?.displayDate ?? '',
+  };
+}
+

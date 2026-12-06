@@ -1,5 +1,125 @@
 [
   {
+    "id": "1b1b8303-cf13-42d5-8b1a-a17b332ae6f1",
+    "teacherId": "test-teacher-1796548004056",
+    "groupId": "test-group-1796548004056-offline",
+    "groupName": "Offline Auto-Advance Group",
+    "scheduleType": "daily",
+    "durationMinutes": 60,
+    "startedAt": "2026-12-06T09:06:44.082Z",
+    "endsAt": "2026-12-06T10:06:44.082Z",
+    "endedAt": "2026-12-06T09:06:44.084Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 60,
+    "endedEarly": false,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": true,
+    "nextUnit": 2
+  },
+  {
+    "id": "a17ec117-674f-42e0-8fb0-4ff672baa21d",
+    "teacherId": "test-teacher-1796548004056",
+    "groupId": "test-group-1796548004056",
+    "groupName": "Test IELTS Group",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-06T09:06:44.058Z",
+    "endsAt": "2026-12-06T10:36:44.058Z",
+    "endedAt": "2026-12-06T09:06:44.068Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 1,
+    "endedEarly": true,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": false,
+    "nextUnit": 2
+  },
+  {
+    "id": "fe423e7d-f949-4568-a330-df27686e7ce3",
+    "teacherId": "test-teacher-1796547510789",
+    "groupId": "test-group-1796547510789-offline",
+    "groupName": "Offline Auto-Advance Group",
+    "scheduleType": "daily",
+    "durationMinutes": 60,
+    "startedAt": "2026-12-06T08:58:30.796Z",
+    "endsAt": "2026-12-06T09:58:30.796Z",
+    "endedAt": "2026-12-06T08:58:30.796Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 60,
+    "endedEarly": false,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": true,
+    "nextUnit": 2
+  },
+  {
+    "id": "1b1cbd59-1344-4b5c-b72b-4b85b07e23d5",
+    "teacherId": "test-teacher-1796547510789",
+    "groupId": "test-group-1796547510789",
+    "groupName": "Test IELTS Group",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-06T08:58:30.790Z",
+    "endsAt": "2026-12-06T10:28:30.790Z",
+    "endedAt": "2026-12-06T08:58:30.792Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 1,
+    "endedEarly": true,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": false,
+    "nextUnit": 2
+  },
+  {
+    "id": "df613ffe-491b-41fe-b4e1-d1e6e75d9516",
+    "teacherId": "test-teacher-1796547468547",
+    "groupId": "test-group-1796547468547-offline",
+    "groupName": "Offline Auto-Advance Group",
+    "scheduleType": "daily",
+    "durationMinutes": 60,
+    "startedAt": "2026-12-06T08:57:48.575Z",
+    "endsAt": "2026-12-06T09:57:48.575Z",
+    "endedAt": "2026-12-06T08:57:48.577Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 60,
+    "endedEarly": false,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": true,
+    "nextUnit": 2
+  },
+  {
+    "id": "afc33598-afaf-4566-99ce-79a8400fe0cd",
+    "teacherId": "test-teacher-1796547468547",
+    "groupId": "test-group-1796547468547",
+    "groupName": "Test IELTS Group",
+    "scheduleType": "3_days_weekly",
+    "durationMinutes": 90,
+    "startedAt": "2026-12-06T08:57:48.548Z",
+    "endsAt": "2026-12-06T10:27:48.548Z",
+    "endedAt": "2026-12-06T08:57:48.556Z",
+    "status": "completed",
+    "endNotified": true,
+    "actualDurationMinutes": 1,
+    "endedEarly": true,
+    "confirmedUnits": [
+      1
+    ],
+    "autoAdvanced": false,
+    "nextUnit": 2
+  },
+  {
     "id": "87376249-9c24-4ea3-a1ad-0dff84667de1",
     "teacherId": "test-teacher-1796540818777",
     "groupId": "test-group-1796540818777-offline",

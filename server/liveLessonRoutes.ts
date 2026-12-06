@@ -183,21 +183,85 @@ export function computeActualDurationMinutes(
   return Math.min(planned, elapsedMin);
 }
 
+export function computeNextUnitAfterLesson(input: {
+  currentUnit?: number | null;
+  totalUnits?: number | null;
+  mergedUnits?: number[] | null;
+  confirmedUnits?: number[] | null;
+}): {
+  completedUnits: number[];
+  highestCovered: number;
+  nextUnit: number;
+  totalUnits: number;
+} {
+  const totalUnits = Math.max(1, Math.floor(Number(input.totalUnits) || 12));
+  const curUnit = Math.max(1, Math.min(totalUnits, Math.floor(Number(input.currentUnit) || 1)));
+  const validMerged = (Array.isArray(input.mergedUnits) ? input.mergedUnits : [])
+    .map((n) => Math.floor(Number(n)))
+    .filter((n) => Number.isFinite(n) && n >= curUnit && n <= totalUnits);
+  const validConfirmed = (Array.isArray(input.confirmedUnits) ? input.confirmedUnits : [])
+    .map((n) => Math.floor(Number(n)))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= totalUnits);
+
+  const completedUnits =
+    validConfirmed.length > 0
+      ? Array.from(new Set(validConfirmed)).sort((a, b) => a - b)
+      : validMerged.length > 0
+        ? Array.from(new Set([curUnit, ...validMerged])).sort((a, b) => a - b)
+        : [curUnit];
+
+  const highestCovered = Math.max(...completedUnits);
+  const nextUnit = Math.min(totalUnits, highestCovered + 1);
+  return {
+    completedUnits,
+    highestCovered,
+    nextUnit,
+    totalUnits,
+  };
+}
+
 export function buildLessonFinishedNotificationCopy(
   groupName: string,
   durationMinutes: number,
-  options?: { endedEarly?: boolean; nextUnit?: number | null; autoAdvanced?: boolean }
+  options?: {
+    endedEarly?: boolean;
+    completedUnits?: number[];
+    nextUnit?: number | null;
+    autoAdvanced?: boolean;
+  }
 ): { title: string; body: string } {
   const cleanGroup = String(groupName || 'Guruh').trim();
   const mins = Math.max(1, Math.round(Number(durationMinutes) || 90));
   const earlyTag = options?.endedEarly ? ' · vaqtidan oldin' : '';
-  const unitNote =
-    options?.nextUnit && options.nextUnit > 1
-      ? ` Keyingi dars: Unit ${options.nextUnit}.`
-      : '';
+  const completed = Array.isArray(options?.completedUnits)
+    ? Array.from(
+        new Set(options.completedUnits.map((n) => Math.floor(Number(n))).filter((n) => n >= 1))
+      ).sort((a, b) => a - b)
+    : [];
+  const completedLabel =
+    completed.length > 1
+      ? `Unit ${completed[0]}–${completed[completed.length - 1]}`
+      : completed.length === 1
+        ? `Unit ${completed[0]}`
+        : '';
+  const nextNum = Number(options?.nextUnit);
+  const hasConsistentNext =
+    Number.isFinite(nextNum) &&
+    nextNum >= 1 &&
+    (completed.length === 0 || nextNum > completed[completed.length - 1]);
+
+  let unitNote = '';
+  if (completedLabel && hasConsistentNext) {
+    unitNote = ` O'tilgan: ${completedLabel} · Keyingi dars: Unit ${nextNum}.`;
+  } else if (completedLabel) {
+    unitNote = ` ${completedLabel} yakunlandi.`;
+  } else if (hasConsistentNext && nextNum > 1) {
+    unitNote = ` Keyingi dars: Unit ${nextNum}.`;
+  }
+
   return {
     title: `Dars yakunlandi: ${cleanGroup} (${mins} daqiqa${earlyTag})`,
-    body: `${cleanGroup} guruhi darsi ${mins} daqiqa davom etdi.${unitNote} Jurnal va davomatni tekshirib qo‘yishingiz mumkin.`,
+    body: `${cleanGroup} guruhi darsi ${mins} daqiqa davom etdi.${unitNote} Jurnal va davomatni tekshirib qo'yishingiz mumkin.`,
   };
 }
 
@@ -453,46 +517,90 @@ export async function finishLiveLessonForTeacher(params: {
     : [];
   let autoAdvanced = false;
 
-  if (shouldAdvance && session.groupId) {
+  if (shouldAdvance && (session.groupId || session.groupName)) {
     try {
       const cfg = resolveSupabaseCfgForProgress();
-      const prevProg = await getGroupUnitProgress(cfg, teacherId, session.groupId);
-      const total = Math.max(1, Number(prevProg.total_units) || 12);
-      const curUnit = Math.max(1, Number(prevProg.current_unit) || 1);
-      const prevMerged = Array.isArray(prevProg.merged_units) ? prevProg.merged_units : [];
-      const highestCovered =
-        confirmedUnitsFinal.length > 0
-          ? Math.max(...confirmedUnitsFinal)
-          : prevMerged.length > 0
-            ? Math.max(...prevMerged, curUnit)
-            : curUnit;
-      if (confirmedUnitsFinal.length === 0) {
-        confirmedUnitsFinal = prevMerged.length > 0 ? prevMerged : [curUnit];
+      const canonicalGroupCode = strVal(session.groupName);
+      const canonicalGroupId = strVal(session.groupId);
+      const candidates = Array.from(new Set([canonicalGroupCode, canonicalGroupId].filter(Boolean)));
+
+      // Check both group_code (preferred by Darslarim/Catalog) and group UUID to never lose startingUnit
+      let bestProg: any = null;
+      let progressGroupKey = canonicalGroupCode || canonicalGroupId;
+      for (const candidateKey of candidates) {
+        const prog = await getGroupUnitProgress(cfg, teacherId, candidateKey);
+        const hasRealRow = Boolean(prog?.book_id || prog?.updated_at || Number(prog?.current_unit) > 1);
+        if (hasRealRow) {
+          bestProg = prog;
+          progressGroupKey = candidateKey;
+          break;
+        }
+        if (!bestProg) bestProg = prog;
       }
-      const computedNext = Math.min(total, highestCovered + 1);
-      if (computedNext > curUnit || confirmedUnitsFinal.length > 0) {
-        await upsertGroupUnitProgress(cfg, teacherId, {
-          groupId: session.groupId,
-          currentUnit: computedNext,
-          mergedUnits: [],
-          totalUnits: total,
-        });
-        nextUnit = computedNext;
-        autoAdvanced = Boolean(params.isAutoSweep);
-        broadcastWsEvent(
-          'curriculum:unit_advanced',
-          {
-            groupId: session.groupId,
-            groupName: session.groupName,
-            confirmedUnits: confirmedUnitsFinal,
-            currentUnit: computedNext,
-            autoAdvanced,
-          },
-          teacherId
+
+      // Resolve accurate totalUnits from attached group library book when progress row has default/missing total
+      let resolvedTotal = Math.max(1, Number(bestProg?.total_units) || 0);
+      if ((!resolvedTotal || resolvedTotal === 12) && isUUID(teacherId) && progressGroupKey) {
+        const bookRows = await sbOptionalGet(
+          `library_books?teacher_id=eq.${encodeURIComponent(teacherId)}&group_id=eq.${encodeURIComponent(progressGroupKey)}&select=id,title,total_units&limit=10`
         );
+        const matchedBook =
+          bookRows.find((b) => bestProg?.book_id && strVal(b.id) === strVal(bestProg.book_id)) ||
+          bookRows[0];
+        if (matchedBook && Number(matchedBook.total_units) > 0) {
+          resolvedTotal = Math.max(1, Number(matchedBook.total_units));
+        }
       }
-    } catch {
-      // non-fatal — session still closes cleanly
+      if (!resolvedTotal) resolvedTotal = 12;
+
+      const step = computeNextUnitAfterLesson({
+        currentUnit: Number(bestProg?.current_unit) || 1,
+        totalUnits: resolvedTotal,
+        mergedUnits: Array.isArray(bestProg?.merged_units) ? bestProg.merged_units : [],
+        confirmedUnits: confirmedUnitsFinal,
+      });
+
+      confirmedUnitsFinal = step.completedUnits;
+      const sequentialCompleted = Array.from(
+        { length: Math.max(0, step.nextUnit - 1) },
+        (_, idx) => idx + 1
+      );
+
+      await upsertGroupUnitProgress(cfg, teacherId, {
+        groupId: progressGroupKey,
+        bookId: bestProg?.book_id || undefined,
+        bookTitle: bestProg?.book_title || undefined,
+        currentUnit: step.nextUnit,
+        completedUnits: sequentialCompleted,
+        mergedUnits: [],
+        totalUnits: step.totalUnits,
+      });
+
+      // Keep groups.current_unit_code in sync with group_unit_progress
+      if (isUUID(teacherId) && isUUID(canonicalGroupId)) {
+        await sbRest(
+          'PATCH',
+          `groups?group_id=eq.${encodeURIComponent(canonicalGroupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`,
+          { current_unit_code: `Unit ${step.nextUnit}` },
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      nextUnit = step.nextUnit;
+      autoAdvanced = Boolean(params.isAutoSweep);
+      broadcastWsEvent(
+        'curriculum:unit_advanced',
+        {
+          groupId: progressGroupKey,
+          groupName: session.groupName,
+          confirmedUnits: confirmedUnitsFinal,
+          currentUnit: step.nextUnit,
+          autoAdvanced,
+        },
+        teacherId
+      );
+    } catch (err) {
+      console.error('[LiveLesson] Failed to advance group unit progress:', err);
     }
   }
 
@@ -535,6 +643,7 @@ export async function finishLiveLessonForTeacher(params: {
 
   const copy = buildLessonFinishedNotificationCopy(updated.groupName, actualDurationMinutes, {
     endedEarly,
+    completedUnits: confirmedUnitsFinal,
     nextUnit,
     autoAdvanced,
   });
@@ -835,19 +944,7 @@ export async function sweepDueAutoStartLessons(opts?: {
       if (!started.ok || !started.session) continue;
       startedIds.push(entry.groupId);
 
-      // 3) Notify ONLY the owning teacher (since teacher didn't press Start manually)
-      await emitTeacherNotification({
-        teacherId: entry.teacherId,
-        groupId: entry.groupId,
-        groupCode: entry.groupCode,
-        type: 'lesson_reminder',
-        categoryTag: 'Avto dars',
-        title: `Dars avtomatik boshlandi: ${entry.groupCode}`,
-        body: `${entry.groupCode} (${entry.room}) guruhida dars jadval bo‘yicha avtomatik boshlandi (${entry.durationMinutes} daqiqalik taymer ishga tushdi).`,
-        actionUrl: '/app/home',
-      }).catch(() => {});
-
-      // 4) Push real-time WebSocket event so any open browser/phone updates immediately
+      // 3) Push real-time WebSocket event silently (never spam "Dars boshlandi — taymer ishga tushdi" notifications)
       broadcastWsEvent(
         'lesson:auto_started',
         {

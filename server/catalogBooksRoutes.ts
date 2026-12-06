@@ -71,12 +71,19 @@ function resolveTeacherUuid(user: any): string {
   return String(user?.uuid || user?.user_id || user?.id || 'teacher').trim();
 }
 
-function isCatalogAdminOrTeacher(user: any): { allowed: boolean; isAdmin: boolean; role: string } {
+export function isCatalogAdminRole(user: any): { allowed: boolean; isAdmin: boolean; role: string } {
   const role = String(user?.dbRole || user?.role || 'teacher')
     .trim()
     .toLowerCase();
-  const isAdmin = ['admin', 'director', 'super_admin', 'owner', 'head_teacher'].includes(role);
-  const isTeacher = isAdmin || role === 'teacher' || role.includes('o‘qituvchi') || role.includes("o'qituvchi");
+  const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
+  const isTeacher =
+    isAdmin ||
+    role === 'teacher' ||
+    role === 'main_teacher' ||
+    role === 'support_teacher' ||
+    role === 'head_teacher' ||
+    role.includes('o‘qituvchi') ||
+    role.includes("o'qituvchi");
   return { allowed: isTeacher, isAdmin, role };
 }
 
@@ -164,7 +171,7 @@ async function seedCatalogTablesIfNeeded(cfg: { url: string; serviceKey: string 
   if (catalogSeedAttempted) return;
   catalogSeedAttempted = true;
   try {
-    const existing = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=20');
+    const existing = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=50');
     if (!existing.ok) return;
     const existingMap = new Map<string, number>();
     if (Array.isArray(existing.data)) {
@@ -218,11 +225,124 @@ async function seedCatalogTablesIfNeeded(cfg: { url: string; serviceKey: string 
   }
 }
 
+/**
+ * Merges static CATALOG_BOOKS with any newly added rows in the `catalog_books` + `catalog_book_units`
+ * database tables so new books added later appear automatically for teachers without a code redeploy.
+ */
+async function loadMergedCatalogBooks(
+  cfg: { url: string; serviceKey: string }
+): Promise<CatalogBookDefinition[]> {
+  const bySlug = new Map<string, CatalogBookDefinition>();
+  for (const b of CATALOG_BOOKS) {
+    bySlug.set(b.slug, b);
+  }
+  try {
+    const dbBooksRes = await sbRest(
+      cfg,
+      'GET',
+      'catalog_books?select=*&order=order_index.asc&limit=100'
+    );
+    if (!dbBooksRes.ok || !Array.isArray(dbBooksRes.data)) {
+      return Array.from(bySlug.values());
+    }
+    const extraDbRows = dbBooksRes.data.filter(
+      (row: any) => row?.slug && !bySlug.has(String(row.slug).trim())
+    );
+    if (extraDbRows.length === 0) {
+      return Array.from(bySlug.values());
+    }
+
+    const dbUnitsRes = await sbRest(
+      cfg,
+      'GET',
+      'catalog_book_units?select=*&order=unit_number.asc&limit=2000'
+    );
+    const unitsBySlug = new Map<string, any[]>();
+    if (dbUnitsRes.ok && Array.isArray(dbUnitsRes.data)) {
+      for (const u of dbUnitsRes.data) {
+        const s = String(u?.book_slug || '').trim();
+        if (!s) continue;
+        if (!unitsBySlug.has(s)) unitsBySlug.set(s, []);
+        unitsBySlug.get(s)!.push(u);
+      }
+    }
+
+    for (const row of extraDbRows) {
+      const slug = String(row.slug).trim();
+      const rawUnits = unitsBySlug.get(slug) || [];
+      const fallbackTotal = Math.max(1, Number(row.total_units || 12));
+      const units =
+        rawUnits.length > 0
+          ? rawUnits.map((u: any, idx: number) => {
+              const uNum = Math.max(1, Number(u.unit_number || idx + 1));
+              const pStart = Math.max(1, Number(u.page_start || 1));
+              const pEnd = Math.max(pStart, Number(u.page_end || pStart));
+              return {
+                unitNumber: uNum,
+                code: String(u.code || `Unit ${uNum}`),
+                title: String(u.title || `Unit ${uNum}`),
+                pageStart: pStart,
+                pageEnd: pEnd,
+                sbPageStart: u.sb_page_start != null ? Number(u.sb_page_start) : undefined,
+                sbPageEnd: u.sb_page_end != null ? Number(u.sb_page_end) : undefined,
+                wbPageStart: u.wb_page_start != null ? Number(u.wb_page_start) : undefined,
+                wbPageEnd: u.wb_page_end != null ? Number(u.wb_page_end) : undefined,
+                homeworkText: String(u.homework_text || ''),
+                subUnits: Array.isArray(u.sub_units_json) ? u.sub_units_json : [],
+              };
+            })
+          : Array.from({ length: fallbackTotal }, (_, idx) => ({
+              unitNumber: idx + 1,
+              code: `Unit ${idx + 1}`,
+              title: `Unit ${idx + 1}`,
+              pageStart: idx * 6 + 1,
+              pageEnd: idx * 6 + 6,
+              homeworkText: '',
+              subUnits: [],
+            }));
+
+      const extraDef: CatalogBookDefinition = {
+        slug,
+        orderIndex: Number(row.order_index || bySlug.size + 1),
+        title: String(row.title || slug),
+        shortTitle: String(row.short_title || row.title || slug),
+        series: String(row.series || 'Katalog'),
+        level: String(row.level || 'Elementary'),
+        category: (row.category || 'coursebook') as CatalogBookDefinition['category'],
+        bookRole: (row.book_role || 'student_book') as CatalogBookDefinition['bookRole'],
+        r2Key: String(row.r2_key || `catalog/${slug}.pdf`),
+        pairedSlug: row.paired_slug ? String(row.paired_slug) : undefined,
+        pairedR2Key: row.paired_r2_key ? String(row.paired_r2_key) : undefined,
+        defaultPageOffset: clampCatalogPageOffset(row.page_offset ?? 0),
+        coverAccent: String(row.cover_accent || '#4F46E5'),
+        descriptionUz: String(row.description_uz || ''),
+        totalPrintedPages: Math.max(1, Number(row.total_printed_pages || 100)),
+        units,
+        revisions: Array.isArray(row.revisions_json) ? row.revisions_json : [],
+      };
+      bySlug.set(slug, extraDef);
+    }
+  } catch {
+    // Fallback cleanly to built-in CATALOG_BOOKS
+  }
+  return Array.from(bySlug.values()).sort((a, b) => a.orderIndex - b.orderIndex);
+}
+
+async function resolveCatalogBookBySlug(
+  cfg: { url: string; serviceKey: string },
+  slug: string
+): Promise<CatalogBookDefinition | null> {
+  const staticBook = getCatalogBookBySlug(slug);
+  if (staticBook) return staticBook;
+  const all = await loadMergedCatalogBooks(cfg);
+  return all.find((b) => b.slug === slug) || null;
+}
+
 async function loadOffsetsMap(cfg: { url: string; serviceKey: string }): Promise<Record<string, number>> {
   const local = readCatalogStateFile();
   const merged: Record<string, number> = { ...local.offsets };
   try {
-    const res = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=30');
+    const res = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=100');
     if (res.ok && Array.isArray(res.data)) {
       for (const row of res.data) {
         if (row?.slug && Number.isFinite(Number(row.page_offset))) {
@@ -278,7 +398,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
   const rawPdfLimit = express.raw({ type: '*/*', limit: '105mb' });
 
   // --------------------------------------------------------------------------
-  // 1. GET /api/catalog/books — All 10 books with live R2 status & page_offset
+  // 1. GET /api/catalog/books — All catalog books (static + DB) with RBAC-scoped R2 metadata
   // --------------------------------------------------------------------------
   app.get('/api/catalog/books', async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -287,53 +407,70 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
 
-    const forceRefresh = String(req.query.refresh || '') === '1' || String(req.query.refresh || '') === 'true';
+    const perm = isCatalogAdminRole(user);
+    const forceRefresh =
+      String(req.query.refresh || '') === '1' || String(req.query.refresh || '') === 'true';
+    if (forceRefresh) {
+      r2StatusCache.clear();
+    }
+
     const cfg = deps.resolveSupabaseConfig();
     await seedCatalogTablesIfNeeded(cfg);
+    const catalogBooks = await loadMergedCatalogBooks(cfg);
 
     const [offsets, statuses] = await Promise.all([
       loadOffsetsMap(cfg),
-      Promise.all(CATALOG_BOOKS.map((book) => checkR2StatusForBook(book, forceRefresh))),
+      Promise.all(catalogBooks.map((book) => checkR2StatusForBook(book, forceRefresh))),
     ]);
 
     const r2Configured = isR2Configured();
     const statusBySlug = new Map<string, R2StatusCacheEntry>();
-    CATALOG_BOOKS.forEach((b, idx) => statusBySlug.set(b.slug, statuses[idx]));
+    catalogBooks.forEach((b, idx) => statusBySlug.set(b.slug, statuses[idx]));
 
-    const books = CATALOG_BOOKS.map((book) => {
+    const books = catalogBooks.map((book) => {
       const st = statusBySlug.get(book.slug);
       const pairedStatus = book.pairedSlug ? statusBySlug.get(book.pairedSlug) : null;
       const pageOffset = clampCatalogPageOffset(offsets[book.slug] ?? book.defaultPageOffset);
       const pairedPageOffset = book.pairedSlug
         ? clampCatalogPageOffset(offsets[book.pairedSlug] ?? 0)
         : 0;
-      return {
+      const basePayload = {
         ...book,
         totalUnits: book.units.length,
         totalRevisions: book.revisions.length,
         pageOffset,
         pairedPageOffset,
-        r2Configured,
         r2Exists: Boolean(st?.exists),
+        pairedR2Exists: Boolean(pairedStatus?.exists),
+      };
+      if (!perm.isAdmin) {
+        return basePayload;
+      }
+      return {
+        ...basePayload,
+        r2Configured,
         r2SizeBytes: Number(st?.sizeBytes || 0),
         r2LastCheckedAt: st ? new Date(st.checkedAt).toISOString() : null,
-        pairedR2Exists: Boolean(pairedStatus?.exists),
         pairedR2SizeBytes: Number(pairedStatus?.sizeBytes || 0),
       };
     });
 
-    const readyCount = books.filter((b) => b.r2Exists).length;
-    res.json({
+    const responseBody: Record<string, any> = {
       ok: true,
-      r2Configured,
+      canManageR2: perm.isAdmin,
       totalBooks: books.length,
-      readyCount,
       books,
-    });
+    };
+    if (perm.isAdmin) {
+      responseBody.r2Configured = r2Configured;
+      responseBody.readyCount = books.filter((b) => b.r2Exists).length;
+    }
+
+    res.json(responseBody);
   });
 
   // --------------------------------------------------------------------------
-  // 2. GET /api/catalog/books/:slug — Single book full structure + R2 status
+  // 2. GET /api/catalog/books/:slug — Single book full structure
   // --------------------------------------------------------------------------
   app.get('/api/catalog/books/:slug', async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -341,12 +478,13 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const book = getCatalogBookBySlug(req.params.slug);
+    const perm = isCatalogAdminRole(user);
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
     }
-    const cfg = deps.resolveSupabaseConfig();
     const [offsets, st] = await Promise.all([
       loadOffsetsMap(cfg),
       checkR2StatusForBook(book, String(req.query.refresh || '') === '1'),
@@ -356,6 +494,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
 
     res.json({
       ok: true,
+      canManageR2: perm.isAdmin,
       book: {
         ...book,
         totalUnits: book.units.length,
@@ -364,16 +503,20 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         pairedPageOffset: pairedBook
           ? clampCatalogPageOffset(offsets[pairedBook.slug] ?? pairedBook.defaultPageOffset)
           : 0,
-        r2Configured: isR2Configured(),
         r2Exists: Boolean(st.exists),
-        r2SizeBytes: Number(st.sizeBytes || 0),
         pairedR2Exists: Boolean(pairedStatus?.exists),
+        ...(perm.isAdmin
+          ? {
+              r2Configured: isR2Configured(),
+              r2SizeBytes: Number(st.sizeBytes || 0),
+            }
+          : {}),
       },
     });
   });
 
   // --------------------------------------------------------------------------
-  // 3. PATCH /api/catalog/books/:slug/offset — Calibrate printed-to-PDF offset
+  // 3. PATCH /api/catalog/books/:slug/offset — Admin-only printed-to-PDF offset calibration
   // --------------------------------------------------------------------------
   app.patch('/api/catalog/books/:slug/offset', jsonLimit, async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -381,7 +524,13 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const book = getCatalogBookBySlug(req.params.slug);
+    const perm = isCatalogAdminRole(user);
+    if (!perm.isAdmin) {
+      res.status(403).json({ ok: false, error: 'Faqat admin/direktor uchun ruxsat etilgan' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -401,7 +550,6 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     updateOffsetInRagLocalStore(book.slug, pageOffset);
 
     // 2) Persist in PostgreSQL / Supabase
-    const cfg = deps.resolveSupabaseConfig();
     await seedCatalogTablesIfNeeded(cfg);
     await Promise.allSettled([
       sbRest(cfg, 'PATCH', `catalog_books?slug=eq.${encodeURIComponent(book.slug)}`, {
@@ -429,7 +577,8 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const book = getCatalogBookBySlug(req.params.slug);
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -443,7 +592,6 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     const teacherId = resolveTeacherUuid(user);
     const startingUnitRaw = Math.floor(Number(req.body?.startingUnit) || 1);
     const startingUnit = Math.max(1, Math.min(book.units.length, startingUnitRaw));
-    const cfg = deps.resolveSupabaseConfig();
     await seedCatalogTablesIfNeeded(cfg);
 
     const offsets = await loadOffsetsMap(cfg);
@@ -473,6 +621,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       series: book.series,
       level: book.level,
       pageOffset,
+      startingUnit,
       totalPages: book.totalPrintedPages,
       totalUnits: book.units.length,
       unitTitles: book.units.map((u) => `${u.code}: ${u.title}`),
@@ -509,6 +658,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       file_path: book.r2Key,
       catalog_slug: book.slug,
       page_offset: pageOffset,
+      starting_unit: startingUnit,
       total_units: book.units.length,
       total_lessons: book.units.length,
       status: 'ready',
@@ -548,7 +698,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       });
       if (insertRes.ok && Array.isArray(insertRes.data) && insertRes.data[0]?.id) {
         bookId = String(insertRes.data[0].id);
-        savedRecord = { ...savedRecord, ...insertRes.data[0], id: bookId };
+        savedRecord = { ...savedRecord, ...insertRes.data[0], id: bookId, starting_unit: startingUnit };
       }
     }
 
@@ -572,22 +722,39 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     // Mirror locally so offline/fallback GET /api/library/books sees it immediately
     upsertBookIntoRagLocalStore(savedRecord);
 
-    // Update group unit progress to the chosen startingUnit
+    // Persist chosen startingUnit as the group's authoritative current_unit (fixed argument order!)
+    const completedUnits = Array.from(
+      { length: Math.max(0, startingUnit - 1) },
+      (_, idx) => idx + 1
+    );
+    let savedProgress: any = null;
     try {
-      await upsertGroupUnitProgress(
-        {
-          teacherId,
-          groupId,
-          bookId,
-          bookTitle: book.title,
-          currentUnit: startingUnit,
-          totalUnits: book.units.length,
-          mergedUnits: [],
-        },
-        cfg
-      );
-    } catch {
-      // non-fatal
+      savedProgress = await upsertGroupUnitProgress(cfg, teacherId, {
+        groupId,
+        bookId,
+        bookTitle: book.title,
+        currentUnit: startingUnit,
+        completedUnits,
+        totalUnits: book.units.length,
+        mergedUnits: [],
+      });
+    } catch (err) {
+      console.error('[CatalogAttach] upsertGroupUnitProgress failed:', err);
+      res.status(500).json({
+        ok: false,
+        error: "Boshlang'ich Unit holatini saqlab bo'lmadi, qayta urinib ko'ring",
+      });
+      return;
+    }
+
+    // Also keep groups.current_unit_code in sync so Home/Journal/Notifications match immediately
+    if (isUuid(teacherId)) {
+      const groupFilter = isUuid(groupId)
+        ? `groups?group_id=eq.${encodeURIComponent(groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`
+        : `groups?group_code=eq.${encodeURIComponent(groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`;
+      await sbRest(cfg, 'PATCH', groupFilter, {
+        current_unit_code: `Unit ${startingUnit}`,
+      }).catch(() => {});
     }
 
     res.json({
@@ -599,18 +766,20 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         pairedCatalogSlug: book.pairedSlug || undefined,
         pageOffset,
         pairedPageOffset,
+        startingUnit,
+        starting_unit: startingUnit,
         bookType,
         r2Exists: Boolean(r2Status.exists),
-        r2SizeBytes: Number(r2Status.sizeBytes || 0),
         unitTitles: analysisJson.unitTitles,
       },
       kits,
       startingUnit,
+      progress: savedProgress,
     });
   });
 
   // --------------------------------------------------------------------------
-  // 5. POST /api/catalog/books/:slug/presign-upload — Exact 10-key R2 presign
+  // 5. POST /api/catalog/books/:slug/presign-upload — Admin-only R2 presign
   // --------------------------------------------------------------------------
   app.post('/api/catalog/books/:slug/presign-upload', jsonLimit, async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -618,12 +787,13 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const perm = isCatalogAdminOrTeacher(user);
-    if (!perm.allowed) {
-      res.status(403).json({ ok: false, error: 'Katalog fayllarini yuklash uchun ruxsat yo‘q' });
+    const perm = isCatalogAdminRole(user);
+    if (!perm.isAdmin) {
+      res.status(403).json({ ok: false, error: 'Faqat admin/direktor katalog fayllarini yuklashi mumkin' });
       return;
     }
-    const book = getCatalogBookBySlug(req.params.slug);
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -649,7 +819,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
   });
 
   // --------------------------------------------------------------------------
-  // 6. POST /api/catalog/books/:slug/upload-pdf — Direct binary PDF upload to R2
+  // 6. POST /api/catalog/books/:slug/upload-pdf — Admin-only binary PDF upload to R2
   // --------------------------------------------------------------------------
   app.post('/api/catalog/books/:slug/upload-pdf', rawPdfLimit, async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -657,12 +827,13 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
-    const perm = isCatalogAdminOrTeacher(user);
-    if (!perm.allowed) {
-      res.status(403).json({ ok: false, error: 'Katalog PDF faylini yuklash huquqi yo‘q' });
+    const perm = isCatalogAdminRole(user);
+    if (!perm.isAdmin) {
+      res.status(403).json({ ok: false, error: 'Faqat admin/direktor katalog PDF faylini yuklashi mumkin' });
       return;
     }
-    const book = getCatalogBookBySlug(req.params.slug);
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;

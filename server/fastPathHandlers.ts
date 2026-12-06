@@ -1363,19 +1363,6 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         },
         'return=minimal'
       ).catch(() => {});
-
-      if (teacherUUID) {
-        await emitTeacherNotification({
-          teacherId: teacherUUID,
-          groupId: groupUUID,
-          groupCode,
-          type: 'lesson_started',
-          categoryTag: 'Dars',
-          title: `Dars boshlandi: ${groupCode}`,
-          body: `${groupCode} (${room}) darsi boshlandi — taymer ishga tushdi.`,
-          actionUrl: '/app/journal',
-        }).catch(() => {});
-      }
     } else {
       const existingActive = await findActiveLiveSessionForTeacher(teacherUUID).catch(() => null);
       if (

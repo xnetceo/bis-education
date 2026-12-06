@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
+import { useAuth } from '../auth/AuthContext';
 import {
   attachCatalogBookToGroup,
   attachExistingBookToGroup,
@@ -37,7 +38,11 @@ import {
   saveGroupUnitProgress,
   uploadFileDirectToR2,
 } from '../../services/nvidiaAiService';
-import { getTodaysUnitForGroup, normalizeGroupBook } from './curriculumPlanner';
+import {
+  buildUnitWeeklySchedule,
+  getTodaysUnitForGroup,
+  normalizeGroupBook,
+} from './curriculumPlanner';
 import {
   compressImageToWebP,
   computeSequentialMergeState,
@@ -152,6 +157,12 @@ export function writeCachedBookUnitKits(bookId, kits) {
 }
 
 export default function MyLessonsScreen() {
+  const { user } = useAuth();
+  const isAdmin = useMemo(() => {
+    const role = String(user?.dbRole || user?.role || '').trim().toLowerCase();
+    return ['admin', 'director', 'super_admin', 'owner'].includes(role);
+  }, [user?.dbRole, user?.role]);
+
   const {
     groups,
     activeGroupId,
@@ -1020,13 +1031,36 @@ export default function MyLessonsScreen() {
 
   const handleAttachCatalogBook = async (catalogBook, { startingUnit = 1 } = {}) => {
     if (!activeGroup?.id || !catalogBook?.slug) return;
+    const safeStart = Math.max(1, Math.floor(Number(startingUnit) || 1));
     const res = await attachCatalogBookToGroup(catalogBook.slug, {
       groupId: activeGroup.id,
-      startingUnit,
+      startingUnit: safeStart,
     });
+    const totalCount =
+      (Array.isArray(res?.kits) && res.kits.length) ||
+      Number(catalogBook.totalUnits) ||
+      (Array.isArray(catalogBook.units) ? catalogBook.units.length : 1);
+    const resolvedProgress = res?.progress || {
+      group_id: activeGroup.id,
+      book_id: res?.book?.id || '',
+      book_title: catalogBook.title,
+      current_unit: safeStart,
+      completed_units: Array.from({ length: Math.max(0, safeStart - 1) }, (_, idx) => idx + 1),
+      merged_units: [],
+      total_units: totalCount,
+      extra_units: extraUnits,
+    };
+
     if (res?.book?.id && Array.isArray(res?.kits)) {
       writeCachedBookUnitKits(res.book.id, res.kits);
+      setUnitKitsByBookId((prev) => ({ ...prev, [res.book.id]: res.kits }));
     }
+
+    setUnitProgress(resolvedProgress);
+    if (typeof syncGroupUnitProgressToContext === 'function') {
+      syncGroupUnitProgressToContext(activeGroup.id, resolvedProgress);
+    }
+
     groupLessonsCache.delete(activeGroup.id);
     persistGroupLessonsCache();
     await loadData({ force: true, silent: true });
@@ -1034,7 +1068,15 @@ export default function MyLessonsScreen() {
       setSelectedRoadmapBookId(res.book.id);
       setPreviewUnit(null);
     }
-    showToast(`"${catalogBook.title}" guruhga biriktirildi`, 'success');
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('bis:curriculum-synced', { detail: { groupId: activeGroup.id } })
+      );
+    }
+    showToast(
+      `"${catalogBook.title}" · Unit ${safeStart} dan boshlab saqlandi`,
+      'success'
+    );
   };
 
   const resolveCatalogForBook = useCallback((book) => {
@@ -1129,11 +1171,11 @@ export default function MyLessonsScreen() {
             subUnits: Array.isArray(opts.subUnits) ? opts.subUnits : [],
             pageOffset: resolvedOffset,
           },
-          onOpenCatalogR2Manager: () => setR2ManagerOpen(true),
+          onOpenCatalogR2Manager: isAdmin ? () => setR2ManagerOpen(true) : undefined,
         }
       );
     },
-    [resolveCatalogForBook, catalogOffsetsMap, catalogR2ReadyMap, groupBooks, openClassroomReader]
+    [resolveCatalogForBook, catalogOffsetsMap, catalogR2ReadyMap, groupBooks, openClassroomReader, isAdmin]
   );
 
   const roadmapCatalogDef = useMemo(
@@ -1155,6 +1197,25 @@ export default function MyLessonsScreen() {
   const activeUnitRevisionsAfter = useMemo(() => {
     return roadmapCatalogRevisions.filter((r) => r.afterUnitNumber === displayedUnitNum);
   }, [roadmapCatalogRevisions, displayedUnitNum]);
+
+  const groupScheduleSource = useMemo(() => {
+    if (Array.isArray(activeGroup?.daysList) && activeGroup.daysList.length > 0) {
+      return activeGroup.daysList;
+    }
+    return activeGroup?.sched || activeGroup?.daysUz || 'odd';
+  }, [activeGroup?.daysList, activeGroup?.sched, activeGroup?.daysUz]);
+
+  const weeklySchedule = useMemo(
+    () =>
+      buildUnitWeeklySchedule({
+        totalUnits,
+        currentUnit,
+        mergedUnits,
+        scheduleDays: groupScheduleSource,
+        revisions: roadmapCatalogRevisions,
+      }),
+    [totalUnits, currentUnit, mergedUnits, groupScheduleSource, roadmapCatalogRevisions]
+  );
 
   const handleDeleteGroupBook = async (book, ev) => {
     if (ev) ev.stopPropagation();
@@ -1297,6 +1358,14 @@ export default function MyLessonsScreen() {
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center flex-wrap gap-2 text-[12px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                 <span>Bugungi dars</span>
+                {weeklySchedule.activeLessonDisplayDate && groupBooks.length > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums normal-case tracking-normal">
+                      {weeklySchedule.activeLessonDisplayDate}
+                    </span>
+                  </>
+                )}
                 {kitsByNumber[currentUnit]?.page_range && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1319,7 +1388,11 @@ export default function MyLessonsScreen() {
                 data-testid="my-lessons-active-unit-heading"
                 className="text-[20px] sm:text-[22px] font-extrabold text-slate-900 dark:text-white tracking-tight leading-snug"
               >
-                {groupBooks.length > 0 ? unitHeadingDisplay : `${canonicalUnitDisplay.unitCode} — Guruh kitoblari biriktirilmagan`}
+                {groupBooks.length > 0
+                  ? unitHeadingDisplay
+                  : loading
+                    ? 'Dars dasturi yuklanmoqda...'
+                    : `${canonicalUnitDisplay.unitCode} — Guruh kitoblari biriktirilmagan`}
               </h2>
 
               {/* Sequential Unit Controls (strictly sequential +1 advance & next-unit merge) */}
@@ -1393,15 +1466,17 @@ export default function MyLessonsScreen() {
               </button>
             )}
 
-            <button
-              type="button"
-              data-testid="btn-open-catalog-r2-manager"
-              onClick={() => setR2ManagerOpen(true)}
-              className="btn-outline inline-flex items-center gap-2 h-10 px-3.5 rounded-xl text-[13px] font-semibold transition cursor-pointer"
-            >
-              <HardDrive size={14} />
-              <span>Katalog R2</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                data-testid="btn-open-catalog-r2-manager"
+                onClick={() => setR2ManagerOpen(true)}
+                className="btn-outline inline-flex items-center gap-2 h-10 px-3.5 rounded-xl text-[13px] font-semibold transition-colors cursor-pointer"
+              >
+                <HardDrive size={14} />
+                <span>Katalog R2</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1543,19 +1618,21 @@ export default function MyLessonsScreen() {
               type="button"
               data-testid="btn-empty-add-catalog-book"
               onClick={() => setCatalogPickerOpen(true)}
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold transition cursor-pointer"
+              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold transition-colors cursor-pointer"
             >
               <Plus size={15} />
               <span>Kitob qo&apos;shish</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setR2ManagerOpen(true)}
-              className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13px] font-semibold transition cursor-pointer"
-            >
-              <HardDrive size={14} />
-              <span>Katalog R2 holati</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setR2ManagerOpen(true)}
+                className="btn-outline inline-flex items-center gap-2 h-10 px-4 rounded-xl text-[13px] font-semibold transition-colors cursor-pointer"
+              >
+                <HardDrive size={14} />
+                <span>Katalog R2 holati</span>
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -1660,6 +1737,7 @@ export default function MyLessonsScreen() {
                 if (unitStatusFilter === 'upcoming' && isDone) return null;
                 const isPreviewSelected = displayedUnitNum === uNum;
                 const kit = kitsByNumber[uNum];
+                const schedSlot = weeklySchedule.unitScheduleMap[uNum] || null;
                 const rawCardTitle =
                   kit?.unit_title || primaryBook?.unitTitles?.[idx] || '';
                 const uTitle =
@@ -1680,7 +1758,7 @@ export default function MyLessonsScreen() {
                         handlePreviewUnitCard(uNum);
                       }
                     }}
-                    className={`rounded-2xl border p-3.5 text-left transition cursor-pointer flex flex-col justify-between gap-2 ${
+                    className={`rounded-2xl border p-3.5 text-left transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
                       isTodayActive
                         ? 'border-indigo-600 dark:border-indigo-400 bg-indigo-50/80 dark:bg-indigo-950/70 shadow-sm'
                         : isPreviewSelected
@@ -1702,14 +1780,25 @@ export default function MyLessonsScreen() {
                       >
                         Unit {uNum}
                       </span>
-                      {isDone && (
+                      {isDone ? (
                         <span
                           className="h-5 w-5 rounded-full bg-emerald-600/20 text-emerald-600 dark:text-emerald-400 inline-flex items-center justify-center"
-                          title="Jadval bo'yicha yakunlangan"
+                          title="Yakunlangan"
                         >
                           <CheckCircle2 size={12} />
                         </span>
-                      )}
+                      ) : schedSlot?.displayDate ? (
+                        <span
+                          data-testid={`unit-date-${uNum}`}
+                          className={`text-[11px] font-semibold tabular-nums ${
+                            isTodayActive
+                              ? 'text-indigo-700 dark:text-indigo-300'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {schedSlot.displayDate}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="text-[13px] font-bold text-slate-900 dark:text-white line-clamp-2 leading-snug">
                       {uTitle}
@@ -1717,7 +1806,9 @@ export default function MyLessonsScreen() {
                     <div className="flex items-center justify-between gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                       <span>
                         {seqStatus === 'active'
-                          ? 'Bugungi dars'
+                          ? schedSlot?.isTodayLesson
+                            ? 'Bugungi dars'
+                            : 'Keyingi dars'
                           : seqStatus === 'merged'
                             ? 'Birlashtirilgan'
                             : isDone
@@ -2012,6 +2103,11 @@ export default function MyLessonsScreen() {
                             <div className="min-w-0">
                               <div className="text-[13px] font-bold text-emerald-950 dark:text-emerald-100">
                                 {rev.title}
+                                {weeklySchedule.revisionScheduleMap[rev.id]?.displayDate && (
+                                  <span className="ml-2 text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                                    · {weeklySchedule.revisionScheduleMap[rev.id].displayDate}
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11.5px] text-emerald-800/80 dark:text-emerald-300/80 tabular-nums">
                                 {rev.sbPageStart && rev.wbPageStart
@@ -2282,22 +2378,43 @@ export default function MyLessonsScreen() {
         </div>
       )}
 
-      {/* Centralized 10-Book Catalog Picker Modal */}
+      {/* Centralized Catalog Picker Modal */}
       <CatalogBookPickerModal
         open={catalogPickerOpen}
         onClose={() => setCatalogPickerOpen(false)}
         activeGroup={activeGroup}
         attachedBooks={groupBooks}
+        currentGroupUnit={currentUnit}
+        isAdmin={isAdmin}
         onAttachBook={handleAttachCatalogBook}
-        onOpenR2Manager={() => setR2ManagerOpen(true)}
+        onOpenBook={(bookRec, startUnitNum) => {
+          const bKits = unitKitsByBookId[bookRec.id] || [];
+          const targetKit =
+            bKits.find((k) => Number(k?.unit_number) === Number(startUnitNum || currentUnit)) ||
+            bKits[0];
+          const jumpPage = Math.max(1, Number(targetKit?.page_start) || 1);
+          openCatalogBookAtPage(bookRec, {
+            printedPage: jumpPage,
+            printedPageStart: jumpPage,
+            printedPageEnd: Number(targetKit?.page_end) || jumpPage,
+            homeworkText: targetKit?.homework_text || '',
+            subUnits: targetKit?.sub_units || [],
+            unitNumber: Number(targetKit?.unit_number) || Number(startUnitNum || currentUnit),
+            unitTitle: targetKit?.unit_title || bookRec.title,
+          });
+        }}
+        onOpenR2Manager={isAdmin ? () => setR2ManagerOpen(true) : undefined}
       />
 
-      {/* Admin / Catalog Cloudflare R2 PDF Status & Upload Manager Modal */}
-      <AdminCatalogR2Modal
-        open={r2ManagerOpen}
-        onClose={() => setR2ManagerOpen(false)}
-        onStatusChanged={refreshCatalogMeta}
-      />
+      {/* Admin-Only Cloudflare R2 PDF Manager Modal */}
+      {isAdmin && (
+        <AdminCatalogR2Modal
+          open={r2ManagerOpen}
+          isAdmin={isAdmin}
+          onClose={() => setR2ManagerOpen(false)}
+          onStatusChanged={refreshCatalogMeta}
+        />
+      )}
 
       {/* Schedule & Unit Pages Modal (fallback editor for custom books) */}
       <GroupScheduleAndBooksModal

@@ -229,6 +229,7 @@ export function PlatformProvider({ children }) {
         ...g,
         unitCode,
         unit: g.level ? `${g.level} • ${unitCode}` : unitCode,
+        currentUnit: currentUnitNumber,
         currentUnitNumber,
         mergedUnits,
         activeBookTitle: prog?.book_title || g.bookTitle || '',
@@ -399,6 +400,9 @@ export function PlatformProvider({ children }) {
   const autoStartedSlotsRef = useRef(readTodaySlotSet('bis_auto_started_slots_v1'));
   const manuallyEndedSlotsRef = useRef(readTodaySlotSet('bis_manually_ended_slots_v1'));
 
+  const drawerStateRef = useRef(null);
+  drawerStateRef.current = drawerState;
+
   const dismissLiveNotifBanner = useCallback(() => {
     setLiveNotifBanner(null);
     if (bannerTimerRef.current) {
@@ -409,12 +413,14 @@ export function PlatformProvider({ children }) {
 
   const triggerLiveNotifBanner = useCallback((notifObj) => {
     if (!notifObj) return;
+    // Never pop a toast banner over an open Notifications panel
+    if (drawerStateRef.current?.type === 'notifications') return;
     setLiveNotifBanner(notifObj);
     playSoftNotificationChime();
     if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
     bannerTimerRef.current = setTimeout(() => {
       setLiveNotifBanner(null);
-    }, 7500);
+    }, 6500);
     try {
       if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
         new Notification(notifObj.title || notifObj.name || 'BIS Bildirishnoma', {
@@ -835,23 +841,8 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'lesson:auto_started') {
-        const gName = evt.payload?.groupName || evt.payload?.groupId || 'Guruh';
-        const room = evt.payload?.room || '1-xona';
-        const dedupeKey = `auto-start-${evt.payload?.groupId || gName}-${new Date().toISOString().slice(0, 10)}`;
         if (evt.payload?.liveSession?.endsAt) {
           persistActiveLiveSession(evt.payload.liveSession);
-        }
-        if (!evt.payload?.alreadyLive && !seenNotifIdsRef.current.has(dedupeKey)) {
-          seenNotifIdsRef.current.add(dedupeKey);
-          triggerLiveNotifBanner({
-            id: dedupeKey,
-            title: `Dars avtomatik boshlandi: ${gName}`,
-            text: `${gName} (${room}) darsi jadval bo'yicha avtomatik boshlandi va taymer ishga tushdi.`,
-            tag: 'Avto dars',
-            category: 'lesson',
-            groupCode: gName,
-            time: getNowTimeStr(),
-          });
         }
         scheduleSilentSync();
         return;
@@ -1385,20 +1376,35 @@ export function PlatformProvider({ children }) {
   const buildLocalLessonSummary = useCallback(
     (groupObj, nextUnitNum = null) => {
       const gid = groupObj?.id;
+      const enrichedGroup = groups.find((g) => g.id === gid) || groupObj;
       const gStudents = Array.isArray(students) ? students.filter((s) => s.group === gid) : [];
       const presentCount = gStudents.filter((s) => s.att === 'present' || s.att === 'late').length;
       const absentCount = gStudents.filter((s) => s.att === 'absent').length;
       const unmarkedCount = gStudents.filter((s) => !s.att || s.att === 'unmarked').length;
       const hwNotDoneCount = gStudents.filter((s) => !s.hwDone).length;
-      const curU = Math.max(
+      const rawCurU = Math.max(
         1,
-        Number(groupObj?.currentUnit || parseUnitNumberFromCode(groupObj?.unitCode) || 1)
+        Number(
+          enrichedGroup?.currentUnit ||
+            enrichedGroup?.currentUnitNumber ||
+            parseUnitNumberFromCode(enrichedGroup?.unitCode) ||
+            1
+        )
       );
-      const nextU = Number(nextUnitNum) > 0 ? Number(nextUnitNum) : curU + 1;
+      const parsedNext = Number(nextUnitNum);
+      const nextU = Number.isFinite(parsedNext) && parsedNext >= 1 ? Math.floor(parsedNext) : rawCurU + 1;
+      // Guarantee completed unit & next unit NEVER contradict (e.g. never "O'tilgan: Unit 14 · Keyingi: Unit 5")
+      const curU = Number.isFinite(parsedNext) && parsedNext > 1 && rawCurU >= nextU
+        ? Math.max(1, nextU - 1)
+        : rawCurU;
+      const unitSnippet =
+        nextU > curU
+          ? `O'tilgan: Unit ${curU} · Keyingi: Unit ${nextU}`
+          : `Unit ${curU} yakunlandi`;
       const summaryLine =
         gStudents.length > 0
-          ? `Keldi: ${presentCount} · Kelmadi: ${absentCount + unmarkedCount} · Vazifasiz: ${hwNotDoneCount} · Keyingi: Unit ${nextU}`
-          : `O'tilgan: Unit ${curU} · Keyingi: Unit ${nextU}`;
+          ? `Keldi: ${presentCount} · Kelmadi: ${absentCount + unmarkedCount} · Vazifasiz: ${hwNotDoneCount} · ${unitSnippet}`
+          : unitSnippet;
       return {
         presentCount,
         absentCount,
@@ -1409,7 +1415,7 @@ export function PlatformProvider({ children }) {
         summaryLine,
       };
     },
-    [students]
+    [groups, students]
   );
 
   // Sync canonical active live lesson session from backend on login/boot so timer survives app restarts
@@ -1769,11 +1775,7 @@ export function PlatformProvider({ children }) {
           }
 
           if (!d?.alreadyLive) {
-            triggerLiveNotifBanner({
-              title: `Dars avtomatik boshlandi: ${gName}`,
-              text: `${gName} (${room}) darsi jadval bo'yicha avtomatik boshlandi va taymer ishga tushdi.`,
-            });
-            showToast(`${gName}: Dars jadval bo'yicha avtomatik boshlandi`, 'success');
+            // Silent sync without notification banner spam
           }
         } catch (err) {
           autoStartedSlotsRef.current.delete(entry.slotKey);
@@ -3811,10 +3813,10 @@ export function PlatformProvider({ children }) {
     },
     [openChatInMessenger, rawGroups]
   );
-  const openNotificationsDrawer = useCallback(
-    () => setDrawerState({ type: 'notifications', payload: {} }),
-    []
-  );
+  const openNotificationsDrawer = useCallback(() => {
+    dismissLiveNotifBanner();
+    setDrawerState({ type: 'notifications', payload: {} });
+  }, [dismissLiveNotifBanner]);
 
   const openClassroomReader = useCallback((materialOrId, extraOptions = {}) => {
     const groupBooks = Array.isArray(extraOptions?.groupBooks) ? extraOptions.groupBooks : [];

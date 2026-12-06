@@ -112,6 +112,7 @@ export default function AppLayout() {
     jumpToJournalGroup,
     liveNotifBanner,
     dismissLiveNotifBanner,
+    drawerState,
     updateUiThemeMode,
     activeLiveSession,
   } = usePlatform();
@@ -823,69 +824,35 @@ export default function AppLayout() {
         })}
       </nav>
 
-      {/* Live Noticeable Notification Alert Banner */}
-      {liveNotifBanner && (
+      {/* Live Notification Toast — bottom-right and hidden while Notifications drawer is open */}
+      {liveNotifBanner && drawerState?.type !== 'notifications' && (
         <div
           id="liveNotificationAlertBanner"
           role="status"
           aria-live="polite"
-          style={{
-            position: 'fixed',
-            top: 72,
-            right: 20,
-            zIndex: 1450,
-            maxWidth: 380,
-            width: 'calc(100vw - 32px)',
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border)',
-            borderRadius: 14,
-            boxShadow: 'var(--shadow-lg)',
-            padding: '14px 16px',
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 12,
-          }}
+          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-[1420] w-[calc(100vw-32px)] max-w-[360px] rounded-2xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#161B22] shadow-xl p-3.5 flex items-start gap-3"
         >
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 10,
-              background: 'rgba(220, 38, 38, 0.1)',
-              color: liveNotifBanner.tagColor || '#DC2626',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <BellRing size={18} strokeWidth={2.3} />
+          <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 inline-flex items-center justify-center shrink-0">
+            <BellRing size={17} strokeWidth={2.2} />
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <strong style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--text-main)' }}>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
                 {liveNotifBanner.name || liveNotifBanner.title || 'Yangi bildirishnoma'}
               </strong>
               <button
                 type="button"
                 aria-label="Yopish"
                 onClick={dismissLiveNotifBanner}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--text-muted)',
-                  cursor: 'pointer',
-                  padding: 2,
-                  display: 'inline-flex',
-                }}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-0.5 inline-flex cursor-pointer transition-colors"
               >
                 <X size={15} />
               </button>
             </div>
-            <div style={{ fontSize: 12.5, lineHeight: 1.45, color: 'var(--text-secondary)', marginTop: 3 }}>
+            <div className="text-[12.5px] leading-snug text-slate-600 dark:text-slate-300 mt-0.5">
               {liveNotifBanner.text}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 9 }}>
+            <div className="flex items-center gap-2 mt-2.5">
               <button
                 type="button"
                 className="btn btn-indigo btn-sm"

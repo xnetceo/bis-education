@@ -1,61 +1,72 @@
 /**
- * Shared Exercise Format & Citation Utilities for BIS Education.
- * - Eliminates "A) A)" duplicate option prefixes
- * - Eliminates "Manba: [object Object]" citation bugs
- * - Provides Uzbek labels & styling for all 7+ pedagogy exercise formats
+ * Shared formatting helpers for rendering structured homework & classroom exercises.
  */
 
-export function stripLeadingOptionPrefix(opt) {
-  let clean = String(opt ?? '').trim();
-  for (let i = 0; i < 3; i += 1) {
-    const next = clean.replace(/^\s*(?:\(?[A-Da-d]\s*[\)\.\:\-]\s*|\d+\s*[\)\.\-]\s*)/, '').trim();
-    if (next === clean) break;
-    clean = next;
-  }
-  return clean;
-}
-
-export function formatCitationText(citation) {
-  if (!citation) return '';
-  if (typeof citation === 'string') return citation.trim();
-  if (typeof citation === 'object') {
-    if (typeof citation.label === 'string' && citation.label.trim()) {
-      return citation.label.trim();
-    }
-    const parts = [];
-    if (citation.bookTitle) parts.push(String(citation.bookTitle).trim());
-    const uNum = Number(citation.unitNumber ?? citation.unit_number ?? 0);
-    if (Number.isFinite(uNum) && uNum >= 1) parts.push(`Unit ${uNum}`);
-    const pNum = Number(citation.pageNumber ?? citation.page_number ?? 0);
-    if (Number.isFinite(pNum) && pNum >= 1) parts.push(`${pNum}-bet`);
-    if (parts.length > 0) return parts.join(', ');
-    if (citation.excerpt) return String(citation.excerpt).slice(0, 60).trim();
-  }
-  return '';
-}
-
-export function formatCitationsList(citations = [], maxCount = 3) {
-  if (!Array.isArray(citations)) return '';
-  const labels = Array.from(
-    new Set(citations.map(formatCitationText).filter(Boolean))
-  );
-  return labels.slice(0, maxCount).join(', ');
-}
-
 const EXERCISE_BADGE_MAP = {
-  mcq: { label: 'Test (MCQ)', cls: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300' },
-  multiple_choice: { label: 'Test (MCQ)', cls: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300' },
-  fill_blank: { label: "Bo'sh joyni to'ldirish", cls: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300' },
-  gap_fill: { label: "Bo'sh joyni to'ldirish", cls: 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300' },
-  word_bank: { label: "So'zlar banki", cls: 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300' },
-  matching: { label: 'Moslashtirish', cls: 'bg-violet-50 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300' },
-  sentence_reorder: { label: 'Gap tuzish', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' },
-  error_correction: { label: 'Xatoni tuzatish', cls: 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300' },
-  vocab_audio: { label: 'Audio / Diktant', cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300' },
-  tfng: { label: 'True / False / NG', cls: 'bg-purple-50 text-purple-700 dark:bg-purple-500/15 dark:text-purple-300' },
+  mcq: {
+    label: 'ABCD test',
+    cls: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200',
+  },
+  fill_blank: {
+    label: "Bo'sh joy",
+    cls: 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-200',
+  },
+  word_bank: {
+    label: "So'z banki",
+    cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
+  },
+  error_correction: {
+    label: 'Xato tuzatish',
+    cls: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200',
+  },
+  matching: {
+    label: 'Moslashtirish',
+    cls: 'bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-200',
+  },
+  short_answer: {
+    label: 'Qisqa javob',
+    cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200',
+  },
+  true_false: {
+    label: "To'g'ri / Noto'g'ri",
+    cls: 'bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-200',
+  },
 };
 
 export function getExerciseTypeBadge(rawType) {
-  const key = String(rawType || 'mcq').toLowerCase().trim();
-  return EXERCISE_BADGE_MAP[key] || EXERCISE_BADGE_MAP.mcq;
+  const key = String(rawType || 'mcq')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+  return (
+    EXERCISE_BADGE_MAP[key] || {
+      label: 'Mashq',
+      cls: 'bg-slate-100 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200',
+    }
+  );
+}
+
+export function stripLeadingOptionPrefix(rawOption) {
+  const text = String(rawOption ?? '').trim();
+  if (!text) return '';
+  return text.replace(/^(?:[A-Ha-h]|[1-8])\s*[).:\-–]\s+/, '').trim();
+}
+
+export function formatCitationsList(citations, maxCount = 3) {
+  if (!Array.isArray(citations) || citations.length === 0) return '';
+  const items = citations
+    .map((c) => {
+      if (typeof c === 'string') return c.trim();
+      if (!c || typeof c !== 'object') return '';
+      const title = String(c.bookTitle || c.title || c.label || '').trim();
+      const page = c.page || c.pageNumber || c.page_ref || '';
+      if (title && page) return `${title} (${page}-bet)`;
+      if (title) return title;
+      if (page) return `${page}-bet`;
+      return '';
+    })
+    .filter(Boolean);
+  if (items.length === 0) return '';
+  const unique = Array.from(new Set(items));
+  return unique.slice(0, Math.max(1, Number(maxCount) || 3)).join(', ');
 }
