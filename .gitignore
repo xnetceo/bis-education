@@ -117,3 +117,9 @@ dist/
 .agents/
 .cline/
 .roo/
+
+# --- AI Studio temp & local runtime stores ---
+.aistudio/
+backend/bin/
+public/assets/aistudio/
+.bis-*.json
