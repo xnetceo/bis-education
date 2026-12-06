@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
-  CloudCheck,
   CloudOff,
   Layers,
   Loader2,
@@ -70,9 +69,14 @@ export default function CatalogBookPickerModal({
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
     loadCatalog(false);
-  }, [open]);
+    const onKeyDown = (ev) => {
+      if (ev.key === 'Escape') onClose?.();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const attachedSlugSet = useMemo(() => {
     const s = new Set();
@@ -239,7 +243,7 @@ export default function CatalogBookPickerModal({
                     data-testid={`catalog-book-card-${book.slug}`}
                     className={`rounded-2xl border p-4 flex flex-col justify-between gap-3.5 transition ${
                       isAttached
-                        ? 'border-emerald-300/80 dark:border-emerald-500/35 bg-emerald-50/40 dark:bg-emerald-500/[0.06]'
+                        ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-emerald-50/40 dark:bg-emerald-500/10'
                         : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#171C28] hover:border-indigo-400 dark:hover:border-indigo-500/60'
                     }`}
                   >
@@ -262,7 +266,7 @@ export default function CatalogBookPickerModal({
                           </span>
                           {book.r2Exists ? (
                             <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-400">
-                              <CloudCheck size={13} />
+                              <CheckCircle2 size={13} />
                               <span>
                                 PDF tayyor{book.r2SizeBytes ? ` · ${formatMb(book.r2SizeBytes)}` : ''}
                               </span>
@@ -332,7 +336,7 @@ export default function CatalogBookPickerModal({
                         onClick={() => handleAttach(book)}
                         className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl text-[12.5px] font-semibold transition cursor-pointer disabled:opacity-60 ${
                           isAttached
-                            ? 'border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25'
+                            ? 'border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/30'
                             : 'bg-[#3730A3] hover:bg-[#312E81] text-white shadow-xs'
                         }`}
                       >

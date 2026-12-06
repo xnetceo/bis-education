@@ -1180,13 +1180,17 @@ export function PlatformProvider({ children }) {
           g.id === targetGroup.id ? { ...g, currentUnit: nextU, unitCode: nextCode } : g
         )
       );
+      syncGroupUnitProgressToContext(targetGroup.id, {
+        current_unit: nextU,
+        merged_units: [],
+      });
       setUnitIndex(Math.max(0, nextU - 1));
       try {
         const savedProg = await saveGroupUnitProgress(targetGroup.id, {
           currentUnit: nextU,
           mergedUnits: [],
         });
-        if (savedProg) {
+        if (savedProg && Number(savedProg.current_unit) > 0) {
           syncGroupUnitProgressToContext(targetGroup.id, savedProg);
         }
       } catch {

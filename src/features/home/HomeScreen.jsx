@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META } from '../platform/mockData';
 import {
@@ -174,7 +175,9 @@ export default function HomeScreen() {
   const [groupBooksList, setGroupBooksList] = useState([]);
   const [unitKitsByBookId, setUnitKitsByBookId] = useState({});
   const [bookPopoverOpen, setBookPopoverOpen] = useState(false);
+  const [bookPopoverPos, setBookPopoverPos] = useState(null);
   const bookPopoverRef = useRef(null);
+  const bookPopoverMenuRef = useRef(null);
   const autoPickedInitialRef = useRef(false);
 
   // On initial mount/load, auto-focus the nearest upcoming (or live) lesson and its schedule tab
@@ -217,18 +220,41 @@ export default function HomeScreen() {
   }, [currGroup?.id]);
 
   useEffect(() => {
-    if (!bookPopoverOpen) return undefined;
+    if (!bookPopoverOpen) {
+      setBookPopoverPos(null);
+      return undefined;
+    }
+    const updatePosition = () => {
+      const el = bookPopoverRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const width = Math.max(rect.width, 260);
+      const maxLeft = Math.max(12, window.innerWidth - width - 12);
+      const left = Math.min(Math.max(12, rect.left), maxLeft);
+      setBookPopoverPos({
+        top: rect.bottom + 8,
+        left,
+        width,
+      });
+    };
+    updatePosition();
     const onOutside = (ev) => {
-      if (bookPopoverRef.current && !bookPopoverRef.current.contains(ev.target)) {
+      const inTrigger = bookPopoverRef.current && bookPopoverRef.current.contains(ev.target);
+      const inMenu = bookPopoverMenuRef.current && bookPopoverMenuRef.current.contains(ev.target);
+      if (!inTrigger && !inMenu) {
         setBookPopoverOpen(false);
       }
     };
     const onKey = (ev) => {
       if (ev.key === 'Escape') setBookPopoverOpen(false);
     };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
     document.addEventListener('mousedown', onOutside);
     document.addEventListener('keydown', onKey);
     return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
       document.removeEventListener('mousedown', onOutside);
       document.removeEventListener('keydown', onKey);
     };
@@ -856,52 +882,65 @@ export default function HomeScreen() {
               )}
             </div>
 
-            {groupBooksList.length >= 2 && bookPopoverOpen && (
-              <div
-                data-testid="home-multi-book-popover"
-                onClick={(ev) => ev.stopPropagation()}
-                className="absolute left-0 right-0 top-[calc(100%+8px)] z-50 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C2C] p-2 shadow-xl space-y-1.5"
-              >
-                <div className="px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 text-left">
-                  Kitobni tanlang ({displayUnitTitle})
-                </div>
-                {groupBooksList.map((bk) => {
-                  const bkKits = unitKitsByBookId[bk.id] || [];
-                  const bkUnitNum = Math.max(1, Number(bk.startingUnit || activeUnitNum));
-                  const bkKit =
-                    bkKits.find((k) => Number(k?.unit_number) === activeUnitNum) ||
-                    bkKits.find((k) => Number(k?.unit_number) === bkUnitNum) ||
-                    bkKits[0] ||
-                    null;
-                  const bkPage = Math.max(1, Number(bkKit?.page_start) || 1);
-                  const bkU = Number(bkKit?.unit_number) || activeUnitNum;
-                  return (
-                    <button
-                      key={bk.id}
-                      type="button"
-                      data-testid={`home-book-chip-${bk.id}`}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        setBookPopoverOpen(false);
-                        handleOpenBookAtUnit(
-                          bkPage,
-                          bkU,
-                          bkKit?.unit_title || `Unit ${bkU}`,
-                          bk
-                        );
-                      }}
-                      className="flex items-center justify-between gap-2 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-2 text-left text-[12px] font-bold text-slate-800 dark:text-slate-100 hover:border-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition cursor-pointer"
-                      title={`${bk.title} · Unit ${bkU} · ${bkPage}-betni ochish`}
-                    >
-                      <span className="truncate flex-1">{bk.title}</span>
-                      <span className="shrink-0 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 tabular-nums">
-                        U{bkU} · {bkPage}-bet
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {groupBooksList.length >= 2 &&
+              bookPopoverOpen &&
+              bookPopoverPos &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={bookPopoverMenuRef}
+                  data-testid="home-multi-book-popover"
+                  onClick={(ev) => ev.stopPropagation()}
+                  style={{
+                    position: 'fixed',
+                    top: bookPopoverPos.top,
+                    left: bookPopoverPos.left,
+                    width: bookPopoverPos.width,
+                    zIndex: 1400,
+                  }}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C2C] p-2.5 shadow-2xl space-y-1.5"
+                >
+                  <div className="px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-400 text-left">
+                    Kitobni tanlang ({displayUnitTitle})
+                  </div>
+                  {groupBooksList.map((bk) => {
+                    const bkKits = unitKitsByBookId[bk.id] || [];
+                    const bkUnitNum = Math.max(1, Number(bk.startingUnit || activeUnitNum));
+                    const bkKit =
+                      bkKits.find((k) => Number(k?.unit_number) === activeUnitNum) ||
+                      bkKits.find((k) => Number(k?.unit_number) === bkUnitNum) ||
+                      bkKits[0] ||
+                      null;
+                    const bkPage = Math.max(1, Number(bkKit?.page_start) || 1);
+                    const bkU = Number(bkKit?.unit_number) || activeUnitNum;
+                    return (
+                      <button
+                        key={bk.id}
+                        type="button"
+                        data-testid={`home-book-chip-${bk.id}`}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          setBookPopoverOpen(false);
+                          handleOpenBookAtUnit(
+                            bkPage,
+                            bkU,
+                            bkKit?.unit_title || `Unit ${bkU}`,
+                            bk
+                          );
+                        }}
+                        className="flex items-center justify-between gap-2 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-2 text-left text-[12px] font-bold text-slate-800 dark:text-slate-100 hover:border-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 transition cursor-pointer"
+                        title={`${bk.title} · Unit ${bkU} · ${bkPage}-betni ochish`}
+                      >
+                        <span className="truncate flex-1">{bk.title}</span>
+                        <span className="shrink-0 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 tabular-nums">
+                          U{bkU} · {bkPage}-bet
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>,
+                document.body
+              )}
           </div>
 
           <div

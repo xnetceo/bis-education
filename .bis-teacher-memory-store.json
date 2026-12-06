@@ -208,6 +208,36 @@
   "facts": [],
   "progress": [
     {
+      "id": "18e1e05b-51f1-4f5f-b20a-5811924a8acd",
+      "teacher_id": "test-teacher-1796540818777",
+      "group_id": "test-group-1796540818777-offline",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-06T12:06:58+05:00"
+    },
+    {
+      "id": "0c9b29e3-fcf1-4fcb-98fd-c9339aeac9db",
+      "teacher_id": "test-teacher-1796540818777",
+      "group_id": "test-group-1796540818777",
+      "book_id": "",
+      "book_title": "",
+      "current_unit": 2,
+      "merged_units": [],
+      "total_units": 12,
+      "completed_units": [
+        1
+      ],
+      "extra_units": [],
+      "updated_at": "2026-12-06T12:06:58+05:00"
+    },
+    {
       "id": "793ef163-194b-4b9c-b70d-32463c83002f",
       "teacher_id": "test-teacher-1796453840399",
       "group_id": "test-group-1796453840399-offline",

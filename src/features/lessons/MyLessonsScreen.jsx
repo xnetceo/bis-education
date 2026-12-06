@@ -215,8 +215,8 @@ export default function MyLessonsScreen() {
     setScheduleBooksModalOpen(true);
   };
 
-  // Keep local uploadQueue state unused cleanly for backward-compatible handlers
-  const [, setUploadQueue] = useState([]);
+  // Keep local uploadQueue state cleanly for backward-compatible handlers
+  const [uploadQueue, setUploadQueue] = useState([]);
 
   const refreshCatalogMeta = useCallback(async () => {
     try {
@@ -1581,7 +1581,7 @@ export default function MyLessonsScreen() {
                       onClick={() => setUnitStatusFilter(tab.id)}
                       className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
                         unitStatusFilter === tab.id
-                          ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-xs'
+                          ? 'bg-white dark:bg-white/[0.12] text-slate-900 dark:text-white shadow-sm'
                           : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
@@ -1986,7 +1986,7 @@ export default function MyLessonsScreen() {
                                         unitTitle: `${sub.code}: ${sub.title}`,
                                       })
                                     }
-                                    className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                                    className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
                                   >
                                     Ochish
                                   </button>
@@ -2318,7 +2318,7 @@ export default function MyLessonsScreen() {
       {/* Add Extra Unit Modal */}
       {extraModalOpen && (
         <div
-          className="fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/55 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setExtraModalOpen(false);
           }}

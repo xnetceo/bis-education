@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  CloudCheck,
   CloudOff,
   HardDrive,
   Loader2,
@@ -263,7 +262,7 @@ export default function AdminCatalogR2Modal({ open, onClose, onStatusChanged }) 
                       </span>
                       {book.r2Exists ? (
                         <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          <CloudCheck size={13} />
+                          <CheckCircle2 size={13} />
                           <span>R2 da tayyor ({formatSize(book.r2SizeBytes)})</span>
                         </span>
                       ) : (
