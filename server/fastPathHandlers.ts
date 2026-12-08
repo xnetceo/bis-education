@@ -517,7 +517,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     const teacherUUID = String(user.uuid || user.user_id || '').trim();
-    if (!isUUID(teacherUUID)) return next();
+    if (!isUUID(teacherUUID)) {
+      console.warn('[FastPath ChatSend] sender has no UUID in token context; keys:', Object.keys(user || {}).join(','));
+      return next();
+    }
 
     try {
       const chatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
@@ -581,6 +584,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         }
         if (!ins.ok || !Array.isArray(ins.data) || !ins.data[0]) {
           // Fall back to Go backend if unexpected schema
+          console.warn('[FastPath ChatSend] group insert failed:', String(ins.errText || 'empty response').slice(0, 300));
           return next();
         }
         const row = ins.data[0];
@@ -647,6 +651,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           if (Array.isArray(peerLookup.data) && peerLookup.data[0]?.user_id) {
             peerUUID = peerLookup.data[0].user_id;
           } else {
+            console.warn('[FastPath ChatSend] peer not found for chatKey', chatKey);
             return next();
           }
         }
@@ -672,6 +677,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         if (createdConv.ok && Array.isArray(createdConv.data) && createdConv.data[0]?.conversation_id) {
           conversationId = createdConv.data[0].conversation_id;
         } else {
+          console.warn('[FastPath ChatSend] conversation create failed:', String(createdConv.errText || 'empty response').slice(0, 300));
           return next();
         }
       } else {
@@ -710,6 +716,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
       }
       if (!dmIns.ok || !Array.isArray(dmIns.data) || !dmIns.data[0]) {
+        console.warn('[FastPath ChatSend] direct insert failed:', String(dmIns.errText || 'empty response').slice(0, 300));
         return next();
       }
       const dmRow = dmIns.data[0];
@@ -767,7 +774,8 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         isSavedSelf ? [teacherUUID] : [peerUUID, teacherUUID]
       );
       res.json({ ok: true, clientMsgId: dmClientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
-    } catch {
+    } catch (err: any) {
+      console.warn('[FastPath ChatSend] exception:', err?.message || err);
       return next();
     }
   });
