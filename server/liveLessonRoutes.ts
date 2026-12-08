@@ -702,6 +702,7 @@ export interface ServerAutoStartGroupRow {
   room_number?: string | null;
   is_live_now?: boolean | null;
   is_archived?: boolean | null;
+  is_active?: boolean | null;
   status?: string | null;
 }
 
@@ -827,7 +828,7 @@ export function findGroupsDueForServerAutoStart(
 
   for (const g of groups) {
     if (!g || !g.group_id || !g.main_teacher_id) continue;
-    if (g.is_archived) continue;
+    if (g.is_archived || g.is_active === false) continue;
     if (g.status && String(g.status).toLowerCase() === 'archived') continue;
     if (g.is_live_now) continue;
 
@@ -881,7 +882,7 @@ export async function sweepDueAutoStartLessons(opts?: {
 
   // Fetch active groups across all teachers
   const groupRows = (await sbOptionalGet(
-    'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_archived&limit=250'
+    'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_active&limit=250'
   )) as ServerAutoStartGroupRow[];
   if (!Array.isArray(groupRows) || groupRows.length === 0) {
     return { checkedCount: 0, startedIds: [] };
