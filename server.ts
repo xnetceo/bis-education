@@ -1932,6 +1932,7 @@ async function startServer() {
     viteServer = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: [process.env.RAILWAY_PUBLIC_DOMAIN].filter(Boolean) as string[],
         ws: !disableHmr,
         hmr: disableHmr ? false : true,
       },

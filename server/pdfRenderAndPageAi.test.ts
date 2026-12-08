@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { spawnSync } from 'node:child_process';
 import express from 'express';
 import {
   buildR2PageCacheKey,
@@ -117,7 +118,18 @@ test('pdfjs-dist WASM (jbig2/openjpeg/qcms), cmaps, and standard_fonts resolve s
   assert.equal(resolveSafePdfJsAssetPath('build', 'pdf.mjs').valid, false);
 });
 
-test('Python/Ghostscript HD renderer produces crisp PNG/WebP page bytes at 200 DPI for page 6', async () => {
+const hasPdfEngine = (() => {
+  try {
+    const out = spawnSync('python3', [path.join(process.cwd(), 'ai-engine/python/pdf_page_renderer.py'), 'capabilities'], { encoding: 'utf8' });
+    const caps = JSON.parse(out.stdout || '{}');
+    const engines = caps.engines || caps;
+    return Boolean(engines.pypdfium2 || engines.pymupdf || engines.ghostscript);
+  } catch {
+    return false;
+  }
+})();
+
+test('Python/Ghostscript HD renderer produces crisp PNG/WebP page bytes at 200 DPI for page 6', { skip: !hasPdfEngine && 'no PDF render engine (pypdfium2, pymupdf, gs) installed' }, async () => {
   const tmpPdf = path.join(os.tmpdir(), `bis-test-roundup-${Date.now()}.pdf`);
   const pages = [
     'New Round-Up 2 Cover Page',

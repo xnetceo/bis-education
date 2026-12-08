@@ -226,9 +226,21 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
     }
   }, [activeView, aiModalOpen, loadFeedback, feedbackData.filter]);
 
+  const prevMessageCountRef = useRef(0);
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isLoading]);
+    const prev = prevMessageCountRef.current;
+    prevMessageCountRef.current = messages.length;
+    // History loaded or panel reopened: jump to the latest message with no animation.
+    // Only a single new message animates smoothly.
+    const jump = !aiModalOpen ? false : messages.length - prev > 1 || prev === 0;
+    messagesEndRef.current?.scrollIntoView({ behavior: jump ? 'auto' : 'smooth' });
+  }, [messages, isLoading, aiModalOpen]);
+
+  useEffect(() => {
+    if (aiModalOpen) {
+      requestAnimationFrame(() => messagesEndRef.current?.scrollIntoView({ behavior: 'auto' }));
+    }
+  }, [aiModalOpen]);
 
   useEffect(() => {
     if (!aiModalOpen) return;
