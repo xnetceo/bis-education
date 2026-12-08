@@ -799,6 +799,20 @@ export default function MessengerBubble({
         )}
 
         <div
+          onClick={(e) => {
+            if (selectMode) return;
+            const selectedText =
+              typeof window !== 'undefined' && typeof window.getSelection === 'function'
+                ? String(window.getSelection()?.toString() || '').trim()
+                : '';
+            if (selectedText) return;
+            const interactiveTarget = e.target?.closest?.(
+              'button, a, input, textarea, video, audio, img, [data-no-bubble-menu="true"]'
+            );
+            if (interactiveTarget) return;
+            e.stopPropagation();
+            onContextMenu(e, idx, msg);
+          }}
           className={`chat-bubble-card ${isMine ? 'mine' : 'theirs'} ${
             isPurePhoto ? 'is-photo-only' : ''
           }`}

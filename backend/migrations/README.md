@@ -19,10 +19,13 @@ Two legacy numeric prefixes (`001_*` and `011_*`) contain two distinct files eac
 | 8 | `011_chat_messenger_pro.sql` | Messenger edit/delete metadata, `chat_messages_archive` & composite indexes |
 | 9 | `011_teacher_memory_and_progress.sql` | Teacher chat sessions/messages, Mem0 `teacher_memory_facts` & `group_unit_progress` (runs **after** `011_chat_messenger_pro.sql`) |
 | 10 | `012_books_frozen_kits_notifications_feedback.sql` | `notifications`, `book_unit_kits`, `ai_feedback_lessons` |
-| 11 | `015_library_extra_homework.sql` | `library_book_comments` & extra homework metadata |
-| 12 | `016_live_lessons_reception.sql` | `live_lesson_sessions` & `reception_alerts` |
-| 13 | `018_catalog_books_system.sql` | Centralized 10-book catalog (`catalog_books`, `catalog_book_units`) |
-| 14 | `019_rls_auth_uid_hardening.sql` | **Required final hardening pass:** `private` schema `auth_uid <-> user_id` bridge, `TO authenticated` + `(select auth.uid())` initPlan RLS policies across all tables, duplicate 009/010 policy cleanup, `WITH CHECK` enforcement, `security_invoker = true` views, and function `search_path` hardening |
+| 11 | `014_auth_uid_bridge_and_rls_fix.sql` | Early Supabase `auth_uid` bridge & initial RLS alignment (applied on production Supabase before 019/020; optional if bootstrapping fresh with 019+020) |
+| 12 | `015_library_extra_homework.sql` | `library_book_comments` & extra homework metadata |
+| 13 | `016_live_lessons_reception.sql` | `live_lesson_sessions` & `reception_alerts` |
+| 14 | `017_supabase_hygiene_and_perf_indexes.sql` | Supabase linter hygiene & composite performance indexes (optional if already reconciled by 019+020) |
+| 15 | `018_catalog_books_system.sql` | Centralized 10-book catalog (`catalog_books`, `catalog_book_units`) |
+| 16 | `019_rls_auth_uid_hardening.sql` | Core hardening pass: `private` schema `auth_uid <-> user_id` bridge, `TO authenticated` + `(select auth.uid())` initPlan RLS policies, duplicate 009/010 cleanup, `WITH CHECK` enforcement, `security_invoker = true` views, and function `search_path` hardening |
+| 17 | `020_messenger_permissions_and_rls_fix.sql` | **Final Messenger & RLS completion pass:** `deleted_for_user_ids uuid[]` + GIN indexes, `ceo_escalations` table + RLS, `REVOKE ALL ON FUNCTION public.rls_auto_enable()`, `TO authenticated` policies for all 30 remaining app tables, and strict `service_role`-only lockdown on `auth_sessions_and_ip_logs`, `security_audit_logs`, and `teacher_payout_cards` |
 
 ## Applying Migrations
 
@@ -40,17 +43,20 @@ for f in \
   011_chat_messenger_pro.sql \
   011_teacher_memory_and_progress.sql \
   012_books_frozen_kits_notifications_feedback.sql \
+  014_auth_uid_bridge_and_rls_fix.sql \
   015_library_extra_homework.sql \
   016_live_lessons_reception.sql \
+  017_supabase_hygiene_and_perf_indexes.sql \
   018_catalog_books_system.sql \
-  019_rls_auth_uid_hardening.sql; do
-  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "backend/migrations/$f"
+  019_rls_auth_uid_hardening.sql \
+  020_messenger_permissions_and_rls_fix.sql; do
+  [ -f "backend/migrations/$f" ] && psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "backend/migrations/$f"
 done
 ```
 
 ## Security Verification Checklist
 
-After applying `019_rls_auth_uid_hardening.sql`:
+After applying `019_rls_auth_uid_hardening.sql` and `020_messenger_permissions_and_rls_fix.sql`:
 
 1. Verify every public table has RLS enabled:
    ```sql
@@ -63,4 +69,5 @@ After applying `019_rls_auth_uid_hardening.sql`:
    ```sql
    SELECT has_function_privilege('anon', 'private.current_bis_user_id()', 'EXECUTE'); -- expected: false
    ```
-3. Verify an authenticated teacher only reads their own `public.users`, `public.groups`, `public.teacher_monthly_payouts`, and `public.live_lesson_sessions` rows, and cannot elevate their own `role` via `UPDATE public.users`.
+3. Verify sensitive tables (`auth_sessions_and_ip_logs`, `security_audit_logs`, `teacher_payout_cards`) have RLS enabled and **zero** client policies in `pg_policies`.
+4. Verify an authenticated teacher only reads their own `public.users`, `public.groups`, `public.teacher_monthly_payouts`, and `public.live_lesson_sessions` rows, and cannot elevate their own `role` via `UPDATE public.users`.

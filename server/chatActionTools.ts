@@ -30,6 +30,13 @@ import {
 } from './supabaseFallbackHelpers.ts';
 import { broadcastWsEvent } from './wsHub.ts';
 import type { ThinkingStepItem } from './teacherMemory.ts';
+import {
+  CATALOG_BOOKS,
+  computePdfPage,
+  getPairedCatalogBook,
+  resolveUnitContextForPrintedPage,
+  type CatalogBookDefinition,
+} from '../shared/catalogBooksData.ts';
 
 export interface BookRagCitation {
   bookId: string;
@@ -1124,7 +1131,1242 @@ export async function markStudentsAttendance(
 }
 
 // ============================================================================
-// 3. Unified Global Tool Dispatcher
+// 3. Super-AI Screen Control, Absence Chat Inspector, Messenger & CEO Escalation
+// ============================================================================
+
+export interface ClientUiAction {
+  type: 'open_book_reader';
+  bookId: string;
+  catalogSlug: string;
+  bookTitle: string;
+  page: number;
+  printedPage: number;
+  unitNumber: number | null;
+  unitTitle: string;
+  variant: 'sb' | 'wb';
+  pageOffset: number;
+  storagePath: string;
+  fileUrl: string;
+  unitContext: Record<string, any> | null;
+}
+
+export interface LibraryBookCandidate {
+  id: string;
+  title: string;
+  catalog_slug?: string;
+  r2_key?: string;
+  file_url?: string;
+  page_offset?: number;
+  book_type?: string;
+  group_id?: string;
+}
+
+export interface OpenBookInReaderDeps {
+  loadTeacherBooks?: (teacherId: string) => Promise<LibraryBookCandidate[]>;
+  loadCatalogOffsets?: () => Promise<Record<string, number>>;
+}
+
+export interface OpenBookInReaderResult {
+  ok: boolean;
+  clientAction: ClientUiAction | null;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}
+
+export function matchCatalogOrLibraryBook(
+  bookQuery: string,
+  libraryBooks: LibraryBookCandidate[] = [],
+  variant?: 'sb' | 'wb'
+): { catalogBook: CatalogBookDefinition | null; libraryBook: LibraryBookCandidate | null } {
+  const cleanQuery = normalizeUzText(bookQuery);
+  if (!cleanQuery) return { catalogBook: null, libraryBook: null };
+
+  const wantsWb =
+    variant === 'wb' || /\b(wb|workbook|ish\s+daftari|mashq\s+daftari)\b/i.test(bookQuery);
+  const wantsSb =
+    variant === 'sb' || /\b(sb|student['’`]?s?\s*book)\b/i.test(bookQuery);
+
+  const qTokens = cleanQuery.split(/\s+/).filter((t) => t.length >= 1);
+
+  let bestCat: { book: CatalogBookDefinition; score: number } | null = null;
+  for (const cb of CATALOG_BOOKS) {
+    const haystack = normalizeUzText(`${cb.title} ${cb.shortTitle} ${cb.slug} ${cb.series} ${cb.level}`);
+    let score = Math.max(
+      diceSimilarity(cleanQuery, cb.title),
+      diceSimilarity(cleanQuery, cb.shortTitle),
+      diceSimilarity(cleanQuery, cb.slug.replace(/-/g, ' '))
+    );
+    if (haystack.includes(cleanQuery)) score = Math.max(score, 0.95);
+    if (qTokens.length > 0) {
+      const matched = qTokens.filter((t) => haystack.includes(t)).length;
+      score = Math.max(score, (matched / qTokens.length) * 0.92);
+    }
+    if (wantsWb && cb.bookRole === 'workbook') score += 0.14;
+    if (wantsSb && cb.bookRole !== 'workbook') score += 0.08;
+    if (!bestCat || score > bestCat.score) {
+      bestCat = { book: cb, score };
+    }
+  }
+
+  let matchedCatalog = bestCat && bestCat.score >= 0.45 ? bestCat.book : null;
+  if (matchedCatalog && wantsWb && matchedCatalog.bookRole !== 'workbook') {
+    const paired = getPairedCatalogBook(matchedCatalog.slug);
+    if (paired && paired.bookRole === 'workbook') matchedCatalog = paired;
+  } else if (matchedCatalog && wantsSb && matchedCatalog.bookRole === 'workbook') {
+    const paired = getPairedCatalogBook(matchedCatalog.slug);
+    if (paired && paired.bookRole !== 'workbook') matchedCatalog = paired;
+  }
+
+  let bestLib: { book: LibraryBookCandidate; score: number } | null = null;
+  for (const lb of libraryBooks) {
+    const t = normalizeUzText(lb.title || '');
+    if (!t) continue;
+    let score = diceSimilarity(cleanQuery, t);
+    if (t.includes(cleanQuery) || cleanQuery.includes(t)) score = Math.max(score, 0.92);
+    if (qTokens.length > 0) {
+      const matched = qTokens.filter((tok) => t.includes(tok)).length;
+      score = Math.max(score, (matched / qTokens.length) * 0.94);
+    }
+    if (!bestLib || score > bestLib.score) {
+      bestLib = { book: lb, score };
+    }
+  }
+
+  return {
+    catalogBook: matchedCatalog,
+    libraryBook: bestLib && bestLib.score >= 0.5 ? bestLib.book : null,
+  };
+}
+
+export async function openBookInReader(
+  params: {
+    teacherId: string;
+    bookQuery: string;
+    page?: number | null;
+    unitNumber?: number | null;
+    variant?: 'sb' | 'wb';
+  },
+  deps?: OpenBookInReaderDeps
+): Promise<OpenBookInReaderResult> {
+  const bookQuery = String(params.bookQuery || '').trim();
+  const loadTeacherBooks =
+    deps?.loadTeacherBooks ||
+    (async (teacherId: string): Promise<LibraryBookCandidate[]> => {
+      if (!isUUID(teacherId)) return [];
+      const rows = await sbOptionalGet(
+        `library_books?teacher_id=eq.${encodeURIComponent(teacherId)}&select=id,title,catalog_slug,r2_key,file_url,page_offset,book_type,group_id&limit=60`
+      );
+      return Array.isArray(rows) ? rows : [];
+    });
+
+  const loadCatalogOffsets =
+    deps?.loadCatalogOffsets ||
+    (async (): Promise<Record<string, number>> => {
+      const rows = await sbOptionalGet('catalog_books?select=slug,page_offset&limit=30');
+      const map: Record<string, number> = {};
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r?.slug) map[String(r.slug)] = Math.trunc(Number(r.page_offset) || 0);
+        }
+      }
+      return map;
+    });
+
+  const [teacherBooks, catalogOffsets] = await Promise.all([
+    loadTeacherBooks(params.teacherId).catch(() => []),
+    loadCatalogOffsets().catch(() => ({} as Record<string, number>)),
+  ]);
+
+  const { catalogBook, libraryBook } = matchCatalogOrLibraryBook(
+    bookQuery,
+    teacherBooks,
+    params.variant
+  );
+
+  if (!catalogBook && !libraryBook) {
+    return {
+      ok: false,
+      clientAction: null,
+      summaryText: `"${bookQuery}" nomli darslik katalog yoki kutubxonada topilmadi.`,
+      actionCard: {
+        tool: 'open_book_in_reader',
+        ok: false,
+        title: 'Kitob topilmadi',
+        detail: `"${bookQuery}" bo‘yicha mos kitob aniqlanmadi.`,
+      },
+      thinkingStep: {
+        label: 'Darslik qidirildi',
+        detail: `"${bookQuery}" topilmadi`,
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const catalogSlug = catalogBook?.slug || strVal(libraryBook?.catalog_slug);
+  const bookTitle = catalogBook?.title || strVal(libraryBook?.title) || bookQuery;
+  const pageOffset =
+    catalogSlug && catalogOffsets[catalogSlug] !== undefined
+      ? catalogOffsets[catalogSlug]
+      : Number.isFinite(Number(libraryBook?.page_offset))
+      ? Math.trunc(Number(libraryBook?.page_offset))
+      : catalogBook?.defaultPageOffset ?? 0;
+
+  let resolvedUnitNumber =
+    params.unitNumber && Number(params.unitNumber) >= 1 ? Math.floor(Number(params.unitNumber)) : null;
+  let resolvedUnitTitle = '';
+  let printedPage =
+    params.page && Number(params.page) >= 1 ? Math.floor(Number(params.page)) : 0;
+
+  if (catalogBook) {
+    if (resolvedUnitNumber && !printedPage) {
+      const foundUnit = catalogBook.units.find((u) => u.unitNumber === resolvedUnitNumber);
+      if (foundUnit) {
+        printedPage = foundUnit.pageStart;
+        resolvedUnitTitle = `${foundUnit.code}: ${foundUnit.title}`;
+      }
+    }
+    if (!printedPage) {
+      printedPage = catalogBook.units[0]?.pageStart || 1;
+    }
+    const resolvedCtx = resolveUnitContextForPrintedPage(catalogBook, printedPage, pageOffset);
+    if (resolvedCtx) {
+      if (!resolvedUnitNumber && resolvedCtx.unitNumber) {
+        resolvedUnitNumber = resolvedCtx.unitNumber;
+      }
+      if (!resolvedUnitTitle && resolvedCtx.unitTitle) {
+        resolvedUnitTitle = resolvedCtx.unitTitle;
+      }
+    }
+  } else if (!printedPage) {
+    printedPage = 1;
+  }
+
+  const pdfPage = computePdfPage(printedPage, pageOffset);
+  const storagePath = strVal(libraryBook?.r2_key) || catalogBook?.r2Key || '';
+  const fileUrl = strVal(libraryBook?.file_url);
+  const bookId = strVal(libraryBook?.id) || (catalogSlug ? `catalog:${catalogSlug}` : 'book');
+  const resolvedVariant: 'sb' | 'wb' =
+    params.variant || (catalogBook?.bookRole === 'workbook' ? 'wb' : 'sb');
+  const unitContext = catalogBook
+    ? resolveUnitContextForPrintedPage(catalogBook, printedPage, pageOffset)
+    : null;
+
+  const clientAction: ClientUiAction = {
+    type: 'open_book_reader',
+    bookId,
+    catalogSlug,
+    bookTitle,
+    page: pdfPage,
+    printedPage,
+    unitNumber: resolvedUnitNumber,
+    unitTitle: resolvedUnitTitle,
+    variant: resolvedVariant,
+    pageOffset,
+    storagePath,
+    fileUrl,
+    unitContext,
+  };
+
+  const targetDesc = resolvedUnitNumber
+    ? `Unit ${resolvedUnitNumber} (${printedPage}-bet)`
+    : `${printedPage}-bet`;
+
+  return {
+    ok: true,
+    clientAction,
+    summaryText: `${bookTitle} — ${targetDesc} ekraningizda ochildi.`,
+    actionCard: {
+      tool: 'open_book_in_reader',
+      ok: true,
+      title: `Darslik ochildi · ${bookTitle}`,
+      detail: `${targetDesc} HD readerda ochildi`,
+      bookId,
+      catalogSlug,
+      page: pdfPage,
+      printedPage,
+      unitNumber: resolvedUnitNumber,
+    },
+    thinkingStep: {
+      label: `${bookTitle} ekranda ochildi`,
+      detail: targetDesc,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+// --- Absence chat context classifier & inspector ---
+
+export interface AbsenceReasonMatch {
+  hasReason: boolean;
+  category: 'illness' | 'late' | 'family' | 'travel' | 'excuse_other' | 'none';
+  labelUz: string;
+}
+
+const ABSENCE_REASON_RULES: Array<{
+  category: AbsenceReasonMatch['category'];
+  labelUz: string;
+  re: RegExp;
+}> = [
+  {
+    category: 'illness',
+    labelUz: 'Sog‘lig‘i (kasallik)',
+    re: /(kasal|harorat|isitma|shamolla|shifoxona|shifokor|doktor|dori|boshim\s+og['’`]?ri|tobim\s+yo['’`]?q|mazam\s+yo['’`]?q|sick|fever|hospital|боле|температур)/i,
+  },
+  {
+    category: 'late',
+    labelUz: 'Kechikish / yo‘lda',
+    re: /(kechik|yo['’`]?ldaman|probka|tirband|ulgurmay|birozdan\s+keyin|late|traffic|опозда)/i,
+  },
+  {
+    category: 'family',
+    labelUz: 'Oilaviy sabab / tadbir',
+    re: /(to['’`]?y|maraka|oilaviy|uy\s+ishi|mehmon|onam|otam|family|wedding|семейн)/i,
+  },
+  {
+    category: 'travel',
+    labelUz: 'Safar / shahar tashqarisida',
+    re: /(safar|qishloq|viloyat|ketdik|yo['’`]?lga\s+chiq|travel|trip|уехал)/i,
+  },
+  {
+    category: 'excuse_other',
+    labelUz: 'Oldindan ogohlantirgan',
+    re: /(kela\s*olmay|kelolmay|bora\s*olmay|qatnasha\s*olmay|uzr\s+ustoz|sababli|javob\s+bersangiz|can['’`]?t\s+come|absent|не\s+смогу\s+прийти)/i,
+  },
+];
+
+export function classifyAbsenceReason(text: string): AbsenceReasonMatch {
+  const clean = String(text || '').trim();
+  if (!clean) return { hasReason: false, category: 'none', labelUz: 'Sabab yozilmagan' };
+  for (const rule of ABSENCE_REASON_RULES) {
+    if (rule.re.test(clean)) {
+      return { hasReason: true, category: rule.category, labelUz: rule.labelUz };
+    }
+  }
+  return { hasReason: false, category: 'none', labelUz: 'Sabab yozilmagan' };
+}
+
+export interface ChatMessageLite {
+  id: string;
+  sender_user_id: string;
+  sender_name?: string;
+  content: string;
+  created_at: string;
+  channel: 'group' | 'dm';
+}
+
+export interface StudentAbsenceInspectionItem {
+  studentId: string;
+  studentName: string;
+  hasPriorReason: boolean;
+  reasonCategory: AbsenceReasonMatch['category'];
+  reasonLabelUz: string;
+  evidenceText: string;
+  evidenceTimestamp: string;
+  channel: 'group' | 'dm' | 'none';
+  shouldMessage: boolean;
+}
+
+export interface InspectAbsenceDeps {
+  loadTeacherGroups?: (teacherId: string) => Promise<ChatToolGroupRow[]>;
+  loadGroupStudents?: (groupIds: string[]) => Promise<ChatToolStudentRow[]>;
+  loadRecentGroupMessages?: (groupId: string, sinceIso: string) => Promise<ChatMessageLite[]>;
+  loadRecentDirectMessages?: (
+    teacherId: string,
+    studentIds: string[],
+    sinceIso: string
+  ) => Promise<ChatMessageLite[]>;
+}
+
+export interface InspectAbsenceResult {
+  ok: boolean;
+  groupId: string;
+  groupName: string;
+  checkedCount: number;
+  studentsWithReason: StudentAbsenceInspectionItem[];
+  studentsWithoutReason: StudentAbsenceInspectionItem[];
+  items: StudentAbsenceInspectionItem[];
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}
+
+export async function inspectStudentAbsenceContext(
+  params: {
+    teacherId: string;
+    groupQuery: string;
+    studentNames?: string[];
+    hoursBack?: number;
+  },
+  deps?: InspectAbsenceDeps
+): Promise<InspectAbsenceResult> {
+  const hoursBack = Math.max(6, Math.min(168, Number(params.hoursBack) || 48));
+  const sinceIso = new Date(Date.now() - hoursBack * 3600 * 1000).toISOString();
+
+  const loadTeacherGroups = deps?.loadTeacherGroups || defaultLoadTeacherGroups;
+  const loadGroupStudents = deps?.loadGroupStudents || defaultLoadGroupStudents;
+
+  const loadRecentGroupMessages =
+    deps?.loadRecentGroupMessages ||
+    (async (groupId: string, since: string): Promise<ChatMessageLite[]> => {
+      if (!isUUID(groupId)) return [];
+      const rows = await sbOptionalGet(
+        `group_contextual_messages?group_id=eq.${encodeURIComponent(groupId)}&is_deleted=eq.false&created_at=gte.${encodeURIComponent(since)}&select=message_id,sender_user_id,message_text,created_at&order=created_at.desc&limit=120`
+      );
+      if (!Array.isArray(rows)) return [];
+      return rows.map((r: any) => ({
+        id: strVal(r.message_id || r.id),
+        sender_user_id: strVal(r.sender_user_id),
+        content: strVal(r.message_text || r.content),
+        created_at: strVal(r.created_at),
+        channel: 'group' as const,
+      }));
+    });
+
+  const loadRecentDirectMessages =
+    deps?.loadRecentDirectMessages ||
+    (async (teacherId: string, studentIds: string[], since: string): Promise<ChatMessageLite[]> => {
+      if (!isUUID(teacherId) || studentIds.length === 0) return [];
+      const validIds = studentIds.filter((id) => isUUID(id));
+      if (validIds.length === 0) return [];
+      const convRows = await sbOptionalGet(
+        `direct_conversations?or=(user_low_id.eq.${encodeURIComponent(teacherId)},user_high_id.eq.${encodeURIComponent(teacherId)})&select=conversation_id,user_low_id,user_high_id&limit=100`
+      );
+      if (!Array.isArray(convRows) || convRows.length === 0) return [];
+      const studentSet = new Set(validIds);
+      const relevantConvIds = convRows
+        .filter((c: any) => studentSet.has(strVal(c.user_low_id)) || studentSet.has(strVal(c.user_high_id)))
+        .map((c: any) => strVal(c.conversation_id || c.id))
+        .filter(Boolean);
+      if (relevantConvIds.length === 0) return [];
+      const dmRows = await sbOptionalGet(
+        `direct_messages?conversation_id=in.(${relevantConvIds.map((id) => encodeURIComponent(id)).join(',')})&is_deleted=eq.false&created_at=gte.${encodeURIComponent(since)}&select=message_id,sender_user_id,message_text,created_at&order=created_at.desc&limit=120`
+      );
+      if (!Array.isArray(dmRows)) return [];
+      return dmRows.map((r: any) => ({
+        id: strVal(r.message_id || r.id),
+        sender_user_id: strVal(r.sender_user_id),
+        content: strVal(r.message_text || r.content),
+        created_at: strVal(r.created_at),
+        channel: 'dm' as const,
+      }));
+    });
+
+  const groups = await loadTeacherGroups(params.teacherId);
+  const matchedGroup = fuzzyMatchGroup(params.groupQuery, groups) || groups[0] || null;
+  if (!matchedGroup) {
+    return {
+      ok: false,
+      groupId: '',
+      groupName: params.groupQuery || 'Guruh',
+      checkedCount: 0,
+      studentsWithReason: [],
+      studentsWithoutReason: [],
+      items: [],
+      summaryText: 'Tekshirish uchun mos guruh topilmadi.',
+      actionCard: {
+        tool: 'inspect_student_absence_context',
+        ok: false,
+        title: 'Chat tekshiruvi: guruh topilmadi',
+        detail: `"${params.groupQuery}" guruhi aniqlanmadi.`,
+      },
+      thinkingStep: {
+        label: 'Guruh chatlari tekshirildi',
+        detail: 'Mos guruh topilmadi',
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const allStudents = await loadGroupStudents([matchedGroup.group_id]);
+  let targetStudents = allStudents;
+  const requestedNames = Array.isArray(params.studentNames)
+    ? params.studentNames.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+
+  if (requestedNames.length > 0) {
+    const matchedList: ChatToolStudentRow[] = [];
+    const seen = new Set<string>();
+    for (const qName of requestedNames) {
+      const st = fuzzyMatchStudent(qName, allStudents, matchedGroup.group_id);
+      if (st && !seen.has(st.student_id)) {
+        seen.add(st.student_id);
+        matchedList.push(st);
+      }
+    }
+    if (matchedList.length > 0) targetStudents = matchedList;
+  }
+
+  const [groupMsgs, dmMsgs] = await Promise.all([
+    loadRecentGroupMessages(matchedGroup.group_id, sinceIso).catch(() => []),
+    loadRecentDirectMessages(
+      params.teacherId,
+      targetStudents.map((s) => s.student_id),
+      sinceIso
+    ).catch(() => []),
+  ]);
+
+  const allMsgs = [...dmMsgs, ...groupMsgs].sort((a, b) =>
+    String(b.created_at || '').localeCompare(String(a.created_at || ''))
+  );
+
+  const items: StudentAbsenceInspectionItem[] = targetStudents.map((student) => {
+    const firstToken = normalizeUzText(student.full_name).split(' ')[0] || '';
+    const studentMsgs = allMsgs.filter((m) => {
+      if (m.sender_user_id === student.student_id) return true;
+      if (m.sender_name && normalizeUzText(m.sender_name) === normalizeUzText(student.full_name)) {
+        return true;
+      }
+      if (
+        m.channel === 'group' &&
+        firstToken.length >= 3 &&
+        normalizeUzText(m.content).includes(firstToken)
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    let matchedMsg: ChatMessageLite | null = null;
+    let matchedReason: AbsenceReasonMatch = {
+      hasReason: false,
+      category: 'none',
+      labelUz: 'Sabab yozilmagan',
+    };
+
+    for (const msg of studentMsgs) {
+      const cls = classifyAbsenceReason(msg.content);
+      if (cls.hasReason) {
+        matchedMsg = msg;
+        matchedReason = cls;
+        break;
+      }
+    }
+
+    return {
+      studentId: student.student_id,
+      studentName: student.full_name,
+      hasPriorReason: matchedReason.hasReason,
+      reasonCategory: matchedReason.category,
+      reasonLabelUz: matchedReason.labelUz,
+      evidenceText: matchedMsg ? matchedMsg.content.slice(0, 260) : '',
+      evidenceTimestamp: matchedMsg ? matchedMsg.created_at : '',
+      channel: matchedMsg ? matchedMsg.channel : 'none',
+      shouldMessage: !matchedReason.hasReason,
+    };
+  });
+
+  const studentsWithReason = items.filter((i) => i.hasPriorReason);
+  const studentsWithoutReason = items.filter((i) => !i.hasPriorReason);
+
+  const detailParts: string[] = [];
+  if (studentsWithReason.length > 0) {
+    detailParts.push(
+      `Sabab yozgan (${studentsWithReason.length}): ${studentsWithReason
+        .map((s) => `${s.studentName} (${s.reasonLabelUz})`)
+        .join(', ')}`
+    );
+  }
+  if (studentsWithoutReason.length > 0) {
+    detailParts.push(
+      `Xabar qoldirmagan (${studentsWithoutReason.length}): ${studentsWithoutReason
+        .map((s) => s.studentName)
+        .join(', ')}`
+    );
+  }
+
+  const summaryText =
+    detailParts.join(' · ') || `${matchedGroup.group_code} bo‘yicha so‘nggi 48 soatda sababli xabar topilmadi.`;
+
+  return {
+    ok: true,
+    groupId: matchedGroup.group_id,
+    groupName: matchedGroup.group_code,
+    checkedCount: items.length,
+    studentsWithReason,
+    studentsWithoutReason,
+    items,
+    summaryText,
+    actionCard: {
+      tool: 'inspect_student_absence_context',
+      ok: true,
+      title: `Chat tarixi tekshirildi · ${matchedGroup.group_code}`,
+      detail: summaryText,
+      withReasonCount: studentsWithReason.length,
+      withoutReasonCount: studentsWithoutReason.length,
+    },
+    thinkingStep: {
+      label: `${matchedGroup.group_code} so‘nggi 48 soatlik chat tarixi tekshirildi`,
+      detail: summaryText,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+// --- Send Message to Chat (Group / Student DM / Staff DM) ---
+
+export interface ChatRecipientUser {
+  id: string;
+  full_name: string;
+  user_code?: string;
+  role?: string;
+}
+
+export interface SendMessageToolDeps {
+  loadTeacherGroups?: (teacherId: string) => Promise<ChatToolGroupRow[]>;
+  loadGroupStudents?: (groupIds: string[]) => Promise<ChatToolStudentRow[]>;
+  loadUsers?: (roleFilter?: string[]) => Promise<ChatRecipientUser[]>;
+  insertGroupMessage?: (params: {
+    groupId: string;
+    senderId: string;
+    content: string;
+  }) => Promise<{ id: string; createdAt: string } | null>;
+  insertDirectMessage?: (params: {
+    senderId: string;
+    recipientId: string;
+    content: string;
+  }) => Promise<{ id: string; conversationId: string; createdAt: string } | null>;
+  broadcast?: (event: string, payload: Record<string, any>) => void;
+}
+
+export interface SendMessageToolResult {
+  ok: boolean;
+  targetType: 'group' | 'student' | 'staff';
+  targetLabel: string;
+  messageId: string;
+  groupId?: string;
+  conversationId?: string;
+  recipientId?: string;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}
+
+async function ensureAndInsertDirectMessageDefault(params: {
+  senderId: string;
+  recipientId: string;
+  content: string;
+}): Promise<{ id: string; conversationId: string; createdAt: string } | null> {
+  if (!isUUID(params.senderId) || !isUUID(params.recipientId)) return null;
+  const [lowId, highId] =
+    params.senderId <= params.recipientId
+      ? [params.senderId, params.recipientId]
+      : [params.recipientId, params.senderId];
+  const nowIso = new Date().toISOString();
+
+  const existing = await sbOptionalGet(
+    `direct_conversations?user_low_id=eq.${encodeURIComponent(lowId)}&user_high_id=eq.${encodeURIComponent(highId)}&select=conversation_id&limit=1`
+  );
+  let convId = Array.isArray(existing) && existing[0]?.conversation_id ? strVal(existing[0].conversation_id) : '';
+  if (!convId) {
+    const createdConv = await sbRest(
+      'POST',
+      'direct_conversations',
+      {
+        user_low_id: lowId,
+        user_high_id: highId,
+        last_message_at: nowIso,
+      },
+      'return=representation'
+    );
+    const row = Array.isArray(createdConv.data) ? createdConv.data[0] : createdConv.data;
+    convId = strVal(row?.conversation_id || row?.id);
+  }
+  if (!convId) return null;
+
+  const inserted = await sbRest(
+    'POST',
+    'direct_messages',
+    {
+      conversation_id: convId,
+      sender_user_id: params.senderId,
+      recipient_user_id: params.recipientId,
+      message_type: 'text',
+      message_text: params.content,
+    },
+    'return=representation'
+  );
+  const msgRow = Array.isArray(inserted.data) ? inserted.data[0] : inserted.data;
+  const msgId = strVal(msgRow?.message_id || msgRow?.id);
+  if (!inserted.ok || !msgId) return null;
+
+  await sbRest(
+    'PATCH',
+    `direct_conversations?conversation_id=eq.${encodeURIComponent(convId)}`,
+    { last_message_at: nowIso },
+    'return=minimal'
+  ).catch(() => {});
+
+  return {
+    id: msgId,
+    conversationId: convId,
+    createdAt: strVal(msgRow?.created_at || msgRow?.sent_at) || nowIso,
+  };
+}
+
+export async function sendMessageToChat(
+  params: {
+    teacherId: string;
+    teacherName: string;
+    teacherCode?: string;
+    targetType: 'group' | 'student' | 'staff';
+    targetQuery: string;
+    messageText: string;
+  },
+  deps?: SendMessageToolDeps
+): Promise<SendMessageToolResult> {
+  const cleanText = String(params.messageText || '').trim();
+  const targetQuery = String(params.targetQuery || '').trim();
+  const targetType = params.targetType || 'student';
+
+  if (!cleanText) {
+    return {
+      ok: false,
+      targetType,
+      targetLabel: targetQuery || 'Chat',
+      messageId: '',
+      summaryText: 'Yuboriladigan xabar matni bo‘sh.',
+      actionCard: {
+        tool: 'send_message_to_chat',
+        ok: false,
+        title: 'Xabar yuborilmadi',
+        detail: 'Xabar matni ko‘rsatilmagan.',
+      },
+      thinkingStep: {
+        label: 'Xabar yuborish tekshirildi',
+        detail: 'Matn bo‘sh',
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const loadTeacherGroups = deps?.loadTeacherGroups || defaultLoadTeacherGroups;
+  const loadGroupStudents = deps?.loadGroupStudents || defaultLoadGroupStudents;
+  const broadcast = deps?.broadcast || broadcastWsEvent;
+
+  const insertGroupMessage =
+    deps?.insertGroupMessage ||
+    (async ({ groupId, senderId, content }) => {
+      if (!isUUID(groupId) || !isUUID(senderId)) return null;
+      const res = await sbRest(
+        'POST',
+        'group_contextual_messages',
+        {
+          group_id: groupId,
+          sender_user_id: senderId,
+          message_type: 'text',
+          message_text: content,
+        },
+        'return=representation'
+      );
+      const row = Array.isArray(res.data) ? res.data[0] : res.data;
+      const msgId = strVal(row?.message_id || row?.id);
+      if (!res.ok || !msgId) return null;
+      return { id: msgId, createdAt: strVal(row?.created_at) || new Date().toISOString() };
+    });
+
+  const insertDirectMessage = deps?.insertDirectMessage || ensureAndInsertDirectMessageDefault;
+
+  const loadUsers =
+    deps?.loadUsers ||
+    (async (): Promise<ChatRecipientUser[]> => {
+      const rows = await sbOptionalGet('users?select=user_id,full_name,display_code,role&limit=300');
+      if (!Array.isArray(rows)) return [];
+      return rows.map((u: any) => ({
+        id: strVal(u.user_id || u.id),
+        full_name: strVal(u.full_name || u.name),
+        user_code: strVal(u.display_code || u.user_code),
+        role: strVal(u.role).toLowerCase(),
+      }));
+    });
+
+  if (targetType === 'group') {
+    const groups = await loadTeacherGroups(params.teacherId);
+    const matchedGroup = fuzzyMatchGroup(targetQuery, groups);
+    if (!matchedGroup) {
+      return {
+        ok: false,
+        targetType: 'group',
+        targetLabel: targetQuery,
+        messageId: '',
+        summaryText: `"${targetQuery}" nomli guruh topilmadi.`,
+        actionCard: {
+          tool: 'send_message_to_chat',
+          ok: false,
+          title: 'Guruh topilmadi',
+          detail: `"${targetQuery}" sizning guruhlaringiz orasida yo‘q.`,
+        },
+        thinkingStep: {
+          label: 'Guruh chatiga yuborish',
+          detail: `"${targetQuery}" topilmadi`,
+          kind: 'tool',
+          status: 'done',
+        },
+      };
+    }
+
+    const inserted = await insertGroupMessage({
+      groupId: matchedGroup.group_id,
+      senderId: params.teacherId,
+      content: cleanText,
+    });
+    const msgId = inserted?.id || crypto.randomUUID();
+    const createdAt = inserted?.createdAt || new Date().toISOString();
+    const nowParts = getTashkentNow();
+
+    broadcast('chat:message', {
+      id: msgId,
+      groupId: matchedGroup.group_id,
+      chatKey: matchedGroup.group_code,
+      senderId: params.teacherId,
+      senderUuid: params.teacherId,
+      senderCode: params.teacherCode || '',
+      senderName: params.teacherName,
+      text: cleanText,
+      content: cleanText,
+      type: 'text',
+      createdAt,
+      message: {
+        id: msgId,
+        chatId: matchedGroup.group_code,
+        sender: params.teacherName,
+        senderId: params.teacherId,
+        role: 'Ustoz',
+        roleCls: 'rt-main',
+        mine: false,
+        me: false,
+        status: 'sent',
+        text: cleanText,
+        type: 'text',
+        date: nowParts.date,
+        time: nowParts.time,
+        createdAt,
+      },
+    });
+
+    return {
+      ok: true,
+      targetType: 'group',
+      targetLabel: matchedGroup.group_code,
+      messageId: msgId,
+      groupId: matchedGroup.group_id,
+      summaryText: `${matchedGroup.group_code} guruh chatiga xabar yuborildi.`,
+      actionCard: {
+        tool: 'send_message_to_chat',
+        ok: true,
+        title: `Xabar yuborildi · ${matchedGroup.group_code}`,
+        detail: cleanText.slice(0, 120),
+        groupId: matchedGroup.group_id,
+      },
+      thinkingStep: {
+        label: `${matchedGroup.group_code} guruhiga xabar yuborildi`,
+        detail: cleanText.slice(0, 90),
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  // Direct message to student or staff
+  let recipient: ChatRecipientUser | null = null;
+  if (targetType === 'student') {
+    const groups = await loadTeacherGroups(params.teacherId);
+    const students = await loadGroupStudents(groups.map((g) => g.group_id));
+    const matchedStudent = fuzzyMatchStudent(targetQuery, students);
+    if (matchedStudent) {
+      recipient = {
+        id: matchedStudent.student_id,
+        full_name: matchedStudent.full_name,
+        role: 'student',
+      };
+    }
+  }
+
+  if (!recipient) {
+    const allUsers = await loadUsers();
+    const cleanQ = normalizeUzText(targetQuery);
+    let bestUser: { user: ChatRecipientUser; score: number } | null = null;
+    for (const u of allUsers) {
+      if (u.id === params.teacherId) continue;
+      if (targetType === 'staff' && u.role === 'student') continue;
+      const score = Math.max(
+        diceSimilarity(cleanQ, u.full_name),
+        u.user_code ? diceSimilarity(cleanQ, u.user_code) : 0,
+        u.role && cleanQ.includes(u.role) ? 0.85 : 0
+      );
+      if (!bestUser || score > bestUser.score) {
+        bestUser = { user: u, score };
+      }
+    }
+    if (bestUser && bestUser.score >= 0.45) {
+      recipient = bestUser.user;
+    }
+  }
+
+  if (!recipient) {
+    return {
+      ok: false,
+      targetType,
+      targetLabel: targetQuery,
+      messageId: '',
+      summaryText: `"${targetQuery}" qabul qiluvchisi topilmadi.`,
+      actionCard: {
+        tool: 'send_message_to_chat',
+        ok: false,
+        title: 'Qabul qiluvchi topilmadi',
+        detail: `"${targetQuery}" chat ro‘yxatida topilmadi.`,
+      },
+      thinkingStep: {
+        label: 'Shaxsiy chat qidirildi',
+        detail: `"${targetQuery}" topilmadi`,
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const inserted = await insertDirectMessage({
+    senderId: params.teacherId,
+    recipientId: recipient.id,
+    content: cleanText,
+  });
+  const msgId = inserted?.id || crypto.randomUUID();
+  const convId = inserted?.conversationId || '';
+  const createdAt = inserted?.createdAt || new Date().toISOString();
+  const nowParts = getTashkentNow();
+  const dmChatKey = recipient.user_code || recipient.id;
+
+  broadcast('chat:message', {
+    id: msgId,
+    conversationId: convId,
+    chatKey: dmChatKey,
+    senderId: params.teacherId,
+    senderUuid: params.teacherId,
+    senderCode: params.teacherCode || '',
+    senderName: params.teacherName,
+    recipientId: recipient.id,
+    recipientUuid: recipient.id,
+    recipientCode: recipient.user_code || '',
+    text: cleanText,
+    content: cleanText,
+    type: 'text',
+    createdAt,
+    message: {
+      id: msgId,
+      chatId: dmChatKey,
+      sender: params.teacherName,
+      senderId: params.teacherId,
+      role: 'Ustoz',
+      roleCls: 'rt-main',
+      mine: false,
+      me: false,
+      status: 'sent',
+      text: cleanText,
+      type: 'text',
+      date: nowParts.date,
+      time: nowParts.time,
+      createdAt,
+    },
+  });
+
+  return {
+    ok: true,
+    targetType,
+    targetLabel: recipient.full_name,
+    messageId: msgId,
+    conversationId: convId,
+    recipientId: recipient.id,
+    summaryText: `${recipient.full_name} bilan shaxsiy chatga xabar yuborildi.`,
+    actionCard: {
+      tool: 'send_message_to_chat',
+      ok: true,
+      title: `Shaxsiy xabar yuborildi · ${recipient.full_name}`,
+      detail: cleanText.slice(0, 120),
+      recipientId: recipient.id,
+      conversationId: convId,
+    },
+    thinkingStep: {
+      label: `${recipient.full_name} ga xabar yuborildi`,
+      detail: cleanText.slice(0, 90),
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+// --- CEO / Director Escalation ---
+
+export interface CeoEscalationRecord {
+  id: string;
+  teacher_id: string;
+  teacher_name: string;
+  group_name: string;
+  subject: string;
+  message: string;
+  priority: 'normal' | 'high' | 'urgent';
+  recipient_ids: string[];
+  status: 'open' | 'acknowledged' | 'resolved';
+  created_at: string;
+}
+
+export interface EscalateToCeoDeps {
+  loadCeoUsers?: () => Promise<ChatRecipientUser[]>;
+  insertDirectMessage?: (params: {
+    senderId: string;
+    recipientId: string;
+    content: string;
+  }) => Promise<{ id: string; conversationId: string; createdAt: string } | null>;
+  insertNotification?: (params: {
+    userId: string;
+    title: string;
+    body: string;
+  }) => Promise<boolean>;
+  persistEscalationRow?: (row: CeoEscalationRecord) => Promise<boolean>;
+  broadcast?: (event: string, payload: Record<string, any>) => void;
+}
+
+export interface EscalateToCeoResult {
+  ok: boolean;
+  escalationId: string;
+  ceoRecipients: Array<{ id: string; name: string; role: string }>;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}
+
+const LOCAL_CEO_ESCALATIONS_FILE = path.resolve(process.cwd(), '.bis-ceo-escalations-store.json');
+
+function appendLocalCeoEscalation(row: CeoEscalationRecord): void {
+  const existing = readLocalJsonStore<CeoEscalationRecord[]>(LOCAL_CEO_ESCALATIONS_FILE, []);
+  const list = Array.isArray(existing) ? [...existing] : [];
+  list.unshift(row);
+  writeLocalJsonStoreAtomic(LOCAL_CEO_ESCALATIONS_FILE, list.slice(0, 200));
+}
+
+export async function escalateToCeo(
+  params: {
+    teacherId: string;
+    teacherName: string;
+    teacherCode?: string;
+    subject?: string;
+    message: string;
+    groupQuery?: string;
+    priority?: 'normal' | 'high' | 'urgent';
+  },
+  deps?: EscalateToCeoDeps
+): Promise<EscalateToCeoResult> {
+  const cleanMessage = String(params.message || '').trim();
+  const cleanSubject = String(params.subject || 'Ustozdan muhim murojaat').trim();
+  const priority: 'normal' | 'high' | 'urgent' =
+    params.priority === 'urgent' || params.priority === 'high' ? params.priority : 'high';
+  const groupName = String(params.groupQuery || '').trim();
+  const now = getTashkentNow();
+  const escalationId = crypto.randomUUID();
+
+  const loadCeoUsers =
+    deps?.loadCeoUsers ||
+    (async (): Promise<ChatRecipientUser[]> => {
+      const rows = await sbOptionalGet(
+        'users?role=in.(director,owner,super_admin,admin)&select=user_id,full_name,display_code,role&limit=10'
+      );
+      if (!Array.isArray(rows)) return [];
+      const rank = (r: string) =>
+        r === 'director' || r === 'owner' ? 0 : r === 'super_admin' ? 1 : 2;
+      return rows
+        .map((u: any) => ({
+          id: strVal(u.user_id || u.id),
+          full_name: strVal(u.full_name || u.name || 'Rahbar'),
+          user_code: strVal(u.display_code || u.user_code),
+          role: strVal(u.role).toLowerCase(),
+        }))
+        .sort((a, b) => rank(a.role || '') - rank(b.role || ''));
+    });
+
+  const insertDirectMessage = deps?.insertDirectMessage || ensureAndInsertDirectMessageDefault;
+  const broadcast = deps?.broadcast || broadcastWsEvent;
+
+  const insertNotification =
+    deps?.insertNotification ||
+    (async ({ userId, title, body }) => {
+      if (!isUUID(userId)) return false;
+      const res = await sbRest(
+        'POST',
+        'notifications',
+        {
+          id: crypto.randomUUID(),
+          user_id: userId,
+          type: 'ceo_escalation',
+          title,
+          body,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        },
+        'return=minimal'
+      );
+      return Boolean(res.ok);
+    });
+
+  const persistEscalationRow =
+    deps?.persistEscalationRow ||
+    (async (row: CeoEscalationRecord) => {
+      const res = await sbRest(
+        'POST',
+        'ceo_escalations',
+        {
+          id: row.id,
+          teacher_id: isUUID(row.teacher_id) ? row.teacher_id : null,
+          teacher_name: row.teacher_name,
+          group_name: row.group_name,
+          subject: row.subject,
+          message: row.message,
+          priority: row.priority,
+          recipient_ids: row.recipient_ids,
+          status: row.status,
+          created_at: row.created_at,
+        },
+        'return=minimal'
+      );
+      if (!res.ok) {
+        appendLocalCeoEscalation(row);
+        return false;
+      }
+      return true;
+    });
+
+  const ceoUsers = await loadCeoUsers();
+  const targets = ceoUsers.slice(0, 3);
+  const formattedBody = [
+    `[CEO murojaat · ${now.date} ${now.time}]`,
+    `Ustoz: ${params.teacherName}`,
+    groupName ? `Guruh: ${groupName}` : '',
+    `Mavzu: ${cleanSubject}`,
+    `Xabar: ${cleanMessage}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const escalationRow: CeoEscalationRecord = {
+    id: escalationId,
+    teacher_id: params.teacherId,
+    teacher_name: params.teacherName,
+    group_name: groupName,
+    subject: cleanSubject,
+    message: cleanMessage,
+    priority,
+    recipient_ids: targets.map((t) => t.id),
+    status: 'open',
+    created_at: new Date().toISOString(),
+  };
+
+  await persistEscalationRow(escalationRow).catch(() => {
+    appendLocalCeoEscalation(escalationRow);
+  });
+
+  for (const ceo of targets) {
+    const dmRes = await insertDirectMessage({
+      senderId: params.teacherId,
+      recipientId: ceo.id,
+      content: formattedBody,
+    }).catch(() => null);
+
+    await insertNotification({
+      userId: ceo.id,
+      title: `Rahbarga murojaat: ${cleanSubject}`,
+      body: `${params.teacherName}${groupName ? ` (${groupName})` : ''}: ${cleanMessage.slice(0, 220)}`,
+    }).catch(() => false);
+
+    const ceoChatKey = ceo.user_code || ceo.id;
+    const dmMsgId = dmRes?.id || crypto.randomUUID();
+    const dmCreatedAt = dmRes?.createdAt || new Date().toISOString();
+
+    broadcast('chat:message', {
+      id: dmMsgId,
+      conversationId: dmRes?.conversationId || '',
+      chatKey: ceoChatKey,
+      senderId: params.teacherId,
+      senderUuid: params.teacherId,
+      senderCode: params.teacherCode || '',
+      senderName: params.teacherName,
+      recipientId: ceo.id,
+      recipientUuid: ceo.id,
+      recipientCode: ceo.user_code || '',
+      text: formattedBody,
+      content: formattedBody,
+      type: 'text',
+      createdAt: dmCreatedAt,
+      message: {
+        id: dmMsgId,
+        chatId: ceoChatKey,
+        sender: params.teacherName,
+        senderId: params.teacherId,
+        role: 'Ustoz',
+        roleCls: 'rt-main',
+        mine: false,
+        me: false,
+        status: 'sent',
+        text: formattedBody,
+        type: 'text',
+        date: now.date,
+        time: now.time,
+        createdAt: dmCreatedAt,
+      },
+    });
+
+    broadcast('notification:new', {
+      userId: ceo.id,
+      type: 'ceo_escalation',
+      title: `Rahbarga murojaat: ${cleanSubject}`,
+      body: `${params.teacherName}: ${cleanMessage.slice(0, 180)}`,
+      escalationId,
+      priority,
+      createdAt: escalationRow.created_at,
+    });
+  }
+
+  broadcast('ceo:escalation', {
+    escalationId,
+    teacherId: params.teacherId,
+    teacherName: params.teacherName,
+    groupName,
+    subject: cleanSubject,
+    message: cleanMessage,
+    priority,
+    recipientIds: targets.map((t) => t.id),
+    createdAt: escalationRow.created_at,
+  });
+
+  const recipientNames = targets.map((t) => t.full_name).join(', ') || 'Rahbariyat';
+  const summaryText = `Murojaatingiz ${recipientNames} ga shaxsiy chat va tezkor bildirishnoma orqali yetkazildi.`;
+
+  return {
+    ok: true,
+    escalationId,
+    ceoRecipients: targets.map((t) => ({ id: t.id, name: t.full_name, role: t.role || 'director' })),
+    summaryText,
+    actionCard: {
+      tool: 'escalate_to_ceo',
+      ok: true,
+      title: `CEO / Rahbariyatga yetkazildi`,
+      detail: `${recipientNames} · ${cleanSubject}`,
+      escalationId,
+      priority,
+    },
+    thinkingStep: {
+      label: 'CEO / Rahbariyatga xabar va bildirishnoma yuborildi',
+      detail: `${recipientNames} · ${cleanSubject}`,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+// ============================================================================
+// 4. Unified Global Tool Dispatcher
 // ============================================================================
 
 export interface GlobalToolExecutionResult {
@@ -1133,6 +2375,7 @@ export interface GlobalToolExecutionResult {
   actionCard?: Record<string, any>;
   citations?: BookRagCitation[];
   thinkingStep?: ThinkingStepItem;
+  clientActions?: ClientUiAction[];
 }
 
 export async function executeGlobalChatTool(
@@ -1140,6 +2383,7 @@ export async function executeGlobalChatTool(
   ctx: {
     teacherId: string;
     teacherName: string;
+    teacherCode?: string;
     activeGroupId?: string;
     activeBookId?: string;
     activeUnit?: number;
@@ -1148,6 +2392,88 @@ export async function executeGlobalChatTool(
   }
 ): Promise<GlobalToolExecutionResult> {
   const args = tc.arguments || {};
+
+  if (tc.name === 'open_book_in_reader') {
+    const res = await openBookInReader({
+      teacherId: ctx.teacherId,
+      bookQuery: firstNonEmpty(args.book_query, args.bookTitle, args.book_title, ctx.effectivePrompt),
+      page: args.page != null ? Number(args.page) : null,
+      unitNumber: args.unit_number != null ? Number(args.unit_number) : ctx.activeUnit ?? null,
+      variant: args.variant === 'wb' ? 'wb' : args.variant === 'sb' ? 'sb' : undefined,
+    });
+    return {
+      toolName: 'open_book_in_reader',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+      clientActions: res.clientAction ? [res.clientAction] : [],
+    };
+  }
+
+  if (tc.name === 'inspect_student_absence_context') {
+    const rawNames = Array.isArray(args.student_names)
+      ? args.student_names.map((n: any) => String(n || '').trim()).filter(Boolean)
+      : typeof args.student_names === 'string'
+      ? args.student_names.split(/[,;]+/).map((n: string) => n.trim()).filter(Boolean)
+      : [];
+    const res = await inspectStudentAbsenceContext({
+      teacherId: ctx.teacherId,
+      groupQuery: firstNonEmpty(args.group_query, args.group_id, ctx.activeGroupId),
+      studentNames: rawNames,
+      hoursBack: args.hours_back != null ? Number(args.hours_back) : 48,
+    });
+    return {
+      toolName: 'inspect_student_absence_context',
+      modelSummary: JSON.stringify({
+        ok: res.ok,
+        group: res.groupName,
+        summary: res.summaryText,
+        studentsWithReason: res.studentsWithReason,
+        studentsWithoutReason: res.studentsWithoutReason,
+      }),
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+    };
+  }
+
+  if (tc.name === 'send_message_to_chat') {
+    const rawTargetType = String(args.target_type || 'student').toLowerCase();
+    const targetType: 'group' | 'student' | 'staff' =
+      rawTargetType === 'group' ? 'group' : rawTargetType === 'staff' ? 'staff' : 'student';
+    const res = await sendMessageToChat({
+      teacherId: ctx.teacherId,
+      teacherName: ctx.teacherName,
+      teacherCode: ctx.teacherCode,
+      targetType,
+      targetQuery: firstNonEmpty(args.target_query, ctx.activeGroupId),
+      messageText: strVal(args.message_text || args.message),
+    });
+    return {
+      toolName: 'send_message_to_chat',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+    };
+  }
+
+  if (tc.name === 'escalate_to_ceo') {
+    const res = await escalateToCeo({
+      teacherId: ctx.teacherId,
+      teacherName: ctx.teacherName,
+      teacherCode: ctx.teacherCode,
+      subject: strVal(args.subject),
+      message: firstNonEmpty(args.message, ctx.effectivePrompt),
+      groupQuery: firstNonEmpty(args.group_query, ctx.activeGroupId),
+      priority:
+        args.priority === 'urgent' || args.priority === 'normal' ? args.priority : 'high',
+    });
+    return {
+      toolName: 'escalate_to_ceo',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+    };
+  }
 
   if (tc.name === 'search_all_books_rag' || tc.name === 'search_book_rag') {
     const query = firstNonEmpty(args.query, ctx.effectivePrompt);
@@ -1226,7 +2552,6 @@ export async function executeGlobalChatTool(
   }
 
   if (tc.name === 'mark_attendance') {
-    // Route single-student legacy tool through the same real DB + Reception alert pipeline
     const attRes = await markStudentsAttendance({
       teacherId: ctx.teacherId,
       teacherName: ctx.teacherName,

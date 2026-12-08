@@ -142,11 +142,28 @@ export default function FullscreenClassroomReader({
   const material = activeMaterial || initialMaterial;
   const containerRef = useRef(null);
 
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768
+  );
   const [isNativeFullscreen, setIsNativeFullscreen] = useState(false);
   const [fitMode, setFitMode] = useState('fit-width'); // 'fit-width' | 'fit-page' | 'custom'
   const [zoom, setZoom] = useState(100);
   const [pageMode, setPageMode] = useState('single'); // 'single' | 'double'
   const [signedUrl, setSignedUrl] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleViewportResize = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobileViewport(mobile);
+      if (mobile) {
+        setPageMode('single');
+      }
+    };
+    handleViewportResize();
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
 
   // Classroom annotation & navigation tools — Hand ('hand') is default active tool
   const [tool, setTool] = useState('hand'); // 'hand' | 'highlighter' | 'pen' | 'laser' | 'eraser'
@@ -161,11 +178,14 @@ export default function FullscreenClassroomReader({
   const [timerInitialSeconds, setTimerInitialSeconds] = useState(15 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // Clean Classroom Assistant drawer, optional visual artifact modal, collapsible Row 2 tools (default OPEN)
+  // Clean Classroom Assistant drawer, optional visual artifact modal, collapsible Row 2 tools
+  // Desktop (>=768px) starts open; Mobile (<768px) starts collapsed to maximize textbook viewport
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [activeArtifact, setActiveArtifact] = useState(null);
   const [artifactMode, setArtifactMode] = useState('presentation'); // 'split' | 'presentation'
-  const [toolsBarOpen, setToolsBarOpen] = useState(true);
+  const [toolsBarOpen, setToolsBarOpen] = useState(
+    () => typeof window === 'undefined' || window.innerWidth >= 768
+  );
 
   // Live visible page text hint (when client pdfjs extracts text)
   const [currentPageText, setCurrentPageText] = useState('');
@@ -602,10 +622,10 @@ export default function FullscreenClassroomReader({
       {/* Row 1: Navigation & View Header — Never hides controls on narrow screens or split-view */}
       <header
         data-testid="reader-topbar-header"
-        className="w-full min-w-0 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-3 py-2 border-b border-white/[0.08] bg-[#161B26] shrink-0"
+        className="w-full min-w-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-2 border-b border-white/[0.08] bg-[#161B26] shrink-0"
       >
-        {/* Left: Book Title + Compact Metadata + SB/WB or Multi-Book Switcher */}
-        <div className="flex items-center gap-2 min-w-0 max-w-full sm:max-w-[320px] xl:max-w-[360px]">
+        {/* Row 1 Left (order-1): Book Title + Compact Metadata + SB/WB or Multi-Book Switcher */}
+        <div className="order-1 flex items-center gap-2 min-w-0 flex-1 md:flex-initial max-w-[calc(100%-156px)] sm:max-w-[320px] xl:max-w-[360px]">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
             <BookOpen size={15} />
           </div>
@@ -716,10 +736,10 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Center: Always-Visible View Controls (Fit Width/Page, Zoom, Page Nav, 1-bet/2-bet, Offset) */}
+        {/* Row 2 on Mobile (order-3 w-full overflow-x-auto) / Center on Desktop (md:order-2 md:w-auto): View Controls */}
         <div
           data-testid="reader-view-controls"
-          className="flex flex-wrap items-center gap-1.5 min-w-0"
+          className="order-3 md:order-2 w-full md:w-auto flex items-center gap-1.5 min-w-0 overflow-x-auto md:overflow-visible md:flex-wrap pt-1.5 md:pt-0 border-t border-white/[0.07] md:border-t-0"
         >
           {/* Fit Mode: Eniga | Sahifa */}
           <div
@@ -876,8 +896,12 @@ export default function FullscreenClassroomReader({
               type="button"
               data-testid="btn-reader-mode-double"
               aria-pressed={pageMode === 'double'}
-              onClick={() => setPageMode('double')}
-              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              disabled={isMobileViewport}
+              onClick={() => {
+                if (!isMobileViewport) setPageMode('double');
+              }}
+              title={isMobileViewport ? "Kichik ekranda faqat 1-bet rejimi faol" : '2-bet ko\'rinish'}
+              className={`hidden md:inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 pageMode === 'double'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
@@ -929,8 +953,8 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Right: Tools Toggle, Timer, AI Assistant, Fullscreen, Exit */}
-        <div className="flex items-center gap-1.5 relative shrink-0">
+        {/* Row 1 Right on Mobile (order-2) / Right on Desktop (md:order-3): Tools Toggle, Timer, AI Assistant, Fullscreen, Exit */}
+        <div className="order-2 md:order-3 flex items-center gap-1 sm:gap-1.5 relative shrink-0">
           {isPdf && (
             <button
               type="button"

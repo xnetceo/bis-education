@@ -157,22 +157,48 @@ wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) 
 
       if ((type === 'typing' || type === 'chat:typing') && cur) {
         const roomId = String(msg?.room || payload.roomId || payload.chatKey || '');
+        const rawStatus = String(payload.status || '').trim().toLowerCase();
+        const status: 'typing' | 'recording_voice' | 'idle' =
+          rawStatus === 'recording_voice' || payload.isRecording
+            ? 'recording_voice'
+            : rawStatus === 'idle' || payload.isTyping === false
+              ? 'idle'
+              : 'typing';
+        const isDirect = Boolean(payload.isDirect);
+        const recipientUuid = String(payload.recipientUuid || '').trim();
+        const recipientCode = String(payload.recipientCode || '').trim();
+
         const evt = {
           type: 'chat:typing',
           room: roomId,
           payload: {
             roomId,
-            chatKey: roomId,
+            chatKey: isDirect ? (cur.userCode || cur.userUuid) : roomId,
+            peerChatKey: roomId,
+            isDirect,
             userId: cur.userCode,
             userUuid: cur.userUuid,
+            senderUuid: cur.userUuid,
+            senderCode: cur.userCode,
+            recipientUuid: recipientUuid || undefined,
+            recipientCode: recipientCode || undefined,
             userName: cur.userName,
-            isTyping: Boolean(payload.isTyping ?? true),
+            status,
+            isTyping: status === 'typing',
+            isRecording: status === 'recording_voice',
           },
           ts: Date.now(),
         };
+
         for (const [peerWs, peerMeta] of clients.entries()) {
           if (peerWs === ws) continue;
-          if (!roomId || peerMeta.rooms.size === 0 || peerMeta.rooms.has(roomId)) {
+          if (isDirect && (recipientUuid || recipientCode)) {
+            const matchesRecipient =
+              (recipientUuid && peerMeta.userUuid === recipientUuid) ||
+              (recipientCode && (peerMeta.userCode === recipientCode || peerMeta.userUuid === recipientCode));
+            if (!matchesRecipient) continue;
+            safeSend(peerWs, evt);
+          } else if (!roomId || peerMeta.rooms.size === 0 || peerMeta.rooms.has(roomId)) {
             safeSend(peerWs, evt);
           }
         }

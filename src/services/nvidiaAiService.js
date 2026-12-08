@@ -68,6 +68,7 @@ export async function askNvidiaAI({
     reply: (data?.reply || data?.content || '').trim(),
     conversationId: data?.conversationId || conversationId || '',
     actionsExecuted: rawActions,
+    clientActions: Array.isArray(data?.clientActions) ? data.clientActions : [],
     sources: rawSources,
     citations: rawSources,
     thinkingSteps: Array.isArray(data?.thinkingSteps) ? data.thinkingSteps : [],

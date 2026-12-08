@@ -53,10 +53,10 @@ export function MessageContextMenu({
   const { x, y, idx, msg } = context;
   const posStyle = clampMenuPos(x, y, 270, 340);
 
-  // Tahrirlash: matn, rasm, video va hujjat xabarlarida (tagidagi yozuvni tahrirlash uchun) chiqadi
-  const canEditTextOrCaption = Boolean(
-    msg && (msg.text || msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName || msg.mine)
-  );
+  // Faqat xabar muallifi o'zining ovozli bo'lmagan xabarini tahrirlashi mumkin
+  const isMine = Boolean(msg && (msg.mine || msg.me));
+  const isVoiceMessage = Boolean(msg && (msg.isVoice || msg.type === 'voice'));
+  const canEditTextOrCaption = Boolean(isMine && !isVoiceMessage);
 
   return (
     <div
@@ -452,6 +452,9 @@ export function ForwardModal({
 
 export function ConfirmDialog({ dialog, onCancel, onConfirm }) {
   if (!dialog) return null;
+  const allowScopeChoice = Boolean(dialog.allowScopeChoice);
+  const defaultScope = dialog.defaultScope || 'everyone';
+
   return (
     <div id="tgConfirmDialogBackdrop" className="tg-confirm-backdrop" onClick={onCancel}>
       <div className="tg-confirm-card" onClick={(e) => e.stopPropagation()}>
@@ -459,14 +462,41 @@ export function ConfirmDialog({ dialog, onCancel, onConfirm }) {
         <p className="mt-2 text-[13.5px] leading-relaxed text-slate-300">
           {dialog.message}
         </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
-            Bekor qilish
-          </button>
-          <button type="button" className="tg-confirm-btn danger" onClick={onConfirm}>
-            {dialog.confirmLabel || "O'chirish"}
-          </button>
-        </div>
+        {allowScopeChoice ? (
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
+            <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
+              Bekor qilish
+            </button>
+            <button
+              type="button"
+              className="tg-confirm-btn"
+              style={{ color: '#A5B4FC' }}
+              onClick={() => onConfirm('me')}
+            >
+              Faqat mendan
+            </button>
+            <button
+              type="button"
+              className="tg-confirm-btn danger"
+              onClick={() => onConfirm('everyone')}
+            >
+              Hamma uchun
+            </button>
+          </div>
+        ) : (
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
+              Bekor qilish
+            </button>
+            <button
+              type="button"
+              className="tg-confirm-btn danger"
+              onClick={() => onConfirm(defaultScope)}
+            >
+              {dialog.confirmLabel || "O'chirish"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

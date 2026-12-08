@@ -31,3 +31,39 @@ export function resolveApiUrl(path: string): string {
   if (!base) return clean;
   return `${base}${clean.startsWith('/') ? '' : '/'}${clean}`;
 }
+
+export interface WsLocationLike {
+  protocol?: string;
+  host?: string;
+}
+
+/**
+ * Pure WebSocket URL builder that works seamlessly on Web, Capacitor (Android/iOS),
+ * Tauri (Windows/macOS), and Node.js unit tests:
+ * - When `apiBaseUrl` is configured (`https://...` or `http://...`), converts it to `wss://` or `ws://`.
+ * - Otherwise falls back to `locationObj` (`https:` -> `wss:`, else `ws:`).
+ */
+export function buildWebSocketUrl(
+  apiBaseUrl: string,
+  locationObj?: WsLocationLike | null,
+  token?: string
+): string {
+  const cleanBase = String(apiBaseUrl || '').trim().replace(/\/+$/, '');
+  const query = token ? `?token=${encodeURIComponent(token)}` : '';
+
+  if (cleanBase && /^https?:\/\//i.test(cleanBase)) {
+    const wsBase = cleanBase
+      .replace(/^https:\/\//i, 'wss://')
+      .replace(/^http:\/\//i, 'ws://');
+    return `${wsBase}/api/ws${query}`;
+  }
+
+  if (cleanBase && /^wss?:\/\//i.test(cleanBase)) {
+    return `${cleanBase}/api/ws${query}`;
+  }
+
+  const proto = locationObj?.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = String(locationObj?.host || 'localhost:3000').trim();
+  return `${proto}//${host}/api/ws${query}`;
+}
+

@@ -556,6 +556,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const matchedGroup = Array.isArray(grpLookup.data) && grpLookup.data[0] ? grpLookup.data[0] : null;
 
       if (matchedGroup?.group_id) {
+        const clientMsgId = String(body.clientMsgId || '').trim().slice(0, 120);
         const storagePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
         const insertPayload: Record<string, any> = {
           group_id: matchedGroup.group_id,
@@ -569,7 +570,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           mediaMeta.storage_path = storagePath;
         }
         if (isUUID(String(body.replyToId || ''))) insertPayload.reply_to_message_id = body.replyToId;
-        if (body.clientMsgId) insertPayload.client_msg_id = String(body.clientMsgId).slice(0, 120);
+        if (clientMsgId) insertPayload.client_msg_id = clientMsgId;
         if (Object.keys(mediaMeta).length > 0) insertPayload.media_meta = mediaMeta;
 
         let ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
@@ -587,6 +588,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         const sentMessage: Record<string, any> = {
           id: row.message_id || row.id,
           chatId: canonicalGroupKey,
+          ...(clientMsgId ? { clientMsgId } : {}),
           sender: user.name || 'Ustoz',
           senderId: teacherUUID,
           role: 'Ustoz',
@@ -621,10 +623,13 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         };
         broadcastWsEvent('chat:message', {
           chatKey: canonicalGroupKey,
+          isDirect: false,
+          clientMsgId: clientMsgId || undefined,
           message: { ...sentMessage, mine: false, me: false },
           senderUuid: teacherUUID,
+          senderCode: String(user.id || user.display_code || teacherUUID),
         });
-        res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
+        res.json({ ok: true, clientMsgId: clientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
         return;
       }
 
@@ -680,6 +685,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         ).catch(() => {});
       }
 
+      const dmClientMsgId = String(body.clientMsgId || '').trim().slice(0, 120);
       const dmStoragePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
       const dmPayload: Record<string, any> = {
         conversation_id: conversationId,
@@ -693,10 +699,12 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         dmPayload.storage_path = dmStoragePath;
         mediaMeta.storage_path = dmStoragePath;
       }
+      if (isUUID(String(body.replyToId || ''))) dmPayload.reply_to_message_id = body.replyToId;
+      if (dmClientMsgId) dmPayload.client_msg_id = dmClientMsgId;
       if (Object.keys(mediaMeta).length > 0) dmPayload.media_meta = mediaMeta;
 
       let dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
-      for (let attempt = 0; attempt < 3 && !dmIns.ok && extractMissingColumn(dmIns.errText); attempt++) {
+      for (let attempt = 0; attempt < 4 && !dmIns.ok && extractMissingColumn(dmIns.errText); attempt++) {
         const badCol = extractMissingColumn(dmIns.errText)!;
         delete dmPayload[badCol];
         dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
@@ -708,6 +716,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const sentMessage: Record<string, any> = {
         id: dmRow.message_id || dmRow.id,
         chatId: chatKey,
+        ...(dmClientMsgId ? { clientMsgId: dmClientMsgId } : {}),
         sender: user.name || 'Ustoz',
         senderId: teacherUUID,
         role: 'Ustoz',
@@ -741,17 +750,23 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           : {}),
       };
       const senderChatKeyForPeer = String(user.id || user.display_code || teacherUUID);
+      const isSavedSelf = peerUUID === teacherUUID;
       broadcastWsEvent(
         'chat:message',
         {
-          chatKey: peerUUID === teacherUUID ? 'saved' : senderChatKeyForPeer,
+          chatKey: isSavedSelf ? 'saved' : senderChatKeyForPeer,
           peerChatKey: chatKey,
+          isDirect: true,
+          clientMsgId: dmClientMsgId || undefined,
           message: { ...sentMessage, mine: false, me: false },
           senderUuid: teacherUUID,
+          senderCode: senderChatKeyForPeer,
+          recipientUuid: peerUUID,
+          recipientCode: chatKey,
         },
-        peerUUID === teacherUUID ? [teacherUUID] : [peerUUID, teacherUUID]
+        isSavedSelf ? [teacherUUID] : [peerUUID, teacherUUID]
       );
-      res.json({ ok: true, sentMessage, message: 'Xabar yuborildi' });
+      res.json({ ok: true, clientMsgId: dmClientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
     } catch {
       return next();
     }

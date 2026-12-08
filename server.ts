@@ -1324,10 +1324,12 @@ async function startServer() {
         const mergedHistory =
           incomingHistory.length > 0 ? incomingHistory.slice(-10) : memCtx.recentMessages.slice(-8);
 
-        // Detect when prompt clearly needs Global Teacher Agent tools (batch attendance + Reception alerts, or cross-book/library RAG)
+        const clientActions: any[] = [];
+
+        // Detect when prompt clearly needs Global Super-AI Agent tools (screen book reader, chat inspect/send, CEO escalation, attendance, multi-book RAG)
         const needsGlobalAgentTools =
-          canonicalRole === 'teacher' &&
-          /\b(davomat|attendance|keldi|kelmadi|sababli|kasal|reception|qabulxona|kutubxona|library|kitob|darslik|bet|sahifa|unit|mashq|grammar|vocab|lug['’`]?at|ielts|reading|listening|dictation|diktant)\b/i.test(
+          (canonicalRole === 'teacher' || canonicalRole === 'admin') &&
+          /(davomat|attendance|keldi|kelmadi|sababli|kasal|reception|qabulxona|kutubxona|library|kitob|darslik|bet|sahifa|unit|mashq|grammar|vocab|lug['’`]?at|ielts|reading|listening|dictation|diktant|ochib\s+ber|ekran\w*\s+och|xabar\s+yubor|chat\w*\s+(yoz|tekshir)|ceo|direktor|rahbar|murojaat)/i.test(
             effectivePrompt
           );
 
@@ -1473,7 +1475,10 @@ async function startServer() {
             nimMessages.push({ role: 'user', content: userPayload });
 
             const task = shouldUseReasoningTask(effectivePrompt, mode) ? 'reasoning' : 'chat';
-            const tools = canonicalRole === 'teacher' ? getBisToolDefinitions() : undefined;
+            const tools =
+              canonicalRole === 'teacher' || canonicalRole === 'admin'
+                ? getBisToolDefinitions()
+                : undefined;
 
             const loopResult = await runNvidiaToolLoop({
               task,
@@ -1481,11 +1486,12 @@ async function startServer() {
               maxTokens: adaptiveMode === 'casual_short' ? 320 : task === 'reasoning' ? 1600 : 1100,
               temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
               tools,
-              maxRounds: 3,
+              maxRounds: 4,
               onExecuteTool: async (tc) => {
                 const execRes = await executeGlobalChatTool(tc, {
                   teacherId: teacherUuid,
                   teacherName: String(user.name || "O'qituvchi"),
+                  teacherCode: String(user.id || user.display_code || ''),
                   activeGroupId: groupId,
                   activeBookId: bookId,
                   activeUnit: activeUnitResolved,
@@ -1500,6 +1506,9 @@ async function startServer() {
                 }
                 if (execRes.thinkingStep) {
                   thinkingSteps.push(execRes.thinkingStep);
+                }
+                if (Array.isArray(execRes.clientActions) && execRes.clientActions.length > 0) {
+                  clientActions.push(...execRes.clientActions);
                 }
                 return execRes.modelSummary;
               },
@@ -1574,6 +1583,7 @@ async function startServer() {
           ok: true,
           reply: replyText,
           actionsExecuted,
+          clientActions,
           citations,
           sources: citations,
           thinkingSteps,

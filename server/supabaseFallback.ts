@@ -54,6 +54,11 @@ import {
   getNotifTagColor,
 } from './notificationScheduler.ts';
 import { broadcastWsEvent, getOnlineUserIds, getWsClientCount } from './wsHub.ts';
+import {
+  computeNextUserReaction,
+  isMessageHiddenForUser,
+  resolveMessageDeletePermission,
+} from './chatPermissions.ts';
 
 export {
   buildUnmarkedSummary,
@@ -1070,7 +1075,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   };
 
   for (const msg of allGroupMsgs) {
-    if (boolVal(msg.is_deleted, false)) continue;
+    if (isMessageHiddenForUser(msg, currentTeacherUUID)) continue;
     const gid = strVal(msg.group_id);
     const grp = groupByUUID.get(gid);
     if (!grp && !isCenterWide) continue;
@@ -1112,7 +1117,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   }
 
   for (const msg of allDirectMsgs) {
-    if (boolVal(msg.is_deleted, false)) continue;
+    if (isMessageHiddenForUser(msg, currentTeacherUUID)) continue;
     const msgId = strVal(msg.message_id);
     const senderUUID = firstNonEmpty(msg.sender_user_id, msg.sender_id);
     const convId = strVal(msg.conversation_id);
@@ -2336,7 +2341,8 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       }
     }
 
-    const ordered = rows.slice().reverse();
+    const visibleRows = rows.filter((r) => !isMessageHiddenForUser(r, teacherUUID));
+    const ordered = visibleRows.slice().reverse();
     const senderIds = Array.from(
       new Set(ordered.map((r) => firstNonEmpty(r.sender_user_id, r.sender_id)).filter(Boolean))
     );
@@ -2496,13 +2502,16 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
     if (method === 'DELETE') {
       const nowIso = new Date().toISOString();
-      // 1. Fetch existing row so we can archive it cleanly before hiding from active chat
+      const requestedScope = firstNonEmpty(req.query.scope, body.scope, 'everyone');
+
+      // 1. Fetch message row regardless of author so permission resolver can distinguish
+      // author vs privileged group moderator vs non-author self-delete
       const [existingGroupRows, existingDirectRows] = await Promise.all([
         sbOptionalGet(
-          `group_contextual_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}&select=*&limit=1`
+          `group_contextual_messages?message_id=eq.${encodeURIComponent(msgId)}&select=*&limit=1`
         ),
         sbOptionalGet(
-          `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&sender_user_id=eq.${encodeURIComponent(teacherUUID)}&select=*&limit=1`
+          `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&select=*&limit=1`
         ),
       ]);
 
@@ -2513,72 +2522,140 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
           ? 'direct_messages'
           : null;
 
-      let archived = false;
-      if (existingRow && sourceTable) {
-        const meta = existingRow.media_meta && typeof existingRow.media_meta === 'object' ? existingRow.media_meta : {};
-        const archiveRes = await sbRest(
-          'POST',
-          'chat_messages_archive',
-          {
-            source_table: sourceTable,
-            original_message_id: msgId,
-            chat_key: chatKey,
-            group_id: existingRow.group_id || null,
-            conversation_id: existingRow.conversation_id || null,
-            sender_user_id: existingRow.sender_user_id || teacherUUID,
-            recipient_user_id: existingRow.recipient_user_id || null,
-            message_type: firstNonEmpty(existingRow.message_type, 'text'),
-            message_text: strVal(existingRow.message_text),
-            media_url: existingRow.media_url || null,
-            storage_path: firstNonEmpty(existingRow.storage_path, meta.storage_path, meta.storagePath) || null,
-            media_meta: meta,
-            is_edited: boolVal(existingRow.is_edited, false),
-            edited_at: existingRow.edited_at || null,
-            original_created_at: existingRow.created_at || null,
-            deleted_by: teacherUUID,
-            deleted_at: nowIso,
-          },
-          'return=minimal'
-        );
-        archived = archiveRes.ok;
-      }
-
-      // 2. Soft-delete (marks is_deleted = true, deleted_at, deleted_by — always archived in DB!)
-      const [gRes, dRes] = await Promise.all([
-        adaptivePatch('group_contextual_messages', {
-          is_deleted: true,
-          deleted_at: nowIso,
-          deleted_by: teacherUUID,
-        }),
-        adaptivePatch('direct_messages', {
-          is_deleted: true,
-          deleted_at: nowIso,
-          deleted_by: teacherUUID,
-        }),
-      ]);
-
-      const deletedRow =
-        (gRes.ok && Array.isArray(gRes.data) && gRes.data[0]) ||
-        (dRes.ok && Array.isArray(dRes.data) && dRes.data[0]) ||
-        null;
-
-      if (!deletedRow && !gRes.ok && !dRes.ok) {
-        sbWriteOrFail(res, gRes, 'DELETE /api/chat/messages', "Xabarni o'chirib bo'lmadi");
+      if (!existingRow || !sourceTable) {
+        res.json({
+          ok: true,
+          deletedId: msgId,
+          scope: requestedScope === 'me' ? 'me' : 'everyone',
+          archived: false,
+          message: "Xabar allaqachon o'chirilgan",
+        });
         return true;
       }
+
+      const senderUuid = firstNonEmpty(existingRow.sender_user_id, existingRow.sender_id);
+      const isAuthor = senderUuid === teacherUUID;
+      const isGroupChat = sourceTable === 'group_contextual_messages';
+      const perm = resolveMessageDeletePermission({
+        isAuthor,
+        isGroupChat,
+        userRole,
+        requestedScope,
+      });
+
+      if (!perm.allowed) {
+        res.status(403).json({
+          ok: false,
+          error: "Bu xabarni o'chirishga ruxsat yo'q",
+        });
+        return true;
+      }
+
+      // Scope = 'me': hide ONLY for current user via deleted_for_user_ids (no global delete, no WS broadcast!)
+      if (perm.effectiveScope === 'me') {
+        const currentHidden = Array.isArray(existingRow.deleted_for_user_ids)
+          ? existingRow.deleted_for_user_ids.map((id: any) => strVal(id)).filter(Boolean)
+          : [];
+        const nextHidden = Array.from(new Set([...currentHidden, teacherUUID]));
+        const hideRes = await sbRest<any[]>(
+          'PATCH',
+          `${sourceTable}?message_id=eq.${encodeURIComponent(msgId)}`,
+          { deleted_for_user_ids: nextHidden },
+          'return=representation'
+        );
+        if (!hideRes.ok && !isMissingColumnErr(hideRes.errorText)) {
+          sbWriteOrFail(res, hideRes, 'DELETE /api/chat/messages (scope=me)', "Xabarni o'chirib bo'lmadi");
+          return true;
+        }
+        res.json({
+          ok: true,
+          deletedId: msgId,
+          scope: 'me',
+          archived: false,
+          message: "Xabar faqat sizning oynangizdan o'chirildi",
+        });
+        return true;
+      }
+
+      // Scope = 'everyone': archive first, then soft-delete globally
+      let archived = false;
+      const meta = existingRow.media_meta && typeof existingRow.media_meta === 'object' ? existingRow.media_meta : {};
+      const archiveRes = await sbRest(
+        'POST',
+        'chat_messages_archive',
+        {
+          source_table: sourceTable,
+          original_message_id: msgId,
+          chat_key: chatKey,
+          group_id: existingRow.group_id || null,
+          conversation_id: existingRow.conversation_id || null,
+          sender_user_id: existingRow.sender_user_id || teacherUUID,
+          recipient_user_id: existingRow.recipient_user_id || null,
+          message_type: firstNonEmpty(existingRow.message_type, 'text'),
+          message_text: strVal(existingRow.message_text),
+          media_url: existingRow.media_url || null,
+          storage_path: firstNonEmpty(existingRow.storage_path, meta.storage_path, meta.storagePath) || null,
+          media_meta: meta,
+          is_edited: boolVal(existingRow.is_edited, false),
+          edited_at: existingRow.edited_at || null,
+          original_created_at: existingRow.created_at || null,
+          deleted_by: teacherUUID,
+          deleted_at: nowIso,
+        },
+        'return=minimal'
+      );
+      archived = archiveRes.ok;
+
+      const patchPayload: Record<string, any> = {
+        is_deleted: true,
+        deleted_at: nowIso,
+        deleted_by: teacherUUID,
+      };
+      let delRes = await sbRest<any[]>(
+        'PATCH',
+        `${sourceTable}?message_id=eq.${encodeURIComponent(msgId)}`,
+        patchPayload,
+        'return=representation'
+      );
+      for (let retry = 0; retry < 3 && !delRes.ok && isMissingColumnErr(delRes.errorText); retry++) {
+        const m =
+          delRes.errorText.match(/Could not find the '([^']+)' column/i) ||
+          delRes.errorText.match(/column "([^"]+)" of relation/i);
+        if (m && m[1] && m[1] in patchPayload && m[1] !== 'is_deleted') {
+          delete patchPayload[m[1]];
+          delRes = await sbRest<any[]>(
+            'PATCH',
+            `${sourceTable}?message_id=eq.${encodeURIComponent(msgId)}`,
+            patchPayload,
+            'return=representation'
+          );
+        } else {
+          break;
+        }
+      }
+
+      if (!delRes.ok) {
+        sbWriteOrFail(res, delRes, 'DELETE /api/chat/messages', "Xabarni o'chirib bo'lmadi");
+        return true;
+      }
+
+      const deletedRow = Array.isArray(delRes.data) && delRes.data[0] ? delRes.data[0] : null;
 
       broadcastWsEvent('chat:deleted', {
         chatKey,
         messageId: msgId,
+        scope: 'everyone',
         deletedAt: nowIso,
+        deletedBy: teacherUUID,
         archived: archived || Boolean(deletedRow),
       });
 
       res.json({
         ok: true,
         deletedId: msgId,
+        scope: 'everyone',
         archived: archived || Boolean(deletedRow),
-        message: "Xabar o'chirildi va arxivga saqlandi",
+        message: "Xabar hamma uchun o'chirildi va arxivga saqlandi",
       });
       return true;
     }
@@ -2586,6 +2663,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   const chatReactMatch = pathname.match(/^\/api\/chat\/([^/]+)\/messages\/([^/]+)\/reactions$/);
   if (method === 'POST' && chatReactMatch) {
+    const chatKey = decodeURIComponent(chatReactMatch[1]);
     const msgId = decodeURIComponent(chatReactMatch[2]);
     const emoji = firstNonEmpty(body.emoji, body.value);
     const kind = firstNonEmpty(body.kind, 'emoji');
@@ -2593,27 +2671,40 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       res.status(400).json({ ok: false, error: 'Reaksiya tanlanmadi' });
       return true;
     }
+
+    // Fetch ALL existing reactions by this user on this message to enforce strict 1 person = 1 sticker
     const existing = await sbOptionalGet(
-      `message_reactions?user_id=eq.${encodeURIComponent(teacherUUID)}&reaction_value=eq.${encodeURIComponent(emoji)}&or=(group_message_id.eq.${encodeURIComponent(msgId)},direct_message_id.eq.${encodeURIComponent(msgId)})&limit=1`
+      `message_reactions?user_id=eq.${encodeURIComponent(teacherUUID)}&or=(group_message_id.eq.${encodeURIComponent(msgId)},direct_message_id.eq.${encodeURIComponent(msgId)})&select=reaction_id,reaction_value&limit=20`
     );
-    let added = false;
-    if (existing.length > 0) {
+    const plan = computeNextUserReaction(
+      existing.map((row: any) => ({
+        id: strVal(row.reaction_id),
+        emoji: strVal(row.reaction_value),
+      })),
+      emoji
+    );
+
+    // Delete any previous reaction(s) by this user on this message
+    for (const delId of plan.toDeleteIds) {
       const delRes = await sbRest(
         'DELETE',
-        `message_reactions?reaction_id=eq.${encodeURIComponent(strVal(existing[0].reaction_id))}`,
+        `message_reactions?reaction_id=eq.${encodeURIComponent(delId)}`,
         undefined,
         'return=minimal'
       );
-      if (!sbWriteOrFail(res, delRes, 'DELETE message_reactions', "Reaksiyani o'chirib bo'lmadi")) {
+      if (!sbWriteOrFail(res, delRes, 'DELETE message_reactions', "Reaksiyani yangilab bo'lmadi")) {
         return true;
       }
-    } else {
+    }
+
+    // Insert new reaction if added or replaced
+    if (plan.toInsertEmoji) {
       const isDirect = await sbOptionalGet(
         `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&select=message_id&limit=1`
       );
       const payload: Record<string, any> = {
         user_id: teacherUUID,
-        reaction_value: emoji,
+        reaction_value: plan.toInsertEmoji,
         reaction_kind: kind,
       };
       if (isDirect.length > 0) payload.direct_message_id = msgId;
@@ -2622,9 +2713,34 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       if (!sbWriteOrFail(res, insRes, 'POST message_reactions', "Reaksiyani saqlab bo'lmadi")) {
         return true;
       }
-      added = true;
     }
-    res.json({ ok: true, added, message: 'Reaksiya yangilandi' });
+
+    const reactedAt = new Date().toISOString();
+    broadcastWsEvent('chat:reaction', {
+      chatKey,
+      messageId: msgId,
+      emoji,
+      previousEmoji: plan.previousEmoji,
+      action: plan.action,
+      added: plan.added,
+      reactedAt,
+      user: {
+        id: teacherUUID,
+        code: strVal(user.id),
+        name: firstNonEmpty(user.name, "O'qituvchi"),
+        avatar: strVal(user.avatar),
+      },
+    });
+
+    res.json({
+      ok: true,
+      added: plan.added,
+      action: plan.action,
+      emoji,
+      previousEmoji: plan.previousEmoji,
+      reactedAt,
+      message: 'Reaksiya yangilandi',
+    });
     return true;
   }
 

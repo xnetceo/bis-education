@@ -256,6 +256,8 @@ export default function MessengerScreen() {
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,
+    typingByChat,
+    emitChatTyping,
     markChatMessagesRead,
     clearChatHistory,
     deleteChat,
@@ -757,9 +759,90 @@ export default function MessengerScreen() {
   };
 
   // Draft input helpers
+  const typingIdleTimerRef = useRef(null);
+
+  const emitActiveChatTyping = useCallback(
+    (status = 'typing') => {
+      if (!activeChat?.id || activeChat.id === 'saved') return;
+      const isDirect = activeChat.type !== 'group';
+      emitChatTyping?.(activeChat.id, status, {
+        isDirect,
+        recipientUuid: isDirect ? activeChat.uuid || undefined : undefined,
+        recipientCode: isDirect ? activeChat.id : undefined,
+      });
+      if (typingIdleTimerRef.current) {
+        clearTimeout(typingIdleTimerRef.current);
+        typingIdleTimerRef.current = null;
+      }
+      if (status === 'typing') {
+        typingIdleTimerRef.current = setTimeout(() => {
+          emitChatTyping?.(activeChat.id, 'idle', {
+            isDirect,
+            recipientUuid: isDirect ? activeChat.uuid || undefined : undefined,
+            recipientCode: isDirect ? activeChat.id : undefined,
+          });
+          typingIdleTimerRef.current = null;
+        }, 2200);
+      }
+    },
+    [activeChat, emitChatTyping]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (typingIdleTimerRef.current) {
+        clearTimeout(typingIdleTimerRef.current);
+        typingIdleTimerRef.current = null;
+      }
+    };
+  }, [activeChat?.id]);
+
+  const openDeleteConfirmForIndices = useCallback(
+    (chatObj, indices) => {
+      if (!chatObj || !Array.isArray(indices) || indices.length === 0) return;
+      const list = chatHistory[chatObj.id] || [];
+      const targetMsgs = indices.map((i) => list[i]).filter(Boolean);
+      const allMine = targetMsgs.length > 0 && targetMsgs.every((m) => Boolean(m.mine || m.me));
+      const isGroup = chatObj.type === 'group';
+      const roleNorm = String(teacher?.dbRole || teacher?.role || '').trim().toLowerCase();
+      const isPrivilegedMod = [
+        'teacher',
+        'main_teacher',
+        'support_teacher',
+        'admin',
+        'director',
+        'super_admin',
+        'owner',
+        'ceo',
+      ].includes(roleNorm);
+      const canChooseScope = allMine || (isGroup && isPrivilegedMod);
+
+      setConfirmDialog({
+        type: 'deleteMsgs',
+        chatId: chatObj.id,
+        indices,
+        allowScopeChoice: canChooseScope,
+        defaultScope: canChooseScope ? 'everyone' : 'me',
+        title: indices.length > 1 ? "Xabarlarni o'chirish" : "Xabarni o'chirish",
+        message: canChooseScope
+          ? indices.length > 1
+            ? `${indices.length} ta xabarni faqat o'zingizdan yoki hamma uchun o'chirishni tanlang.`
+            : "Ushbu xabarni faqat o'zingizdan yoki hamma uchun o'chirishni tanlang."
+          : "Boshqa foydalanuvchining xabari faqat sizning oynangizdan o'chiriladi.",
+        confirmLabel: canChooseScope ? "O'chirish" : "Faqat mendan o'chirish",
+      });
+    },
+    [chatHistory, teacher?.dbRole, teacher?.role]
+  );
+
   const pushDraftChange = useCallback(
     (nextVal) => {
       setDraftText(nextVal);
+      if (String(nextVal || '').trim()) {
+        emitActiveChatTyping('typing');
+      } else {
+        emitActiveChatTyping('idle');
+      }
       setDraftHistory((prev) => {
         const sliced = prev.slice(0, draftHistoryIdx + 1);
         const nextArr = [...sliced.slice(-24), nextVal];
@@ -767,7 +850,7 @@ export default function MessengerScreen() {
         return nextArr;
       });
     },
-    [draftHistoryIdx]
+    [draftHistoryIdx, emitActiveChatTyping]
   );
 
   const handleUndoDraft = () => {
@@ -880,11 +963,14 @@ export default function MessengerScreen() {
     setIsRecPaused(false);
     setIsRecording(true);
     startVoiceTimerLoop();
+    emitActiveChatTyping('recording_voice');
 
     if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
+            sampleRate: 48000,
+            channelCount: 1,
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
@@ -894,9 +980,9 @@ export default function MessengerScreen() {
 
         const preferredMimeTypes = [
           'audio/webm;codecs=opus',
+          'audio/ogg;codecs=opus',
           'audio/webm',
           'audio/mp4',
-          'audio/ogg;codecs=opus',
           '',
         ];
         const supportedMime =
@@ -907,9 +993,17 @@ export default function MessengerScreen() {
                 MediaRecorder.isTypeSupported(type))
           ) || '';
 
-        const recorder = supportedMime
-          ? new MediaRecorder(stream, { mimeType: supportedMime })
-          : new MediaRecorder(stream);
+        const recorderOptions = supportedMime
+          ? { mimeType: supportedMime, audioBitsPerSecond: 128000 }
+          : { audioBitsPerSecond: 128000 };
+        let recorder;
+        try {
+          recorder = new MediaRecorder(stream, recorderOptions);
+        } catch {
+          recorder = supportedMime
+            ? new MediaRecorder(stream, { mimeType: supportedMime })
+            : new MediaRecorder(stream);
+        }
 
         recMimeTypeRef.current = recorder.mimeType || supportedMime || 'audio/webm';
 
@@ -920,8 +1014,9 @@ export default function MessengerScreen() {
         };
 
         mediaRecorderRef.current = recorder;
-        recorder.start(100);
+        recorder.start(1000);
       } catch {
+        emitActiveChatTyping('idle');
         showToast("Mikrofonga ruxsat berilmadi — brauzerda mikrofon ruxsatini yoqing");
       }
     }
@@ -948,6 +1043,7 @@ export default function MessengerScreen() {
       recTimerRef.current = null;
     }
     setIsRecPaused(true);
+    emitActiveChatTyping('idle');
 
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state === 'recording') {
@@ -971,6 +1067,7 @@ export default function MessengerScreen() {
     setIsRecPaused(false);
     recStartTimeRef.current = Date.now();
     startVoiceTimerLoop();
+    emitActiveChatTyping('recording_voice');
     if (mediaRecorderRef.current?.state === 'paused') {
       try {
         mediaRecorderRef.current.resume();
@@ -1039,10 +1136,12 @@ export default function MessengerScreen() {
     setIsRecPaused(false);
     setRecSeconds(0);
     setRecCentis(0);
+    emitActiveChatTyping('idle');
   };
 
   const sendVoiceRecording = () => {
     if (!activeChat) return;
+    emitActiveChatTyping('idle');
     clearVoicePreviewAudio();
     const totalMs = isRecPaused
       ? recAccumMsRef.current
@@ -1767,11 +1866,23 @@ export default function MessengerScreen() {
                           {isPinned && <Pin size={12} className="shrink-0 text-[#8774E1]" />}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <span className="truncate text-[12px] opacity-75">
-                            {item.type === 'group'
-                              ? `${item.memberCount} a'zo (${item.onlineCount} onlayn) • ${item.lastText}`
-                              : item.lastText}
-                          </span>
+                          {typingByChat?.[item.id] ? (
+                            <span className="truncate text-[12px] font-semibold text-[#A5B4FC]">
+                              {typingByChat[item.id].status === 'recording_voice'
+                                ? item.type === 'group'
+                                  ? `${typingByChat[item.id].userName} ovoz yozmoqda...`
+                                  : 'ovoz yozmoqda...'
+                                : item.type === 'group'
+                                  ? `${typingByChat[item.id].userName} yozmoqda...`
+                                  : 'yozmoqda...'}
+                            </span>
+                          ) : (
+                            <span className="truncate text-[12px] opacity-75">
+                              {item.type === 'group'
+                                ? `${item.memberCount} a'zo (${item.onlineCount} onlayn) • ${item.lastText}`
+                                : item.lastText}
+                            </span>
+                          )}
                           {item.unreadCount > 0 && (
                             <span className="chat-unread-badge inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#8774E1] px-1.5 text-[11px] font-bold text-white">
                               {item.unreadCount}
@@ -1858,7 +1969,19 @@ export default function MessengerScreen() {
                           )}
                         </div>
                         <div id="activeChatSub" className="chat-header-sub truncate">
-                          <span>{activeChat.lastSeen || activeChat.sub}</span>
+                          {typingByChat?.[activeChat.id] ? (
+                            <span className="font-semibold text-[#A5B4FC]">
+                              {typingByChat[activeChat.id].status === 'recording_voice'
+                                ? activeChat.type === 'group'
+                                  ? `${typingByChat[activeChat.id].userName} ovoz yozmoqda...`
+                                  : 'ovoz yozmoqda...'
+                                : activeChat.type === 'group'
+                                  ? `${typingByChat[activeChat.id].userName} yozmoqda...`
+                                  : 'yozmoqda...'}
+                            </span>
+                          ) : (
+                            <span>{activeChat.lastSeen || activeChat.sub}</span>
+                          )}
                           {activeAutoDelete !== "O'chirilgan" && (
                             <span className="rounded-full bg-[#8774E1]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#A5B4FC]">
                               {activeAutoDelete}
@@ -2152,14 +2275,7 @@ export default function MessengerScreen() {
                           onRetryUpload={handleRetryPendingUpload}
                           onRetryMessage={(msgId) => retryChatMessage(activeChat.id, msgId)}
                           onDeleteMessage={(rowIdx) =>
-                            setConfirmDialog({
-                              type: 'deleteMsgs',
-                              chatId: activeChat.id,
-                              indices: [rowIdx],
-                              title: "Xabarni o'chirish",
-                              message: "Ushbu xabarni o'chirishni tasdiqlaysizmi?",
-                              confirmLabel: "O'chirish",
-                            })
+                            openDeleteConfirmForIndices(activeChat, [rowIdx])
                           }
                         />
                       );
@@ -2194,14 +2310,7 @@ export default function MessengerScreen() {
                         type="button"
                         disabled={selectedIndices.length === 0}
                         onClick={() => {
-                          setConfirmDialog({
-                            type: 'deleteMsgs',
-                            chatId: activeChat.id,
-                            indices: selectedIndices,
-                            title: "Xabarlarni o'chirish",
-                            message: `Tanlangan ${selectedIndices.length} ta xabar o'chirilsinmi?`,
-                            confirmLabel: "O'chirish",
-                          });
+                          openDeleteConfirmForIndices(activeChat, selectedIndices);
                         }}
                         className="tg-select-icon-btn danger disabled:opacity-35"
                         title="Tanlangan xabarlarni o'chirish"
@@ -2708,14 +2817,7 @@ export default function MessengerScreen() {
           onDelete={(idx) => {
             setMsgContextMenu(null);
             if (!activeChat) return;
-            setConfirmDialog({
-              type: 'deleteMsgs',
-              chatId: activeChat.id,
-              indices: [idx],
-              title: "Xabarni o'chirish",
-              message: "Ushbu xabarni o'chirishni tasdiqlaysizmi?",
-              confirmLabel: "O'chirish",
-            });
+            openDeleteConfirmForIndices(activeChat, [idx]);
           }}
         />
 
@@ -2807,10 +2909,10 @@ export default function MessengerScreen() {
         <ConfirmDialog
           dialog={confirmDialog}
           onCancel={() => setConfirmDialog(null)}
-          onConfirm={() => {
+          onConfirm={(scope = 'everyone') => {
             if (!confirmDialog) return;
             if (confirmDialog.type === 'deleteMsgs') {
-              deleteMessagesInChat(confirmDialog.chatId, confirmDialog.indices);
+              deleteMessagesInChat(confirmDialog.chatId, confirmDialog.indices, scope);
               setSelectMode(false);
               setSelectedIndices([]);
             } else if (confirmDialog.type === 'clear') {

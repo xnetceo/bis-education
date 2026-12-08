@@ -75,7 +75,14 @@ function saveIdSet(key, list) {
 }
 
 export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
-  const { aiModalOpen, setAiModalOpen, activeGroupId, groups, refreshPlatformState } = usePlatform();
+  const {
+    aiModalOpen,
+    setAiModalOpen,
+    activeGroupId,
+    groups,
+    refreshPlatformState,
+    openClassroomReader,
+  } = usePlatform();
   const activeGroup = useMemo(
     () => (Array.isArray(groups) ? groups.find((g) => g.id === activeGroupId) || null : null),
     [groups, activeGroupId]
@@ -447,8 +454,36 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           ? result.citations
           : [];
 
+      const clientActions = Array.isArray(result?.clientActions) ? result.clientActions : [];
+
       if (actionsExecuted.length > 0 && typeof refreshPlatformState === 'function') {
         refreshPlatformState().catch(() => {});
+      }
+
+      const openBookAction = clientActions.find((a) => a && a.type === 'open_book_reader');
+      if (openBookAction && typeof openClassroomReader === 'function') {
+        openClassroomReader(
+          {
+            id: openBookAction.bookId || openBookAction.catalogSlug || 'catalog-book',
+            title: openBookAction.bookTitle || 'Darslik',
+            catalogSlug: openBookAction.catalogSlug || '',
+            catalog_slug: openBookAction.catalogSlug || '',
+            storagePath: openBookAction.storagePath || '',
+            r2_key: openBookAction.storagePath || '',
+            fileUrl: openBookAction.fileUrl || '',
+            pageOffset: Number(openBookAction.pageOffset || 0),
+          },
+          {
+            initialPage: Math.max(1, Number(openBookAction.page) || 1),
+            initialPrintedPage: openBookAction.printedPage || null,
+            initialPageOffset: Number(openBookAction.pageOffset || 0),
+            catalogSlug: openBookAction.catalogSlug || '',
+            initialUnit: openBookAction.unitNumber || null,
+            initialUnitTitle: openBookAction.unitTitle || '',
+            initialUnitContext: openBookAction.unitContext || null,
+          }
+        );
+        setAiModalOpen(false);
       }
 
       if (sessionTokenRef.current === requestToken) {

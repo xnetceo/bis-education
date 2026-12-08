@@ -1,5 +1,8 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
+import { buildWebSocketUrl, getApiBaseUrl } from '../shared/utils/apiBase';
+
+export { buildWebSocketUrl };
 
 export interface RealtimePlatformEvent {
   type:
@@ -124,8 +127,7 @@ class RealtimeService {
     }
 
     try {
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProto}//${window.location.host}/api/ws?token=${encodeURIComponent(token)}`;
+      const wsUrl = buildWebSocketUrl(getApiBaseUrl(), window.location, token);
       const ws = new WebSocket(wsUrl);
       this.ws = ws;
 
@@ -340,8 +342,31 @@ class RealtimeService {
     this.sendRaw({ type: 'leave_room', room: chatId });
   }
 
-  setTyping(chatId: string, isTyping: boolean) {
-    this.sendRaw({ type: 'typing', room: chatId, payload: { chatId, isTyping } });
+  setTyping(
+    chatId: string,
+    statusOrTyping: boolean | 'typing' | 'recording_voice' | 'idle',
+    extra?: { isDirect?: boolean; recipientUuid?: string; recipientCode?: string }
+  ) {
+    const status: 'typing' | 'recording_voice' | 'idle' =
+      typeof statusOrTyping === 'string'
+        ? statusOrTyping
+        : statusOrTyping
+          ? 'typing'
+          : 'idle';
+    this.sendRaw({
+      type: 'chat:typing',
+      room: chatId,
+      payload: {
+        roomId: chatId,
+        chatKey: chatId,
+        status,
+        isTyping: status === 'typing',
+        isRecording: status === 'recording_voice',
+        isDirect: Boolean(extra?.isDirect),
+        recipientUuid: extra?.recipientUuid || undefined,
+        recipientCode: extra?.recipientCode || undefined,
+      },
+    });
   }
 
   onPlatformEvent(handler: PlatformEventHandler): () => void {

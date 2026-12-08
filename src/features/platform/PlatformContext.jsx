@@ -199,6 +199,13 @@ export function PlatformProvider({ children }) {
   const [isPlatformLoading, setIsPlatformLoading] = useState(true);
   const [platformLoadError, setPlatformLoadError] = useState('');
   const [groupUnitProgressMap, setGroupUnitProgressMap] = useState({});
+  const [typingByChat, setTypingByChat] = useState({});
+  const typingExpiryTimersRef = useRef({});
+
+  const emitChatTyping = useCallback((chatId, status = 'typing', extra = {}) => {
+    if (!chatId) return;
+    socketService.setTyping(chatId, status, extra);
+  }, []);
 
   const syncGroupUnitProgressToContext = useCallback((groupId, progressObj) => {
     const cleanGid = String(groupId || progressObj?.group_id || '').trim();
@@ -897,21 +904,46 @@ export function PlatformProvider({ children }) {
       if (evt.type === 'chat:message') {
         const rawMsg = evt.payload?.message || (evt.payload?.id ? evt.payload : null);
         const senderUuid = evt.payload?.senderUuid || rawMsg?.senderId || '';
+        const senderCode = evt.payload?.senderCode || '';
+        const recipientUuid = evt.payload?.recipientUuid || '';
+        const recipientCode = evt.payload?.recipientCode || '';
+        const isDirectEvt = Boolean(evt.payload?.isDirect);
         const isMineMsg = Boolean(
           (teacher.uuid && senderUuid && senderUuid === teacher.uuid) ||
+            (teacher.id && senderCode && senderCode === teacher.id) ||
             (!senderUuid && (rawMsg?.mine ?? rawMsg?.me))
         );
-        const chatKey = isMineMsg
-          ? evt.payload?.peerChatKey || evt.payload?.chatKey || evt.room || rawMsg?.chatKey
-          : evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
+        const isSavedSelf = Boolean(
+          isDirectEvt &&
+            teacher.uuid &&
+            senderUuid === teacher.uuid &&
+            recipientUuid === teacher.uuid
+        );
+        const chatKey = isSavedSelf
+          ? 'saved'
+          : isMineMsg
+            ? evt.payload?.peerChatKey || recipientCode || recipientUuid || evt.payload?.chatKey || evt.room || rawMsg?.chatKey
+            : isDirectEvt
+              ? senderCode || evt.payload?.chatKey || senderUuid || evt.room || rawMsg?.chatKey
+              : evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
 
         if (evt.source === 'go_ws' && chatKey && rawMsg) {
           const incoming = {
             ...rawMsg,
+            clientMsgId: rawMsg.clientMsgId || evt.payload?.clientMsgId || undefined,
             mine: isMineMsg,
             me: isMineMsg,
             status: rawMsg.status || 'sent',
           };
+          // Clear typing indicator for this chat as soon as the message arrives
+          if (!isMineMsg) {
+            setTypingByChat((prev) => {
+              if (!prev[chatKey]) return prev;
+              const next = { ...prev };
+              delete next[chatKey];
+              return next;
+            });
+          }
           setChatHistory((prev) => {
             const list = prev[chatKey] || [];
             const existingIdx = list.findIndex(
@@ -958,6 +990,55 @@ export function PlatformProvider({ children }) {
         return;
       }
 
+      if (evt.type === 'chat:typing') {
+        const p = evt.payload || {};
+        const senderUuid = String(p.senderUuid || p.userUuid || '');
+        if (teacher.uuid && senderUuid && senderUuid === teacher.uuid) return;
+        const isDirectEvt = Boolean(p.isDirect);
+        const typingChatKey = isDirectEvt
+          ? String(p.senderCode || p.chatKey || p.userId || senderUuid || '')
+          : String(p.roomId || p.chatKey || evt.room || '');
+        if (!typingChatKey) return;
+
+        const status = String(
+          p.status || (p.isRecording ? 'recording_voice' : p.isTyping === false ? 'idle' : 'typing')
+        );
+
+        if (typingExpiryTimersRef.current[typingChatKey]) {
+          clearTimeout(typingExpiryTimersRef.current[typingChatKey]);
+          delete typingExpiryTimersRef.current[typingChatKey];
+        }
+
+        if (status === 'idle') {
+          setTypingByChat((prev) => {
+            if (!prev[typingChatKey]) return prev;
+            const next = { ...prev };
+            delete next[typingChatKey];
+            return next;
+          });
+        } else {
+          setTypingByChat((prev) => ({
+            ...prev,
+            [typingChatKey]: {
+              status,
+              userName: p.userName || 'Foydalanuvchi',
+              userId: p.userId || senderUuid,
+              ts: Date.now(),
+            },
+          }));
+          typingExpiryTimersRef.current[typingChatKey] = setTimeout(() => {
+            setTypingByChat((prev) => {
+              if (!prev[typingChatKey]) return prev;
+              const next = { ...prev };
+              delete next[typingChatKey];
+              return next;
+            });
+            delete typingExpiryTimersRef.current[typingChatKey];
+          }, 4500);
+        }
+        return;
+      }
+
       if (evt.type === 'chat:read') {
         const chatKey = evt.payload?.chatKey || evt.room;
         const readIds = Array.isArray(evt.payload?.messageIds) ? evt.payload.messageIds : [];
@@ -980,7 +1061,67 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:reaction') {
-        scheduleSilentSync();
+        const p = evt.payload || {};
+        const msgId = p.messageId;
+        const emoji = p.emoji;
+        const action = p.action;
+        const reactor = p.user || {};
+        if (evt.source === 'go_ws' && msgId && emoji) {
+          let matchedChatKey = p.chatKey || evt.room || '';
+          setChatHistory((prev) => {
+            let changed = false;
+            const nextState = { ...prev };
+            for (const [k, list] of Object.entries(prev)) {
+              if (!Array.isArray(list)) continue;
+              const targetIdx = list.findIndex((m) => m.id === msgId);
+              if (targetIdx === -1) continue;
+              matchedChatKey = k;
+              changed = true;
+              const target = list[targetIdx];
+              const actorUser = {
+                id: reactor.id || 'peer',
+                name: reactor.name || 'Foydalanuvchi',
+                avatar: reactor.avatar || '',
+              };
+              const isSelfReactor = Boolean(
+                teacher.uuid && actorUser.id && actorUser.id === teacher.uuid
+              );
+              const nextReactions = applySingleUserReaction(
+                target.reactions,
+                emoji,
+                actorUser
+              ).map((bucket) => ({
+                ...bucket,
+                users: bucket.users.map((u) => ({
+                  ...u,
+                  isMine: Boolean(
+                    u.isMine ||
+                      u.id === 'me' ||
+                      (teacher.uuid && u.id === teacher.uuid) ||
+                      (isSelfReactor && u.id === actorUser.id)
+                  ),
+                })),
+              }));
+              const updatedList = [...list];
+              updatedList[targetIdx] = { ...target, reactions: nextReactions };
+              nextState[k] = updatedList;
+            }
+            return changed ? nextState : prev;
+          });
+
+          // Bump chat to top of chat list on new or replaced reaction
+          if (matchedChatKey && (action === 'added' || action === 'replaced' || p.added)) {
+            setChatMeta((prev) => ({
+              ...prev,
+              [matchedChatKey]: {
+                ...(prev[matchedChatKey] || {}),
+                lastMessageTime: Date.now(),
+              },
+            }));
+          }
+        } else {
+          scheduleSilentSync();
+        }
         return;
       }
 
@@ -3392,7 +3533,8 @@ export function PlatformProvider({ children }) {
   );
 
   const deleteMessagesInChat = useCallback(
-    async (chatId, indices) => {
+    async (chatId, indices, scope = 'everyone') => {
+      const normalizedScope = scope === 'me' ? 'me' : 'everyone';
       const prevList = chatHistory[chatId] || [];
       const toDelete = prevList.filter((_, i) => indices.includes(i));
       const remaining = prevList.filter((_, i) => !indices.includes(i));
@@ -3413,14 +3555,24 @@ export function PlatformProvider({ children }) {
       }));
 
       let failed = false;
+      let effectiveScopeUsed = normalizedScope;
       for (const item of toDelete) {
         if (item?.id && !String(item.id).startsWith('tmp-')) {
           try {
             const res = await teacherFetch(
-              `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(item.id)}`,
-              { method: 'DELETE' }
+              `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(item.id)}?scope=${encodeURIComponent(normalizedScope)}`,
+              {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ scope: normalizedScope }),
+              }
             );
-            if (!res.ok) failed = true;
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              failed = true;
+            } else if (data?.scope === 'me') {
+              effectiveScopeUsed = 'me';
+            }
           } catch {
             failed = true;
           }
@@ -3429,11 +3581,18 @@ export function PlatformProvider({ children }) {
       if (failed) {
         setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
         showToast("Xabar o'chirilmadi, qayta urinib ko'ring", 'error');
+      } else if (effectiveScopeUsed === 'me') {
+        showToast(
+          indices.length > 1
+            ? "Tanlangan xabarlar faqat sizning oynangizdan o'chirildi"
+            : "Xabar faqat sizning oynangizdan o'chirildi",
+          'success'
+        );
       } else {
         showToast(
           indices.length > 1
-            ? "Tanlangan xabarlar o'chirildi va arxivlandi"
-            : "Xabar o'chirildi va arxivlandi",
+            ? "Tanlangan xabarlar hamma uchun o'chirildi va arxivlandi"
+            : "Xabar hamma uchun o'chirildi va arxivlandi",
           'success'
         );
       }
@@ -3471,6 +3630,13 @@ export function PlatformProvider({ children }) {
         list[idx] = { ...restTarget, reactions: nextReactions };
         return { ...prev, [chatId]: list };
       });
+      setChatMeta((prev) => ({
+        ...prev,
+        [chatId]: {
+          ...(prev[chatId] || {}),
+          lastMessageTime: Date.now(),
+        },
+      }));
 
       if (targetMsg.id && !String(targetMsg.id).startsWith('tmp-') && !String(targetMsg.id).startsWith('ai-')) {
         try {
@@ -4027,6 +4193,8 @@ export function PlatformProvider({ children }) {
     editMessageInChat,
     deleteMessagesInChat,
     toggleReactionInChat,
+    typingByChat,
+    emitChatTyping,
     markChatMessagesRead,
     clearChatHistory,
     deleteChat,
