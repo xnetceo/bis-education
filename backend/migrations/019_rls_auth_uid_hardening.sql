@@ -88,7 +88,7 @@ GRANT EXECUTE ON FUNCTION private.is_bis_admin() TO authenticated;
 GRANT EXECUTE ON FUNCTION private.is_bis_reception_or_admin() TO authenticated;
 
 -- -----------------------------------------------------------------------------
--- 2. public.users — Strict Self-Row Isolation & Admin Visibility
+-- 2. public.users вЂ” Strict Self-Row Isolation & Admin Visibility
 -- -----------------------------------------------------------------------------
 DO $$
 BEGIN
@@ -311,11 +311,11 @@ BEGIN
       FOR SELECT
       TO authenticated
       USING (
-        author_id = (SELECT private.current_bis_user_id())
+        teacher_id = (SELECT private.current_bis_user_id())
         OR (SELECT private.is_bis_admin())
         OR EXISTS (
           SELECT 1 FROM public.library_books b
-          WHERE b.id = library_book_comments.book_id
+          WHERE b.id::text = library_book_comments.book_id::text
             AND (b.is_center_book = TRUE OR b.teacher_id = (SELECT private.current_bis_user_id()))
         )
       );
@@ -325,7 +325,7 @@ BEGIN
       ON public.library_book_comments
       FOR INSERT
       TO authenticated
-      WITH CHECK (author_id = (SELECT private.current_bis_user_id()));
+      WITH CHECK (teacher_id = (SELECT private.current_bis_user_id()));
 
     DROP POLICY IF EXISTS library_book_comments_delete_own ON public.library_book_comments;
     CREATE POLICY library_book_comments_delete_own
@@ -333,7 +333,7 @@ BEGIN
       FOR DELETE
       TO authenticated
       USING (
-        author_id = (SELECT private.current_bis_user_id())
+        teacher_id = (SELECT private.current_bis_user_id())
         OR (SELECT private.is_bis_admin())
       );
   END IF;
@@ -393,7 +393,7 @@ BEGIN
       FOR ALL
       TO authenticated
       USING (
-        student_id = (SELECT private.current_bis_user_id())
+        student_id::text = (SELECT private.current_bis_user_id())::text
         OR (SELECT private.is_bis_admin())
         OR EXISTS (
           SELECT 1 FROM public.homework_assignments a
@@ -402,7 +402,7 @@ BEGIN
         )
       )
       WITH CHECK (
-        student_id = (SELECT private.current_bis_user_id())
+        student_id::text = (SELECT private.current_bis_user_id())::text
         OR (SELECT private.is_bis_admin())
         OR EXISTS (
           SELECT 1 FROM public.homework_assignments a
@@ -589,8 +589,7 @@ BEGIN
       FOR SELECT
       TO authenticated
       USING (
-        teacher_id = (SELECT private.current_bis_user_id())
-        OR (SELECT private.is_bis_admin())
+        (SELECT private.is_bis_admin())
         OR EXISTS (
           SELECT 1 FROM public.library_books b
           WHERE b.id = book_unit_kits.book_id
@@ -604,12 +603,20 @@ BEGIN
       FOR ALL
       TO authenticated
       USING (
-        teacher_id = (SELECT private.current_bis_user_id())
-        OR (SELECT private.is_bis_admin())
+        (SELECT private.is_bis_admin())
+        OR EXISTS (
+          SELECT 1 FROM public.library_books b
+          WHERE b.id = book_unit_kits.book_id
+            AND b.teacher_id = (SELECT private.current_bis_user_id())
+        )
       )
       WITH CHECK (
-        teacher_id = (SELECT private.current_bis_user_id())
-        OR (SELECT private.is_bis_admin())
+        (SELECT private.is_bis_admin())
+        OR EXISTS (
+          SELECT 1 FROM public.library_books b
+          WHERE b.id = book_unit_kits.book_id
+            AND b.teacher_id = (SELECT private.current_bis_user_id())
+        )
       );
   END IF;
 

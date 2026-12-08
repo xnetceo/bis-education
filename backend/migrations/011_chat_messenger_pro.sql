@@ -1,10 +1,6 @@
--- ============================================================================
+﻿-- ============================================================================
 -- BIS Education — Messenger / Chat Production Schema v2 (011)
--- Safe, idempotent migration:
---   1. Edit/Delete/R2-Storage/Waveform metadata on group & direct messages
---   2. Dedicated chat_messages_archive table so deleted messages & voice/media
---      are safely archived instead of permanently disappearing without audit
---   3. High-scale composite indexes for 100s–10,000s concurrent users
+-- Safe, idempotent migration with recipient_user_id backfill
 -- ============================================================================
 
 -- 1. Extend group_contextual_messages
@@ -18,8 +14,9 @@ ALTER TABLE IF EXISTS public.group_contextual_messages
   ADD COLUMN IF NOT EXISTS media_meta JSONB NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS client_msg_id TEXT;
 
--- 2. Extend direct_messages
+-- 2. Extend direct_messages (including recipient_user_id if missing on legacy schema)
 ALTER TABLE IF EXISTS public.direct_messages
+  ADD COLUMN IF NOT EXISTS recipient_user_id UUID,
   ADD COLUMN IF NOT EXISTS is_edited BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -28,6 +25,30 @@ ALTER TABLE IF EXISTS public.direct_messages
   ADD COLUMN IF NOT EXISTS storage_path TEXT,
   ADD COLUMN IF NOT EXISTS media_meta JSONB NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS client_msg_id TEXT;
+
+-- Backfill recipient_user_id for existing DMs from direct_conversations (if available)
+DO $$
+BEGIN
+  IF to_regclass('public.direct_messages') IS NOT NULL
+     AND to_regclass('public.direct_conversations') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'direct_messages' AND column_name = 'conversation_id'
+     )
+     AND EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'direct_messages' AND column_name = 'sender_user_id'
+     ) THEN
+    UPDATE public.direct_messages dm
+    SET recipient_user_id = CASE
+      WHEN dc.user_low_id = dm.sender_user_id THEN dc.user_high_id
+      ELSE dc.user_low_id
+    END
+    FROM public.direct_conversations dc
+    WHERE dm.conversation_id = dc.conversation_id
+      AND dm.recipient_user_id IS NULL;
+  END IF;
+END $$;
 
 -- 3. Dedicated Archive table for deleted messages (voice, photos, files, text)
 CREATE TABLE IF NOT EXISTS public.chat_messages_archive (
@@ -51,7 +72,7 @@ CREATE TABLE IF NOT EXISTS public.chat_messages_archive (
   deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. High-scale composite indexes (pagination, unread counts, archive lookups)
+-- 4. High-scale composite indexes
 CREATE INDEX IF NOT EXISTS idx_group_msgs_group_active_created
   ON public.group_contextual_messages (group_id, created_at DESC)
   WHERE is_deleted = FALSE;
@@ -75,7 +96,7 @@ CREATE INDEX IF NOT EXISTS idx_chat_archive_sender
 CREATE INDEX IF NOT EXISTS idx_chat_archive_original_msg
   ON public.chat_messages_archive (original_message_id);
 
--- 5. Enable RLS on archive table (owner/admin readable, service_role bypasses)
+-- 5. Enable RLS on archive table
 ALTER TABLE public.chat_messages_archive ENABLE ROW LEVEL SECURITY;
 
 DO $$
