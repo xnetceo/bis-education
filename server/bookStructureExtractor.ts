@@ -180,7 +180,7 @@ export function parseTocTextToUnits(
 
     // Pattern A: "Unit 1 Present Simple .... page 4" or "Lesson 2: Daily Life 12"
     let m = line.match(
-      /^(?:unit|module|chapter|lesson|topic)\s+(\d{1,2})\b\s*[:.\-–—)]?\s*(.*?)\s*(?:\.{2,}|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
+      /^(?:unit|module|chapter|lesson|topic)\s+(\d{1,2})\b\s*[:.\-–—)]?\s*(.*?)\s*(?:\.{2,}\s*|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
     );
     if (m) {
       const uNum = Number(m[1]);
@@ -207,7 +207,7 @@ export function parseTocTextToUnits(
 
     // Pattern B: "1 This is Me! page 4" or "2. On the Farm! 10" (Laser / Grammarway / Round-Up / Murphy)
     m = line.match(
-      /^(\d{1,2})\s*[.)\-–—:]?\s+([A-Za-z][A-Za-z0-9\s,'’!\-/&()?:]{2,90}?)\s*(?:\.{2,}|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
+      /^(\d{1,2})\s*[.)\-–—:]?\s+([A-Za-z][A-Za-z0-9\s,'’!\-/&()?:]{2,90}?)\s*(?:\.{2,}\s*|\s+)(?:(?:page|p\.?|bet)\s*)?(\d{1,3})$/i
     );
     if (m) {
       const uNum = Number(m[1]);
