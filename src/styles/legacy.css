@@ -791,14 +791,15 @@ body.theme-dark .workspace-wrap,
 body.theme-dark .main-stage,
 html.dark .workspace-wrap,
 html.dark .main-stage {
-  background-color: #0E1116 !important;
+  background-color: #0B0D12 !important;
   background-image: none !important;
 }
 
 body.theme-dark .top-header,
 html.dark .top-header {
-  background: rgba(14, 17, 22, 0.88) !important;
-  backdrop-filter: blur(16px) !important;
+  background: #0B0D12 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
 }
 
@@ -813,71 +814,72 @@ body.theme-dark .service-action-card,
 body.theme-dark .kpi-capsule-btn,
 body.theme-dark .icon-action-btn,
 body.theme-dark .group-tab-btn {
-  background: #151922 !important;
+  background: #12151E !important;
   border-color: rgba(255, 255, 255, 0.08) !important;
-  color: #F1F5F9 !important;
+  color: #F3F4F6 !important;
 }
 
 body.theme-dark .gradebook-table th {
-  background: #1B2130 !important;
-  color: #94A3B8 !important;
+  background: #161A24 !important;
+  color: #9CA3AF !important;
   border-color: rgba(255, 255, 255, 0.08) !important;
 }
 body.theme-dark .gradebook-table td {
   border-color: rgba(255, 255, 255, 0.06) !important;
 }
-/* GLASSMORPHISM TOPBAR VA SIDEBAR */
+
+/* MATTE SOLID TOPBAR (ZERO BLURRY GLASSMORPHISM) */
 .top-header {
-  background: rgba(255, 255, 255, 0.84) !important;
-  backdrop-filter: blur(16px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  background: #FFFFFF !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
-/* PRUJINALI GRADIENT TUGMALAR (CONTAINER + LINEARGRADIENT + RADIUS 16PX + BLUR 20 OFFSET 0,8) */
+/* CRISP MATTE ACTION BUTTONS (ZERO NEON GLOW) */
 .btn-indigo, .btn-green {
-  border-radius: 16px !important;
-  padding: 10px 18px !important;
-  font-weight: 700 !important;
+  border-radius: 10px !important;
+  padding: 8px 14px !important;
+  font-weight: 600 !important;
   letter-spacing: -0.01em;
   position: relative;
   overflow: hidden;
-  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.24s ease !important;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.12s ease !important;
 }
 .btn-indigo {
-  background: linear-gradient(135deg, #4F46E5 0%, #6366F1 55%, #8B5CF6 100%) !important;
+  background: #4F46E5 !important;
   color: #FFFFFF !important;
-  box-shadow: 0 8px 20px rgba(79, 70, 229, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+  border: 1px solid #4338CA !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
 }
 .btn-indigo:hover {
-  transform: translateY(-2.5px) scale(1.01) !important;
-  box-shadow: 0 14px 28px rgba(79, 70, 229, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
+  background: #4338CA !important;
+  transform: none !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12) !important;
 }
 .btn-indigo:active, .btn-green:active, .btn-outline:active {
-  transform: scale(0.95) !important;
+  transform: scale(0.98) !important;
 }
 .btn-green {
-  background: linear-gradient(135deg, #059669 0%, #10B981 60%, #34D399 100%) !important;
+  background: #059669 !important;
   color: #FFFFFF !important;
-  box-shadow: 0 8px 20px rgba(16, 185, 129, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25) !important;
+  border: 1px solid #047857 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+.btn-green:hover {
+  background: #047857 !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12) !important;
 }
 
-/* "FONAR" EFFEKTI (SPOTLIGHT CURSOR GLOW) VA BENTO GRID KARTOCHKALAR */
+/* CLEAN MATTE CARDS (ZERO SPOTLIGHT GLOW) */
 .card-box, .status-card, .xray-card, .group-overview-card, .service-action-card {
   position: relative;
   overflow: hidden;
-  border-radius: 20px !important;
-  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.26s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.26s ease !important;
-  will-change: transform;
+  border-radius: 14px !important;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease !important;
 }
 .card-box::before, .status-card::before, .xray-card::before, .group-overview-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(360px circle at var(--mouse-x, -500px) var(--mouse-y, -500px), rgba(99, 102, 241, 0.14), transparent 70%);
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0;
-  transition: opacity 0.25s ease;
+  display: none !important;
+  content: none !important;
 }
 .card-box:hover::before, .status-card:hover::before, .xray-card:hover::before, .group-overview-card:hover::before {
   opacity: 1;
@@ -973,20 +975,21 @@ body.theme-dark .gradebook-table td {
    2-RASMDAGI ASL YORQIN CHUQUR BINAFSHA-INDIGO TUGMALAR VA INTER NATION BENTO ISH STOLI
    ========================================================================== */
 body:not(.theme-dark), body:not(.theme-dark) .workspace-wrap, body:not(.theme-dark) .main-stage {
-  background-color: #F4F5F7 !important;
+  background-color: #F8F9FB !important;
   background-image: none !important;
 }
 
 .btn-indigo {
-  background: linear-gradient(135deg, #2E1065 0%, #4338CA 100%) !important;
+  background: #4F46E5 !important;
   color: #FFFFFF !important;
-  border-radius: 12px !important;
-  box-shadow: 0 6px 18px rgba(46, 16, 101, 0.32) !important;
+  border-radius: 10px !important;
+  border: 1px solid #4338CA !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
 }
 .btn-indigo:hover {
-  background: linear-gradient(135deg, #3B1BDB 0%, #4F46E5 100%) !important;
-  transform: translateY(-2px) !important;
-  box-shadow: 0 10px 24px rgba(67, 56, 202, 0.42) !important;
+  background: #4338CA !important;
+  transform: none !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12) !important;
 }
 
 /* INTER NATION USLUBIDAGI KUNLAR VA GURUHLAR TABLARI (EZADI — SHU YERNING O'ZIDA OCHILADI) */

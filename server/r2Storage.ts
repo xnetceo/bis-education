@@ -196,9 +196,10 @@ export function getR2Config(env: NodeJS.ProcessEnv = process.env): R2Config {
       env.CF_R2_SECRET_ACCESS_KEY ||
       env.S3_SECRET_ACCESS_KEY
   );
-  const bucketName = cleanEnvVal(
+  const rawBucketName = cleanEnvVal(
     env.R2_BUCKET_NAME || env.R2_BUCKET || env.CLOUDFLARE_R2_BUCKET_NAME || env.CLOUDFLARE_R2_BUCKET || env.CF_R2_BUCKET
   );
+  const bucketName = rawBucketName.replace(/^<([a-z0-9][a-z0-9.-]{1,61}[a-z0-9])>$/i, '$1');
   const rawEndpoint = cleanEnvVal(
     env.R2_ENDPOINT || env.R2_ENDPOINT_URL || env.R2_S3_ENDPOINT || env.CLOUDFLARE_R2_ENDPOINT || env.CF_R2_ENDPOINT
   );

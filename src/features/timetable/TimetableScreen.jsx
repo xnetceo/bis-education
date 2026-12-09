@@ -3,6 +3,7 @@ import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCir
 import { usePlatform } from '../platform/PlatformContext';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
 import { findGroupTimeConflict } from '../finance/financeUtils';
+import Select from '../../shared/components/ui/Select';
 
 const DAYS_ROWS = [
   {
@@ -455,16 +456,16 @@ export default function TimetableScreen() {
                   />
                 </label>
 
-                <label className="tt-field">
+                <div className="tt-field">
                   <span>Daraja</span>
-                  <select value={newLevel} onChange={(e) => setNewLevel(e.target.value)}>
-                    {LEVEL_OPTIONS.map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {lvl}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  <Select
+                    ariaLabel="Daraja"
+                    fullWidth
+                    value={newLevel}
+                    onChange={(val) => setNewLevel(val)}
+                    options={LEVEL_OPTIONS}
+                  />
+                </div>
               </div>
 
               <div className="tt-form-grid-2">
@@ -503,13 +504,13 @@ export default function TimetableScreen() {
                       Tanlangan kunlarda standart bo&apos;sh vaqt qolmadi — «Boshqa vaqt» ni bosing.
                     </div>
                   ) : (
-                    <select value={newTime} onChange={(e) => setNewTime(e.target.value)}>
-                      {availableTimeSlots.map((slot) => (
-                        <option key={slot} value={slot}>
-                          {slot}
-                        </option>
-                      ))}
-                    </select>
+                    <Select
+                      ariaLabel="Dars vaqti"
+                      fullWidth
+                      value={newTime}
+                      onChange={(val) => setNewTime(val)}
+                      options={availableTimeSlots}
+                    />
                   )}
                 </div>
 

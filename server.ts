@@ -79,6 +79,7 @@ import {
 import { registerPdfRenderRoutes } from './server/pdfRenderService.ts';
 import { registerBookPageAiRoutes } from './server/bookPageAiRoutes.ts';
 import { registerCatalogBooksRoutes } from './server/catalogBooksRoutes.ts';
+import { registerDecisionsRoutes } from './server/decisionsRoutes.ts';
 
 function resolveServerPort(): number {
   const argv = process.argv.slice(2);
@@ -1874,6 +1875,11 @@ async function startServer() {
   // Register Centralized 10-Book Catalog & Admin R2 PDF Manager routes
   registerCatalogBooksRoutes(app, {
     resolveSupabaseConfig: resolveSupabaseStorageConfig,
+    verifyBearerWithGo,
+  });
+
+  // Register Gemini Decision 1 calibrated homework rubric scoring & triage route
+  registerDecisionsRoutes(app, {
     verifyBearerWithGo,
   });
 

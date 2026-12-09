@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from '../../features/platform/PlatformContext';
@@ -24,61 +24,31 @@ import {
   Moon,
   Sun,
   Users,
-  GraduationCap,
   LogOut,
   Home,
   MessageCircle,
   User,
   X,
   ChevronDown,
-  Award,
-  CheckCircle2,
-  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
   Layers,
   Search,
-  Check,
+  Menu,
+  Plus,
+  Sparkles,
 } from 'lucide-react';
 
-const NAV_ITEMS = [
-  { id: 'home', label: 'Bosh sahifa', icon: LayoutDashboard, path: '/app/home' },
-  { id: 'journal', label: 'Jurnal', icon: ClipboardCheck, path: '/app/journal' },
-  {
-    id: 'students',
-    label: "O'quvchilar",
-    icon: Users,
-    path: '/app/students/list',
-    children: [
-      { id: 'students-groups', label: 'Guruhlar', icon: Layers, path: '/app/students/groups' },
-      { id: 'students-list', label: "Barcha o'quvchilar", icon: GraduationCap, path: '/app/students/list' },
-      { id: 'students-top', label: "A'lochilar", icon: Award, path: '/app/students/top' },
-    ],
-  },
-  {
-    id: 'finance',
-    label: 'Moliya',
-    icon: Wallet,
-    path: '/app/finance/paid',
-    children: [
-      { id: 'finance-paid', label: "To'laganlar", icon: CheckCircle2, path: '/app/finance/paid' },
-      { id: 'finance-debtors', label: 'Qarzdorlar', icon: AlertTriangle, path: '/app/finance/debtors' },
-      { id: 'finance-salary', label: 'Oylik daromad', icon: Coins, path: '/app/finance/salary' },
-    ],
-  },
-  { id: 'my-lessons', label: 'Darslarim', icon: BookMarked, path: '/app/my-lessons' },
-  { id: 'lessons', label: 'Kutubxona', icon: BookOpen, path: '/app/lessons' },
-  { id: 'homework', label: 'Uyga vazifalar', icon: ClipboardList, path: '/app/homework' },
-  { id: 'timetable', label: 'Dars jadvali', icon: Calendar, path: '/app/timetable' },
-  { id: 'messages', label: 'Xabarlar', icon: MessageSquare, path: '/app/messages' },
-  { id: 'ranking', label: 'Reyting', icon: Trophy, path: '/app/ranking' },
-];
+const GROUP_DOT_COLORS = ['#4F46E5', '#059669', '#D97706', '#E11D48', '#0284C7', '#7C3AED'];
+const AVATAR_BG_COLORS = ['#4F46E5', '#059669', '#D97706', '#0284C7', '#7C3AED', '#DC2626'];
 
 const SCREEN_TITLES_MAP = {
   '/app/home': 'Bosh sahifa',
   '/app/journal': 'Jurnal',
   '/app/students': "O'quvchilar",
-  '/app/students/groups': "O'quvchilar • Guruhlar",
+  '/app/students/groups': 'Guruhlar',
   '/app/students/list': "O'quvchilar",
-  '/app/students/top': "O'quvchilar • A'lochilar",
+  '/app/students/top': "A'lochilar",
   '/app/finance': 'Moliya',
   '/app/finance/paid': "Moliya • To'laganlar",
   '/app/finance/debtors': 'Moliya • Qarzdorlar',
@@ -94,15 +64,52 @@ const SCREEN_TITLES_MAP = {
   '/app/cabinet': 'Kabinet',
 };
 
+const QUICK_SEARCH_ROUTES = [
+  { id: 'home', label: 'Bosh sahifa', path: '/app/home', icon: LayoutDashboard },
+  { id: 'my-lessons', label: 'Darslarim', path: '/app/my-lessons', icon: BookMarked },
+  { id: 'journal', label: 'Jurnal', path: '/app/journal', icon: ClipboardCheck },
+  { id: 'timetable', label: 'Dars jadvali', path: '/app/timetable', icon: Calendar },
+  { id: 'messages', label: 'Xabarlar', path: '/app/messages', icon: MessageSquare },
+  { id: 'students', label: "O'quvchilar", path: '/app/students/list', icon: Users },
+  { id: 'homework', label: 'Uyga vazifalar', path: '/app/homework', icon: ClipboardList },
+  { id: 'finance', label: 'Moliya', path: '/app/finance/paid', icon: Wallet },
+  { id: 'ranking', label: 'Reyting', path: '/app/ranking', icon: Trophy },
+  { id: 'lessons', label: 'Kutubxona', path: '/app/lessons', icon: BookOpen },
+  { id: 'cabinet', label: 'Shaxsiy kabinet', path: '/app/cabinet', icon: User },
+];
+
+function formatRelativeShort(ts) {
+  if (!ts) return '';
+  const diffMin = Math.max(0, Math.floor((Date.now() - Number(ts)) / 60000));
+  if (diffMin < 1) return 'hozir';
+  if (diffMin < 60) return `${diffMin}d`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}s`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay}k`;
+}
+
+function getInitials(name, fallback = 'U') {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return fallback;
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
+
 export default function AppLayout() {
   const { isDark, toggleTheme } = useTheme();
   const {
     teacher,
     groups,
+    staffUsers,
     activeGroupId,
     setActiveGroupId,
     notifications,
     chatMeta,
+    openChatInMessenger,
     enableLessonNotifications,
     privacyMode,
     togglePrivacy,
@@ -115,58 +122,54 @@ export default function AppLayout() {
     drawerState,
     updateUiThemeMode,
     activeLiveSession,
+    setAiModalOpen,
   } = usePlatform();
 
   const navigate = useNavigate();
   const location = useLocation();
+
   const [sidebarExpanded, setSidebarExpanded] = useState(false);
-  const [headerScrolled, setHeaderScrolled] = useState(false);
-  const [openAccordions, setOpenAccordions] = useState({
-    students: false,
-    finance: false,
-  });
+  const [sidebarMessagesOpen, setSidebarMessagesOpen] = useState(false);
+  const [groupsTreeOpen, setGroupsTreeOpen] = useState(true);
+  const [searchMode, setSearchMode] = useState(false);
+  const [sidebarQuery, setSidebarQuery] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const sidebarRef = useRef(null);
-  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
-  const [groupSearch, setGroupSearch] = useState('');
-  const groupMenuRef = useRef(null);
+  const searchInputRef = useRef(null);
 
   useEffect(() => {
-    if (!groupMenuOpen) return;
-    const handleOutside = (e) => {
-      if (groupMenuRef.current && !groupMenuRef.current.contains(e.target)) {
-        setGroupMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [groupMenuOpen]);
-
-  useEffect(() => {
-    setGroupMenuOpen(false);
-    setGroupSearch('');
+    setMobileMenuOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
-    const onScroll = () => setHeaderScrolled(window.scrollY > 8);
-    onScroll();
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+    if (!sidebarExpanded) {
+      setSidebarMessagesOpen(false);
+      setSearchMode(false);
+      setSidebarQuery('');
+    }
+  }, [sidebarExpanded]);
 
-  const unreadNotifsCount = Array.isArray(notifications)
-    ? notifications.filter((n) => !n.read).length
-    : 0;
-  const unreadMessagesCount = Object.values(chatMeta || {}).reduce(
-    (sum, meta) => sum + (Number(meta?.unreadCount ?? meta?.unread) || 0),
-    0
-  );
-
-  // Active lesson: show compact "Jonli · GroupName" next to section title when a lesson is live
-  const activeLiveGroup = groups.find((g) => g.isLive) || null;
-  const activeLiveGroupName =
-    activeLiveGroup?.name ||
-    (activeLiveSession?.status === 'live' ? activeLiveSession.groupName : '') ||
-    '';
+  // Global Cmd/Ctrl + K focuses sidebar quick search
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSidebarExpanded(true);
+        setSidebarMessagesOpen(false);
+        setSearchMode(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      } else if (e.key === 'Escape') {
+        if (mobileMenuOpen) setMobileMenuOpen(false);
+        if (searchMode) {
+          setSearchMode(false);
+          setSidebarQuery('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen, searchMode]);
 
   useEffect(() => {
     socketService.connect().catch(() => {});
@@ -184,7 +187,7 @@ export default function AppLayout() {
     };
   }, [location.pathname]);
 
-  // Enable smooth drag-to-scroll on horizontal strips (both touch and mouse drag in mobile/tablet mode)
+  // Enable smooth drag-to-scroll on horizontal strips
   useEffect(() => {
     const HORIZONTAL_SELECTOR =
       '#home8StatusCards, .in-day-pills-box, .in-group-tabs-bar, .day-filter-pills, .group-tabs-strip, .mob-filter-strip, .timetable-matrix-scroll';
@@ -195,7 +198,7 @@ export default function AppLayout() {
     let moved = false;
 
     const onPointerDown = (e) => {
-      if (e.pointerType === 'touch') return; // Native touch scroll handles touch
+      if (e.pointerType === 'touch') return;
       const strip = e.target.closest?.(HORIZONTAL_SELECTOR);
       if (!strip || strip.scrollWidth <= strip.clientWidth) return;
       activeEl = strip;
@@ -238,36 +241,91 @@ export default function AppLayout() {
     };
   }, []);
 
-  useEffect(() => {
-    const onDocClick = (e) => {
-      if (sidebarExpanded && sidebarRef.current && !sidebarRef.current.contains(e.target)) {
-        setSidebarExpanded(false);
-      }
-      const hasOpenAccordion = openAccordions.students || openAccordions.finance;
-      if (hasOpenAccordion && !e.target.closest?.('[data-accordion-item="true"]')) {
-        setOpenAccordions({ students: false, finance: false });
-      }
-    };
-    document.addEventListener('click', onDocClick);
-    return () => document.removeEventListener('click', onDocClick);
-  }, [sidebarExpanded, openAccordions.students, openAccordions.finance]);
+  const unreadNotifsCount = Array.isArray(notifications)
+    ? notifications.filter((n) => !n.read).length
+    : 0;
 
-  const handleSidebarEmptyClick = (e) => {
-    if (
-      !e.target.closest(
-        '.nav-btn, #btnToggleSidebarHamburger, #brandHomeBtn, #sidebarProfileCard, button, a'
+  const unreadMessagesCount = Object.values(chatMeta || {}).reduce(
+    (sum, meta) => sum + (Number(meta?.unreadCount ?? meta?.unread) || 0),
+    0
+  );
+
+  const activeLiveGroup = (Array.isArray(groups) ? groups : []).find((g) => g.isLive) || null;
+  const activeLiveGroupName =
+    activeLiveGroup?.name ||
+    (activeLiveSession?.status === 'live' ? activeLiveSession.groupName : '') ||
+    '';
+
+  // Build real recent conversations for the built-in Quick Xabarlar slide-panel
+  const quickConversations = useMemo(() => {
+    const items = [];
+    const metaMap = chatMeta || {};
+
+    (Array.isArray(groups) ? groups : []).forEach((g, idx) => {
+      const m = metaMap[g.id] || {};
+      items.push({
+        id: g.id,
+        tab: 'channels',
+        name: g.name || 'Guruh kanali',
+        preview: m.lastText || `${g.level || 'Guruh'} kanali`,
+        timeMs: Number(m.lastMessageTime) || 0,
+        unread: Number(m.unreadCount ?? m.unread) || 0,
+        color: AVATAR_BG_COLORS[idx % AVATAR_BG_COLORS.length],
+        initials: getInitials(g.name, 'G'),
+      });
+    });
+
+    (Array.isArray(staffUsers) ? staffUsers : []).forEach((s, idx) => {
+      const m = metaMap[s.id] || {};
+      items.push({
+        id: s.id,
+        tab: 'staff',
+        name: s.name || 'Xodim',
+        preview: m.lastText || s.role || "O'qituvchi / Xodim",
+        timeMs: Number(m.lastMessageTime) || 0,
+        unread: Number(m.unreadCount ?? m.unread) || 0,
+        color: AVATAR_BG_COLORS[(idx + 2) % AVATAR_BG_COLORS.length],
+        initials: getInitials(s.name, 'X'),
+      });
+    });
+
+    items.sort((a, b) => {
+      if (b.unread !== a.unread) return b.unread - a.unread;
+      return b.timeMs - a.timeMs;
+    });
+
+    return items.slice(0, 8);
+  }, [groups, staffUsers, chatMeta]);
+
+  const filteredSearchResults = useMemo(() => {
+    const q = sidebarQuery.trim().toLowerCase();
+    if (!q) return [];
+    const routeHits = QUICK_SEARCH_ROUTES.filter((r) =>
+      r.label.toLowerCase().includes(q)
+    ).map((r) => ({ type: 'route', ...r }));
+    const groupHits = (Array.isArray(groups) ? groups : [])
+      .filter(
+        (g) =>
+          String(g.name || '').toLowerCase().includes(q) ||
+          String(g.level || '').toLowerCase().includes(q)
       )
-    ) {
-      e.stopPropagation();
-      setSidebarExpanded((prev) => !prev);
-    }
-  };
+      .slice(0, 5)
+      .map((g) => ({
+        type: 'group',
+        id: g.id,
+        label: g.name,
+        sub: g.level || g.time || '',
+      }));
+    return [...routeHits, ...groupHits];
+  }, [sidebarQuery, groups]);
+
+  const currentTitle = SCREEN_TITLES_MAP[location.pathname] || 'Bosh sahifa';
 
   const handleToggleTheme = () => {
+    const nextDark = !isDark;
+    toggleTheme();
     if (typeof updateUiThemeMode === 'function') {
-      updateUiThemeMode(isDark ? 'light' : 'dark');
-    } else {
-      toggleTheme();
+      updateUiThemeMode(nextDark ? 'dark' : 'light');
     }
   };
 
@@ -275,308 +333,711 @@ export default function AppLayout() {
     togglePrivacy();
   };
 
-  const activeNav = NAV_ITEMS.find((item) => {
-    if (item.id === 'finance') return location.pathname.startsWith('/app/finance');
-    if (item.id === 'students') return location.pathname.startsWith('/app/students');
-    return location.pathname === item.path;
-  });
-  const ActiveIcon = activeNav?.icon || LayoutDashboard;
-  const activeSectionTitle = SCREEN_TITLES_MAP[location.pathname] || 'Bosh sahifa';
+  const handleOpenSearch = () => {
+    setSidebarExpanded(true);
+    setSidebarMessagesOpen(false);
+    setSearchMode(true);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  };
+
+  const handleClickMessagesNav = () => {
+    if (!sidebarExpanded) {
+      setSidebarExpanded(true);
+      setSidebarMessagesOpen(true);
+      return;
+    }
+    setSidebarMessagesOpen(true);
+  };
+
+  const handleSelectGroupFromTree = (groupId) => {
+    setActiveGroupId(groupId);
+    if (location.pathname === '/app/journal') {
+      navigate('/app/journal');
+    } else {
+      navigate('/app/my-lessons');
+    }
+  };
+
+  const teacherHandle = teacher?.id
+    ? `@${teacher.id}`
+    : teacher?.telegram || "O'qituvchi";
+
+  const teacherInitials = getInitials(teacher?.name, 'U');
+
+  const isPathActive = (targetPath) => {
+    if (targetPath === '/app/students/list') return location.pathname.startsWith('/app/students');
+    if (targetPath === '/app/finance/paid') return location.pathname.startsWith('/app/finance');
+    return location.pathname === targetPath || location.pathname.startsWith(`${targetPath}/`);
+  };
+
+  const mobileSecondaryRoutes = [
+    { id: 'students', label: "O'quvchilar", path: '/app/students/list', icon: Users },
+    { id: 'homework', label: 'Vazifalar', path: '/app/homework', icon: ClipboardList },
+    { id: 'finance', label: 'Moliya', path: '/app/finance/paid', icon: Wallet },
+    { id: 'ranking', label: 'Reyting', path: '/app/ranking', icon: Trophy },
+    { id: 'timetable', label: 'Dars jadvali', path: '/app/timetable', icon: Calendar },
+    { id: 'lessons', label: 'Kutubxona', path: '/app/lessons', icon: BookOpen },
+    { id: 'cabinet', label: 'Kabinet', path: '/app/cabinet', icon: User },
+  ];
+
+  const isMenuSheetRouteActive = mobileSecondaryRoutes.some((r) => isPathActive(r.path));
 
   return (
     <div className="app-shell">
-      {/* ==================== CHAP YON MENYU ==================== */}
+      {/* ==================== MODERN COLLAPSIBLE MATTE SIDEBAR ==================== */}
       <aside
         ref={sidebarRef}
-        id="sidebar"
-        onClick={handleSidebarEmptyClick}
-        className={`sidebar ${sidebarExpanded ? 'expanded' : ''}`}
+        id="bisSidebar"
+        className={`bis-rail-sidebar ${sidebarExpanded ? 'is-expanded' : ''}`}
+        aria-label="Asosiy navigatsiya"
       >
-        <div className="sidebar-brand-banner">
-          <div
-            className="bis-brand-row"
-            id="brandHomeBtn"
-            onClick={() => navigate('/app/home')}
-            title="Bosh sahifa"
-          >
-            <div className="bis-emblem-box">
-              <img src="/bis-owl-white.png" alt="BIS Logo" className="bis-emblem-img" />
-            </div>
-            <div className="bis-brand-text">
-              <span className="bis-brand-name">BIS Ustoz</span>
-            </div>
-          </div>
+        {/* Right-edge circular expand/collapse button */}
+        <button
+          type="button"
+          id="btnToggleSidebarHamburger"
+          className="bis-rail-edge-toggle"
+          onClick={() => setSidebarExpanded((prev) => !prev)}
+          aria-label={sidebarExpanded ? 'Menyuni yig‘ish' : 'Menyuni kengaytirish'}
+          title={sidebarExpanded ? 'Yig‘ish' : 'Kengaytirish'}
+        >
+          {sidebarExpanded ? (
+            <ChevronLeft size={14} strokeWidth={2} />
+          ) : (
+            <ChevronRight size={14} strokeWidth={2} />
+          )}
+        </button>
+
+        {/* Brand Header */}
+        <div className="bis-rail-header">
           <button
             type="button"
-            className="sidebar-hamburger-btn"
-            id="btnToggleSidebarHamburger"
-            aria-label={sidebarExpanded ? 'Menyuni yigish' : 'Menyuni kengaytirish'}
-            onClick={(e) => {
-              e.stopPropagation();
-              setSidebarExpanded((prev) => !prev);
+            id="brandHomeBtn"
+            className="bis-rail-brand"
+            onClick={() => {
+              setSidebarMessagesOpen(false);
+              navigate('/app/home');
             }}
-            title="Menyuni kengaytirish"
+            title="BIS Ustoz — Bosh sahifa"
           >
-            <svg
-              id="sidebarLayoutIconSvg"
-              viewBox="0 0 24 24"
-              width="18"
-              height="18"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.1"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect width="18" height="18" x="3" y="3" rx="2" />
-              <path d="M9 3v18" />
-              {sidebarExpanded ? <path d="m16 15-3-3 3-3" /> : <path d="m14 9 3 3-3 3" />}
-            </svg>
+            <span className="bis-rail-brand-mark">
+              <img src="/bis-owl-white.png" alt="BIS" />
+            </span>
+            {sidebarExpanded && (
+              <span className="bis-rail-brand-copy">
+                <span className="bis-rail-brand-title">BIS Ustoz</span>
+                <span className="bis-rail-brand-sub">O&apos;qituvchi ish maydoni</span>
+              </span>
+            )}
           </button>
         </div>
 
-        <nav className="sidebar-nav">
-          <ul className="nav-list" id="mainNavList">
-            {NAV_ITEMS.map((item) => {
-              const IconComp = item.icon;
-              const hasChildren = Array.isArray(item.children) && item.children.length > 0;
-              const active =
-                item.id === 'finance'
-                  ? location.pathname.startsWith('/app/finance')
-                  : item.id === 'students'
-                  ? location.pathname.startsWith('/app/students')
-                  : location.pathname === item.path;
-              const isOpen = hasChildren && Boolean(openAccordions[item.id]);
+        {/* Dual-Pane Sliding Viewport (Main Nav <-> Quick Xabarlar Preview) */}
+        <div className="bis-rail-viewport">
+          <div
+            className={`bis-rail-track ${sidebarMessagesOpen ? 'is-messages-open' : ''}`}
+          >
+            {/* PANE 1: MAIN NAVIGATION */}
+            <div className="bis-rail-pane">
+              <div className="bis-rail-scroll">
+                {/* Search row */}
+                {sidebarExpanded ? (
+                  searchMode ? (
+                    <div className="bis-rail-search-inline">
+                      <Search size={14} strokeWidth={1.75} className="bis-rail-icon" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={sidebarQuery}
+                        onChange={(e) => setSidebarQuery(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && filteredSearchResults[0]) {
+                            const hit = filteredSearchResults[0];
+                            if (hit.type === 'route') navigate(hit.path);
+                            else handleSelectGroupFromTree(hit.id);
+                            setSearchMode(false);
+                            setSidebarQuery('');
+                          }
+                        }}
+                        placeholder="Bo'lim yoki guruh..."
+                        aria-label="Tezkor qidiruv"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchMode(false);
+                          setSidebarQuery('');
+                        }}
+                        aria-label="Qidiruvni yopish"
+                        className="bis-rail-icon"
+                      >
+                        <X size={13} strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      id="btnSidebarQuickSearch"
+                      className="bis-rail-search-btn"
+                      onClick={handleOpenSearch}
+                    >
+                      <Search size={14} strokeWidth={1.75} />
+                      <span>Qidiruv...</span>
+                      <span className="bis-rail-kbd">⌘K</span>
+                    </button>
+                  )
+                ) : (
+                  <div className="bis-rail-item-wrap">
+                    <button
+                      type="button"
+                      className="bis-rail-item"
+                      onClick={handleOpenSearch}
+                      aria-label="Qidiruv"
+                    >
+                      <span className="bis-rail-icon">
+                        <Search size={18} strokeWidth={1.75} />
+                      </span>
+                    </button>
+                    <span className="bis-rail-tooltip">
+                      <span>Qidiruv</span>
+                      <span className="bis-rail-tooltip-count">⌘K</span>
+                    </span>
+                  </div>
+                )}
 
-              return (
-                <li
-                  key={item.id}
-                  className="nav-item-li"
-                  data-accordion-item={hasChildren ? 'true' : undefined}
-                  style={{ position: 'relative' }}
-                >
+                {/* Search Results Mode */}
+                {sidebarExpanded && searchMode && sidebarQuery.trim().length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {filteredSearchResults.length === 0 ? (
+                      <div
+                        style={{
+                          padding: '14px 10px',
+                          fontSize: 12.5,
+                          color: 'var(--bis-rail-text-muted)',
+                          textAlign: 'center',
+                        }}
+                      >
+                        Natija topilmadi
+                      </div>
+                    ) : (
+                      filteredSearchResults.map((hit) => {
+                        const HitIcon = hit.icon || Layers;
+                        return (
+                          <button
+                            key={`${hit.type}-${hit.id}`}
+                            type="button"
+                            className="bis-rail-item"
+                            onClick={() => {
+                              if (hit.type === 'route') navigate(hit.path);
+                              else handleSelectGroupFromTree(hit.id);
+                              setSearchMode(false);
+                              setSidebarQuery('');
+                            }}
+                          >
+                            <span className="bis-rail-icon">
+                              <HitIcon size={16} strokeWidth={1.75} />
+                            </span>
+                            <span className="bis-rail-item-label">{hit.label}</span>
+                            {hit.sub && (
+                              <span className="bis-rail-count">{hit.sub}</span>
+                            )}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {/* SECTION: ASOSIY */}
+                    {sidebarExpanded ? (
+                      <div className="bis-rail-section-label">Asosiy</div>
+                    ) : (
+                      <div className="bis-rail-divider" />
+                    )}
+
+                    {[
+                      {
+                        id: 'home',
+                        label: 'Bosh sahifa',
+                        icon: LayoutDashboard,
+                        path: '/app/home',
+                      },
+                      {
+                        id: 'notifications',
+                        label: 'Bildirishnomalar',
+                        icon: Bell,
+                        action: openNotificationsDrawer,
+                        count: unreadNotifsCount,
+                        dot: unreadNotifsCount > 0,
+                      },
+                      {
+                        id: 'my-lessons',
+                        label: 'Darslarim',
+                        icon: BookMarked,
+                        path: '/app/my-lessons',
+                        isLive: Boolean(activeLiveGroupName),
+                      },
+                      {
+                        id: 'journal',
+                        label: 'Jurnal',
+                        icon: ClipboardCheck,
+                        path: '/app/journal',
+                      },
+                      {
+                        id: 'timetable',
+                        label: 'Dars jadvali',
+                        icon: Calendar,
+                        path: '/app/timetable',
+                      },
+                    ].map((item) => {
+                      const Icon = item.icon;
+                      const active = item.path ? isPathActive(item.path) : drawerState?.type === 'notifications';
+                      return (
+                        <div key={item.id} className="bis-rail-item-wrap">
+                          <button
+                            type="button"
+                            id={`nav-${item.id}`}
+                            className={`bis-rail-item ${active ? 'is-active' : ''}`}
+                            onClick={() => {
+                              if (item.action) item.action();
+                              else if (item.path) navigate(item.path);
+                            }}
+                            aria-label={item.label}
+                          >
+                            <span className="bis-rail-icon">
+                              <Icon size={18} strokeWidth={1.75} />
+                              {!sidebarExpanded && item.dot && <span className="bis-rail-dot" />}
+                              {!sidebarExpanded && item.isLive && (
+                                <span className="bis-rail-dot is-live" />
+                              )}
+                            </span>
+                            {sidebarExpanded && (
+                              <>
+                                <span className="bis-rail-item-label">{item.label}</span>
+                                {item.count > 0 && (
+                                  <span className="bis-rail-count is-accent">
+                                    {item.count > 99 ? '99+' : item.count}
+                                  </span>
+                                )}
+                                {item.isLive && (
+                                  <span className="bis-rail-count is-live">Jonli</span>
+                                )}
+                              </>
+                            )}
+                          </button>
+                          {!sidebarExpanded && (
+                            <span className="bis-rail-tooltip">
+                              <span>{item.label}</span>
+                              {item.count > 0 && (
+                                <span className="bis-rail-tooltip-count">{item.count}</span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* SECTION: ISH MAYDONI */}
+                    {sidebarExpanded ? (
+                      <div className="bis-rail-section-label">Ish maydoni</div>
+                    ) : (
+                      <div className="bis-rail-divider" />
+                    )}
+
+                    {/* Xabarlar — opens built-in Quick Slide-Panel */}
+                    <div className="bis-rail-item-wrap">
+                      <button
+                        type="button"
+                        id="nav-messages"
+                        className={`bis-rail-item ${
+                          isPathActive('/app/messages') ? 'is-active' : ''
+                        }`}
+                        onClick={handleClickMessagesNav}
+                        aria-label="Xabarlar"
+                      >
+                        <span className="bis-rail-icon">
+                          <MessageSquare size={18} strokeWidth={1.75} />
+                          {!sidebarExpanded && unreadMessagesCount > 0 && (
+                            <span className="bis-rail-dot" />
+                          )}
+                        </span>
+                        {sidebarExpanded && (
+                          <>
+                            <span className="bis-rail-item-label">Xabarlar</span>
+                            {unreadMessagesCount > 0 && (
+                              <span className="bis-rail-count is-accent">
+                                {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                              </span>
+                            )}
+                            <ChevronRight
+                              size={14}
+                              strokeWidth={1.75}
+                              style={{ color: 'var(--bis-rail-text-muted)', flexShrink: 0 }}
+                            />
+                          </>
+                        )}
+                      </button>
+                      {!sidebarExpanded && (
+                        <span className="bis-rail-tooltip">
+                          <span>Xabarlar</span>
+                          {unreadMessagesCount > 0 && (
+                            <span className="bis-rail-tooltip-count">{unreadMessagesCount}</span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Guruhlar — collapsible tree with colored dots */}
+                    <div className="bis-rail-item-wrap">
+                      <button
+                        type="button"
+                        id="nav-groups-tree"
+                        className={`bis-rail-item ${
+                          location.pathname === '/app/students/groups' ? 'is-active' : ''
+                        }`}
+                        onClick={() => {
+                          if (!sidebarExpanded) {
+                            setSidebarExpanded(true);
+                            setGroupsTreeOpen(true);
+                          } else {
+                            setGroupsTreeOpen((prev) => !prev);
+                          }
+                        }}
+                        aria-expanded={sidebarExpanded && groupsTreeOpen}
+                        aria-label="Guruhlar"
+                      >
+                        <span className="bis-rail-icon">
+                          <Layers size={18} strokeWidth={1.75} />
+                        </span>
+                        {sidebarExpanded && (
+                          <>
+                            <span className="bis-rail-item-label">Guruhlar</span>
+                            <ChevronDown
+                              size={14}
+                              strokeWidth={1.75}
+                              style={{
+                                color: 'var(--bis-rail-text-muted)',
+                                transform: groupsTreeOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                transition: 'transform 150ms ease',
+                              }}
+                            />
+                          </>
+                        )}
+                      </button>
+                      {!sidebarExpanded && (
+                        <span className="bis-rail-tooltip">
+                          <span>Guruhlar</span>
+                          {groups.length > 0 && (
+                            <span className="bis-rail-tooltip-count">{groups.length}</span>
+                          )}
+                        </span>
+                      )}
+                    </div>
+
+                    {sidebarExpanded && groupsTreeOpen && Array.isArray(groups) && groups.length > 0 && (
+                      <div className="bis-rail-tree">
+                        {groups.slice(0, 8).map((g, idx) => (
+                          <button
+                            key={g.id}
+                            type="button"
+                            className={`bis-rail-tree-item ${
+                              activeGroupId === g.id ? 'is-active' : ''
+                            }`}
+                            onClick={() => handleSelectGroupFromTree(g.id)}
+                          >
+                            <span
+                              className="bis-rail-tree-dot"
+                              style={{
+                                background: GROUP_DOT_COLORS[idx % GROUP_DOT_COLORS.length],
+                              }}
+                            />
+                            <span className="bis-rail-item-label">{g.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Remaining Workspace Items */}
+                    {[
+                      {
+                        id: 'students',
+                        label: "O'quvchilar",
+                        icon: Users,
+                        path: '/app/students/list',
+                      },
+                      {
+                        id: 'homework',
+                        label: 'Uyga vazifalar',
+                        icon: ClipboardList,
+                        path: '/app/homework',
+                      },
+                      {
+                        id: 'finance',
+                        label: 'Moliya',
+                        icon: Wallet,
+                        path: '/app/finance/paid',
+                      },
+                      {
+                        id: 'ranking',
+                        label: 'Reyting',
+                        icon: Trophy,
+                        path: '/app/ranking',
+                      },
+                      {
+                        id: 'lessons',
+                        label: 'Kutubxona',
+                        icon: BookOpen,
+                        path: '/app/lessons',
+                      },
+                    ].map((item) => {
+                      const Icon = item.icon;
+                      const active = isPathActive(item.path);
+                      return (
+                        <div key={item.id} className="bis-rail-item-wrap">
+                          <button
+                            type="button"
+                            id={`nav-${item.id}`}
+                            className={`bis-rail-item ${active ? 'is-active' : ''}`}
+                            onClick={() => navigate(item.path)}
+                            aria-label={item.label}
+                          >
+                            <span className="bis-rail-icon">
+                              <Icon size={18} strokeWidth={1.75} />
+                            </span>
+                            {sidebarExpanded && (
+                              <span className="bis-rail-item-label">{item.label}</span>
+                            )}
+                          </button>
+                          {!sidebarExpanded && (
+                            <span className="bis-rail-tooltip">
+                              <span>{item.label}</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Built-in Tungi Rejim Toggle Row */}
+                    {sidebarExpanded ? (
+                      <button
+                        type="button"
+                        id="btnSidebarThemeToggle"
+                        className="bis-rail-theme-row"
+                        onClick={handleToggleTheme}
+                        role="switch"
+                        aria-checked={isDark}
+                      >
+                        <span className="bis-rail-icon">
+                          {isDark ? (
+                            <Moon size={17} strokeWidth={1.75} />
+                          ) : (
+                            <Sun size={17} strokeWidth={1.75} />
+                          )}
+                        </span>
+                        <span className="bis-rail-item-label">Tungi rejim</span>
+                        <span className={`bis-rail-switch ${isDark ? 'is-on' : ''}`}>
+                          <span className="bis-rail-switch-thumb" />
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="bis-rail-item-wrap">
+                        <button
+                          type="button"
+                          className="bis-rail-item"
+                          onClick={handleToggleTheme}
+                          aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+                        >
+                          <span className="bis-rail-icon">
+                            {isDark ? (
+                              <Sun size={18} strokeWidth={1.75} />
+                            ) : (
+                              <Moon size={18} strokeWidth={1.75} />
+                            )}
+                          </span>
+                        </button>
+                        <span className="bis-rail-tooltip">
+                          <span>{isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}</span>
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* PANE 2: BUILT-IN QUICK XABARLAR SLIDE-PANEL */}
+            {sidebarExpanded && (
+              <div className="bis-rail-pane" aria-label="Tezkor xabarlar">
+                <div className="bis-quickmsg-header">
                   <button
                     type="button"
-                    id={`nav-item-${item.id}`}
-                    aria-expanded={hasChildren ? isOpen : undefined}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (hasChildren) {
-                        setOpenAccordions((prev) => ({
-                          students: item.id === 'students' ? !prev.students : false,
-                          finance: item.id === 'finance' ? !prev.finance : false,
-                        }));
-                      } else {
-                        setOpenAccordions({ students: false, finance: false });
-                        navigate(item.path);
-                      }
-                    }}
-                    className={`nav-btn ${active ? 'active' : ''} ${hasChildren ? 'has-accordion' : ''}`}
-                    title={item.label}
+                    id="btnQuickMessagesBack"
+                    className="bis-quickmsg-back"
+                    onClick={() => setSidebarMessagesOpen(false)}
+                    aria-label="Orqaga"
                   >
-                    <span className="nav-icon-wrap">
-                      <IconComp size={20} strokeWidth={2.2} />
-                      {hasChildren && !sidebarExpanded && (
-                        <ChevronDown
-                          size={11}
-                          strokeWidth={2.6}
-                          className={`nav-collapsed-chevron ${isOpen ? 'is-open' : ''}`}
-                        />
-                      )}
-                    </span>
-                    <span className="nav-label">{item.label}</span>
-                    {hasChildren && (
-                      <ChevronDown
-                        size={15}
-                        strokeWidth={2.3}
-                        className={`nav-accordion-chevron ${isOpen ? 'is-open' : ''}`}
-                      />
-                    )}
+                    <ChevronLeft size={15} strokeWidth={1.75} />
                   </button>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="bis-quickmsg-title">Xabarlar</div>
+                    <div className="bis-quickmsg-sub">
+                      {unreadMessagesCount > 0
+                        ? `${unreadMessagesCount} ta o'qilmagan`
+                        : "So'nggi suhbatlar"}
+                    </div>
+                  </div>
+                </div>
 
-                  {hasChildren && isOpen && (
-                    <ul className="nav-sublist" role="group" aria-label={`${item.label} bo'limlari`}>
-                      {item.children.map((sub) => {
-                        const SubIcon = sub.icon;
-                        const subActive = location.pathname === sub.path;
-                        return (
-                          <li key={sub.id}>
-                            <button
-                              type="button"
-                              id={`nav-sub-${sub.id}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                navigate(sub.path);
-                              }}
-                              className={`nav-sub-btn ${subActive ? 'active' : ''}`}
-                              title={sub.label}
-                            >
-                              <SubIcon size={16} strokeWidth={2.2} />
-                              <span className="nav-sub-label">{sub.label}</span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                <div className="bis-quickmsg-list">
+                  {quickConversations.length === 0 ? (
+                    <div
+                      style={{
+                        padding: '24px 12px',
+                        textAlign: 'center',
+                        fontSize: 12.5,
+                        color: 'var(--bis-rail-text-muted)',
+                      }}
+                    >
+                      Hozircha faol suhbatlar yo&apos;q
+                    </div>
+                  ) : (
+                    quickConversations.map((chat) => (
+                      <button
+                        key={`${chat.tab}-${chat.id}`}
+                        type="button"
+                        className="bis-quickmsg-item"
+                        onClick={() => {
+                          setSidebarMessagesOpen(false);
+                          setSidebarExpanded(false);
+                          if (typeof openChatInMessenger === 'function') {
+                            openChatInMessenger(chat.id, chat.tab);
+                          } else {
+                            navigate('/app/messages');
+                          }
+                        }}
+                      >
+                        <span
+                          className="bis-quickmsg-avatar"
+                          style={{ background: chat.color }}
+                        >
+                          {chat.initials}
+                        </span>
+                        <span className="bis-quickmsg-body">
+                          <span className="bis-quickmsg-row">
+                            <span className="bis-quickmsg-name">{chat.name}</span>
+                            {chat.timeMs > 0 && (
+                              <span className="bis-quickmsg-time">
+                                {formatRelativeShort(chat.timeMs)}
+                              </span>
+                            )}
+                          </span>
+                          <span className="bis-quickmsg-preview">{chat.preview}</span>
+                        </span>
+                        {chat.unread > 0 && <span className="bis-quickmsg-unread" />}
+                      </button>
+                    ))
                   )}
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
+                </div>
 
-        <div className="sidebar-footer">
-          <button
-            type="button"
-            id="nav-item-logout"
-            onClick={(e) => {
-              e.stopPropagation();
-              openLogoutConfirmModal();
-            }}
-            className="nav-btn"
-            title="Tark etish"
-          >
-            <LogOut size={20} strokeWidth={2.2} />
-            <span className="nav-label">Tark etish</span>
-          </button>
+                <div className="bis-quickmsg-footer">
+                  <button
+                    type="button"
+                    id="btnSidebarNewMessage"
+                    className="bis-quickmsg-cta"
+                    onClick={() => {
+                      setSidebarMessagesOpen(false);
+                      setSidebarExpanded(false);
+                      navigate('/app/messages');
+                    }}
+                  >
+                    <Plus size={15} strokeWidth={2} />
+                    <span>Yangi xabar</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Teacher Profile Row */}
+        <div className="bis-rail-footer">
+          <div className="bis-rail-item-wrap">
+            <button
+              type="button"
+              id="sidebarProfileCard"
+              className="bis-rail-profile"
+              onClick={() => navigate('/app/cabinet')}
+              title="Shaxsiy kabinet"
+            >
+              <span className="bis-rail-avatar-wrap">
+                {teacher?.avatar ? (
+                  <img
+                    src={teacher.avatar}
+                    alt={teacher.name}
+                    className="bis-rail-avatar-img js-teacher-avatar"
+                  />
+                ) : (
+                  <span className="bis-rail-avatar-fallback">{teacherInitials}</span>
+                )}
+                <span className="bis-rail-online-dot" aria-hidden="true" />
+              </span>
+              {sidebarExpanded && (
+                <span className="bis-rail-profile-meta">
+                  <span className="bis-rail-profile-name js-teacher-name">
+                    {teacher?.name || "O'qituvchi"}
+                  </span>
+                  <span className="bis-rail-profile-handle">{teacherHandle}</span>
+                </span>
+              )}
+            </button>
+            {!sidebarExpanded && (
+              <span className="bis-rail-tooltip">
+                <span>{teacher?.name || 'Kabinet'}</span>
+              </span>
+            )}
+          </div>
         </div>
       </aside>
 
-      {/* ==================== ASOSIY ISH MAYDONI ==================== */}
+      {/* ==================== WORKSPACE SHELL ==================== */}
       <div className="workspace-wrap">
-        <header className={`top-header ${headerScrolled ? 'is-scrolled' : ''}`}>
+        <header className="top-header">
           <div className="header-left-context">
-            <div className="header-section-breadcrumb" id="headerActiveSectionTitle">
-              <ActiveIcon size={18} strokeWidth={2.2} />
-              <span id="headerActiveSectionText">{activeSectionTitle}</span>
-            </div>
-
-            {Array.isArray(groups) &&
-              groups.length > 0 &&
-              ['/app/journal', '/app/homework', '/app/students'].some((prefix) =>
-                location.pathname.startsWith(prefix)
-              ) && (() => {
-                const selectedGroup =
-                  groups.find((g) => g.id === activeGroupId) || groups[0];
-                const q = groupSearch.trim().toLowerCase();
-                const filteredGroups = q
-                  ? groups.filter(
-                      (g) =>
-                        String(g.name || '').toLowerCase().includes(q) ||
-                        String(g.time || '').toLowerCase().includes(q) ||
-                        String(g.level || '').toLowerCase().includes(q)
-                    )
-                  : groups;
-                return (
-                  <div
-                    ref={groupMenuRef}
-                    className="relative"
-                    data-testid="central-group-selector"
-                  >
-                    <button
-                      type="button"
-                      id="centralActiveGroupSelect"
-                      aria-label="Faol guruhni tanlash"
-                      aria-expanded={groupMenuOpen}
-                      onClick={() => setGroupMenuOpen((prev) => !prev)}
-                      className="header-group-select-wrap flex items-center gap-2 cursor-pointer"
-                    >
-                      <Layers size={14} className="text-blue-700 dark:text-blue-400 shrink-0" />
-                      <span className="truncate max-w-[180px] sm:max-w-[220px] text-left font-semibold text-[13px]">
-                        {selectedGroup?.name}
-                        {selectedGroup?.time ? ` · ${selectedGroup.time}` : ''}
-                      </span>
-                      <ChevronDown
-                        size={14}
-                        className={`shrink-0 opacity-70 transition-transform ${groupMenuOpen ? 'rotate-180' : ''}`}
-                      />
-                    </button>
-
-                    {groupMenuOpen && (
-                      <div className="absolute left-0 top-full mt-2 z-50 w-[290px] rounded-2xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#111722] shadow-2xl p-2">
-                        <div className="flex items-center gap-2 px-2.5 py-1.5 mb-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60">
-                          <Search size={14} className="text-slate-400 shrink-0" />
-                          <input
-                            type="text"
-                            value={groupSearch}
-                            onChange={(e) => setGroupSearch(e.target.value)}
-                            placeholder="Guruh qidirish..."
-                            autoFocus
-                            className="w-full bg-transparent text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
-                          />
-                        </div>
-                        <div className="max-h-[260px] overflow-y-auto space-y-0.5">
-                          {filteredGroups.length === 0 ? (
-                            <div className="px-3 py-4 text-center text-[12.5px] text-slate-500 dark:text-slate-400">
-                              Mos guruh topilmadi
-                            </div>
-                          ) : (
-                            filteredGroups.map((g) => {
-                              const isSelected = g.id === (selectedGroup?.id || '');
-                              return (
-                                <button
-                                  key={g.id}
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveGroupId(g.id);
-                                    setGroupMenuOpen(false);
-                                    setGroupSearch('');
-                                  }}
-                                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition cursor-pointer ${
-                                    isSelected
-                                      ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
-                                      : 'hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-200'
-                                  }`}
-                                >
-                                  <div className="min-w-0">
-                                    <div className="truncate text-[13px] font-semibold">
-                                      {g.name}
-                                    </div>
-                                    <div className="truncate text-[11.5px] text-slate-500 dark:text-slate-400">
-                                      {[g.time, g.level, typeof g.students === 'number' ? `${g.students} o‘quvchi` : '']
-                                        .filter(Boolean)
-                                        .join(' · ')}
-                                    </div>
-                                  </div>
-                                  {isSelected && <Check size={15} className="shrink-0 text-indigo-500" />}
-                                </button>
-                              );
-                            })
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
-
+            <span className="header-section-breadcrumb">{currentTitle}</span>
             {activeLiveGroupName && (
-              <div
-                className="header-live-status"
-                id="liveClockBar"
-                data-testid="header-live-indicator"
-                title={`Jonli dars: ${activeLiveGroupName}`}
-              >
-                <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold">Jonli</span>
-                <span className="opacity-45" aria-hidden="true">·</span>
-                <span id="liveDayAndTimeText" className="truncate font-semibold">
-                  {activeLiveGroupName}
-                </span>
-              </div>
+              <span className="header-live-status is-live">
+                <span className="header-live-dot" />
+                <span>Jonli · {activeLiveGroupName}</span>
+              </span>
             )}
           </div>
 
           <div className="header-actions">
+            {/* Compact AI Assistant Trigger (Primary on mobile, quick shortcut on desktop) */}
+            <button
+              type="button"
+              id="btnHeaderAiAssistant"
+              className="header-ai-btn"
+              onClick={() => setAiModalOpen(true)}
+              aria-label="Ustoz yordamchisi"
+              title="Ustoz yordamchisi"
+            >
+              <Sparkles size={16} strokeWidth={1.75} />
+              <span className="header-ai-label">Yordamchi</span>
+            </button>
+
             <button
               type="button"
               className="theme-switch-pill"
               id="btnHeaderThemeToggle"
-              aria-label="Kun va tun rejimini almashtirish"
+              aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
               onClick={handleToggleTheme}
-              title="Kun va Tun rejimi"
+              title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
             >
-              {isDark ? <Sun size={16} strokeWidth={2.2} /> : <Moon size={16} strokeWidth={2.2} />}
+              {isDark ? (
+                <Sun size={16} strokeWidth={1.75} />
+              ) : (
+                <Moon size={16} strokeWidth={1.75} />
+              )}
               <span id="headerThemeLabelText">{isDark ? 'Kun' : 'Tun'}</span>
             </button>
 
@@ -588,7 +1049,11 @@ export default function AppLayout() {
               onClick={handleTogglePrivacy}
               title="Summani yashirish"
             >
-              {privacyMode ? <EyeOff size={18} strokeWidth={2.1} /> : <Eye size={18} strokeWidth={2.1} />}
+              {privacyMode ? (
+                <EyeOff size={17} strokeWidth={1.75} />
+              ) : (
+                <Eye size={17} strokeWidth={1.75} />
+              )}
             </button>
 
             <button
@@ -599,7 +1064,7 @@ export default function AppLayout() {
               onClick={openCoinsHistoryModal}
               title="Bonus tangalar"
             >
-              <Coins size={18} strokeWidth={2.1} />
+              <Coins size={17} strokeWidth={1.75} />
             </button>
 
             <button
@@ -616,9 +1081,9 @@ export default function AppLayout() {
               style={{ position: 'relative' }}
             >
               {unreadNotifsCount > 0 ? (
-                <BellRing size={18} strokeWidth={2.2} />
+                <BellRing size={17} strokeWidth={1.75} />
               ) : (
-                <Bell size={18} strokeWidth={2.1} />
+                <Bell size={17} strokeWidth={1.75} />
               )}
               {unreadNotifsCount > 0 && (
                 <span
@@ -627,13 +1092,13 @@ export default function AppLayout() {
                     position: 'absolute',
                     top: -5,
                     right: -5,
-                    minWidth: 19,
-                    height: 19,
-                    padding: '0 5px',
+                    minWidth: 18,
+                    height: 18,
+                    padding: '0 4px',
                     borderRadius: 999,
                     background: '#DC2626',
                     color: '#FFFFFF',
-                    fontSize: 11,
+                    fontSize: 10.5,
                     fontWeight: 700,
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -656,7 +1121,7 @@ export default function AppLayout() {
               title="Xabarlar"
               style={{ position: 'relative' }}
             >
-              <MessageSquare size={18} strokeWidth={2.1} />
+              <MessageSquare size={17} strokeWidth={1.75} />
               {unreadMessagesCount > 0 && (
                 <span className="header-mini-badge" id="headerMessagesUnreadBadge">
                   {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
@@ -672,28 +1137,21 @@ export default function AppLayout() {
                 onClick={() => navigate('/app/cabinet')}
                 title="Shaxsiy kabinet"
               >
-                {teacher.avatar ? (
+                {teacher?.avatar ? (
                   <img
                     src={teacher.avatar}
                     alt={teacher.name}
                     className="js-teacher-avatar"
-                    width="34"
-                    height="34"
+                    width="30"
+                    height="30"
                   />
                 ) : (
-                  <span className="header-teacher-initials">
-                    {String(teacher.name || 'JA')
-                      .trim()
-                      .split(/\s+/)
-                      .slice(0, 2)
-                      .map((p) => p[0]?.toUpperCase() || '')
-                      .join('') || 'JA'}
-                  </span>
+                  <span className="header-teacher-initials">{teacherInitials}</span>
                 )}
                 <div className="header-teacher-meta">
-                  <span className="header-teacher-name js-teacher-name">{teacher.name}</span>
-                  <span className="header-teacher-role" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    O&apos;qituvchi {teacher.id ? `• ID: ${teacher.id}` : ''}
+                  <span className="header-teacher-name js-teacher-name">{teacher?.name}</span>
+                  <span className="header-teacher-role tabular-nums">
+                    O&apos;qituvchi {teacher?.id ? `• ${teacher.id}` : ''}
                   </span>
                 </div>
               </button>
@@ -703,7 +1161,7 @@ export default function AppLayout() {
 
         <LiveLessonBanner />
 
-        {!teacher.notificationsEnabled && location.pathname !== '/app/messages' && (
+        {!teacher?.notificationsEnabled && location.pathname !== '/app/messages' && (
           <div
             id="lessonNotificationOptInBar"
             style={{
@@ -713,7 +1171,7 @@ export default function AppLayout() {
               gap: 12,
               padding: '9px 18px',
               background: 'var(--bg-card)',
-              borderBottom: '1px solid var(--border)',
+              borderBottom: '1px solid var(--border-primary)',
               flexWrap: 'wrap',
             }}
           >
@@ -723,19 +1181,19 @@ export default function AppLayout() {
                   width: 28,
                   height: 28,
                   borderRadius: 8,
-                  background: 'var(--bg-subtle)',
-                  border: '1px solid var(--border)',
+                  background: 'var(--bg-tertiary)',
+                  border: '1px solid var(--border-primary)',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: 'var(--text-main)',
+                  color: 'var(--text-primary)',
                   flexShrink: 0,
                 }}
               >
-                <Bell size={15} strokeWidth={2.3} />
+                <Bell size={15} strokeWidth={1.75} />
               </span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-main)' }}>
-                Har bir dars boshlanishidan 10 daqiqa oldin va dars boshlanganda bildirishnoma yuborilsinmi?
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                Har bir dars boshlanishidan 10 daqiqa oldin bildirishnoma yuborilsinmi?
               </span>
             </div>
             <button
@@ -755,7 +1213,7 @@ export default function AppLayout() {
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
+      {/* ==================== MOBILE 5-TAB BOTTOM BAR (ZERO TRUNCATION) ==================== */}
       <nav className="mobile-bottom-nav" aria-label="Mobil navigatsiya">
         {[
           {
@@ -763,47 +1221,29 @@ export default function AppLayout() {
             label: 'Asosiy',
             path: '/app/home',
             icon: Home,
-            isActive: (p) => p === '/app/home',
+            isActive: (p) => p === '/app/home' && !mobileMenuOpen,
           },
           {
-            id: 'oquvchilar',
-            label: "O'quvchilar",
-            path: '/app/students/list',
-            icon: GraduationCap,
-            isActive: (p) => p.startsWith('/app/students'),
+            id: 'darslar',
+            label: 'Darslar',
+            path: '/app/my-lessons',
+            icon: BookMarked,
+            isActive: (p) => p.startsWith('/app/my-lessons') && !mobileMenuOpen,
+          },
+          {
+            id: 'jurnal',
+            label: 'Jurnal',
+            path: '/app/journal',
+            icon: ClipboardCheck,
+            isActive: (p) => p === '/app/journal' && !mobileMenuOpen,
           },
           {
             id: 'chat',
             label: 'Chat',
             path: '/app/messages',
             icon: MessageCircle,
-            isActive: (p) => p === '/app/messages',
-          },
-          {
-            id: 'vazifalar',
-            label: 'Vazifalar',
-            path: '/app/homework',
-            icon: ClipboardList,
-            isActive: (p) => p.startsWith('/app/homework'),
-          },
-          {
-            id: 'kutubxona',
-            label: 'Darslar',
-            path: '/app/my-lessons',
-            icon: BookMarked,
-            isActive: (p) =>
-              p.startsWith('/app/my-lessons') ||
-              p.startsWith('/app/lessons') ||
-              p === '/app/journal' ||
-              p === '/app/timetable',
-          },
-          {
-            id: 'profil',
-            label: 'Profil',
-            path: '/app/cabinet',
-            icon: User,
-            isActive: (p) =>
-              p === '/app/cabinet' || p.startsWith('/app/finance') || p === '/app/ranking',
+            badge: unreadMessagesCount,
+            isActive: (p) => p === '/app/messages' && !mobileMenuOpen,
           },
         ].map((item) => {
           const NavIcon = item.icon;
@@ -813,43 +1253,200 @@ export default function AppLayout() {
               key={item.id}
               type="button"
               id={`mob-nav-${item.id}`}
-              onClick={() => navigate(item.path)}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                navigate(item.path);
+              }}
               className={`mob-nav-btn ${active ? 'active' : ''}`}
               aria-current={active ? 'page' : undefined}
             >
-              <NavIcon size={21} strokeWidth={active ? 2.4 : 1.9} />
+              <span style={{ position: 'relative', display: 'inline-flex' }}>
+                <NavIcon size={20} strokeWidth={1.75} />
+                {item.badge > 0 && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: -3,
+                      right: -6,
+                      minWidth: 14,
+                      height: 14,
+                      padding: '0 3px',
+                      borderRadius: 999,
+                      background: '#DC2626',
+                      color: '#FFFFFF',
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {item.badge > 9 ? '9+' : item.badge}
+                  </span>
+                )}
+              </span>
               <span className="mob-nav-label">{item.label}</span>
             </button>
           );
         })}
+
+        {/* 5th Tab: Menyu Sheet Trigger */}
+        <button
+          type="button"
+          id="mob-nav-menyu"
+          onClick={() => setMobileMenuOpen((prev) => !prev)}
+          className={`mob-nav-btn ${mobileMenuOpen || isMenuSheetRouteActive ? 'active' : ''}`}
+          aria-expanded={mobileMenuOpen}
+        >
+          <Menu size={20} strokeWidth={1.75} />
+          <span className="mob-nav-label">Menyu</span>
+        </button>
       </nav>
 
-      {/* Live Notification Toast — bottom-right and hidden while Notifications drawer is open */}
+      {/* ==================== MOBILE MENYU BOTTOM SHEET ==================== */}
+      {mobileMenuOpen && (
+        <div
+          className="mobile-menu-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Barcha bo'limlar"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMobileMenuOpen(false);
+          }}
+        >
+          <div className="mobile-menu-sheet">
+            <div className="mobile-menu-handle" />
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 12,
+              }}
+            >
+              <span style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+                Bo&apos;limlar
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Yopish"
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 8,
+                  border: '1px solid var(--border-primary)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                <X size={16} strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <div className="mobile-menu-grid">
+              {mobileSecondaryRoutes.map((item) => {
+                const Icon = item.icon;
+                const active = isPathActive(item.path);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`mobile-menu-tile ${active ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      navigate(item.path);
+                    }}
+                  >
+                    <Icon size={17} strokeWidth={1.75} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                className="mobile-menu-tile"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  openNotificationsDrawer();
+                }}
+              >
+                <Bell size={17} strokeWidth={1.75} />
+                <span>Bildirishnomalar</span>
+              </button>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-primary)',
+              }}
+            >
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={handleToggleTheme}
+                style={{ flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+              >
+                {isDark ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
+                <span>{isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  openLogoutConfirmModal();
+                }}
+                style={{
+                  color: 'var(--danger)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <LogOut size={15} strokeWidth={1.75} />
+                <span>Chiqish</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Live Notification Toast */}
       {liveNotifBanner && drawerState?.type !== 'notifications' && (
         <div
           id="liveNotificationAlertBanner"
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-[1420] w-[calc(100vw-32px)] max-w-[360px] rounded-2xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#161B22] shadow-xl p-3.5 flex items-start gap-3"
+          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-[1420] w-[calc(100vw-32px)] max-w-[360px] rounded-xl border border-[var(--border-secondary)] bg-[var(--bg-card)] shadow-lg p-3.5 flex items-start gap-3"
         >
-          <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 inline-flex items-center justify-center shrink-0">
-            <BellRing size={17} strokeWidth={2.2} />
+          <div className="w-9 h-9 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-primary)] inline-flex items-center justify-center shrink-0">
+            <BellRing size={17} strokeWidth={1.75} />
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
-              <strong className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
+              <strong className="text-[13px] font-bold text-[var(--text-primary)] truncate">
                 {liveNotifBanner.name || liveNotifBanner.title || 'Yangi bildirishnoma'}
               </strong>
               <button
                 type="button"
                 aria-label="Yopish"
                 onClick={dismissLiveNotifBanner}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white p-0.5 inline-flex cursor-pointer transition-colors"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 inline-flex cursor-pointer"
               >
-                <X size={15} />
+                <X size={15} strokeWidth={1.75} />
               </button>
             </div>
-            <div className="text-[12.5px] leading-snug text-slate-600 dark:text-slate-300 mt-0.5">
+            <div className="text-[12.5px] leading-snug text-[var(--text-secondary)] mt-0.5">
               {liveNotifBanner.text}
             </div>
             <div className="flex items-center gap-2 mt-2.5">
@@ -886,7 +1483,7 @@ export default function AppLayout() {
       {/* Modals, Drawers, Fullscreen Classroom Reader */}
       <PlatformOverlays />
 
-      {/* Spacious BIS AI Workspace Modal (launcher hidden inside Messenger so it never covers composer) */}
+      {/* Spacious BIS AI Workspace Modal */}
       <AIAssistantPanel hideFloatingTrigger={location.pathname === '/app/messages'} />
     </div>
   );

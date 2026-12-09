@@ -136,7 +136,12 @@ export function getNvidiaBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export function getNvidiaApiKey(env: NodeJS.ProcessEnv = process.env): string {
-  return String(env.NVIDIA_API_KEY || env.VITE_NVIDIA_API_KEY || '').trim();
+  const raw = String(env.NVIDIA_API_KEY || env.VITE_NVIDIA_API_KEY || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  if (!raw || /^<[^>]+>$/.test(raw)) return '';
+  return raw;
 }
 
 export function getTashkentNow(): { date: string; time: string; iso: string } {

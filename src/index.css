@@ -6,60 +6,60 @@
 
 @layer base {
   :root {
-    --bg-primary: #F4F5F7;
+    --bg-primary: #F8F9FB;
     --bg-secondary: #FFFFFF;
-    --bg-tertiary: #F8FAFC;
+    --bg-tertiary: #F1F3F6;
     --bg-card: #FFFFFF;
     --bg-input: #FFFFFF;
-    --bg-hover: #F1F5F9;
-    --border-primary: #D8DEE9;
-    --border-secondary: #CBD5E1;
-    --text-primary: #090D16;
-    --text-secondary: #1E293B;
-    --text-muted: #475569;
+    --bg-hover: #F3F4F6;
+    --border-primary: #E5E7EB;
+    --border-secondary: #D1D5DB;
+    --text-primary: #111827;
+    --text-secondary: #4B5563;
+    --text-muted: #525B6B;
     --text-inverse: #FFFFFF;
     --accent-primary: #4F46E5;
-    --accent-secondary: #6366F1;
+    --accent-secondary: #5E6AD2;
     --accent-tertiary: #4338CA;
-    --accent-info: #334155;
-    --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.04);
-    --shadow-md: 0 8px 20px -4px rgba(15, 23, 42, 0.07);
-    --shadow-lg: 0 18px 42px rgba(15, 23, 42, 0.14);
-    --shadow-xl: 0 20px 25px -5px rgb(15 23 42 / 0.1), 0 8px 10px -6px rgb(15 23 42 / 0.07);
-    --shadow-glow: 0 0 20px rgba(99, 102, 241, 0.15);
-    --radius-sm: 10px;
-    --radius-md: 12px;
-    --radius-lg: 16px;
-    --radius-xl: 18px;
-    --radius-2xl: 24px;
+    --accent-info: #374151;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 4px 12px -2px rgba(15, 23, 42, 0.07);
+    --shadow-lg: 0 12px 28px -6px rgba(15, 23, 42, 0.12);
+    --shadow-xl: 0 16px 36px -8px rgba(15, 23, 42, 0.14);
+    --shadow-glow: none;
+    --radius-sm: 8px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 16px;
+    --radius-2xl: 20px;
     --radius-pill: 9999px;
-    --transition-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
-    --transition-normal: 200ms cubic-bezier(0.4, 0, 0.2, 1);
-    --transition-smooth: 300ms cubic-bezier(0.4, 0, 0.2, 1);
+    --transition-fast: 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-normal: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    --transition-smooth: 240ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   .dark,
   body.theme-dark {
-    --bg-primary: #0A0E1A;
-    --bg-secondary: #111722;
-    --bg-tertiary: #171F2E;
-    --bg-card: #111722;
-    --bg-input: #171F2E;
-    --bg-hover: #1E293B;
-    --border-primary: #1E293B;
-    --border-secondary: #334155;
-    --text-primary: #F8FAFC;
-    --text-secondary: #CBD5E1;
+    --bg-primary: #0B0D12;
+    --bg-secondary: #12151E;
+    --bg-tertiary: #161A24;
+    --bg-card: #12151E;
+    --bg-input: #12151E;
+    --bg-hover: #181C27;
+    --border-primary: rgba(255, 255, 255, 0.08);
+    --border-secondary: rgba(255, 255, 255, 0.14);
+    --text-primary: #F3F4F6;
+    --text-secondary: #9CA3AF;
     --text-muted: #94A3B8;
-    --text-inverse: #0A0E1A;
-    --accent-primary: #6366F1;
-    --accent-secondary: #818CF8;
+    --text-inverse: #0B0D12;
+    --accent-primary: #5E6AD2;
+    --accent-secondary: #7580E0;
     --accent-tertiary: #4F46E5;
-    --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.3);
-    --shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.4), 0 2px 4px -2px rgb(0 0 0 / 0.3);
-    --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.4), 0 4px 6px -4px rgb(0 0 0 / 0.3);
-    --shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.5), 0 8px 10px -6px rgb(0 0 0 / 0.3);
-    --shadow-glow: 0 0 20px rgba(99, 102, 241, 0.3), 0 0 40px rgba(139, 92, 246, 0.2);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-md: 0 6px 16px -4px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 12px 28px -6px rgba(0, 0, 0, 0.55);
+    --shadow-xl: 0 18px 40px -8px rgba(0, 0, 0, 0.62);
+    --shadow-glow: none;
   }
 
   html {
@@ -69,9 +69,11 @@
   body {
     background-color: var(--bg-primary);
     color: var(--text-primary);
-    font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+    font-family: 'Inter', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.011em;
   }
 
   ::-webkit-scrollbar {

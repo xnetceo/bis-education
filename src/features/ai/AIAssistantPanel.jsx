@@ -568,20 +568,20 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
 
   return (
     <>
-      {/* Sleek Minimal Floating Corner AI Orb */}
+      {/* Matte Desktop Corner AI Trigger (hidden on mobile; mobile uses topbar icon) */}
       {!hideFloatingTrigger && (
         <button
           type="button"
           id="btnFloatingAiAssistant"
           onClick={() => setAiModalOpen(true)}
-          className={`fixed bottom-[78px] lg:bottom-6 right-5 z-40 h-12 w-12 sm:w-auto sm:px-4 rounded-2xl bg-[#312E81] dark:bg-indigo-600 text-white flex items-center justify-center gap-2 shadow-[0_12px_28px_rgba(30,27,75,0.28)] hover:bg-[#3730A3] dark:hover:bg-indigo-500 active:scale-95 transition-[transform,opacity,background-color] duration-200 border border-white/15 ${
+          className={`hidden md:flex fixed bottom-5 right-5 z-40 h-10 px-3.5 rounded-xl bg-[#4F46E5] dark:bg-[#5E6AD2] text-white items-center justify-center gap-2 shadow-sm hover:bg-[#4338CA] dark:hover:bg-[#6C78E0] active:scale-[0.98] transition-[transform,opacity,background-color] duration-150 border border-[#4338CA] dark:border-white/15 ${
             aiModalOpen ? 'scale-90 opacity-0 pointer-events-none' : ''
           }`}
           aria-label="Ustoz yordamchisini ochish"
           title="Ustoz yordamchisi"
         >
-          <AssistantBadgeIcon className="w-5 h-5 text-indigo-100 dark:text-white" />
-          <span className="text-[13px] font-bold tracking-tight max-sm:hidden">Yordamchi</span>
+          <AssistantBadgeIcon className="w-4 h-4 text-white" />
+          <span className="text-[13px] font-semibold tracking-tight">Yordamchi</span>
         </button>
       )}
 

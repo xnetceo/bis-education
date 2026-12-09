@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from './PlatformContext';
+import Select from '../../shared/components/ui/Select';
 import {
   STATUS_CARDS_META,
   GROUP_SYLLABUS_MAP,
@@ -1048,31 +1049,32 @@ export default function PlatformOverlays() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
                     <label className="form-label">Darajasi</label>
-                    <select
-                      className="form-input"
+                    <Select
+                      ariaLabel="Darajasi"
+                      fullWidth
                       value={newTrialLevel}
-                      onChange={(e) => setNewTrialLevel(e.target.value)}
-                    >
-                      <option value="Beginner A1">Beginner A1</option>
-                      <option value="Elementary A2">Elementary A2</option>
-                      <option value="Pre-Intermediate B1">Pre-Intermediate B1</option>
-                      <option value="Intermediate B2">Intermediate B2</option>
-                      <option value="IELTS Foundation B2">IELTS Foundation B2</option>
-                    </select>
+                      onChange={(val) => setNewTrialLevel(val)}
+                      options={[
+                        'Beginner A1',
+                        'Elementary A2',
+                        'Pre-Intermediate B1',
+                        'Intermediate B2',
+                        'IELTS Foundation B2',
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="form-label">Sinov guruhi</label>
-                    <select
-                      className="form-input"
+                    <Select
+                      ariaLabel="Sinov guruhi"
+                      fullWidth
                       value={newTrialGroup}
-                      onChange={(e) => setNewTrialGroup(e.target.value)}
-                    >
-                      {groups.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {g.name} ({g.time})
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setNewTrialGroup(val)}
+                      options={groups.map((g) => ({
+                        value: g.id,
+                        label: `${g.name} (${g.time})`,
+                      }))}
+                    />
                   </div>
                 </div>
                 <div>
@@ -2142,33 +2144,37 @@ export default function PlatformOverlays() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                   <div>
                     <label className="form-label" htmlFor="curr-level-select">Daraja</label>
-                    <select
+                    <Select
                       id="curr-level-select"
-                      className="form-input"
+                      ariaLabel="Daraja"
+                      fullWidth
                       value={currEditLevel}
-                      onChange={(e) => setCurrEditLevel(e.target.value)}
-                    >
-                      <option value="Beginner">Beginner A1</option>
-                      <option value="Elementary">Elementary A2</option>
-                      <option value="Pre-Intermediate">Pre-Intermediate B1</option>
-                      <option value="Intermediate">Intermediate B1+</option>
-                      <option value="Upper-Intermediate">Upper-Intermediate B2</option>
-                      <option value="IELTS Foundation">IELTS Foundation</option>
-                      <option value="IELTS 7+">IELTS Band 7+</option>
-                    </select>
+                      onChange={(val) => setCurrEditLevel(val)}
+                      options={[
+                        { value: 'Beginner', label: 'Beginner A1' },
+                        { value: 'Elementary', label: 'Elementary A2' },
+                        { value: 'Pre-Intermediate', label: 'Pre-Intermediate B1' },
+                        { value: 'Intermediate', label: 'Intermediate B1+' },
+                        { value: 'Upper-Intermediate', label: 'Upper-Intermediate B2' },
+                        { value: 'IELTS Foundation', label: 'IELTS Foundation' },
+                        { value: 'IELTS 7+', label: 'IELTS Band 7+' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="form-label" htmlFor="curr-sched-select">Dars kunlari</label>
-                    <select
+                    <Select
                       id="curr-sched-select"
-                      className="form-input"
+                      ariaLabel="Dars kunlari"
+                      fullWidth
                       value={currEditSched}
-                      onChange={(e) => setCurrEditSched(e.target.value)}
-                    >
-                      <option value="odd">Dushanba – Chorshanba – Juma</option>
-                      <option value="even">Seshanba – Payshanba – Shanba</option>
-                      <option value="daily">Har kuni (Dush–Juma)</option>
-                    </select>
+                      onChange={(val) => setCurrEditSched(val)}
+                      options={[
+                        { value: 'odd', label: 'Dushanba – Chorshanba – Juma' },
+                        { value: 'even', label: 'Seshanba – Payshanba – Shanba' },
+                        { value: 'daily', label: 'Har kuni (Dush–Juma)' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -2264,28 +2270,25 @@ export default function PlatformOverlays() {
 
                 <div>
                   <label className="form-label" htmlFor="curr-book-select">Biriktirilgan darslik (Darslarim bilan sinxronlanadi)</label>
-                  <select
+                  <Select
                     id="curr-book-select"
-                    className="form-input"
+                    ariaLabel="Biriktirilgan darslik"
+                    fullWidth
                     value={currEditBookId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
+                    onChange={(nextId) => {
                       setCurrEditBookId(nextId);
                       const matched = (Array.isArray(libraryMaterials) ? libraryMaterials : []).find(
                         (m) => m?.id === nextId
                       );
                       setCurrEditBookTitle(matched?.title || '');
                     }}
-                  >
-                    <option value="">Darslikni o&apos;zgarishsiz qoldirish</option>
-                    {(Array.isArray(libraryMaterials) ? libraryMaterials : [])
-                      .filter((m) => m?.kind === 'book')
-                      .map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.title}
-                        </option>
-                      ))}
-                  </select>
+                    options={[
+                      { value: '', label: "Darslikni o'zgarishsiz qoldirish" },
+                      ...(Array.isArray(libraryMaterials) ? libraryMaterials : [])
+                        .filter((m) => m?.kind === 'book')
+                        .map((b) => ({ value: b.id, label: b.title })),
+                    ]}
+                  />
                 </div>
 
                 {Array.isArray(curriculumUnits) && curriculumUnits.length > 0 && (
@@ -2756,15 +2759,17 @@ export default function PlatformOverlays() {
 
           <div className="card-box">
             <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8 }}>Tizim tili</div>
-            <select
+            <Select
+              ariaLabel="Tizim tili"
+              fullWidth
               value={appLanguage}
-              onChange={(e) => updateAppLanguage(e.target.value)}
-              style={{ width: '100%', padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 10, fontSize: 13, fontWeight: 600 }}
-            >
-              <option value="uz">O&apos;zbek tili</option>
-              <option value="en">English</option>
-              <option value="ru">Русский</option>
-            </select>
+              onChange={(val) => updateAppLanguage(val)}
+              options={[
+                { value: 'uz', label: "O'zbek tili" },
+                { value: 'en', label: 'English' },
+                { value: 'ru', label: 'Русский' },
+              ]}
+            />
           </div>
 
           <div className="card-box">

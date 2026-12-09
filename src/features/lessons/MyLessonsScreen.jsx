@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Select from '../../shared/components/ui/Select';
 import {
   BookMarked,
   BookOpen,
@@ -2476,18 +2477,16 @@ export default function MyLessonsScreen() {
                 <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Qaysi kitobdan (ixtiyoriy)
                 </label>
-                <select
+                <Select
+                  ariaLabel="Qaysi kitobdan"
+                  fullWidth
                   value={extraBookId}
-                  onChange={(e) => setExtraBookId(e.target.value)}
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                >
-                  <option value="">Asosiy darslik ({primaryBook?.title || 'Tanlanmagan'})</option>
-                  {groupBooks.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.title}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(val) => setExtraBookId(val)}
+                  options={[
+                    { value: '', label: `Asosiy darslik (${primaryBook?.title || 'Tanlanmagan'})` },
+                    ...groupBooks.map((b) => ({ value: b.id, label: b.title })),
+                  ]}
+                />
               </div>
 
               <div>

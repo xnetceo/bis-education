@@ -30,10 +30,11 @@ describe('r2Storage — Cloudflare R2 endpoint, checksums, key ownership & error
       R2_ENDPOINT: 'https://acc999.r2.cloudflarestorage.com/bis-books/',
       R2_ACCESS_KEY_ID: 'key_123',
       R2_SECRET_ACCESS_KEY: 'secret_456',
-      R2_BUCKET_NAME: 'bis-books',
+      R2_BUCKET_NAME: '<bis-books>',
     } as NodeJS.ProcessEnv);
 
     assert.equal(cfg.configured, true);
+    assert.equal(cfg.bucketName, 'bis-books');
     assert.equal(cfg.endpoint, 'https://acc999.r2.cloudflarestorage.com');
 
     const opts = buildR2ClientOptions(cfg);

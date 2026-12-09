@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import Select from '../../shared/components/ui/Select';
 import {
   BookOpen,
   Check,
@@ -373,34 +374,33 @@ export default function CatalogBookPickerModal({
 
                     {/* Starting Unit Selector + Smart Action */}
                     <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2.5 flex-wrap">
-                      <label className="inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-600 dark:text-slate-300">
+                      <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-slate-600 dark:text-slate-300">
                         <span>Boshlash:</span>
-                        <select
-                          aria-label={`${book.title} boshlang'ich unit`}
-                          data-testid={`catalog-start-unit-${book.slug}`}
-                          value={chosenStart}
-                          onChange={(e) =>
+                        <Select
+                          ariaLabel={`${book.title} boshlang'ich unit`}
+                          size="sm"
+                          value={String(chosenStart)}
+                          onChange={(val) =>
                             setStartingUnits((prev) => ({
                               ...prev,
-                              [book.slug]: Number(e.target.value) || 1,
+                              [book.slug]: Number(val) || 1,
                             }))
                           }
                           disabled={Boolean(attachingSlug)}
-                          className="h-8 max-w-[165px] rounded-lg border border-slate-200 dark:border-white/[0.12] bg-slate-50 dark:bg-[#0D1117] px-2 text-[12px] font-medium text-slate-900 dark:text-white outline-none focus:border-indigo-500 tabular-nums"
-                        >
-                          {unitsArr.length > 0
-                            ? unitsArr.map((u) => (
-                                <option key={u.unitNumber} value={u.unitNumber}>
-                                  {u.code} · {String(u.title || '').slice(0, 26)}
-                                </option>
-                              ))
-                            : Array.from({ length: unitCount }, (_, idx) => (
-                                <option key={idx + 1} value={idx + 1}>
-                                  Unit {idx + 1}
-                                </option>
-                              ))}
-                        </select>
-                      </label>
+                          style={{ minWidth: 150, maxWidth: 185 }}
+                          options={
+                            unitsArr.length > 0
+                              ? unitsArr.map((u) => ({
+                                  value: String(u.unitNumber),
+                                  label: `${u.code} · ${String(u.title || '').slice(0, 26)}`,
+                                }))
+                              : Array.from({ length: unitCount }, (_, idx) => ({
+                                  value: String(idx + 1),
+                                  label: `Unit ${idx + 1}`,
+                                }))
+                          }
+                        />
+                      </div>
 
                       <div className="flex items-center gap-2 shrink-0">
                         {isAttached && !startUnitChanged ? (

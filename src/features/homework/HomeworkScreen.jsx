@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import Select from '../../shared/components/ui/Select';
 import {
   ClipboardList,
   ClipboardCheck,
@@ -47,6 +48,7 @@ import {
 import { normalizeGroupBook } from '../lessons/curriculumPlanner';
 import AiStudioModal from '../lessons/AiStudioModal';
 import FrozenUnitBankPanel from './FrozenUnitBankPanel';
+import HomeworkDecisionPanel from './HomeworkDecisionPanel';
 
 function ResilientSubmissionImage({ url, storagePath, alt }) {
   const [src, setSrc] = useState(url || '');
@@ -153,6 +155,7 @@ export default function HomeworkScreen() {
   const [reviewLoadingId, setReviewLoadingId] = useState('');
   const [groupBooksApi, setGroupBooksApi] = useState([]);
   const [studioOpen, setStudioOpen] = useState(false);
+  const [decisionPanelOpen, setDecisionPanelOpen] = useState(false);
   const [playingWord, setPlayingWord] = useState('');
 
   // Create Homework Modal state (mandatory Group + Book + Unit/PageRange binding)
@@ -535,6 +538,22 @@ export default function HomeworkScreen() {
 
           <button
             type="button"
+            id="btnOpenDecisionEvaluator"
+            data-testid="btn-open-decision-evaluator"
+            aria-expanded={decisionPanelOpen}
+            onClick={() => setDecisionPanelOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl border text-[13px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              decisionPanelOpen
+                ? 'border-[#5e6ad2] bg-[#5e6ad2] text-white'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 text-slate-700 dark:text-slate-200 hover:border-[#5e6ad2]'
+            }`}
+          >
+            <ClipboardCheck size={14} />
+            <span>Tezkor baholash</span>
+          </button>
+
+          <button
+            type="button"
             id="btnCreateHomework"
             onClick={openCreateModal}
             disabled={!activeGroup}
@@ -545,6 +564,14 @@ export default function HomeworkScreen() {
           </button>
         </div>
       </div>
+
+      {/* Calibrated Rubric Scoring & Submission Triage Panel (Gemini Decision 1) */}
+      {decisionPanelOpen && (
+        <HomeworkDecisionPanel
+          activeGroup={activeGroup}
+          onClose={() => setDecisionPanelOpen(false)}
+        />
+      )}
 
       {/* Error State */}
       {errorMsg && (
@@ -1519,37 +1546,31 @@ export default function HomeworkScreen() {
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     1. Qaysi guruhga *
                   </label>
-                  <select
-                    required
+                  <Select
+                    ariaLabel="Qaysi guruhga"
+                    fullWidth
                     value={draft.groupId}
-                    onChange={(e) => syncDraftGroupProgress(e.target.value)}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    {groups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name} {g.time ? `· ${g.time}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => syncDraftGroupProgress(val)}
+                    options={groups.map((g) => ({
+                      value: g.id,
+                      label: `${g.name}${g.time ? ` · ${g.time}` : ''}`,
+                    }))}
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     2. Qaysi kitobdan *
                   </label>
-                  <select
-                    required={allBooks.length > 0}
+                  <Select
+                    ariaLabel="Qaysi kitobdan"
+                    fullWidth
                     value={draft.bookId}
-                    onChange={(e) => setDraft((p) => ({ ...p, bookId: e.target.value }))}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    {allBooks.length === 0 && <option value="">Avval kitob yuklang</option>}
-                    {allBooks.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.title}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(val) => setDraft((p) => ({ ...p, bookId: val }))}
+                    placeholder="Avval kitob yuklang"
+                    disabled={allBooks.length === 0}
+                    options={allBooks.map((b) => ({ value: b.id, label: b.title }))}
+                  />
                 </div>
               </div>
 
@@ -1641,18 +1662,20 @@ export default function HomeworkScreen() {
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     Topshiriq turi
                   </label>
-                  <select
+                  <Select
+                    ariaLabel="Topshiriq turi"
+                    fullWidth
                     value={draft.type}
-                    onChange={(e) => setDraft((p) => ({ ...p, type: e.target.value }))}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    <option value="test">Individual test</option>
-                    <option value="text">Yozma mashq</option>
-                    <option value="dictation">Dictation va lug&apos;at</option>
-                    <option value="voice">Speaking topshirig&apos;i</option>
-                    <option value="video">Video darslik</option>
-                    <option value="mixed">Kompleks vazifa</option>
-                  </select>
+                    onChange={(val) => setDraft((p) => ({ ...p, type: val }))}
+                    options={[
+                      { value: 'test', label: 'Individual test' },
+                      { value: 'text', label: 'Yozma mashq' },
+                      { value: 'dictation', label: "Dictation va lug'at" },
+                      { value: 'voice', label: "Speaking topshirig'i" },
+                      { value: 'video', label: 'Video darslik' },
+                      { value: 'mixed', label: 'Kompleks vazifa' },
+                    ]}
+                  />
                 </div>
 
                 <div>
