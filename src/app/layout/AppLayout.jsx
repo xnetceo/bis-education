@@ -6,7 +6,6 @@ import PlatformOverlays from '../../features/platform/PlatformOverlays';
 import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
 import LiveLessonBanner from '../../components/LiveLessonBanner';
-import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -43,7 +42,6 @@ import {
   Sparkles,
   MoreHorizontal,
   Settings,
-  Globe,
 } from 'lucide-react';
 import { getDebtorStudents } from '../../features/finance/financeUtils';
 
@@ -144,7 +142,6 @@ export default function AppLayout() {
     liveNotifBanner,
     dismissLiveNotifBanner,
     drawerState,
-    updateAppLanguage,
     updateUiThemeMode,
     activeLiveSession,
     setAiModalOpen,
@@ -1237,19 +1234,6 @@ export default function AppLayout() {
 
         {/* ==================== PINNED PROFILE FOOTER (1px DIVIDER) ==================== */}
         <div className="bis-rail-footer">
-          {sidebarExpanded && (
-            <div className="bis-rail-lang-row" id="sidebarLangRow" onClick={(e) => e.stopPropagation()}>
-              <span className="bis-rail-lang-label">
-                <Globe size={13} strokeWidth={1.75} />
-                <span>Til</span>
-              </span>
-              <LanguageSwitcher
-                variant="segmented"
-                onLanguageChange={updateAppLanguage}
-                className="bis-rail-lang-seg"
-              />
-            </div>
-          )}
           <div className="bis-rail-footer-inner">
             {sidebarExpanded ? (
               <>
@@ -1384,17 +1368,6 @@ export default function AppLayout() {
                       )}
                       <span>{isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}</span>
                     </button>
-                    <div className="bis-rail-popover-lang">
-                      <span className="bis-rail-lang-label">
-                        <Globe size={13} strokeWidth={1.75} />
-                        <span>Til</span>
-                      </span>
-                      <LanguageSwitcher
-                        variant="segmented"
-                        onLanguageChange={updateAppLanguage}
-                        className="bis-rail-lang-seg"
-                      />
-                    </div>
                     <div className="bis-rail-menu-sep" />
                   </>
                 )}
@@ -1480,11 +1453,6 @@ export default function AppLayout() {
               <Sparkles size={16} strokeWidth={1.75} />
               <span className="header-ai-label">Yordamchi</span>
             </button>
-
-            <LanguageSwitcher
-              variant="popover"
-              onLanguageChange={updateAppLanguage}
-            />
 
             <button
               type="button"
