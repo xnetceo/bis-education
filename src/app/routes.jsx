@@ -85,7 +85,7 @@ function AppRoutes() {
         <Route path="home" element={<HomeScreen />} />
         <Route path="journal" element={<JournalScreen />} />
         <Route path="marks" element={<Navigate to="/app/journal" replace />} />
-        <Route path="finance" element={<Navigate to="/app/finance/paid" replace />} />
+        <Route path="finance" element={<Navigate to="/app/finance/salary" replace />} />
         <Route path="finance/:sectionKey" element={<FinanceScreen />} />
         <Route path="students" element={<Navigate to="/app/students/list" replace />} />
         <Route path="students/:sectionKey" element={<FinanceScreen />} />

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCircle } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
@@ -80,6 +81,7 @@ function normalizeTimeKey(timeStr) {
 
 export default function TimetableScreen() {
   const { groups, students, lessonPlans, jumpToJournalGroup, createGroup, openCurriculumEditorModal } = usePlatform();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const todayReal = WEEKDAYS_UZ[new Date().getDay()];
   const todayDayObj =
@@ -192,6 +194,16 @@ export default function TimetableScreen() {
       timeSlot: targetTime,
     });
   };
+
+  useEffect(() => {
+    if (searchParams.get('createGroup') === '1') {
+      handleOpenCreateModal('button');
+      const next = new URLSearchParams(searchParams);
+      next.delete('createGroup');
+      setSearchParams(next, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   const handleConfirmCreateGroup = async (e) => {
     e.preventDefault();

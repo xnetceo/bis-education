@@ -19,6 +19,7 @@ import {
   Loader2,
   Clock,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 
 const LEVELS_ORDER = [
@@ -342,7 +343,7 @@ export default function LessonsScreen() {
   const handleOpenMaterial = (item, e) => {
     if (e) e.stopPropagation();
     if (!item) return;
-    if (item.kind === 'book') {
+    if (item.kind === 'book' || item.kind === 'video') {
       setViewerMaterialId(null);
       openClassroomReader(item);
       return;
@@ -557,12 +558,29 @@ export default function LessonsScreen() {
                 ? 'Testni ochish'
                 : "O'qish";
 
+            const callerRole = String(teacher?.dbRole || teacher?.role || '').toLowerCase();
+            const isAdminRole = ['admin', 'director', 'super_admin', 'owner'].includes(callerRole);
+            const canDeleteVideo =
+              item.kind === 'video' &&
+              (typeof item.canDelete === 'boolean'
+                ? item.canDelete
+                : isAdminRole ||
+                  Boolean(item.isOwner) ||
+                  (Boolean(item.authorUserId) &&
+                    Boolean(teacher?.uuid) &&
+                    item.authorUserId === teacher.uuid) ||
+                  (!item.authorUserId && Boolean(teacher?.name) && item.author === teacher.name));
+
             return (
               <div
                 key={item.id}
                 className="card-box"
                 onClick={() =>
-                  item.kind === 'book' ? handleOpenBookDetail(item) : setViewerMaterialId(item.id)
+                  item.kind === 'book'
+                    ? handleOpenBookDetail(item)
+                    : item.kind === 'video'
+                    ? openClassroomReader(item)
+                    : setViewerMaterialId(item.id)
                 }
                 style={{
                   padding: 14,
@@ -709,6 +727,22 @@ export default function LessonsScreen() {
                       <Heart size={14} fill={item.likedByMe ? '#EF4444' : 'none'} />
                       <span style={{ fontVariantNumeric: 'tabular-nums' }}>{item.likes || 0}</span>
                     </button>
+
+                    {canDeleteVideo && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDelete(item.id);
+                        }}
+                        title="Videoni o'chirish"
+                        aria-label="Videoni o'chirish"
+                        style={{ padding: '6px 8px' }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

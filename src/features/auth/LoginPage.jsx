@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from './AuthContext';
+import { useI18n } from '../../shared/i18n/I18nContext';
+import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 
 export default function LoginPage() {
   const { login, isAuthenticated } = useAuth();
+  const { t } = useI18n();
   const navigate = useNavigate();
 
   const [loginId, setLoginId] = useState('');
@@ -23,7 +26,7 @@ export default function LoginPage() {
     e.preventDefault();
     const cleanId = loginId.trim();
     if (!cleanId || !password.trim()) {
-      setError("ID raqami va parolni to'liq kiriting.");
+      setError(t("ID raqami va parolni to'liq kiriting."));
       return;
     }
 
@@ -34,10 +37,10 @@ export default function LoginPage() {
       if (result?.ok) {
         navigate('/app', { replace: true });
       } else {
-        setError(result?.error || "ID raqami yoki parol noto'g'ri.");
+        setError(t(result?.error || "ID raqami yoki parol noto'g'ri."));
       }
     } catch (err) {
-      setError(err?.message || 'Tizimga kirishda xatolik yuz berdi.');
+      setError(t(err?.message || 'Tizimga kirishda xatolik yuz berdi.'));
     } finally {
       setLoading(false);
     }
@@ -76,6 +79,7 @@ export default function LoginPage() {
           <span className="v3-login-workspace-label">
             O&apos;qituvchilar ish maydoni
           </span>
+          <LanguageSwitcher variant="segmented" />
         </div>
 
         <div className="v3-login-card">

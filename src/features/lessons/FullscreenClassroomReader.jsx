@@ -31,6 +31,7 @@ import {
   Plus,
   ChevronUp,
   ChevronDown,
+  PlayCircle,
 } from 'lucide-react';
 import {
   getMaterialAccessUrl,
@@ -365,10 +366,18 @@ export default function FullscreenClassroomReader({
     );
   }, [rawUrl, material?.fileName]);
 
+  const isVideo = material?.kind === 'video';
+
   const ytEmbed = useMemo(() => {
-    if (material?.kind !== 'video') return '';
+    if (!isVideo) return '';
     return getYouTubeEmbedUrl(material?.videoUrl || rawUrl);
-  }, [material?.kind, material?.videoUrl, rawUrl]);
+  }, [isVideo, material?.videoUrl, rawUrl]);
+
+  const ytCinemaUrl = useMemo(() => {
+    if (!ytEmbed) return '';
+    const sep = ytEmbed.includes('?') ? '&' : '?';
+    return `${ytEmbed}${sep}rel=0&modestbranding=1&fs=1`;
+  }, [ytEmbed]);
 
   const activeStrokeWidth = useMemo(
     () => STROKE_WIDTHS.find((w) => w.id === widthId) || STROKE_WIDTHS[1],
@@ -619,45 +628,86 @@ export default function FullscreenClassroomReader({
       data-testid="fullscreen-classroom-reader"
       className="fixed inset-0 z-[1500] w-screen h-[100dvh] max-w-none overflow-hidden flex flex-col bg-[#0B0F17] text-slate-100 select-none"
     >
-      {/* Row 1: Navigation & View Header — Never hides controls on narrow screens or split-view */}
+      {/* Row 1: Navigation & View Header — Clean minimal bar for Video Cinema mode; full controls for Books */}
+      {!(isVideo && isNativeFullscreen) && (
       <header
         data-testid="reader-topbar-header"
-        className="w-full min-w-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3 py-2 border-b border-white/[0.08] bg-[#161B26] shrink-0"
+        className={`w-full min-w-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 sm:px-3.5 border-b border-white/[0.08] shrink-0 ${
+          isVideo ? 'h-12 py-0 bg-[#0E131D]' : 'py-2 bg-[#161B26]'
+        }`}
       >
-        {/* Row 1 Left (order-1): Book Title + Compact Metadata + SB/WB or Multi-Book Switcher */}
-        <div className="order-1 flex items-center gap-2 min-w-0 flex-1 md:flex-initial max-w-[calc(100%-156px)] sm:max-w-[320px] xl:max-w-[360px]">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300 border border-indigo-400/25">
-            <BookOpen size={15} />
+        {/* Row 1 Left (order-1): Title + Compact Metadata */}
+        <div
+          className={`order-1 flex items-center gap-2.5 min-w-0 flex-1 ${
+            isVideo
+              ? 'max-w-[calc(100%-210px)] sm:max-w-[65%]'
+              : 'md:flex-initial max-w-[calc(100%-156px)] sm:max-w-[320px] xl:max-w-[360px]'
+          }`}
+        >
+          <div
+            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+              isVideo
+                ? 'bg-rose-500/15 text-rose-300 border-rose-400/25'
+                : 'bg-indigo-500/20 text-indigo-300 border-indigo-400/25'
+            }`}
+          >
+            {isVideo ? <PlayCircle size={16} /> : <BookOpen size={15} />}
           </div>
           <div className="min-w-0 overflow-hidden">
             <div
               data-testid="reader-book-title"
-              className="text-[13px] font-bold text-white truncate leading-tight"
+              className="text-[13.5px] font-bold text-white truncate leading-tight"
             >
               {material.title}
             </div>
-            <div className="flex items-center gap-1 text-[11px] text-slate-400 min-w-0 overflow-hidden">
-              <Users size={10} className="text-indigo-300 shrink-0" />
-              <span className="font-medium text-slate-300 truncate max-w-[100px]">
-                {activeGroup?.name || 'Darslik'}
-              </span>
-              {activeUnitBadge ? (
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 min-w-0 overflow-hidden">
+              {isVideo ? (
                 <>
-                  <span aria-hidden="true" className="shrink-0">
-                    ·
+                  <span className="font-semibold text-slate-300 truncate">
+                    {material.levelBadge || material.level || 'Video dars'}
                   </span>
-                  <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
-                    {activeUnitBadge}
-                  </span>
+                  {material.subject && (
+                    <>
+                      <span aria-hidden="true" className="shrink-0">
+                        ·
+                      </span>
+                      <span className="text-slate-400 truncate">{material.subject}</span>
+                    </>
+                  )}
+                  {material.duration && (
+                    <>
+                      <span aria-hidden="true" className="shrink-0">
+                        ·
+                      </span>
+                      <span className="text-slate-400 tabular-nums shrink-0">{material.duration}</span>
+                    </>
+                  )}
                 </>
               ) : (
                 <>
-                  <span aria-hidden="true" className="shrink-0">
-                    ·
+                  <Users size={10} className="text-indigo-300 shrink-0" />
+                  <span className="font-medium text-slate-300 truncate max-w-[100px]">
+                    {activeGroup?.name || 'Darslik'}
                   </span>
-                  <span className="text-sky-300 font-semibold tabular-nums shrink-0">
-                    {page}-bet
-                  </span>
+                  {activeUnitBadge ? (
+                    <>
+                      <span aria-hidden="true" className="shrink-0">
+                        ·
+                      </span>
+                      <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
+                        {activeUnitBadge}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span aria-hidden="true" className="shrink-0">
+                        ·
+                      </span>
+                      <span className="text-sky-300 font-semibold tabular-nums shrink-0">
+                        {page}-bet
+                      </span>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -697,7 +747,7 @@ export default function FullscreenClassroomReader({
             </div>
           )}
 
-          {Array.isArray(groupBooks) && groupBooks.length > 1 && !pairedCatalogDef && (
+          {!isVideo && Array.isArray(groupBooks) && groupBooks.length > 1 && !pairedCatalogDef && (
             <div
               data-testid="reader-group-books-switcher"
               className="hidden lg:inline-flex items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] p-0.5 ml-1 shrink-0"
@@ -736,7 +786,8 @@ export default function FullscreenClassroomReader({
           )}
         </div>
 
-        {/* Row 2 on Mobile (order-3 w-full overflow-x-auto) / Center on Desktop (md:order-2 md:w-auto): View Controls */}
+        {/* Row 2 on Mobile / Center on Desktop: Book View Controls (Hidden for Video lessons) */}
+        {!isVideo && (
         <div
           data-testid="reader-view-controls"
           className="order-3 md:order-2 w-full md:w-auto flex items-center gap-1.5 min-w-0 overflow-x-auto md:overflow-visible md:flex-wrap pt-1.5 md:pt-0 border-t border-white/[0.07] md:border-t-0"
@@ -952,6 +1003,7 @@ export default function FullscreenClassroomReader({
             </div>
           )}
         </div>
+        )}
 
         {/* Row 1 Right on Mobile (order-2) / Right on Desktop (md:order-3): Tools Toggle, Timer, AI Assistant, Fullscreen, Exit */}
         <div className="order-2 md:order-3 flex items-center gap-1 sm:gap-1.5 relative shrink-0">
@@ -1039,23 +1091,25 @@ export default function FullscreenClassroomReader({
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="btn-toggle-book-assistant"
-            aria-pressed={aiPanelOpen}
-            onClick={() => {
-              setActiveArtifact(null);
-              setAiPanelOpen((prev) => !prev);
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              aiPanelOpen
-                ? 'border-indigo-400/60 bg-indigo-600 text-white'
-                : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
-            }`}
-          >
-            {aiPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-            <span>Yordamchi</span>
-          </button>
+          {!isVideo && (
+            <button
+              type="button"
+              data-testid="btn-toggle-book-assistant"
+              aria-pressed={aiPanelOpen}
+              onClick={() => {
+                setActiveArtifact(null);
+                setAiPanelOpen((prev) => !prev);
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                aiPanelOpen
+                  ? 'border-indigo-400/60 bg-indigo-600 text-white'
+                  : 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+              }`}
+            >
+              {aiPanelOpen ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
+              <span>Yordamchi</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1063,9 +1117,18 @@ export default function FullscreenClassroomReader({
             onClick={toggleNativeFullscreen}
             aria-label={isNativeFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
             title={isNativeFullscreen ? "To'liq ekrandan chiqish" : "To'liq ekran"}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] cursor-pointer transition-colors shrink-0"
+            className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border text-[12px] font-semibold cursor-pointer transition-colors shrink-0 ${
+              isVideo
+                ? 'px-2.5 border-indigo-400/40 bg-indigo-600 hover:bg-indigo-500 text-white'
+                : 'w-8 border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+            }`}
           >
             {isNativeFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            {isVideo && (
+              <span className="hidden sm:inline">
+                {isNativeFullscreen ? 'Kichraytirish' : "To'liq ekran"}
+              </span>
+            )}
           </button>
 
           <button
@@ -1080,6 +1143,7 @@ export default function FullscreenClassroomReader({
           </button>
         </div>
       </header>
+      )}
 
       {/* Row 2: Classroom Tools Bar (Always open by default, collapses in 1 click, never hidden behind split-screen) */}
       {isPdf && toolsBarOpen && (
@@ -1218,29 +1282,70 @@ export default function FullscreenClassroomReader({
         </div>
       )}
 
-      {/* Main Workspace: Maximized Book Stage + Collapsible Live-Page Book Assistant */}
+      {/* Main Workspace: Maximized Stage + Collapsible Live-Page Book Assistant */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        <div className="flex-1 flex flex-col min-w-0 relative bg-[#0B0F17]">
-          {/* Document Stage */}
-          {material.kind === 'video' && ytEmbed ? (
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
-              <div className="w-full max-w-[1280px] aspect-video rounded-2xl overflow-hidden border border-white/[0.1] bg-black shadow-2xl">
-                <iframe
-                  src={ytEmbed}
-                  title={material.title}
-                  className="w-full h-full border-0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                />
-              </div>
+        <div
+          className={`flex-1 flex flex-col min-w-0 relative ${
+            isVideo ? 'bg-black' : 'bg-[#0B0F17]'
+          }`}
+        >
+          {/* Native Fullscreen Floating Controls for Video Projection */}
+          {isVideo && isNativeFullscreen && (
+            <div className="absolute top-3 right-3 z-30 flex items-center gap-1.5 opacity-25 hover:opacity-100 focus-within:opacity-100 transition-opacity">
+              <button
+                type="button"
+                onClick={toggleNativeFullscreen}
+                aria-label="To'liq ekrandan chiqish"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#0E131D]/90 border border-white/15 text-[12px] font-semibold text-white hover:bg-[#1B2335] cursor-pointer"
+              >
+                <Minimize2 size={13} />
+                <span>Kichraytirish</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Yopish"
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-[12px] font-semibold text-white cursor-pointer"
+              >
+                <X size={13} />
+                <span>Chiqish</span>
+              </button>
             </div>
-          ) : material.kind === 'video' && rawUrl ? (
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center">
+          )}
+
+          {/* Document / Cinema Video Stage */}
+          {isVideo && ytCinemaUrl ? (
+            <div
+              data-testid="fullscreen-video-stage"
+              className="flex-1 w-full h-full min-h-0 bg-black overflow-hidden flex items-center justify-center"
+            >
+              <iframe
+                src={ytCinemaUrl}
+                title={material.title}
+                className="w-full h-full border-0 block"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowFullScreen
+              />
+            </div>
+          ) : isVideo && rawUrl ? (
+            <div
+              data-testid="fullscreen-video-stage"
+              className="flex-1 w-full h-full min-h-0 bg-black overflow-hidden flex items-center justify-center"
+            >
               <video
                 src={rawUrl}
                 controls
-                className="w-full max-w-[1280px] max-h-[84vh] rounded-2xl bg-black border border-white/[0.1]"
+                playsInline
+                className="w-full h-full object-contain bg-black block"
               />
+            </div>
+          ) : isVideo ? (
+            <div
+              data-testid="fullscreen-video-stage"
+              className="flex-1 w-full h-full min-h-0 bg-black flex flex-col items-center justify-center gap-2 text-slate-400"
+            >
+              <PlayCircle size={40} />
+              <span className="text-[14px] font-medium">Video manzili topilmadi</span>
             </div>
           ) : isPdf ? (
             <PdfPageViewer

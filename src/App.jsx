@@ -1,5 +1,15 @@
 import React from 'react';
 import AppRouter from './app/routes';
+import { I18nProvider, LANG_STORAGE_KEY } from './shared/i18n/I18nContext';
+import { normalizeLang, translateUiText } from './shared/i18n/translateEngine';
+
+function getFallbackLang() {
+  try {
+    return normalizeLang(typeof window !== 'undefined' ? localStorage.getItem(LANG_STORAGE_KEY) : 'uz');
+  } catch {
+    return 'uz';
+  }
+}
 
 class AppErrorBoundary extends React.Component {
   constructor(props) {
@@ -30,6 +40,8 @@ class AppErrorBoundary extends React.Component {
 
   render() {
     if (this.state.hasError) {
+      const lang = getFallbackLang();
+      const tr = (text) => translateUiText(text, lang);
       return (
         <div
           style={{
@@ -73,10 +85,10 @@ class AppErrorBoundary extends React.Component {
               !
             </div>
             <h2 style={{ fontSize: 18, fontWeight: 800, margin: '0 0 8px' }}>
-              Sahifani ochishda xatolik yuz berdi
+              {tr('Sahifani ochishda xatolik yuz berdi')}
             </h2>
             <p style={{ fontSize: 13.5, opacity: 0.78, margin: '0 0 18px', lineHeight: 1.5 }}>
-              Iltimos, sahifani qayta yuklang yoki bosh sahifaga qayting.
+              {tr('Iltimos, sahifani qayta yuklang yoki bosh sahifaga qayting.')}
             </p>
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
               <button
@@ -93,7 +105,7 @@ class AppErrorBoundary extends React.Component {
                   cursor: 'pointer',
                 }}
               >
-                Bosh sahifa
+                {tr('Bosh sahifa')}
               </button>
               <button
                 type="button"
@@ -109,7 +121,7 @@ class AppErrorBoundary extends React.Component {
                   cursor: 'pointer',
                 }}
               >
-                Qayta yuklash
+                {tr('Qayta yuklash')}
               </button>
             </div>
           </div>
@@ -122,8 +134,10 @@ class AppErrorBoundary extends React.Component {
 
 export default function App() {
   return (
-    <AppErrorBoundary>
-      <AppRouter />
-    </AppErrorBoundary>
+    <I18nProvider>
+      <AppErrorBoundary>
+        <AppRouter />
+      </AppErrorBoundary>
+    </I18nProvider>
   );
 }

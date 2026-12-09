@@ -40,6 +40,8 @@ import {
   applySingleUserReaction,
 } from '../../shared/utils/uxHelpers';
 import { pickNearestLessonGroup } from '../home/homeScheduleUtils';
+import { LANG_CHANGE_EVENT } from '../../shared/i18n/I18nContext';
+import { normalizeLang, translateUiText } from '../../shared/i18n/translateEngine';
 
 const PlatformContext = createContext(null);
 
@@ -83,7 +85,7 @@ const EMPTY_TEACHER_SHELL = {
   title: '',
   telegram: '',
   bio: '',
-  sharePct: 50,
+  sharePct: null,
   cardNumber: '',
   notificationsEnabled: false,
   notifyBeforeMinutes: 10,
@@ -143,7 +145,10 @@ export function PlatformProvider({ children }) {
     title: user?.title || '',
     telegram: user?.telegram || '',
     cardNumber: user?.cardNumber || '',
-    sharePct: Number(user?.sharePct) || 50,
+    sharePct:
+      user?.sharePct !== null && user?.sharePct !== undefined && Number.isFinite(Number(user.sharePct))
+        ? Number(user.sharePct)
+        : null,
     notificationsEnabled: Boolean(user?.notificationsEnabled),
     notifyBeforeMinutes: Number(user?.notifyBeforeMinutes || 10),
     uiThemeMode: user?.uiThemeMode || 'light',
@@ -164,7 +169,10 @@ export function PlatformProvider({ children }) {
       title: user.title ?? prev.title,
       telegram: user.telegram || prev.telegram,
       cardNumber: user.cardNumber ?? prev.cardNumber,
-      sharePct: Number(user.sharePct || prev.sharePct || 50),
+      sharePct:
+        user.sharePct !== null && user.sharePct !== undefined && Number.isFinite(Number(user.sharePct))
+          ? Number(user.sharePct)
+          : prev.sharePct,
       notificationsEnabled:
         user.notificationsEnabled !== undefined
           ? Boolean(user.notificationsEnabled)
@@ -264,11 +272,21 @@ export function PlatformProvider({ children }) {
   const [coinsLog, setCoinsLog] = useState([]);
   const [appLanguage, setAppLanguage] = useState(() => {
     try {
-      return localStorage.getItem('bis_app_lang') || 'uz';
+      return normalizeLang(localStorage.getItem('bis_app_lang'));
     } catch {
       return 'uz';
     }
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onLangEvent = (ev) => {
+      const next = normalizeLang(ev?.detail?.lang);
+      setAppLanguage((prev) => (prev === next ? prev : next));
+    };
+    window.addEventListener(LANG_CHANGE_EVENT, onLangEvent);
+    return () => window.removeEventListener(LANG_CHANGE_EVENT, onLangEvent);
+  }, []);
 
   const [calendarColsByMonth, setCalendarColsByMonth] = useState(null);
   const [serverTimeMeta, setServerTimeMeta] = useState(null);
@@ -447,19 +465,20 @@ export function PlatformProvider({ children }) {
   const showToast = useCallback(
     (msg, secondArg) => {
       if (!msg) return;
+      const localizedMsg = typeof msg === 'string' ? translateUiText(msg, appLanguage) : msg;
       if (typeof secondArg === 'function') {
-        toast.info(msg, { onUndo: secondArg, duration: 10000 });
+        toast.info(localizedMsg, { onUndo: secondArg, duration: 10000 });
       } else if (secondArg === 'error') {
-        toast.error(msg, { duration: 4800 });
+        toast.error(localizedMsg, { duration: 4800 });
       } else if (secondArg === 'success') {
-        toast.success(msg, { duration: 3500 });
+        toast.success(localizedMsg, { duration: 3500 });
       } else if (secondArg === 'warning') {
-        toast.warning(msg, { duration: 4500 });
+        toast.warning(localizedMsg, { duration: 4500 });
       } else {
-        toast.info(msg, { duration: 3800 });
+        toast.info(localizedMsg, { duration: 3800 });
       }
     },
-    [toast]
+    [toast, appLanguage]
   );
 
   // Sync state from Go Backend Database (/api/platform/state)
@@ -612,7 +631,11 @@ export function PlatformProvider({ children }) {
         const normalizedRole = String(stateObj.teacher.role || '').includes('IELTS')
           ? "O'qituvchi"
           : stateObj.teacher.role || "O'qituvchi";
-        const normalizedShare = Number(stateObj.teacher.sharePct) || 50;
+        const rawShare = stateObj.teacher.sharePct ?? stateObj.teacher.base_salary_share_pct;
+        const normalizedShare =
+          rawShare !== null && rawShare !== undefined && rawShare !== '' && Number.isFinite(Number(rawShare))
+            ? Number(rawShare)
+            : null;
         const cleanServerAvt = sanitizeAvatarUrl(
           stateObj.teacher.avatar ?? stateObj.teacher.avatarUrl ?? ''
         );
@@ -628,11 +651,21 @@ export function PlatformProvider({ children }) {
           }
         }
         if (stateObj.teacher.uiLanguage) {
-          setAppLanguage(stateObj.teacher.uiLanguage);
-          try {
-            localStorage.setItem('bis_app_lang', stateObj.teacher.uiLanguage);
-          } catch {
-            // ignore
+          const localLang =
+            typeof window !== 'undefined' ? localStorage.getItem('bis_app_lang') : null;
+          if (!localLang) {
+            const hydratedLang = normalizeLang(stateObj.teacher.uiLanguage);
+            setAppLanguage(hydratedLang);
+            try {
+              localStorage.setItem('bis_app_lang', hydratedLang);
+            } catch {
+              // ignore
+            }
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent(LANG_CHANGE_EVENT, { detail: { lang: hydratedLang } })
+              );
+            }
           }
         }
         setTeacher((prev) => ({
@@ -1231,13 +1264,20 @@ export function PlatformProvider({ children }) {
   }, [isAuthenticated, accessToken, activeChatId, scheduleSilentSync, showToast, triggerLiveNotifBanner]);
 
   const formatMoney = useCallback(
-    (num) => baseFormatMoney(num, privacyMode),
-    [privacyMode]
+    (num) => translateUiText(baseFormatMoney(num, privacyMode), appLanguage),
+    [privacyMode, appLanguage]
   );
 
   const formatSharePct = useCallback(
-    (pct) => (privacyMode ? '••%' : `${pct !== undefined ? pct : teacher.sharePct}%`),
-    [privacyMode, teacher.sharePct]
+    (pct) => {
+      if (privacyMode) return '••%';
+      const resolved = pct !== undefined ? pct : teacher.sharePct;
+      if (resolved === null || resolved === undefined || resolved === '' || !Number.isFinite(Number(resolved))) {
+        return translateUiText('Qabulxona belgilaydi', appLanguage);
+      }
+      return `${Number(resolved)}%`;
+    },
+    [privacyMode, teacher.sharePct, appLanguage]
   );
 
   // Navigation helpers
@@ -2721,12 +2761,15 @@ export function PlatformProvider({ children }) {
 
   const updateAppLanguage = useCallback(
     (lang) => {
-      const next = lang || 'uz';
+      const next = normalizeLang(lang);
       setAppLanguage(next);
       try {
         localStorage.setItem('bis_app_lang', next);
       } catch {
         // ignore
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(LANG_CHANGE_EVENT, { detail: { lang: next } }));
       }
       if (isAuthenticated) {
         teacherFetch('/api/teacher', {

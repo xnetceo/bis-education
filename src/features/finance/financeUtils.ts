@@ -1148,10 +1148,42 @@ export function syncAutoWeakTickets(
   return nextQueue;
 }
 
+export function parseSharePctValue(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return Math.round(n * 100) / 100;
+}
+
+/**
+ * Resolves teacher salary share strictly from Reception/Admin-configured values
+ * (per-group `teacherSharePct` override first, then teacher `sharePct` / `base_salary_share_pct`).
+ * Never hardcodes a 50% fallback when Reception has not assigned a share.
+ */
+export function resolveTeacherSharePct(
+  teacher?: { sharePct?: number | null; baseSalarySharePct?: number | null; salarySharePct?: number | null } | null,
+  group?: { teacherSharePct?: number | null; teacher_share_pct?: number | null } | null
+): number | null {
+  const grpPct = parseSharePctValue(group?.teacherSharePct ?? group?.teacher_share_pct);
+  if (grpPct !== null && grpPct > 0) return grpPct;
+  const teacherPct = parseSharePctValue(
+    teacher?.sharePct ?? teacher?.baseSalarySharePct ?? teacher?.salarySharePct
+  );
+  return teacherPct;
+}
+
+export function resolveTeacherShareRate(
+  teacher?: { sharePct?: number | null; baseSalarySharePct?: number | null; salarySharePct?: number | null } | null,
+  group?: { teacherSharePct?: number | null; teacher_share_pct?: number | null } | null
+): number {
+  const pct = resolveTeacherSharePct(teacher, group);
+  return pct !== null ? pct / 100 : 0;
+}
+
 export function buildAiPlatformContextPrompt(
   groups: GroupRecord[],
   students: StudentRecord[],
-  teacher: { name: string; sharePct: number; id?: string; branch?: string }
+  teacher: { name: string; sharePct?: number | null; id?: string; branch?: string }
 ): string {
   const syncedGroups = recomputeGroupsFromStudents(groups, students);
   const debtors = getDebtorStudents(students);
@@ -1168,7 +1200,9 @@ export function buildAiPlatformContextPrompt(
       totalUnpaidSum += s.price;
     }
   });
-  const teacherShare = Math.round(totalPaidSum * ((teacher.sharePct || 50) / 100));
+  const effectiveSharePct = resolveTeacherSharePct(teacher);
+  const shareLabel = effectiveSharePct !== null ? `${effectiveSharePct}%` : 'Qabulxona belgilaydi';
+  const teacherShare = Math.round(totalPaidSum * resolveTeacherShareRate(teacher));
 
   const groupsSummary = syncedGroups
     .map((g) => {
@@ -1195,12 +1229,12 @@ export function buildAiPlatformContextPrompt(
   return `Siz BIS English School o'qituvchi platformasining rasmiy AI yordamchisisiz. Barcha ma'lumotlar to'g'ridan-to'g'ri ma'lumotlar bazasidan olingan — hech qachon bazada yo'q o'quvchi yoki raqamni to'qib chiqarmang.
 
 USTOZ MA'LUMOTLARI:
-- Ism-sharif: ${teacher.name} (ID: ${teacher.id || STRICT_TEACHER_ID}, Filial: ${teacher.branch || 'Chilonzor Bosh Filiali'}, Ulush: ${teacher.sharePct || 50}%)
+- Ism-sharif: ${teacher.name} (ID: ${teacher.id || STRICT_TEACHER_ID}, Filial: ${teacher.branch || 'Chilonzor Bosh Filiali'}, Ulush: ${shareLabel})
 
 BAZADAGI REAL KO'RSATKICHLAR:
 - Jami guruhlar soni: ${syncedGroups.length} ta (barchasi 1-xonada)
 - Jami bazadagi real o'quvchilar: ${students.length} nafar
-- To'lov qilgan o'quvchilar: ${paidList.length} nafar (Jami tushum: ${totalPaidSum.toLocaleString()} so'm, Ustozning ${teacher.sharePct || 50}% oylik ulushi: ${teacherShare.toLocaleString()} so'm)
+- To'lov qilgan o'quvchilar: ${paidList.length} nafar (Jami tushum: ${totalPaidSum.toLocaleString()} so'm, Ustozning ${shareLabel} oylik ulushi: ${teacherShare.toLocaleString()} so'm)
 - Qarzdor o'quvchilar: ${debtors.length} nafar (Jami qarzdorlik: ${totalUnpaidSum.toLocaleString()} so'm)
 - Yuqori natijalilar (70%+): ${topStudents.length} nafar
 - Alohida e'tibor talab qiladigan o'quvchilar: ${attentionList.length} nafar
@@ -1332,10 +1366,13 @@ export function answerFromPlatformData(
   if (q.includes("to'lagan") || q.includes('pul bergan') || q.includes('ulush') || q.includes('oylik') || q.includes('moliya') || q.includes('maosh')) {
     const totalPaid = paidList.reduce((acc, s) => acc + s.price, 0);
     const totalDebt = debtors.reduce((acc, s) => acc + s.price, 0);
-    const share = Math.round(totalPaid * ((teacher.sharePct || 50) / 100));
-    const expectedShare = Math.round(totalDebt * ((teacher.sharePct || 50) / 100));
+    const effectivePct = resolveTeacherSharePct(teacher);
+    const shareRate = resolveTeacherShareRate(teacher);
+    const pctLabel = effectivePct !== null ? `${effectivePct}%` : 'Qabulxona belgilaydi';
+    const share = Math.round(totalPaid * shareRate);
+    const expectedShare = Math.round(totalDebt * shareRate);
     const paidNames = paidList.map((s) => `${s.name} (${s.group}, ${s.price.toLocaleString()} so'm)`).join(', ');
-    return `Moliyaviy hisobot (${teacher.name}):\n• Jami o'quvchilar: ${students.length} nafar (${syncedGroups.length} ta guruh)\n• To'lov qilganlar: ${paidList.length} nafar — Jami tushum: ${totalPaid.toLocaleString()} so'm\n• Sizning ${teacher.sharePct || 50}% oylik ulushingiz: ${share.toLocaleString()} so'm\n• Qarzdorlar: ${debtors.length} nafar (${totalDebt.toLocaleString()} so'm, kutilayotgan ulush: +${expectedShare.toLocaleString()} so'm)\n• To'lagan o'quvchilar: ${paidNames}`;
+    return `Moliyaviy hisobot (${teacher.name}):\n• Jami o'quvchilar: ${students.length} nafar (${syncedGroups.length} ta guruh)\n• To'lov qilganlar: ${paidList.length} nafar — Jami tushum: ${totalPaid.toLocaleString()} so'm\n• Sizning ${pctLabel} oylik ulushingiz: ${share.toLocaleString()} so'm\n• Qarzdorlar: ${debtors.length} nafar (${totalDebt.toLocaleString()} so'm, kutilayotgan ulush: +${expectedShare.toLocaleString()} so'm)\n• To'lagan o'quvchilar: ${paidNames}`;
   }
 
   // 7. Top students (70%+)
@@ -1362,6 +1399,8 @@ export function answerFromPlatformData(
 
   // 9. General / conversational response
   const totalPaid = paidList.reduce((acc, s) => acc + s.price, 0);
-  const share = Math.round(totalPaid * ((teacher.sharePct || 50) / 100));
-  return `Assalomu alaykum, ${teacher.name}! Joriy holatingiz:\n• ${syncedGroups.length} ta guruh va ${students.length} nafar o'quvchi.\n• To'lov qilganlar: ${paidList.length} nafar (Sizning ${teacher.sharePct || 50}% ulushingiz: ${share.toLocaleString()} so'm).\n• E'tibor talab qiladigan o'quvchilar: ${attentionList.length} nafar.\n\nIstalgan o'quvchi, ota-onalar bilan aloqa yoki dars jarayoni haqida so'rashingiz mumkin.`;
+  const effectivePct = resolveTeacherSharePct(teacher);
+  const pctLabel = effectivePct !== null ? `${effectivePct}%` : 'Qabulxona belgilaydi';
+  const share = Math.round(totalPaid * resolveTeacherShareRate(teacher));
+  return `Assalomu alaykum, ${teacher.name}! Joriy holatingiz:\n• ${syncedGroups.length} ta guruh va ${students.length} nafar o'quvchi.\n• To'lov qilganlar: ${paidList.length} nafar (Sizning ${pctLabel} ulushingiz: ${share.toLocaleString()} so'm).\n• E'tibor talab qiladigan o'quvchilar: ${attentionList.length} nafar.\n\nIstalgan o'quvchi, ota-onalar bilan aloqa yoki dars jarayoni haqida so'rashingiz mumkin.`;
 }

@@ -195,12 +195,27 @@ test('buildSupportDispatchTicket and syncAutoWeakTickets silently package wrongA
   assert.equal(syncedAgain.length, synced.length);
 });
 
-test('teacher salary share is standardized at 50% everywhere', () => {
-  assert.equal(DEFAULT_TEACHER_PROFILE.sharePct, 50);
+test('teacher salary share is dynamically controlled by Reception (no hardcoded 50% override)', async () => {
+  const { resolveTeacherSharePct, resolveTeacherShareRate } = await import('./financeUtils.ts');
+  assert.equal(resolveTeacherSharePct({ sharePct: 35 }), 35);
+  assert.equal(resolveTeacherSharePct({ sharePct: 0 }), 0);
+  assert.equal(resolveTeacherSharePct({ sharePct: null }), null);
+  assert.equal(resolveTeacherShareRate({ sharePct: null }), 0);
+  assert.equal(resolveTeacherSharePct({ sharePct: 35 }, { teacherSharePct: 45 }), 45);
+
   const groups = recomputeGroupsFromStudents(INITIAL_GROUPS, INITIAL_STUDENTS, '2026-11-15');
-  const salaryReply = answerFromPlatformData('Oylik ulushim qancha?', groups, INITIAL_STUDENTS, DEFAULT_TEACHER_PROFILE);
-  assert.equal(salaryReply.includes('50%'), true);
-  assert.equal(salaryReply.includes('52%'), false);
+  const salaryReply35 = answerFromPlatformData('Oylik ulushim qancha?', groups, INITIAL_STUDENTS, {
+    ...DEFAULT_TEACHER_PROFILE,
+    sharePct: 35,
+  });
+  assert.equal(salaryReply35.includes('35%'), true);
+  assert.equal(salaryReply35.includes('50%'), false);
+
+  const salaryReplyUnset = answerFromPlatformData('Oylik ulushim qancha?', groups, INITIAL_STUDENTS, {
+    ...DEFAULT_TEACHER_PROFILE,
+    sharePct: null as any,
+  });
+  assert.equal(salaryReplyUnset.includes('Qabulxona belgilaydi'), true);
 });
 
 test('STATUS_CARDS_META uses Red list instead of Qoloqlar and merges Faol into A\'lochilar', () => {

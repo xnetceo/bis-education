@@ -152,7 +152,13 @@ export function mapUserRowToProfile(
     telegramHandle: tg,
     cardNumber: cardNum,
     payoutCardNumber: cardNum,
-    sharePct: numVal(row.base_salary_share_pct, 50) || 50,
+    sharePct:
+      row.base_salary_share_pct !== null &&
+      row.base_salary_share_pct !== undefined &&
+      row.base_salary_share_pct !== '' &&
+      Number.isFinite(Number(row.base_salary_share_pct))
+        ? Number(row.base_salary_share_pct)
+        : null,
     notificationsEnabled: boolVal(row.notifications_enabled, false),
     notifyBeforeMinutes: numVal(row.notify_before_minutes, 10) || 10,
     uiThemeMode: firstNonEmpty(row.ui_theme_mode, 'light'),
@@ -792,6 +798,13 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       room: firstNonEmpty(g.room_number, '1-xona'),
       price: monthlyPrice,
       monthlyPrice,
+      teacherSharePct:
+        g.teacher_share_pct !== null &&
+        g.teacher_share_pct !== undefined &&
+        g.teacher_share_pct !== '' &&
+        Number.isFinite(Number(g.teacher_share_pct))
+          ? Number(g.teacher_share_pct)
+          : null,
       pinned: isPinnedNow,
       isPinned: isPinnedNow,
       live: isLiveNow,
@@ -2144,6 +2157,44 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     }
     invalidateDirectSessionCache(sha256Hex(bearer));
     await respondFreshState(res, teacherUUID, { message: 'Profil saqlandi' });
+    return true;
+  }
+
+  // Reception / Admin controlled teacher salary share update (never self-editable by teachers)
+  const shareMatch = pathname.match(/^\/api\/reception\/teachers\/([^/]+)\/share$/);
+  if ((method === 'PATCH' || method === 'PUT') && shareMatch) {
+    const callerRole = strVal(authUser.dbRole || authUser.role).toLowerCase();
+    const isReceptionOrAdmin = ['reception', 'admin', 'director', 'super_admin', 'owner'].includes(callerRole);
+    if (!isReceptionOrAdmin) {
+      res.status(403).json({ ok: false, error: "Ustoz ulushini faqat Qabulxona yoki Admin o'zgartira oladi" });
+      return true;
+    }
+    const targetRef = decodeURIComponent(shareMatch[1]);
+    const nextShare = Number(body.sharePct ?? body.base_salary_share_pct);
+    if (!Number.isFinite(nextShare) || nextShare < 0 || nextShare > 100) {
+      res.status(400).json({ ok: false, error: "Ulush foizi 0 dan 100 gacha bo'lishi kerak" });
+      return true;
+    }
+    const targetRows = await sbOptionalGet(
+      `users?or=(user_id.eq.${encodeURIComponent(targetRef)},display_code.eq.${encodeURIComponent(targetRef)})&select=user_id&limit=1`
+    );
+    const targetUuid = strVal(targetRows[0]?.user_id);
+    if (!targetUuid) {
+      res.status(404).json({ ok: false, error: "O'qituvchi topilmadi" });
+      return true;
+    }
+    const updShare = await sbRest(
+      'PATCH',
+      `users?user_id=eq.${encodeURIComponent(targetUuid)}`,
+      { base_salary_share_pct: nextShare, updated_at: new Date().toISOString() },
+      'return=minimal'
+    );
+    if (!updShare.ok) {
+      res.status(500).json({ ok: false, error: "Ustoz ulushini saqlab bo'lmadi" });
+      return true;
+    }
+    invalidateDirectSessionCache();
+    res.json({ ok: true, teacherId: targetUuid, sharePct: nextShare, message: "Ustoz ulushi yangilandi" });
     return true;
   }
 

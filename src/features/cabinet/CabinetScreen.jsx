@@ -4,6 +4,8 @@ import { usePlatform } from '../platform/PlatformContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { detectCardNetwork } from '../../shared/utils/uxHelpers';
 import { uploadPlatformFile } from '../../services/nvidiaAiService';
+import { resolveTeacherShareRate } from '../finance/financeUtils';
+import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 import {
   User,
   Send,
@@ -31,6 +33,11 @@ import {
   Plus,
   Star,
   Loader2,
+  GraduationCap,
+  Award,
+  CheckCircle2,
+  ClipboardList,
+  BookOpen,
 } from 'lucide-react';
 
 const LANGUAGE_LABELS = {
@@ -64,6 +71,7 @@ export default function CabinetScreen() {
     showToast,
     openLogoutConfirmModal,
     openNotificationsDrawer,
+    setSelectedFinanceGroupId,
   } = usePlatform();
 
   const [phone, setPhone] = useState(teacher.phone || '');
@@ -100,11 +108,12 @@ export default function CabinetScreen() {
   }, [teacher.name, teacher.phone, teacher.telegram, teacher.cardNumber, teacher.avatar]);
 
   let totalPaid = 0;
+  let myShare = 0;
   groups.forEach((g) => {
-    totalPaid += g.paidCount * g.price;
+    const grpPaid = (g.paidCount || 0) * (g.price || 0);
+    totalPaid += grpPaid;
+    myShare += Math.round(grpPaid * resolveTeacherShareRate(teacher, g));
   });
-  const shareRate = (teacher.sharePct || 50) / 100;
-  const myShare = Math.round(totalPaid * shareRate);
   const unreadNotifsCount = Array.isArray(notifications)
     ? notifications.filter((n) => !n.read).length
     : 0;
@@ -748,7 +757,7 @@ export default function CabinetScreen() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {groups.map((g) => {
                   const grpPaid = (g.paidCount || 0) * (g.price || 0);
-                  const grpShare = Math.round(grpPaid * shareRate);
+                  const grpShare = Math.round(grpPaid * resolveTeacherShareRate(teacher, g));
                   return (
                     <div
                       key={g.id}
@@ -777,6 +786,34 @@ export default function CabinetScreen() {
                   );
                 })}
               </div>
+            </div>
+            <div className="card-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: 'var(--accent-primary, #4F46E5)',
+                  }}
+                >
+                  <Globe size={17} strokeWidth={1.75} />
+                </span>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-main)' }}>
+                    Ilova tili
+                  </div>
+                  <div className="page-subtitle" style={{ fontSize: 12, margin: 0 }}>
+                    O&apos;zbekcha · English · Русский
+                  </div>
+                </div>
+              </div>
+              <LanguageSwitcher variant="segmented" onLanguageChange={updateAppLanguage} />
             </div>
           </div>
         </div>
@@ -936,32 +973,142 @@ export default function CabinetScreen() {
           <button
             type="button"
             className="mob-prof-row"
+            id="mobRowFinanceSalary"
+            onClick={() => navigate('/app/finance/salary')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#F59E0B' }}>
+              <Coins size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Oylik daromad</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowFinancePaid"
+            onClick={() => navigate('/app/finance/paid')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#059669' }}>
+              <CheckCircle2 size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">To&apos;laganlar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowFinanceDebtors"
+            onClick={() => navigate('/app/finance/debtors')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#E11D48' }}>
+              <AlertTriangle size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Qarzdorlar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
             id="mobRowFinance"
             onClick={() => setActiveSheet('finance')}
           >
-            <span className="mob-prof-squircle" style={{ background: '#F59E0B' }}>
-              <CreditCard size={19} strokeWidth={2.2} color="#FFFFFF" />
+            <span className="mob-prof-squircle" style={{ background: '#D97706' }}>
+              <CreditCard size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
-            <span className="mob-prof-row-label">Ish haqi, bonus va jarimalar</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <span className="mob-prof-row-label">Ish haqi, karta va bonuslar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
         </div>
 
-        {/* Section 4: BO'LIMLAR (Below the fold for secondary desktop links) */}
-        <div className="mob-prof-section-title">BO'LIMLAR</div>
+        {/* Section 4: O'QUVCHILAR VA BO'LIMLAR */}
+        <div className="mob-prof-section-title">BO&apos;LIMLAR</div>
         <div className="mob-prof-group-card">
           <button
             type="button"
             className="mob-prof-row"
             id="mobRowGroups"
-            onClick={() => navigate('/app/students/groups')}
+            onClick={() => {
+              if (typeof setSelectedFinanceGroupId === 'function') {
+                setSelectedFinanceGroupId(null);
+              }
+              navigate('/app/students/groups');
+            }}
           >
             <span className="mob-prof-squircle" style={{ background: '#7C3AED' }}>
-              <Users size={18} strokeWidth={2.2} color="#FFFFFF" />
+              <Users size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Guruhlar</span>
             <span className="mob-prof-row-value">{groups.length} ta</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowAllStudents"
+            onClick={() => navigate('/app/students/list')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#2563EB' }}>
+              <GraduationCap size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Barcha o&apos;quvchilar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowTopStudents"
+            onClick={() => navigate('/app/students/top')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#10B981' }}>
+              <Award size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">A&apos;lochilar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowHomework"
+            onClick={() => navigate('/app/homework')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#4F46E5' }}>
+              <ClipboardList size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Uyga vazifalar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+
+          <div className="mob-prof-divider" />
+
+          <button
+            type="button"
+            className="mob-prof-row"
+            id="mobRowLibrary"
+            onClick={() => navigate('/app/lessons')}
+          >
+            <span className="mob-prof-squircle" style={{ background: '#0284C7' }}>
+              <BookOpen size={18} strokeWidth={2} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Kutubxona</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
 
           <div className="mob-prof-divider" />
@@ -971,11 +1118,11 @@ export default function CabinetScreen() {
             className="mob-prof-row"
             onClick={() => navigate('/app/journal')}
           >
-            <span className="mob-prof-squircle" style={{ background: '#4F46E5' }}>
-              <ClipboardCheck size={18} strokeWidth={2.2} color="#FFFFFF" />
+            <span className="mob-prof-squircle" style={{ background: '#4338CA' }}>
+              <ClipboardCheck size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Jurnal</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
 
           <div className="mob-prof-divider" />
@@ -986,10 +1133,10 @@ export default function CabinetScreen() {
             onClick={() => navigate('/app/timetable')}
           >
             <span className="mob-prof-squircle" style={{ background: '#0EA5E9' }}>
-              <Calendar size={18} strokeWidth={2.2} color="#FFFFFF" />
+              <Calendar size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Dars jadvali</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
 
           <div className="mob-prof-divider" />
@@ -1000,24 +1147,10 @@ export default function CabinetScreen() {
             onClick={() => navigate('/app/ranking')}
           >
             <span className="mob-prof-squircle" style={{ background: '#EAB308' }}>
-              <Trophy size={18} strokeWidth={2.2} color="#FFFFFF" />
+              <Trophy size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Reyting</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
-          </button>
-
-          <div className="mob-prof-divider" />
-
-          <button
-            type="button"
-            className="mob-prof-row"
-            onClick={() => navigate('/app/finance/debtors')}
-          >
-            <span className="mob-prof-squircle" style={{ background: '#F43F5E' }}>
-              <AlertTriangle size={18} strokeWidth={2.2} color="#FFFFFF" />
-            </span>
-            <span className="mob-prof-row-label">To'lovlar va qarzdorlar</span>
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
 
           <div className="mob-prof-divider" />
@@ -1028,13 +1161,13 @@ export default function CabinetScreen() {
             onClick={openNotificationsDrawer}
           >
             <span className="mob-prof-squircle" style={{ background: '#6366F1' }}>
-              <Bell size={18} strokeWidth={2.2} color="#FFFFFF" />
+              <Bell size={18} strokeWidth={2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Bildirishnomalar</span>
             {unreadNotifsCount > 0 && (
               <span className="mob-prof-row-badge">{unreadNotifsCount}</span>
             )}
-            <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
         </div>
 

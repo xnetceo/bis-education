@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useLocation } from 'react-router-dom';
+import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import {
   getStudentsByGroup,
@@ -13,6 +13,8 @@ import {
   formatIsoToDisplayDate,
   computeStudentPaymentLessonsMeta,
   formatStudentParentLabel,
+  resolveTeacherSharePct,
+  resolveTeacherShareRate,
 } from './financeUtils';
 import {
   Phone,
@@ -30,6 +32,7 @@ import {
 export default function FinanceScreen() {
   const { sectionKey } = useParams();
   const location = useLocation();
+  const navigate = useNavigate();
   const {
     teacher,
     groups,
@@ -52,9 +55,10 @@ export default function FinanceScreen() {
   const [searchQuery, setSearchQuery] = useState('');
   const [studentListGroupFilter, setStudentListGroupFilter] = useState('all');
   const [mobileStatusFilter, setMobileStatusFilter] = useState('all');
+  const [desktopStudentTab, setDesktopStudentTab] = useState('all');
 
   const isStudentsRoute = location.pathname.startsWith('/app/students');
-  const currentSection = sectionKey || (isStudentsRoute ? 'list' : 'paid');
+  const currentSection = sectionKey || (isStudentsRoute ? 'list' : 'salary');
 
   useEffect(() => {
     if (currentSection !== activeFinanceTab) {
@@ -63,8 +67,10 @@ export default function FinanceScreen() {
     setSearchQuery('');
     if (currentSection === 'top') {
       setMobileStatusFilter('top');
+      setDesktopStudentTab('top');
     } else if (currentSection === 'list') {
       setMobileStatusFilter('all');
+      setDesktopStudentTab((prev) => (prev === 'top' ? 'all' : prev));
     }
   }, [currentSection, activeFinanceTab, setActiveFinanceTab]);
 
@@ -79,9 +85,16 @@ export default function FinanceScreen() {
     : [];
 
   const totalPaidAmount = paidStudents.reduce((acc, s) => acc + (s.price || 0), 0);
-  const teacherShareAmount = Math.round(totalPaidAmount * ((teacher.sharePct || 50) / 100));
   const totalDebtAmount = debtorStudents.reduce((acc, s) => acc + (s.price || 0), 0);
-  const expectedDebtShare = Math.round(totalDebtAmount * ((teacher.sharePct || 50) / 100));
+  const groupLookup = new Map(groups.map((g) => [String(g.id), g]));
+  const teacherShareAmount = paidStudents.reduce((acc, s) => {
+    const grp = groupLookup.get(String(s.group || s.groupId || '')) || null;
+    return acc + Math.round((s.price || 0) * resolveTeacherShareRate(teacher, grp));
+  }, 0);
+  const expectedDebtShare = debtorStudents.reduce((acc, s) => {
+    const grp = groupLookup.get(String(s.group || s.groupId || '')) || null;
+    return acc + Math.round((s.price || 0) * resolveTeacherShareRate(teacher, grp));
+  }, 0);
 
   const filterBySearch = (list) => {
     if (!searchQuery.trim()) return list;
@@ -406,6 +419,78 @@ export default function FinanceScreen() {
     </div>
   );
 
+  const renderStudentsDesktopTabs = (activeTabKey) => {
+    const tabs = [
+      { key: 'all', label: 'Barchasi', count: students.length },
+      { key: 'top', label: "A'lochilar", count: highPerformers.length },
+      { key: 'red_list', label: 'Nazorat', count: redListStudents.length },
+      { key: 'potential_fail', label: 'Xavf', count: riskStudents.length },
+    ];
+    return (
+      <div className="bis-page-tabs" role="tablist" aria-label="O'quvchilar bo'limlari" data-testid="students-page-tabs">
+        {tabs.map((tab) => {
+          const active = activeTabKey === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`students-tab-${tab.key}`}
+              className={`bis-page-tab-btn ${active ? 'is-active' : ''}`}
+              onClick={() => {
+                setDesktopStudentTab(tab.key);
+                if (tab.key === 'top') {
+                  if (location.pathname !== '/app/students/top') {
+                    navigate('/app/students/top');
+                  }
+                } else if (location.pathname !== '/app/students/list') {
+                  navigate('/app/students/list');
+                }
+              }}
+            >
+              <span>{tab.label}</span>
+              <span className="bis-page-tab-count">{tab.count}</span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderFinanceTabs = (activeKey) => {
+    const tabs = [
+      { key: 'salary', label: 'Oylik daromad', path: '/app/finance/salary', count: null },
+      { key: 'paid', label: "To'laganlar", path: '/app/finance/paid', count: paidStudents.length },
+      { key: 'debtors', label: 'Qarzdorlar', path: '/app/finance/debtors', count: debtorStudents.length },
+    ];
+    return (
+      <div className="bis-page-tabs" role="tablist" aria-label="Moliya bo'limlari" data-testid="finance-page-tabs">
+        {tabs.map((tab) => {
+          const active = activeKey === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`finance-tab-${tab.key}`}
+              className={`bis-page-tab-btn ${active ? 'is-active' : ''}`}
+              onClick={() => navigate(tab.path)}
+            >
+              <span>{tab.label}</span>
+              {tab.count !== null && (
+                <span className={`bis-page-tab-count ${tab.key === 'debtors' && tab.count > 0 ? 'is-warn' : ''}`}>
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
   // ==================== O'QUVCHILAR 1: GURUHLAR ====================
   if (currentSection === 'groups') {
     const mobileGroupStudents = filterBySearch(groupStudents);
@@ -633,16 +718,22 @@ export default function FinanceScreen() {
 
   // ==================== O'QUVCHILAR 2: BARCHA O'QUVCHILAR ====================
   if (currentSection === 'list') {
+    let baseDesktopList = students;
+    if (desktopStudentTab === 'red_list') baseDesktopList = redListStudents;
+    else if (desktopStudentTab === 'potential_fail') baseDesktopList = riskStudents;
+    else if (desktopStudentTab === 'top') baseDesktopList = highPerformers;
+
     const filteredByGroup =
       studentListGroupFilter === 'all'
-        ? students
-        : students.filter((s) => s.group === studentListGroupFilter);
+        ? baseDesktopList
+        : baseDesktopList.filter((s) => s.group === studentListGroupFilter);
     const desktopListRows = filterBySearch(filteredByGroup);
     const mobileList = getStudentsForMobileFilter();
 
     return (
       <section className="screen-view active" id="screen-students-list">
         <div className="fin-desktop-view">
+          <div style={{ marginBottom: 14 }}>{renderStudentsDesktopTabs(desktopStudentTab)}</div>
           <div className="card-box">
             <div
               style={{
@@ -848,6 +939,7 @@ export default function FinanceScreen() {
     return (
       <section className="screen-view active" id="screen-students-top">
         <div className="fin-desktop-view">
+          <div style={{ marginBottom: 14 }}>{renderStudentsDesktopTabs('top')}</div>
           <div className="card-box">
             <div
               style={{
@@ -978,6 +1070,7 @@ export default function FinanceScreen() {
     return (
       <section className="screen-view active" id="screen-finance-debtors">
         <div className="fin-desktop-view">
+          <div style={{ marginBottom: 14 }}>{renderFinanceTabs('debtors')}</div>
           <div className="section-header-bar" style={{ marginBottom: 14 }}>
             <span className="page-subtitle">To&apos;lov muddati kelgan va qarzdor o&apos;quvchilar</span>
 
@@ -1167,6 +1260,7 @@ export default function FinanceScreen() {
     return (
       <section className="screen-view active" id="screen-finance-salary">
         <div className="fin-desktop-view">
+          <div style={{ marginBottom: 14 }}>{renderFinanceTabs('salary')}</div>
           <div
             style={{
               display: 'grid',
@@ -1189,6 +1283,9 @@ export default function FinanceScreen() {
                 }}
               >
                 {formatMoney(teacherShareAmount)}
+              </div>
+              <div className="page-subtitle" style={{ fontSize: 11.5, marginTop: 4 }}>
+                Qabulxona tomonidan belgilanadi
               </div>
             </div>
             <div className="card-box" style={{ padding: '14px 16px' }}>
@@ -1244,8 +1341,9 @@ export default function FinanceScreen() {
                     const paidList = stList.filter((s) => !isStudentDebtor(s));
                     const debtCount = stList.length - paidList.length;
                     const grpPaidSum = paidList.reduce((acc, s) => acc + (s.price || 0), 0);
+                    const grpSharePct = resolveTeacherSharePct(teacher, g);
                     const grpTeacherShare = Math.round(
-                      grpPaidSum * ((teacher.sharePct || 50) / 100)
+                      grpPaidSum * resolveTeacherShareRate(teacher, g)
                     );
 
                     return (
@@ -1277,6 +1375,11 @@ export default function FinanceScreen() {
                           <strong style={{ color: 'var(--text-main)' }}>
                             +{formatMoney(grpTeacherShare)}
                           </strong>
+                          {grpSharePct !== null && grpSharePct !== teacher.sharePct && (
+                            <span style={{ marginLeft: 6, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                              ({formatSharePct(grpSharePct)})
+                            </span>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1312,7 +1415,7 @@ export default function FinanceScreen() {
               const debtCount = stList.length - paidList.length;
               const grpPaidSum = paidList.reduce((acc, s) => acc + (s.price || 0), 0);
               const grpTeacherShare = Math.round(
-                grpPaidSum * ((teacher.sharePct || 50) / 100)
+                grpPaidSum * resolveTeacherShareRate(teacher, g)
               );
               return (
                 <div key={`mob-sal-${g.id}`} className="mob-salary-group-card">
@@ -1341,6 +1444,7 @@ export default function FinanceScreen() {
   return (
     <section className="screen-view active" id="screen-finance-paid">
       <div className="fin-desktop-view">
+        <div style={{ marginBottom: 14 }}>{renderFinanceTabs('paid')}</div>
         <div className="card-box">
           <div
             style={{

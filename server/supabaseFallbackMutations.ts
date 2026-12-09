@@ -1647,7 +1647,7 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
         const tRows = await sbOptionalGet(
           `users?user_id=eq.${encodeURIComponent(groupTeacherUUID)}&select=base_salary_share_pct&limit=1`
         );
-        sharePct = numVal(tRows[0]?.base_salary_share_pct, 50) || 50;
+        sharePct = numVal(tRows[0]?.base_salary_share_pct, 0);
       }
       const monthPayments = await sbOptionalGet(
         `student_tuition_payments?group_id=eq.${encodeURIComponent(groupUUID)}&billing_month=eq.${encodeURIComponent(billingMonth)}&select=paid_amount_som,payment_status`

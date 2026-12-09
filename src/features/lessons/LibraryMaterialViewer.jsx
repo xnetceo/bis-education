@@ -366,7 +366,9 @@ export default function LibraryMaterialViewer({
                 }
               >
                 <Maximize2 size={14} />
-                <span>To&apos;liq ekranda o&apos;qish</span>
+                <span>
+                  {item.kind === 'video' ? "To'liq ekranda ko'rish" : "To'liq ekranda o'qish"}
+                </span>
               </button>
             )}
 

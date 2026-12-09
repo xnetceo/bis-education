@@ -81,7 +81,12 @@ function normalizeAuthUser(raw: any): AuthUser {
     telegram: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || ''),
     telegramHandle: String(raw?.telegramHandle || raw?.telegram || raw?.telegram_handle || ''),
     bio: String(raw?.bio || raw?.bio_text || ''),
-    sharePct: Number(raw?.sharePct ?? raw?.salary_share_pct ?? 50) || 50,
+    sharePct: (() => {
+      const candidate = raw?.sharePct ?? raw?.base_salary_share_pct ?? raw?.salary_share_pct;
+      if (candidate === null || candidate === undefined || candidate === '') return null;
+      const n = Number(candidate);
+      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+    })(),
     cardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
     payoutCardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
     notificationsEnabled: Boolean(raw?.notificationsEnabled ?? raw?.notifications_enabled ?? false),
