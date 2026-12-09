@@ -1,6 +1,6 @@
 {
-  "name": "BIS Ustoz Platformasi",
-  "description": "BIS English School — O'qituvchi boshqaruv tizimi, guruhlar, jurnal, moliya va muloqot platformasi",
+  "name": "Blue",
+  "description": "Blue — Zamonaviy o'quv markazlarining yagona ish maydoni",
   "requestFramePermissions": [
     "microphone"
   ],

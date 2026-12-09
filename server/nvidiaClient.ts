@@ -8,7 +8,7 @@ export const EMPTY_DATA_UZ = "Hozircha bu ma'lumot tizimga kiritilmagan.";
 export const OTHER_TEACHER_REFUSAL_UZ =
   "Men faqat sizning shaxsiy ma'lumotlaringiz va guruhlaringiz bilan ishlay olaman.";
 export const OFF_TOPIC_REFUSAL_UZ =
-  "Kechirasiz, men faqat BIS School o'quv jarayoni va sizning darslaringiz bo'yicha yordam bera olaman.";
+  "Kechirasiz, men faqat Blue o'quv jarayoni va sizning darslaringiz bo'yicha yordam bera olaman.";
 
 export type NvidiaModelSlot =
   | 'chat'

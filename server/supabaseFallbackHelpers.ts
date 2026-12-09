@@ -153,9 +153,31 @@ export function buildSupabaseAuthHeaders(apiKey: string): Record<string, string>
   return headers;
 }
 
+export function isPlaceholderEnvValue(raw: unknown): boolean {
+  const val = cleanEnvSecret(raw);
+  if (!val) return true;
+  if (/\[[A-Z0-9_\s-]+\]/i.test(val)) return true;
+  if (/^<[^>]+>$/.test(val)) return true;
+  if (/^(?:your[-_]|replace[-_]?me|placeholder|changeme|example)/i.test(val)) return true;
+  if (/(?:project[-_]?ref|your[-_]?supabase|your[-_]?password)/i.test(val)) return true;
+  return false;
+}
+
+function firstRealEnvSecret(...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    const cleaned = cleanEnvSecret(candidate);
+    if (cleaned && !isPlaceholderEnvValue(cleaned)) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
 export function resolveDirectSupabaseConfig(env: NodeJS.ProcessEnv = process.env): SupabaseConfig {
-  let rawUrl = cleanEnvSecret(
-    env.SUPABASE_URL || env.VITE_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || ''
+  let rawUrl = firstRealEnvSecret(
+    env.SUPABASE_URL,
+    env.VITE_SUPABASE_URL,
+    env.NEXT_PUBLIC_SUPABASE_URL
   );
   if (rawUrl && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
     rawUrl = `https://${rawUrl.replace(/^\/+/, '')}`;
@@ -165,11 +187,24 @@ export function resolveDirectSupabaseConfig(env: NodeJS.ProcessEnv = process.env
   if (idx !== -1) {
     rawUrl = rawUrl.slice(0, idx + '.supabase.co'.length);
   }
-  const serviceKey = cleanEnvSecret(
-    env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || ''
+  const serviceKey = firstRealEnvSecret(
+    env.SUPABASE_SERVICE_ROLE_KEY,
+    env.SUPABASE_SECRET_KEY,
+    env.SUPABASE_KEY
   );
-  const anonKey = cleanEnvSecret(env.SUPABASE_ANON_KEY || env.VITE_SUPABASE_ANON_KEY || '');
+  const anonKey = firstRealEnvSecret(env.SUPABASE_ANON_KEY, env.VITE_SUPABASE_ANON_KEY);
   return { url: rawUrl, serviceKey: serviceKey || anonKey, anonKey: anonKey || serviceKey };
+}
+
+export function hasServerDatabaseWriteAccess(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isPgFallbackAvailable(env)) return true;
+  const cfg = resolveDirectSupabaseConfig(env);
+  const realServiceKey = firstRealEnvSecret(
+    env.SUPABASE_SERVICE_ROLE_KEY,
+    env.SUPABASE_SECRET_KEY,
+    env.SUPABASE_KEY
+  );
+  return Boolean(cfg.url && realServiceKey);
 }
 
 export function getTashkentTimeMeta(now = new Date()): TashkentTimeMeta {

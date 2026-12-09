@@ -1535,7 +1535,7 @@ async function startServer() {
             const response = await ai.models.generateContent({
               model: 'gemini-4-hydrogen',
               contents,
-              config: { systemInstruction, temperature: 0.2 },
+              config: { systemInstruction },
             });
             replyText = sanitizeUzbekAiReply(String(response?.text || ''));
           }

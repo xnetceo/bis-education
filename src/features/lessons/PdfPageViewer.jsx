@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { BookOpen, Loader2, UploadCloud, FileText } from 'lucide-react';
+import { BookOpen, Loader2, UploadCloud, FileText, RotateCw, X as XIcon } from 'lucide-react';
 import { fetchMediaStreamBuffer } from '../../services/nvidiaAiService';
 import {
+  MAX_PERSISTENT_PDF_CACHE_BYTES,
   readSessionCachedPdfBytes,
   writeSessionCachedPdfBytes,
 } from '../../services/pdfSessionCache';
@@ -48,6 +49,41 @@ export function buildPdfJsDocumentOptions(arrayBuffer) {
   };
 }
 
+/**
+ * Streaming PDF.js options using HTTP Byte-Range requests (`Accept-Ranges: bytes` / `206 Partial Content`).
+ * Opens page 1 in ~1–2s without waiting for an entire 40 MB PDF to finish downloading first.
+ */
+export function buildPdfJsStreamOptions({
+  url,
+  httpHeaders = undefined,
+  rangeChunkSize = 65536,
+} = {}) {
+  const opts = {
+    url,
+    rangeChunkSize,
+    disableAutoFetch: true,
+    disableStream: false,
+    disableRange: false,
+    cMapUrl: resolveApiUrl('/api/pdfjs-assets/cmaps/'),
+    cMapPacked: true,
+    standardFontDataUrl: resolveApiUrl('/api/pdfjs-assets/standard_fonts/'),
+    wasmUrl: resolveApiUrl('/api/pdfjs-assets/wasm/'),
+    useSystemFonts: false,
+    isEvalSupported: false,
+  };
+  if (httpHeaders && Object.keys(httpHeaders).length > 0) {
+    opts.httpHeaders = httpHeaders;
+  }
+  return opts;
+}
+
+function formatBytesMb(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return '';
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function PdfPageViewer({
   material,
   rawUrl = '',
@@ -72,6 +108,7 @@ export default function PdfPageViewer({
   onTotalPagesChange,
   onPageTextExtracted,
   onRenderEngineInfo,
+  onPdfDocReady,
   layoutDepsKey = '',
 }) {
   const stageRef = useRef(null);
@@ -106,6 +143,9 @@ export default function PdfPageViewer({
   zoomRef.current = zoom;
 
   const pdfDocRef = useRef(null);
+  const activeLoadingTaskRef = useRef(null);
+  const activeLoadAbortRef = useRef(null);
+  const bgCacheAbortRef = useRef(null);
   const renderTaskRef = useRef([]);
   const pageTextCacheRef = useRef({});
   const serverFallbackTriedRef = useRef(false);
@@ -117,13 +157,21 @@ export default function PdfPageViewer({
   const totalPagesRef = useRef(totalPages);
   totalPagesRef.current = totalPages;
 
-  const [renderMode, setRenderMode] = useState('pdfjs'); // 'pdfjs' primary (full book loaded once -> instant page flips) | 'server' fallback
+  const [renderMode, setRenderMode] = useState('pdfjs'); // 'pdfjs' primary (IndexedDB instant + 64KB Range streaming) | 'server' fallback
   const [leftImageUrl, setLeftImageUrl] = useState('');
   const [rightImageUrl, setRightImageUrl] = useState('');
   const [serverLoading, setServerLoading] = useState(false);
 
   const [pdfjsLoading, setPdfjsLoading] = useState(false);
   const [pdfjsReady, setPdfjsReady] = useState(false);
+  const [loadProgress, setLoadProgress] = useState({
+    percent: null,
+    loadedBytes: 0,
+    totalBytes: 0,
+    phase: 'init', // 'init' | 'cache' | 'stream' | 'download'
+  });
+  const [loadCancelled, setLoadCancelled] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [viewerError, setViewerError] = useState('');
   const [missingR2State, setMissingR2State] = useState(null);
   const [stageSize, setStageSize] = useState({ width: 980, height: 740 });
@@ -197,21 +245,30 @@ export default function PdfPageViewer({
     return () => el.removeEventListener('wheel', onWheel);
   }, [onZoomChange]);
 
-  // Reset render mode & caches cleanly when switching books (primary = instant full-book pdfjs)
+  // Reset render mode & caches cleanly when switching books (primary = IndexedDB + 64KB Range streaming)
   useEffect(() => {
     setViewerError('');
     setMissingR2State(null);
+    setLoadCancelled(false);
+    setLoadProgress({ percent: null, loadedBytes: 0, totalBytes: 0, phase: 'init' });
     setLeftImageUrl('');
     setRightImageUrl('');
     setRenderMode('pdfjs');
     serverFallbackTriedRef.current = false;
     pageTextCacheRef.current = {};
-  }, [bookId, storagePath]);
+  }, [bookId, storagePath, catalogBookDef?.slug]);
 
-  // Revoke all object URLs on unmount
+  // Revoke all object URLs and abort pending tasks on unmount
   useEffect(() => {
     const cache = pageImageCacheRef.current;
     return () => {
+      try {
+        activeLoadAbortRef.current?.abort?.();
+        bgCacheAbortRef.current?.abort?.();
+        activeLoadingTaskRef.current?.destroy?.();
+      } catch {
+        // ignore
+      }
       for (const url of cache.values()) {
         try {
           URL.revokeObjectURL(url);
@@ -223,6 +280,28 @@ export default function PdfPageViewer({
       pdfDocRef.current?.destroy?.();
       pdfDocRef.current = null;
     };
+  }, []);
+
+  const handleCancelLoad = useCallback(() => {
+    try {
+      activeLoadAbortRef.current?.abort?.();
+      bgCacheAbortRef.current?.abort?.();
+      activeLoadingTaskRef.current?.destroy?.();
+    } catch {
+      // ignore
+    }
+    setPdfjsLoading(false);
+    setServerLoading(false);
+    setLoadCancelled(true);
+    setViewerError('');
+  }, []);
+
+  const handleRetryLoad = useCallback(() => {
+    setLoadCancelled(false);
+    setViewerError('');
+    setMissingR2State(null);
+    setRenderMode('pdfjs');
+    setRetryNonce((n) => n + 1);
   }, []);
 
   const cacheObjectUrl = useCallback((key, objectUrl) => {
@@ -280,8 +359,17 @@ export default function PdfPageViewer({
           signal,
         });
         if (!resp.ok) {
-          const err = new Error(`Render status ${resp.status}`);
+          let payload = null;
+          try {
+            payload = await resp.clone().json();
+          } catch {
+            // non-JSON response
+          }
+          const err = new Error(payload?.error || `Render status ${resp.status}`);
           err.status = resp.status;
+          err.fallbackToClientPdfJs = Boolean(
+            payload?.fallbackToClientPdfJs || resp.status === 503
+          );
           throw err;
         }
         const totalHdr = Number(resp.headers.get('X-BIS-Total-Pages') || 0);
@@ -405,6 +493,14 @@ export default function PdfPageViewer({
         }, 350);
       } catch (err) {
         if (isStale() || err?.name === 'AbortError') return;
+        // Fast-fail immediately when Python/Ghostscript renderer is missing on server (503)
+        if (err?.fallbackToClientPdfJs || err?.status === 503) {
+          serverFallbackTriedRef.current = true;
+          setServerLoading(false);
+          setRenderMode('pdfjs');
+          setViewerError('');
+          return;
+        }
         if (err?.status === 404 && isCatalogStoragePath) {
           setServerLoading(false);
           setMissingR2State({
@@ -412,22 +508,6 @@ export default function PdfPageViewer({
             title: catalogBookDef?.title || material?.title || 'Darslik',
           });
           return;
-        }
-        // Retry once cleanly before stopping
-        try {
-          const retryResult = await fetchServerRenderedPage(page, {
-            enhance: enhanceScan,
-            signal: controller.signal,
-            prefetch: false,
-          });
-          if (isStale()) return;
-          if (retryResult?.url) {
-            setLeftImageUrl(retryResult.url);
-            setServerLoading(false);
-            return;
-          }
-        } catch (retryErr) {
-          if (isStale() || retryErr?.name === 'AbortError') return;
         }
         serverFallbackTriedRef.current = true;
         setServerLoading(false);
@@ -469,63 +549,285 @@ export default function PdfPageViewer({
     onRenderEngineInfo,
   ]);
 
-  // Fallback pdfjs-dist loader (configured with wasmUrl, cMapUrl, standardFontDataUrl)
+  // Primary Instant-Open PDF.js Loader:
+  // 1) Persistent IndexedDB / RAM cache hit -> opens in < 0.5s with zero network wait!
+  // 2) Cache miss -> HTTP 206 Range Streaming (`rangeChunkSize: 65536, disableAutoFetch: true`)
+  //    so page 1 renders in 1–2s without waiting for a 40 MB PDF to finish downloading.
+  // 3) Background non-blocking full-book cache write into IndexedDB (250 MB LRU) for instant reopens.
   useEffect(() => {
-    if (renderMode !== 'pdfjs') return undefined;
+    if (renderMode !== 'pdfjs' || loadCancelled) return undefined;
 
     let cancelled = false;
+    const loadController = new AbortController();
+    activeLoadAbortRef.current = loadController;
+    bgCacheAbortRef.current?.abort?.();
+    bgCacheAbortRef.current = null;
+
     setPdfjsLoading(true);
     setViewerError('');
     setMissingR2State(null);
     setPdfjsReady(false);
+    setLoadProgress({ percent: null, loadedBytes: 0, totalBytes: 0, phase: 'cache' });
+
+    const bufferCacheKey =
+      catalogBookDef?.slug || bookId || storagePath || (rawUrl ? rawUrl.slice(0, 120) : '');
+
+    const scheduleBackgroundPersistentCache = (streamUrl, headers) => {
+      if (!bufferCacheKey || !streamUrl || streamUrl.startsWith('data:')) return;
+      const bgController = new AbortController();
+      bgCacheAbortRef.current = bgController;
+
+      // Delay slightly so page 1 render gets 100% of network & main-thread priority first
+      window.setTimeout(async () => {
+        if (cancelled || bgController.signal.aborted) return;
+        try {
+          const resp = await fetch(streamUrl, {
+            method: 'GET',
+            headers,
+            signal: bgController.signal,
+          });
+          if (!resp.ok || bgController.signal.aborted) return;
+          const cl = Number(resp.headers.get('content-length') || 0);
+          if (cl > MAX_PERSISTENT_PDF_CACHE_BYTES) return;
+          const buf = await resp.arrayBuffer();
+          if (bgController.signal.aborted || !buf || buf.byteLength < 64) return;
+          if (buf.byteLength <= MAX_PERSISTENT_PDF_CACHE_BYTES) {
+            await writeSessionCachedPdfBytes(bufferCacheKey, buf);
+          }
+        } catch {
+          // Background cache write is best-effort and never interrupts reading
+        }
+      }, 1200);
+    };
+
+    const fetchUrlWithProgress = async (url, headers, signal) => {
+      const resp = await fetch(url, { method: 'GET', headers, signal });
+      if (resp.status === 404 && isCatalogStoragePath) {
+        const err = new Error('R2_PDF_NOT_UPLOADED');
+        err.status = 404;
+        err.code = 'R2_PDF_NOT_UPLOADED';
+        throw err;
+      }
+      if (!resp.ok) {
+        const err = new Error(`PDF yuklanmadi (${resp.status})`);
+        err.status = resp.status;
+        throw err;
+      }
+      const totalBytes = Number(resp.headers.get('content-length') || 0);
+      if (!resp.body || typeof resp.body.getReader !== 'function') {
+        const buf = await resp.arrayBuffer();
+        if (!cancelled) {
+          setLoadProgress({
+            percent: 100,
+            loadedBytes: buf.byteLength,
+            totalBytes: totalBytes || buf.byteLength,
+            phase: 'download',
+          });
+        }
+        return buf;
+      }
+
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let loadedBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (cancelled || signal.aborted) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          const abortErr = new Error('Yuklash bekor qilindi');
+          abortErr.name = 'AbortError';
+          throw abortErr;
+        }
+        if (value) {
+          chunks.push(value);
+          loadedBytes += value.byteLength;
+          const pct =
+            totalBytes > 0
+              ? Math.min(99, Math.max(1, Math.round((loadedBytes / totalBytes) * 100)))
+              : null;
+          setLoadProgress({
+            percent: pct,
+            loadedBytes,
+            totalBytes,
+            phase: 'download',
+          });
+        }
+      }
+
+      const merged = new Uint8Array(loadedBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return merged.buffer;
+    };
+
+    const openDocFromTask = async (loadingTask) => {
+      activeLoadingTaskRef.current = loadingTask;
+      loadingTask.onProgress = ({ loaded = 0, total = 0 } = {}) => {
+        if (cancelled) return;
+        const pct =
+          total > 0 ? Math.min(99, Math.max(1, Math.round((loaded / total) * 100))) : null;
+        setLoadProgress((prev) => ({
+          percent: pct !== null ? pct : prev.percent,
+          loadedBytes: loaded || prev.loadedBytes,
+          totalBytes: total || prev.totalBytes,
+          phase: prev.phase === 'cache' ? 'cache' : 'stream',
+        }));
+      };
+      const doc = await loadingTask.promise;
+      if (cancelled) {
+        doc.destroy?.();
+        return null;
+      }
+      return doc;
+    };
 
     const loadPdfJsDoc = async () => {
       try {
-        const bufferCacheKey = bookId || storagePath || (rawUrl ? rawUrl.slice(0, 120) : '');
+        // 1) Persistent IndexedDB / RAM cache check (< 0.5s instant open!)
         const cachedBytes = await readSessionCachedPdfBytes(bufferCacheKey);
-        let arrayBuffer = cachedBytes ? cachedBytes.buffer : null;
+        if (cancelled) return;
 
-        if (!arrayBuffer && (storagePath || bookId)) {
+        if (cachedBytes && cachedBytes.byteLength >= 64) {
+          setLoadProgress({
+            percent: 100,
+            loadedBytes: cachedBytes.byteLength,
+            totalBytes: cachedBytes.byteLength,
+            phase: 'cache',
+          });
+          const doc = await openDocFromTask(
+            pdfjsLib.getDocument(buildPdfJsDocumentOptions(cachedBytes))
+          );
+          if (!doc || cancelled) return;
+          pdfDocRef.current?.destroy?.();
+          pdfDocRef.current = doc;
+          onTotalPagesChange?.(doc.numPages || 1);
+          onRenderEngineInfo?.({ mode: 'pdfjs', engine: 'pdfjs-indexeddb-instant' });
+          onPdfDocReady?.(doc);
+          setPdfjsReady(true);
+          return;
+        }
+
+        // 2) Fast HTTP 206 Range Streaming (page 1 renders in 1–2s via 64KB chunks)
+        const headers = getBearerHeaders();
+        let rangeStreamUrl = '';
+        let rangeHeaders = headers;
+
+        if (catalogBookDef?.slug) {
+          rangeStreamUrl = resolveApiUrl(
+            `/api/catalog/books/${encodeURIComponent(catalogBookDef.slug)}/pdf-stream`
+          );
+        } else if (bookId || storagePath) {
+          const qs = storagePath ? `?path=${encodeURIComponent(storagePath)}` : '';
+          rangeStreamUrl = resolveApiUrl(
+            `/api/books/${encodeURIComponent(bookId || 'file')}/pdf-stream${qs}`
+          );
+        } else if (rawUrl && !rawUrl.startsWith('data:')) {
+          rangeStreamUrl = rawUrl;
+          rangeHeaders = rawUrl.startsWith('/') ? headers : {};
+        }
+
+        if (rangeStreamUrl) {
+          setLoadProgress({ percent: 5, loadedBytes: 0, totalBytes: 0, phase: 'stream' });
           try {
-            arrayBuffer = await fetchMediaStreamBuffer(storagePath, bookId);
+            const doc = await openDocFromTask(
+              pdfjsLib.getDocument(
+                buildPdfJsStreamOptions({
+                  url: rangeStreamUrl,
+                  httpHeaders: rangeHeaders,
+                  rangeChunkSize: 65536,
+                })
+              )
+            );
+            if (!doc || cancelled) return;
+            pdfDocRef.current?.destroy?.();
+            pdfDocRef.current = doc;
+            onTotalPagesChange?.(doc.numPages || 1);
+            onRenderEngineInfo?.({ mode: 'pdfjs', engine: 'pdfjs-range-stream' });
+            onPdfDocReady?.(doc);
+            setPdfjsReady(true);
+            // Persist full book to IndexedDB in background so next open is < 0.5s
+            scheduleBackgroundPersistentCache(rangeStreamUrl, rangeHeaders);
+            return;
+          } catch (rangeErr) {
+            if (cancelled || loadController.signal.aborted) return;
+            const status = Number(rangeErr?.status || 0);
+            if (status === 404 && isCatalogStoragePath) {
+              setMissingR2State({
+                r2Key: catalogBookDef?.r2Key || storagePath,
+                title: catalogBookDef?.title || material?.title || 'Darslik',
+              });
+              return;
+            }
+            // Fall through cleanly to direct buffer download with live percentage progress
+          }
+        }
+
+        // 3) Direct buffer download fallback (data URLs, legacy media stream, or non-Range hosts)
+        setLoadProgress({ percent: 8, loadedBytes: 0, totalBytes: 0, phase: 'download' });
+        let arrayBuffer = null;
+
+        if (rawUrl && rawUrl.startsWith('data:application/pdf;base64,')) {
+          const b64 = rawUrl.split(',')[1] || '';
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+          arrayBuffer = bytes.buffer;
+        } else if (storagePath || bookId) {
+          try {
+            const legacyUrl = bookId
+              ? resolveApiUrl(
+                  `/api/media/stream/${encodeURIComponent(bookId)}${
+                    storagePath ? `?path=${encodeURIComponent(storagePath)}` : ''
+                  }`
+                )
+              : resolveApiUrl(`/api/media/stream?path=${encodeURIComponent(storagePath)}`);
+            arrayBuffer = await fetchUrlWithProgress(legacyUrl, headers, loadController.signal);
           } catch (streamErr) {
+            if (cancelled || streamErr?.name === 'AbortError') return;
             if (
               streamErr?.code === 'R2_PDF_NOT_UPLOADED' ||
               (streamErr?.status === 404 && isCatalogStoragePath)
             ) {
-              if (!cancelled) {
-                setMissingR2State({
-                  r2Key: streamErr?.r2Key || catalogBookDef?.r2Key || storagePath,
-                  title: catalogBookDef?.title || material?.title || 'Darslik',
-                });
-              }
+              setMissingR2State({
+                r2Key: streamErr?.r2Key || catalogBookDef?.r2Key || storagePath,
+                title: catalogBookDef?.title || material?.title || 'Darslik',
+              });
               return;
             }
-            arrayBuffer = null;
+            try {
+              arrayBuffer = await fetchMediaStreamBuffer(storagePath, bookId);
+            } catch (fallbackErr) {
+              if (
+                fallbackErr?.code === 'R2_PDF_NOT_UPLOADED' ||
+                (fallbackErr?.status === 404 && isCatalogStoragePath)
+              ) {
+                if (!cancelled) {
+                  setMissingR2State({
+                    r2Key: fallbackErr?.r2Key || catalogBookDef?.r2Key || storagePath,
+                    title: catalogBookDef?.title || material?.title || 'Darslik',
+                  });
+                }
+                return;
+              }
+              arrayBuffer = null;
+            }
           }
         }
 
-        if (!arrayBuffer && rawUrl) {
-          if (rawUrl.startsWith('data:application/pdf;base64,')) {
-            const b64 = rawUrl.split(',')[1] || '';
-            const bin = atob(b64);
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-            arrayBuffer = bytes.buffer;
-          } else {
-            const resp = await fetch(rawUrl);
-            if (resp.status === 404 && isCatalogStoragePath) {
-              if (!cancelled) {
-                setMissingR2State({
-                  r2Key: catalogBookDef?.r2Key || storagePath,
-                  title: catalogBookDef?.title || material?.title || 'Darslik',
-                });
-              }
-              return;
-            }
-            if (!resp.ok) throw new Error(`PDF yuklanmadi (${resp.status})`);
-            arrayBuffer = await resp.arrayBuffer();
-          }
+        if (!arrayBuffer && rawUrl && !rawUrl.startsWith('data:')) {
+          arrayBuffer = await fetchUrlWithProgress(
+            rawUrl,
+            rawUrl.startsWith('/') ? headers : {},
+            loadController.signal
+          );
         }
 
         if (!arrayBuffer) {
@@ -541,37 +843,41 @@ export default function PdfPageViewer({
           throw new Error('PDF fayli topilmadi');
         }
 
-        if (!cachedBytes && bufferCacheKey) {
+        if (bufferCacheKey && arrayBuffer.byteLength <= MAX_PERSISTENT_PDF_CACHE_BYTES) {
           void writeSessionCachedPdfBytes(bufferCacheKey, arrayBuffer);
         }
 
-        const loadingTask = pdfjsLib.getDocument(buildPdfJsDocumentOptions(arrayBuffer));
-        const doc = await loadingTask.promise;
-        if (cancelled) {
-          doc.destroy?.();
-          return;
-        }
+        const doc = await openDocFromTask(
+          pdfjsLib.getDocument(buildPdfJsDocumentOptions(arrayBuffer))
+        );
+        if (!doc || cancelled) return;
         pdfDocRef.current?.destroy?.();
         pdfDocRef.current = doc;
         onTotalPagesChange?.(doc.numPages || 1);
         onRenderEngineInfo?.({ mode: 'pdfjs', engine: 'pdfjs-instant-fullbook' });
+        onPdfDocReady?.(doc);
         setPdfjsReady(true);
       } catch (err) {
-        if (!cancelled) {
-          if (canUseServerRender && !serverFallbackTriedRef.current && !isCatalogStoragePath) {
-            serverFallbackTriedRef.current = true;
-            setRenderMode('server');
-            setViewerError('');
-          } else if (isCatalogStoragePath) {
-            setMissingR2State({
-              r2Key: catalogBookDef?.r2Key || storagePath,
-              title: catalogBookDef?.title || material?.title || 'Darslik',
-            });
-          } else {
-            setViewerError(err?.message || "PDF hujjatini ochib bo'lmadi");
-          }
+        if (cancelled || err?.name === 'AbortError' || loadController.signal.aborted) return;
+        if (err?.status === 404 && isCatalogStoragePath) {
+          setMissingR2State({
+            r2Key: catalogBookDef?.r2Key || storagePath,
+            title: catalogBookDef?.title || material?.title || 'Darslik',
+          });
+        } else if (canUseServerRender && !serverFallbackTriedRef.current && !isCatalogStoragePath) {
+          serverFallbackTriedRef.current = true;
+          setRenderMode('server');
+          setViewerError('');
+        } else if (isCatalogStoragePath) {
+          setMissingR2State({
+            r2Key: catalogBookDef?.r2Key || storagePath,
+            title: catalogBookDef?.title || material?.title || 'Darslik',
+          });
+        } else {
+          setViewerError(err?.message || "PDF hujjatini ochib bo'lmadi");
         }
       } finally {
+        activeLoadingTaskRef.current = null;
         if (!cancelled) setPdfjsLoading(false);
       }
     };
@@ -579,9 +885,18 @@ export default function PdfPageViewer({
     loadPdfJsDoc();
     return () => {
       cancelled = true;
+      loadController.abort();
+      bgCacheAbortRef.current?.abort?.();
+      try {
+        activeLoadingTaskRef.current?.destroy?.();
+      } catch {
+        // ignore
+      }
     };
   }, [
     renderMode,
+    loadCancelled,
+    retryNonce,
     storagePath,
     bookId,
     rawUrl,
@@ -591,6 +906,7 @@ export default function PdfPageViewer({
     material?.title,
     onTotalPagesChange,
     onRenderEngineInfo,
+    onPdfDocReady,
   ]);
 
   // Fallback pdfjs-dist >= 2x HiDPI Canvas Renderer
@@ -1132,16 +1448,68 @@ export default function PdfPageViewer({
       className={`flex-1 relative overflow-auto p-2 sm:p-4 flex items-start bg-[#0B0F17] touch-none ${stageCursorClass}`}
     >
       {isLoading && (
-        <div className="mx-auto flex items-center gap-2.5 py-24 text-[14px] text-slate-300">
-          <Loader2 size={20} className="animate-spin text-indigo-400" />
-          <span>Sahifa ochilmoqda...</span>
+        <div
+          data-testid="pdf-loading-progress-card"
+          className="mx-auto my-20 w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#161B26] p-6 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Loader2 size={18} className="animate-spin text-indigo-400 shrink-0" />
+              <span
+                data-testid="pdf-loading-status-text"
+                className="text-[14px] font-semibold text-white truncate"
+              >
+                {loadProgress.phase === 'cache'
+                  ? 'Keshdan ochilmoqda...'
+                  : typeof loadProgress.percent === 'number'
+                    ? `Yuklanmoqda: ${loadProgress.percent}%`
+                    : 'Sahifa tayyorlanmoqda...'}
+              </span>
+            </div>
+            {loadProgress.totalBytes > 0 && (
+              <span className="text-[12px] font-medium text-slate-300 tabular-nums shrink-0">
+                {formatBytesMb(loadProgress.loadedBytes)} / {formatBytesMb(loadProgress.totalBytes)}
+              </span>
+            )}
+          </div>
+
+          <div className="h-2 w-full rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              data-testid="pdf-loading-progress-bar"
+              className="h-full rounded-full bg-indigo-500 transition-[width] duration-200"
+              style={{
+                width: `${
+                  typeof loadProgress.percent === 'number'
+                    ? Math.max(6, Math.min(100, loadProgress.percent))
+                    : 28
+                }%`,
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <span className="text-[12px] text-slate-400">
+              {loadProgress.phase === 'stream'
+                ? '1-bet tezkor oqim orqali ochilmoqda'
+                : 'Bir marta yuklangach, keyin darhol ochiladi'}
+            </span>
+            <button
+              type="button"
+              data-testid="btn-pdf-cancel-load"
+              onClick={handleCancelLoad}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg !border !border-solid border-white/[0.14] !bg-white/[0.06] hover:!bg-white/[0.12] text-[12px] font-semibold text-slate-200 cursor-pointer transition-colors shrink-0"
+            >
+              <XIcon size={13} />
+              <span>Bekor qilish</span>
+            </button>
+          </div>
         </div>
       )}
 
       {!isLoading && renderMode === 'server' && serverLoading && leftImageUrl && (
         <div
           data-testid="pdf-page-transition-pill"
-          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#161B22]/90 px-3 py-1.5 text-[12px] font-semibold text-slate-200 shadow-lg backdrop-blur"
+          className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#161B22] px-3 py-1.5 text-[12px] font-semibold text-slate-200"
         >
           <Loader2 size={13} className="animate-spin text-indigo-400" />
           <span>{page}-bet...</span>
@@ -1151,7 +1519,7 @@ export default function PdfPageViewer({
       {missingR2State && !isLoading && (
         <div
           data-testid="catalog-r2-missing-notice"
-          className="w-full max-w-2xl my-8 mx-auto rounded-2xl border border-amber-400/30 bg-[#161B26] p-6 sm:p-7 shadow-2xl space-y-5 select-text"
+          className="w-full max-w-2xl my-8 mx-auto rounded-2xl border border-amber-400/30 bg-[#161B26] p-6 sm:p-7 space-y-5 select-text"
         >
           <div className="flex items-start gap-3.5">
             <div className="h-11 w-11 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
@@ -1211,12 +1579,21 @@ export default function PdfPageViewer({
           )}
 
           <div className="flex items-center justify-end gap-2.5 flex-wrap">
+            <button
+              type="button"
+              data-testid="btn-pdf-retry-missing"
+              onClick={handleRetryLoad}
+              className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl !border !border-solid border-white/[0.14] !bg-white/[0.05] hover:!bg-white/[0.1] text-[13px] font-semibold text-slate-200 transition-colors cursor-pointer"
+            >
+              <RotateCw size={14} />
+              <span>Qayta tekshirish</span>
+            </button>
             {typeof onOpenCatalogR2Manager === 'function' && (
               <button
                 type="button"
                 data-testid="btn-open-r2-from-missing-notice"
                 onClick={onOpenCatalogR2Manager}
-                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-[13px] font-semibold text-white transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 h-10 px-4 rounded-xl !bg-indigo-600 hover:!bg-indigo-500 text-[13px] font-semibold text-white transition-colors cursor-pointer"
               >
                 <UploadCloud size={15} />
                 <span>R2 ga PDF yuklash</span>
@@ -1226,24 +1603,45 @@ export default function PdfPageViewer({
         </div>
       )}
 
-      {viewerError && !missingR2State && !isLoading && (
-        <div className="max-w-lg my-12 mx-auto rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center space-y-3">
-          <div className="text-[15px] font-bold text-rose-200">{viewerError}</div>
-          {rawUrl && (
-            <a
-              href={rawUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500"
+      {(viewerError || loadCancelled) && !missingR2State && !isLoading && (
+        <div
+          data-testid="pdf-error-or-cancelled-card"
+          className="max-w-lg my-16 mx-auto rounded-2xl border border-white/[0.12] bg-[#161B26] p-6 text-center space-y-4"
+        >
+          <div className="text-[15px] font-bold text-white">
+            {loadCancelled ? 'Yuklash bekor qilindi' : viewerError}
+          </div>
+          <p className="text-[13px] text-slate-300">
+            {loadCancelled
+              ? "Kitobni qayta ochish uchun quyidagi tugmani bosing."
+              : "Tarmoq uzilishi yoki vaqtinchalik xatolik yuz berdi. Qayta urinib ko'ring."}
+          </p>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              data-testid="btn-pdf-retry-load"
+              onClick={handleRetryLoad}
+              className="inline-flex items-center gap-2 h-9 px-4 rounded-xl !bg-indigo-600 hover:!bg-indigo-500 text-[13px] font-semibold text-white cursor-pointer transition-colors"
             >
-              <BookOpen size={14} />
-              <span>Faylni alohida oynada ochish</span>
-            </a>
-          )}
+              <RotateCw size={14} />
+              <span>Qayta urinish</span>
+            </button>
+            {rawUrl && !rawUrl.startsWith('data:') && (
+              <a
+                href={rawUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-2 h-9 rounded-xl border border-white/[0.14] bg-white/[0.06] px-4 text-[13px] font-semibold text-slate-200 hover:bg-white/[0.12]"
+              >
+                <BookOpen size={14} />
+                <span>Alohida oynada ochish</span>
+              </a>
+            )}
+          </div>
         </div>
       )}
 
-      {!viewerError && !missingR2State && !isLoading && (
+      {!viewerError && !loadCancelled && !missingR2State && !isLoading && (
         <div
           ref={pageFrameRef}
           data-testid="pdf-page-frame"

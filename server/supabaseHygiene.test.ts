@@ -5,11 +5,15 @@ import path from 'node:path';
 import {
   clearMissingTableCache,
   extractTableNameFromRelPath,
+  hasServerDatabaseWriteAccess,
   isMissingColumnErr,
   isMissingTableErr,
+  isPlaceholderEnvValue,
   isTableMarkedMissing,
   markTableMissing,
+  resolveDirectSupabaseConfig,
 } from './supabaseFallbackHelpers.ts';
+import { resolveDatabaseUrl } from './pgFallback.ts';
 
 test('isMissingTableErr matches missing relations but NOT missing columns', () => {
   assert.equal(
@@ -70,3 +74,51 @@ test('server.ts does not blindly POST /storage/v1/bucket on startup', () => {
     'ensureSupabaseBucket must check existing buckets via GET once before any POST'
   );
 });
+
+test('placeholder Supabase secrets are ignored in favor of real values and DB write access is detected accurately', () => {
+  assert.equal(isPlaceholderEnvValue('https://[PROJECT_REF].supabase.co'), true);
+  assert.equal(isPlaceholderEnvValue('your-supabase-service-role-key'), true);
+  assert.equal(isPlaceholderEnvValue('postgresql://postgres.[PROJECT_REF]:[YOUR-PASSWORD]@host:6543/postgres'), true);
+  assert.equal(isPlaceholderEnvValue('https://realproj123.supabase.co'), false);
+  assert.equal(isPlaceholderEnvValue('sb_secret_realvalue123456'), false);
+
+  const cfg = resolveDirectSupabaseConfig({
+    SUPABASE_URL: 'https://[PROJECT_REF].supabase.co',
+    VITE_SUPABASE_URL: 'https://realproj123.supabase.co/rest/v1',
+    SUPABASE_ANON_KEY: 'your-supabase-anon-key',
+    VITE_SUPABASE_ANON_KEY: 'sb_publishable_real_anon_key',
+    SUPABASE_SERVICE_ROLE_KEY: 'your-supabase-service-role-key',
+    DATABASE_URL: 'postgresql://postgres.[PROJECT_REF]:[YOUR-PASSWORD]@aws-0-eu-central-1.pooler.supabase.com:6543/postgres',
+  });
+  assert.equal(cfg.url, 'https://realproj123.supabase.co');
+  assert.equal(cfg.anonKey, 'sb_publishable_real_anon_key');
+  assert.equal(
+    hasServerDatabaseWriteAccess({
+      SUPABASE_URL: 'https://[PROJECT_REF].supabase.co',
+      VITE_SUPABASE_URL: 'https://realproj123.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'your-supabase-service-role-key',
+      DATABASE_URL: 'postgresql://postgres.[PROJECT_REF]:[YOUR-PASSWORD]@aws-0-eu-central-1.pooler.supabase.com:6543/postgres',
+    }),
+    false
+  );
+  assert.equal(
+    hasServerDatabaseWriteAccess({
+      SUPABASE_URL: 'https://realproj123.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_real_service_role_key',
+    }),
+    true
+  );
+  assert.equal(
+    resolveDatabaseUrl({
+      DATABASE_URL: 'postgresql://postgres.[PROJECT_REF]:[YOUR-PASSWORD]@aws-0-eu-central-1.pooler.supabase.com:6543/postgres',
+    }),
+    ''
+  );
+  assert.equal(
+    resolveDatabaseUrl({
+      DATABASE_URL: 'postgresql://postgres.realproj123:RealPass99@aws-0-eu-central-1.pooler.supabase.com:6543/postgres',
+    }),
+    'postgresql://postgres.realproj123:RealPass99@aws-0-eu-central-1.pooler.supabase.com:6543/postgres'
+  );
+});
+

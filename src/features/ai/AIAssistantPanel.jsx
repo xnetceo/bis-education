@@ -591,7 +591,7 @@ export default function AIAssistantPanel({ hideFloatingTrigger = false }) {
           id="aiAssistantBackdrop"
           role="dialog"
           aria-modal="true"
-          aria-label="BIS AI Yordamchi"
+          aria-label="Blue AI Yordamchi"
           onClick={(e) => {
             if (e.target === e.currentTarget) setAiModalOpen(false);
           }}

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "BIS Teacher",
+  "productName": "Blue",
   "version": "5.0.0",
   "identifier": "uz.bis.teacher",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "BIS Teacher Platform",
+        "title": "Blue",
         "width": 1280,
         "height": 820,
         "minWidth": 960,

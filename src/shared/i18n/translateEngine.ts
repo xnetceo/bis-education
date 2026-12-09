@@ -74,9 +74,8 @@ export function normalizeLookupKey(input: string): string {
  */
 const RAW_PHRASE_DICT: Record<string, { en: string; ru: string }> = {
   // Brand & Shell
-  'BIS Ustoz': { en: 'BIS Teacher', ru: 'BIS Учитель' },
-  'BIS Ustoz Platformasi': { en: 'BIS Teacher Platform', ru: 'Платформа BIS Учитель' },
-  'BIS Ustoz — Bosh sahifa': { en: 'BIS Teacher — Home', ru: 'BIS Учитель — Главная' },
+  'Blue': { en: 'Blue', ru: 'Blue' },
+  'Blue — Bosh sahifa': { en: 'Blue — Home', ru: 'Blue — Главная' },
   "O'qituvchi ish maydoni": { en: 'Teacher workspace', ru: 'Рабочее пространство' },
   "O'qituvchilar ish maydoni": { en: 'Teachers workspace', ru: 'Рабочее пространство учителей' },
   'Asosiy navigatsiya': { en: 'Main navigation', ru: 'Основная навигация' },
@@ -92,34 +91,103 @@ const RAW_PHRASE_DICT: Record<string, { en: string; ru: string }> = {
   "Bo'lim yoki guruh...": { en: 'Section or group...', ru: 'Раздел или группа...' },
   'Natija topilmadi': { en: 'No results found', ru: 'Ничего не найдено' },
 
-  // Login Screen
+  // Login & Registration Screen
   'Bitta tizimda hamma imkoniyat.': {
     en: 'Everything you need in one workspace.',
     ru: 'Все возможности в одной системе.',
+  },
+  "Zamonaviy o'quv markazlarining yagona ish maydoni.": {
+    en: 'The unified workspace for modern learning centers.',
+    ru: 'Единое рабочее пространство современных учебных центров.',
   },
   "Darslar, jurnal, uyga vazifalar va o'quvchilar natijalarini bir oynada boshqaring.": {
     en: 'Manage lessons, attendance, homework, and student performance from one screen.',
     ru: 'Управляйте уроками, журналом, домашними заданиями и результатами учеников в одном окне.',
   },
   'Hisobga kirish': { en: 'Sign in', ru: 'Вход в аккаунт' },
+  'ID raqami va parolingizni kiriting': {
+    en: 'Enter your ID number and password',
+    ru: 'Введите ваш ID номер и пароль',
+  },
   "Davom etish uchun o'qituvchi ID raqami va parolingizni kiriting.": {
     en: 'Enter your teacher ID and password to continue.',
     ru: 'Введите ID учителя и пароль, чтобы продолжить.',
   },
-  'ID raqami': { en: 'Teacher ID', ru: 'ID номер' },
-  'Masalan: 202601': { en: 'e.g. 202601', ru: 'Например: 202601' },
+  'ID raqami': { en: 'ID number', ru: 'ID номер' },
   'Parol': { en: 'Password', ru: 'Пароль' },
   'Parolingizni kiriting': { en: 'Enter your password', ru: 'Введите пароль' },
   "Parolni ko'rsatish": { en: 'Show password', ru: 'Показать пароль' },
   'Parolni yashirish': { en: 'Hide password', ru: 'Скрыть пароль' },
   'Kirish': { en: 'Sign in', ru: 'Войти' },
   'Tekshirilmoqda...': { en: 'Verifying...', ru: 'Проверка...' },
+  "Ro'yxatdan o'tish": { en: 'Create account', ru: 'Регистрация' },
+  "Yangi o'qituvchi hisobini yarating": {
+    en: 'Create a new teacher account',
+    ru: 'Создайте новый аккаунт учителя',
+  },
+  "To'liq ism-familiya": { en: 'Full name', ru: 'Имя и фамилия' },
+  "Asosiy o'qituvchi": { en: 'Main teacher', ru: 'Основной учитель' },
+  "Yordamchi o'qituvchi": { en: 'Support teacher', ru: 'Помощник учителя' },
+  'Asosiy ustoz': { en: 'Main teacher', ru: 'Основной учитель' },
+  'Yordamchi ustoz': { en: 'Support teacher', ru: 'Помощник учителя' },
+  "Hisobingiz yo'qmi?": { en: "Don't have an account?", ru: 'Нет аккаунта?' },
+  'Hisobingiz bormi?': { en: 'Already have an account?', ru: 'Уже есть аккаунт?' },
+  'Hisob yaratilmoqda...': { en: 'Creating account...', ru: 'Создание аккаунта...' },
+  'Hisob muvaffaqiyatli yaratildi': {
+    en: 'Account created successfully',
+    ru: 'Аккаунт успешно создан',
+  },
+  'Sizga biriktirilgan ID raqami:': {
+    en: 'Your assigned ID number:',
+    ru: 'Ваш назначенный ID номер:',
+  },
+  "Ushbu ID raqamini saqlab qo'ying — keyingi kirishlarda kerak bo'ladi.": {
+    en: 'Save this ID number — you will need it for future sign-ins.',
+    ru: 'Сохраните этот ID номер — он понадобится для следующих входов.',
+  },
+  'Nusxalash': { en: 'Copy', ru: 'Копировать' },
+  'Kabinetga kirish': { en: 'Enter workspace', ru: 'Перейти в кабинет' },
+  'Kirishda muammo bormi? Administratorga murojaat qiling': {
+    en: 'Having trouble signing in? Contact your administrator',
+    ru: 'Проблемы со входом? Обратитесь к администратору',
+  },
+  '© 2026 Blue · Barcha huquqlar himoyalangan.': {
+    en: '© 2026 Blue · All rights reserved.',
+    ru: '© 2026 Blue · Все права защищены.',
+  },
+  'Yordam': { en: 'Help', ru: 'Помощь' },
+  'Kirish yordami': { en: 'Sign-in help', ru: 'Помощь со входом' },
+  "ID raqamini qayerdan olaman?": {
+    en: 'Where do I get my ID number?',
+    ru: 'Где получить мой ID номер?',
+  },
+  "ID raqamingiz o'quv markazi administratori tomonidan beriladi yoki ro'yxatdan o'tganingizda avtomatik yaratiladi.": {
+    en: 'Your ID number is provided by your learning center administrator or generated automatically when you register.',
+    ru: 'Ваш ID номер выдаётся администратором учебного центра или создаётся автоматически при регистрации.',
+  },
+  'Parolni unutdingizmi?': {
+    en: 'Forgot your password?',
+    ru: 'Забыли пароль?',
+  },
+  "Parolni tiklash uchun markaz administratori bilan bog'laning — u bir necha soniyada yangi parol belgilab beradi.": {
+    en: 'Contact your center administrator to reset your password — they can set a new one in seconds.',
+    ru: 'Обратитесь к администратору центра для сброса пароля — он установит новый за несколько секунд.',
+  },
+  'Yangi xodimlar uchun': {
+    en: 'For new staff',
+    ru: 'Для новых сотрудников',
+  },
+  "Agar hali hisobingiz bo'lmasa, \"Ro'yxatdan o'tish\" tugmasi orqali 1 daqiqada yangi hisob ochishingiz mumkin.": {
+    en: 'If you do not have an account yet, you can create one in a minute using the "Create account" option.',
+    ru: 'Если у вас ещё нет аккаунта, вы можете создать его за минуту через раздел «Регистрация».',
+  },
+  'Tushunarli': { en: 'Got it', ru: 'Понятно' },
   "ID raqami va parolni to'liq kiriting.": {
-    en: 'Please enter both your teacher ID and password.',
+    en: 'Please enter both your ID number and password.',
     ru: 'Введите ID номер и пароль полностью.',
   },
   "ID raqami yoki parol noto'g'ri.": {
-    en: 'Invalid teacher ID or password.',
+    en: 'Invalid ID number or password.',
     ru: 'Неверный ID номер или пароль.',
   },
   'Tizimga kirishda xatolik yuz berdi.': {
@@ -198,7 +266,7 @@ const RAW_PHRASE_DICT: Record<string, { en: string; ru: string }> = {
   // Header & Banners
   'Yordamchi': { en: 'Assistant', ru: 'Помощник' },
   'Ustoz yordamchisi': { en: 'Teacher Assistant', ru: 'Помощник учителя' },
-  'BIS AI Yordamchi': { en: 'BIS AI Assistant', ru: 'BIS ИИ-помощник' },
+  'Blue AI Yordamchi': { en: 'Blue AI Assistant', ru: 'Blue ИИ-помощник' },
   'Summani yashirish': { en: 'Hide amounts', ru: 'Скрыть суммы' },
   'Maxfiylik rejimi': { en: 'Privacy mode', ru: 'Режим приватности' },
   'Bonus tangalar': { en: 'Bonus coins', ru: 'Бонусные монеты' },

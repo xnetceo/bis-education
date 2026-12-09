@@ -2951,7 +2951,7 @@ export function PlatformProvider({ children }) {
             const req = Notification.requestPermission((cbResult) => {
               if (cbResult === 'granted') {
                 try {
-                  new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+                  new Notification('Blue — Bildirishnomalar yoqildi', {
                     body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
                   });
                 } catch {
@@ -2964,7 +2964,7 @@ export function PlatformProvider({ children }) {
                 .then((resPerm) => {
                   if (resPerm === 'granted') {
                     try {
-                      new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+                      new Notification('Blue — Bildirishnomalar yoqildi', {
                         body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
                       });
                     } catch {
@@ -2981,7 +2981,7 @@ export function PlatformProvider({ children }) {
             }
           } else if (browserPerm === 'granted' && !wasEnabled) {
             try {
-              new Notification('BIS Ustoz — Bildirishnomalar yoqildi', {
+              new Notification('Blue — Bildirishnomalar yoqildi', {
                 body: `Dars boshlanishidan ${safeLead} daqiqa oldin va yakunida xabar yuboriladi.`,
               });
             } catch {
@@ -3280,7 +3280,7 @@ export function PlatformProvider({ children }) {
               : aiRes?.reply || "Savolingizni qabul qildim. Yana qanday yordam kerak?";
           const aiMsg = {
             id: `ai-${Date.now()}`,
-            sender: 'BIS AI Yordamchi',
+            sender: 'Blue AI Yordamchi',
             role: 'AI Asistent',
             roleCls: 'rt-admin',
             avatar: '',

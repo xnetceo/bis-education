@@ -119,7 +119,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.documentElement.lang = lang;
-    document.title = translateUiText('BIS Ustoz Platformasi', lang);
+    document.title = 'Blue';
   }, [lang]);
 
   // React-safe live DOM translator for complete trilingual coverage across all screens & modals

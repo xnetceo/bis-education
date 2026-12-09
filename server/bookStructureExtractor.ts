@@ -20,7 +20,10 @@ import {
   detectUnitsAndChunkText,
   sanitizeExtractedText,
 } from './ragEngine.ts';
-import { renderLocalPdfPage } from './pdfRenderService.ts';
+import {
+  isServerPdfRenderAvailable,
+  renderLocalPdfPage,
+} from './pdfRenderService.ts';
 
 export interface ExtractedSubUnit {
   code: string;
@@ -68,7 +71,137 @@ const SKIP_OUTLINE_RE =
   /^(cover|title\s*page|copyright|contents?|table\s+of\s+contents|preface|introduction|acknowledgements?|index|answer\s+key|irregular\s+verbs|word\s*list|grammar\s+reference|bibliography|appendix|tapescripts?|audio\s+scripts?|tests?\s+key)$/i;
 
 const UNIT_HEADING_LINE_RE =
-  /^(?:unit|module|chapter|lesson|section|part|topic)\s+(\d{1,2})\b\s*[:.\-–—]?\s*(.*)$/i;
+  /^(unit|module|chapter|lesson|section|part|topic|bo['‘’]?lim|dars)\s+(\d{1,2})\b\s*[:.\-–—]?\s*(.*)$/i;
+
+/**
+ * Pure helper: scans per-page text headers (top 10 lines of each page) for
+ * Unit / Lesson / Chapter / Module / Topic / Part / Bo'lim / Dars headings.
+ */
+export function extractUnitsFromPageHeadings(
+  pageTexts: Map<number, string>,
+  totalPages: number
+): ExtractedBookUnit[] {
+  const safeTotal = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const headingMatches: Array<{
+    prefix: string;
+    unitNumber: number;
+    title: string;
+    pageStart: number;
+  }> = [];
+  const seenKey = new Set<string>();
+
+  const sortedEntries = Array.from(pageTexts.entries()).sort((a, b) => a[0] - b[0]);
+  for (const [pNum, text] of sortedEntries) {
+    if (pNum < 1 || pNum > safeTotal) continue;
+    if (pNum <= 3 && safeTotal > 12) continue; // skip front cover/TOC pages
+    const topLines = String(text || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 10);
+
+    for (const line of topLines) {
+      const m = line.match(UNIT_HEADING_LINE_RE);
+      if (!m) continue;
+      const rawPrefix = String(m[1] || 'Unit').trim();
+      const normalizedPrefix =
+        rawPrefix.charAt(0).toUpperCase() + rawPrefix.slice(1).toLowerCase();
+      const uNum = Number(m[2]);
+      const topic = String(m[3] || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      const dedupeKey = `${normalizedPrefix.toLowerCase()}:${uNum}`;
+      if (uNum >= 1 && uNum <= 60 && !seenKey.has(dedupeKey)) {
+        seenKey.add(dedupeKey);
+        headingMatches.push({
+          prefix: normalizedPrefix,
+          unitNumber: uNum,
+          title: topic ? `${normalizedPrefix} ${uNum}: ${topic}` : `${normalizedPrefix} ${uNum}`,
+          pageStart: pNum,
+        });
+        break;
+      }
+    }
+  }
+
+  if (headingMatches.length < 2) return [];
+  headingMatches.sort((a, b) => a.pageStart - b.pageStart);
+
+  return headingMatches.map((h, idx) => ({
+    unitNumber: idx + 1,
+    label: `${h.prefix} ${h.unitNumber}`,
+    title: h.title.slice(0, 180),
+    pageStart: h.pageStart,
+    pageEnd: headingMatches[idx + 1]
+      ? Math.max(h.pageStart, headingMatches[idx + 1].pageStart - 1)
+      : safeTotal,
+    sampleExcerpt: sanitizeExtractedText(pageTexts.get(h.pageStart) || '').slice(0, 260),
+  }));
+}
+
+/**
+ * Pure helper: validates, clamps, sorts, and normalizes manually entered or
+ * client-extracted units (e.g. `Unit 1: 4–12 bet`) before saving to
+ * `book_units` and `book_unit_kits`.
+ */
+export function normalizeManualUnits(
+  rawUnits: Array<Record<string, any>>,
+  totalPages?: number
+): ExtractedBookUnit[] {
+  if (!Array.isArray(rawUnits) || rawUnits.length === 0) return [];
+  const maxPageCap =
+    Number.isFinite(Number(totalPages)) && Number(totalPages) > 0
+      ? Math.max(1, Math.floor(Number(totalPages)))
+      : 5000;
+
+  const cleaned = rawUnits
+    .map((u, idx) => {
+      const rawStart = Math.floor(Number(u?.pageStart ?? u?.page_start ?? 1) || 1);
+      const pageStart = Math.max(1, Math.min(maxPageCap, rawStart));
+      const rawEnd = Math.floor(Number(u?.pageEnd ?? u?.page_end ?? pageStart) || pageStart);
+      const pageEnd = Math.max(pageStart, Math.min(maxPageCap, rawEnd));
+      const rawTitle = String(u?.title ?? u?.unitTitle ?? u?.unit_title ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      const rawLabel = String(u?.label ?? u?.unitLabel ?? u?.unit_label ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 40);
+      const explicitNum = Math.floor(Number(u?.unitNumber ?? u?.unit_number ?? 0) || 0);
+      const topicSummary = String(u?.topicSummary ?? u?.topic_summary ?? u?.summary_uz ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 260);
+      return {
+        orderHint: explicitNum > 0 ? explicitNum : idx + 1,
+        label: rawLabel,
+        title: rawTitle,
+        pageStart,
+        pageEnd,
+        topicSummary,
+      };
+    })
+    .filter((u) => Number.isFinite(u.pageStart) && u.pageStart >= 1)
+    .sort((a, b) => a.pageStart - b.pageStart || a.orderHint - b.orderHint)
+    .slice(0, 60);
+
+  return cleaned.map((u, idx) => {
+    const unitNumber = idx + 1;
+    const label = u.label || `Unit ${unitNumber}`;
+    const title = u.title || label;
+    return {
+      unitNumber,
+      label,
+      title,
+      topicSummary: u.topicSummary || `${title} (${u.pageStart}–${u.pageEnd}-bet)`,
+      pageStart: u.pageStart,
+      pageEnd: u.pageEnd,
+      sampleExcerpt: u.topicSummary || `${title} (${u.pageStart}–${u.pageEnd}-bet)`,
+    };
+  });
+}
 
 /**
  * Pure parser: converts PDF outline entries `[{ title, page }]` into exact sequential units
@@ -120,7 +253,7 @@ export function buildUnitsFromOutlineEntries(
     const numPrefixMatch = entry.title.match(/^(\d{1,2})\s*[.\-–—:]?\s+(.+)$/);
     const unitNumber = idx + 1;
     const cleanTopic = unitMatch
-      ? String(unitMatch[2] || '').trim()
+      ? String(unitMatch[3] || '').trim()
       : numPrefixMatch
         ? String(numPrefixMatch[2] || '').trim()
         : entry.title;
@@ -783,7 +916,8 @@ export async function extractBookStructureAndPages(
           let ocrCombined = '';
           const tocCandidatePages = [2, 3, 4, 5, 1].filter((p) => p >= 1 && p <= totalPages);
 
-          if (buffer.length > 0) {
+          const serverRendererReady = await isServerPdfRenderAvailable();
+          if (buffer.length > 0 && serverRendererReady) {
             tmpPdfPath = path.resolve(
               os.tmpdir(),
               `bis_toc_scan_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.pdf`
@@ -798,6 +932,7 @@ export async function extractBookStructureAndPages(
                 enhance: true,
                 preferredFormat: 'png',
               });
+              if (rendered.fallbackToClientPdfJs) break;
               if (rendered.ok && rendered.buffer && rendered.buffer.length > 256) {
                 renderedPages.push({
                   pageNum: pNum,
@@ -876,41 +1011,11 @@ export async function extractBookStructureAndPages(
         }
       }
 
-      // 6) Scan actual body pages for "Unit N" / "Chapter N" headings if TOC failed
+      // 6) Scan actual body pages for "Unit N" / "Lesson N" / "Chapter N" headings if TOC failed
       if (units.length < 2 && pageTexts.size > 0) {
-        const headingMatches: Array<{ unitNumber: number; title: string; pageStart: number }> = [];
-        const seenNums = new Set<number>();
-        for (const [pNum, text] of pageTexts.entries()) {
-          if (pNum <= 3 && totalPages > 12) continue; // skip front cover/TOC pages
-          const topLines = text.split('\n').slice(0, 6);
-          for (const line of topLines) {
-            const m = line.trim().match(UNIT_HEADING_LINE_RE);
-            if (m) {
-              const uNum = Number(m[1]);
-              const topic = String(m[2] || '').trim();
-              if (uNum >= 1 && uNum <= 45 && !seenNums.has(uNum)) {
-                seenNums.add(uNum);
-                headingMatches.push({
-                  unitNumber: uNum,
-                  title: topic ? `Unit ${uNum}: ${topic}` : `Unit ${uNum}`,
-                  pageStart: pNum,
-                });
-              }
-            }
-          }
-        }
-        if (headingMatches.length >= 2) {
-          headingMatches.sort((a, b) => a.pageStart - b.pageStart);
-          units = headingMatches.map((h, idx) => ({
-            unitNumber: idx + 1,
-            label: `Unit ${idx + 1}`,
-            title: h.title.slice(0, 180),
-            pageStart: h.pageStart,
-            pageEnd: headingMatches[idx + 1]
-              ? Math.max(h.pageStart, headingMatches[idx + 1].pageStart - 1)
-              : totalPages,
-            sampleExcerpt: (pageTexts.get(h.pageStart) || '').slice(0, 260),
-          }));
+        const scannedHeadingUnits = extractUnitsFromPageHeadings(pageTexts, totalPages);
+        if (scannedHeadingUnits.length >= 2) {
+          units = scannedHeadingUnits;
           extractionMethod = 'heading_scan';
         }
       }

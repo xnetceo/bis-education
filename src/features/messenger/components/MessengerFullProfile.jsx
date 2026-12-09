@@ -280,7 +280,7 @@ export default function MessengerFullProfile({
               <div className="tg-prof-info-val">
                 {isGroup
                   ? `${chat.room || 'Asosiy xona'} • ${chat.time || 'Jadval bo‘yicha'}`
-                  : chat.sub || chat.role || "BIS Education a'zosi"}
+                  : chat.sub || chat.role || "Blue a'zosi"}
               </div>
               <div className="tg-prof-info-sub">
                 {isGroup ? "Guruh ma'lumotlari" : "Lavozim va bo'lim ma'lumoti"}

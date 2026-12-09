@@ -6,6 +6,7 @@ import PlatformOverlays from '../../features/platform/PlatformOverlays';
 import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
 import LiveLessonBanner from '../../components/LiveLessonBanner';
+import BlueLogo from '../../shared/components/ui/BlueLogo';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -523,17 +524,14 @@ export default function AppLayout() {
               setSidebarMessagesOpen(false);
               handleNavigateRoute('/app/home');
             }}
-            title="BIS Ustoz — Bosh sahifa"
+            title="Blue — Bosh sahifa"
           >
-            <span className="bis-rail-brand-mark">
-              <img src="/bis-owl-white.png" alt="BIS" />
-            </span>
-            {sidebarExpanded && (
-              <span className="bis-rail-brand-copy">
-                <span className="bis-rail-brand-title">BIS Ustoz</span>
-                <span className="bis-rail-brand-sub">O&apos;qituvchi ish maydoni</span>
-              </span>
-            )}
+            <BlueLogo
+              size={28}
+              showText={sidebarExpanded}
+              textSize={18}
+              tone={isDark ? 'light' : 'dark'}
+            />
           </button>
         </div>
 
@@ -1431,6 +1429,19 @@ export default function AppLayout() {
       <div className="workspace-wrap">
         <header className="top-header">
           <div className="header-left-context">
+            <button
+              type="button"
+              className="header-mobile-brand"
+              onClick={() => handleNavigateRoute('/app/home')}
+              aria-label="Blue — Bosh sahifa"
+            >
+              <BlueLogo
+                size={24}
+                showText
+                textSize={16}
+                tone={isDark ? 'light' : 'dark'}
+              />
+            </button>
             <span className="header-section-breadcrumb">{currentTitle}</span>
             {activeLiveGroupName && (
               <span className="header-live-status is-live">

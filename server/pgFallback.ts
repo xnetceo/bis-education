@@ -46,6 +46,7 @@ export function resolveDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string
     .trim();
   if (!raw) return '';
   if (!raw.startsWith('postgres://') && !raw.startsWith('postgresql://')) return '';
+  if (/\[[A-Z0-9_-]+\]|your[-_]|placeholder|replace[-_]?me/i.test(raw)) return '';
   return raw;
 }
 

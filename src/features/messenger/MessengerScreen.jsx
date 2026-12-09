@@ -60,7 +60,7 @@ import { getNowTimeStr } from '../../shared/utils/format';
 
 const BIS_AI_STAFF_ENTRY = {
   id: 'STF-5',
-  name: 'BIS AI Yordamchi',
+  name: 'Blue AI Yordamchi',
   role: 'Metodika va dars rejasi assistenti',
   avatar: '',
   phone: '',

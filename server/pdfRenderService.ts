@@ -22,9 +22,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import type { Express, Request, Response } from 'express';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import {
   buildR2ClientOptions,
   getObjectBufferFromR2,
@@ -53,8 +54,21 @@ export interface RenderedPageResult {
   enhanced: boolean;
   cacheHit?: 'r2' | 'disk' | 'none';
   r2CacheKey?: string;
+  fallbackToClientPdfJs?: boolean;
   error?: string;
 }
+
+export interface ServerPdfRenderCapability {
+  checked: boolean;
+  available: boolean;
+  engine: 'pypdfium2' | 'pymupdf' | 'ghostscript' | 'none';
+  reason?: string;
+}
+
+export type ParsedByteRange =
+  | { status: 'none' }
+  | { status: 'unsatisfiable' }
+  | { status: 'ok'; start: number; end: number; chunkLength: number };
 
 export interface ExtractedBookPageText {
   page: number;
@@ -73,6 +87,134 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const inflightRenders = new Map<string, Promise<RenderedPageResult>>();
 let cachedPageS3ClientKey = '';
 let cachedPageS3Client: S3Client | null = null;
+let cachedRenderCapability: ServerPdfRenderCapability | null = null;
+let capabilityProbePromise: Promise<ServerPdfRenderCapability> | null = null;
+const r2HeadSizeCache = new Map<string, { size: number; contentType: string; checkedAt: number }>();
+const R2_HEAD_CACHE_TTL_MS = 60_000;
+
+/**
+ * Pure RFC 7233 HTTP byte-range parser (unit-testable).
+ * Supports `bytes=start-end`, `bytes=start-`, and `bytes=-suffix`.
+ */
+export function parseHttpByteRange(
+  rangeHeader: string | undefined | null,
+  totalSize: number
+): ParsedByteRange {
+  const safeTotal = Math.floor(Number(totalSize) || 0);
+  const raw = String(rangeHeader || '').trim();
+  if (!raw) return { status: 'none' };
+  if (safeTotal <= 0) return { status: 'unsatisfiable' };
+
+  const match = raw.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match) return { status: 'unsatisfiable' };
+
+  const startStr = match[1];
+  const endStr = match[2];
+  if (!startStr && !endStr) return { status: 'unsatisfiable' };
+
+  let start = 0;
+  let end = safeTotal - 1;
+
+  if (!startStr && endStr) {
+    // Suffix byte range: bytes=-500 (last 500 bytes)
+    const suffixLen = Number(endStr);
+    if (!Number.isFinite(suffixLen) || suffixLen <= 0) {
+      return { status: 'unsatisfiable' };
+    }
+    start = Math.max(0, safeTotal - suffixLen);
+    end = safeTotal - 1;
+  } else {
+    start = Number(startStr);
+    end = endStr ? Number(endStr) : safeTotal - 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= safeTotal) {
+      return { status: 'unsatisfiable' };
+    }
+    end = Math.min(safeTotal - 1, end);
+    if (end < start) {
+      return { status: 'unsatisfiable' };
+    }
+  }
+
+  return {
+    status: 'ok',
+    start,
+    end,
+    chunkLength: end - start + 1,
+  };
+}
+
+/**
+ * Fast once-per-process check to detect whether Python `pypdfium2`, PyMuPDF (`fitz`),
+ * or Ghostscript (`gs`) is installed on this host. When absent (e.g. cloud Node runtime),
+ * `/render` fails fast in <5ms with `fallbackToClientPdfJs: true` instead of stalling.
+ */
+export async function checkServerPdfRenderCapability(): Promise<ServerPdfRenderCapability> {
+  if (cachedRenderCapability) return cachedRenderCapability;
+  if (capabilityProbePromise) return capabilityProbePromise;
+
+  capabilityProbePromise = (async (): Promise<ServerPdfRenderCapability> => {
+    if (!fs.existsSync(PDF_RENDER_SCRIPT)) {
+      cachedRenderCapability = {
+        checked: true,
+        available: false,
+        engine: 'none',
+        reason: 'pdf_page_renderer.py not found',
+      };
+      return cachedRenderCapability;
+    }
+
+    try {
+      const { stdout } = await execFileAsync(
+        'python3',
+        [
+          '-c',
+          "import importlib.util, shutil, json; print(json.dumps({'pypdfium2': bool(importlib.util.find_spec('pypdfium2')), 'fitz': bool(importlib.util.find_spec('fitz')), 'gs': bool(shutil.which('gs'))}))",
+        ],
+        { timeout: 3000, maxBuffer: 64 * 1024 }
+      );
+      const parsed = JSON.parse(String(stdout || '{}').trim() || '{}');
+      if (parsed.pypdfium2) {
+        cachedRenderCapability = { checked: true, available: true, engine: 'pypdfium2' };
+      } else if (parsed.fitz) {
+        cachedRenderCapability = { checked: true, available: true, engine: 'pymupdf' };
+      } else if (parsed.gs) {
+        cachedRenderCapability = { checked: true, available: true, engine: 'ghostscript' };
+      } else {
+        cachedRenderCapability = {
+          checked: true,
+          available: false,
+          engine: 'none',
+          reason: 'Neither pypdfium2, PyMuPDF, nor Ghostscript is installed',
+        };
+      }
+      return cachedRenderCapability;
+    } catch {
+      cachedRenderCapability = {
+        checked: true,
+        available: false,
+        engine: 'none',
+        reason: 'python3 runtime unavailable',
+      };
+      return cachedRenderCapability;
+    } finally {
+      capabilityProbePromise = null;
+    }
+  })();
+
+  return capabilityProbePromise;
+}
+
+export async function isServerPdfRenderAvailable(): Promise<boolean> {
+  const cap = await checkServerPdfRenderCapability();
+  return cap.available;
+}
+
+export function setServerPdfRenderCapabilityForTest(
+  override: ServerPdfRenderCapability | null
+): void {
+  cachedRenderCapability = override;
+  capabilityProbePromise = null;
+}
 
 // Bounded priority render queue so rapid page turns NEVER saturate Ghostscript / Python workers.
 // Foreground (user-clicked) pages jump ahead of background prefetches, and stale prefetches are evicted.
@@ -540,6 +682,18 @@ export async function renderLocalPdfPage(params: {
   const enhance = Boolean(params.enhance);
   const preferredExt = params.preferredFormat === 'png' ? 'png' : 'webp';
 
+  const capability = await checkServerPdfRenderCapability();
+  if (!capability.available) {
+    return {
+      ok: false,
+      page: safePage,
+      dpi: safeDpi,
+      enhanced: enhance,
+      fallbackToClientPdfJs: true,
+      error: capability.reason || 'Server PDF renderer unavailable — use client PDF.js streaming',
+    };
+  }
+
   ensureDir(LOCAL_PAGE_CACHE_DIR);
   const outFile = path.resolve(
     LOCAL_PAGE_CACHE_DIR,
@@ -710,6 +864,20 @@ export async function renderBookPageBuffer(params: {
       }
     }
 
+    // 2.5) Fast-fail immediately if Python pypdfium2/PyMuPDF/Ghostscript is not installed
+    //      (avoids downloading a 40 MB PDF to disk only to fail with a timeout/500!)
+    const capability = await checkServerPdfRenderCapability();
+    if (!capability.available) {
+      return {
+        ok: false,
+        page: safePage,
+        dpi: safeDpi,
+        enhanced: enhance,
+        fallbackToClientPdfJs: true,
+        error: capability.reason || 'Server PDF renderer unavailable — use client PDF.js streaming',
+      };
+    }
+
     // 3) Resolve original untouched PDF and render requested page at HD DPI
     const resolved = await resolveBookPdfLocalFile({
       bookId: safeBookId,
@@ -871,12 +1039,388 @@ export async function getBookPdfMeta(params: {
 }
 
 // ============================================================================
+// RFC 7233 HTTP Byte-Range Streaming (Accept-Ranges: bytes & 206 Partial Content)
+// ============================================================================
+
+async function resolvePdfStreamSource(params: {
+  bookId: string;
+  storagePathHint?: string;
+  forceR2Key?: string;
+  deps: PdfRenderRouteDeps;
+}): Promise<{
+  localFilePath?: string;
+  r2Key?: string;
+  storagePath?: string;
+  directRemoteUrl?: string;
+}> {
+  const safeBookId = sanitizeBookIdSegment(params.bookId);
+  const cfg = params.deps.resolveSupabaseConfig();
+  let storagePath = String(params.forceR2Key || params.storagePathHint || '')
+    .trim()
+    .replace(/^\/+/, '');
+  let directRemoteUrl = '';
+  let localUploadRelative = '';
+
+  // 1) Check already-cached source PDF on local tmp disk
+  if (safeBookId) {
+    const cachedPdfPath = path.resolve(LOCAL_PDF_CACHE_DIR, `${safeBookId}.pdf`);
+    if (
+      cachedPdfPath.startsWith(LOCAL_PDF_CACHE_DIR + path.sep) &&
+      fs.existsSync(cachedPdfPath)
+    ) {
+      try {
+        const stat = fs.statSync(cachedPdfPath);
+        if (stat.size > 128 && Date.now() - stat.mtimeMs < 20 * 60 * 1000) {
+          return { localFilePath: cachedPdfPath, storagePath };
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 2) Lookup DB / local store metadata if no explicit storagePath was provided
+  if (!storagePath && safeBookId) {
+    if (UUID_RE.test(safeBookId) && cfg.url && cfg.serviceKey) {
+      const [matRows, bookRows] = await Promise.all([
+        sbRestGet(cfg, `library_materials?material_id=eq.${encodeURIComponent(safeBookId)}&limit=1`),
+        sbRestGet(cfg, `library_books?id=eq.${encodeURIComponent(safeBookId)}&limit=1`),
+      ]);
+      const mat = matRows[0] || null;
+      const bk = bookRows[0] || null;
+
+      if (mat) {
+        const metaPath = String(
+          mat?.metadata_json?.storagePath || mat?.metadata_json?.storage_path || ''
+        ).trim();
+        const fUrl = String(mat?.file_url || '').trim();
+        if (!storagePath && metaPath) storagePath = metaPath;
+        if (fUrl.startsWith('/uploads/')) {
+          localUploadRelative = fUrl;
+        } else if (/^https?:\/\//i.test(fUrl)) {
+          directRemoteUrl = fUrl;
+          if (!storagePath) {
+            const sbPubIdx = fUrl.indexOf('/storage/v1/object/public/');
+            if (sbPubIdx !== -1) {
+              storagePath = decodeURIComponent(
+                fUrl.slice(sbPubIdx + '/storage/v1/object/public/'.length).split('?')[0]
+              );
+            }
+          }
+        }
+      }
+      if (bk) {
+        if (!storagePath && bk.file_path) storagePath = String(bk.file_path).trim();
+        if (!directRemoteUrl && typeof bk.file_url === 'string' && /^https?:\/\//i.test(bk.file_url)) {
+          directRemoteUrl = bk.file_url.trim();
+        }
+      }
+    }
+
+    if (!storagePath && !directRemoteUrl && !localUploadRelative) {
+      const localBook = readLocalRagStoreBooks().find((b) => String(b?.id || '') === safeBookId);
+      if (localBook?.file_path) {
+        storagePath = String(localBook.file_path).trim();
+      }
+    }
+  }
+
+  // 3) Local uploads file (strict basename confinement)
+  const localCandidates = [localUploadRelative, storagePath].filter(Boolean);
+  for (const candidate of localCandidates) {
+    const safeBase = path.basename(candidate);
+    if (!safeBase || safeBase === '.' || safeBase === '..') continue;
+    const localFull = path.resolve(params.deps.uploadsDir, safeBase);
+    if (
+      localFull.startsWith(path.resolve(params.deps.uploadsDir) + path.sep) &&
+      fs.existsSync(localFull)
+    ) {
+      return { localFilePath: localFull, storagePath };
+    }
+  }
+
+  return {
+    r2Key: storagePath || undefined,
+    storagePath: storagePath || undefined,
+    directRemoteUrl: directRemoteUrl || undefined,
+  };
+}
+
+function sendCommonRangePdfHeaders(res: Response, contentType = 'application/pdf'): void {
+  res.setHeader('Content-Type', contentType || 'application/pdf');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Access-Control-Expose-Headers', 'Accept-Ranges, Content-Range, Content-Length');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+}
+
+function serveLocalPdfFileWithRange(req: Request, res: Response, filePath: string): void {
+  const stat = fs.statSync(filePath);
+  const totalSize = stat.size;
+  sendCommonRangePdfHeaders(res, 'application/pdf');
+
+  if (req.method === 'HEAD') {
+    res.setHeader('Content-Length', String(totalSize));
+    res.status(200).end();
+    return;
+  }
+
+  const parsedRange = parseHttpByteRange(
+    typeof req.headers.range === 'string' ? req.headers.range : undefined,
+    totalSize
+  );
+
+  if (parsedRange.status === 'unsatisfiable') {
+    res.setHeader('Content-Range', `bytes */${totalSize}`);
+    res.status(416).end();
+    return;
+  }
+
+  if (parsedRange.status === 'ok') {
+    res.setHeader('Content-Range', `bytes ${parsedRange.start}-${parsedRange.end}/${totalSize}`);
+    res.setHeader('Content-Length', String(parsedRange.chunkLength));
+    res.status(206);
+    const stream = fs.createReadStream(filePath, {
+      start: parsedRange.start,
+      end: parsedRange.end,
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    stream.pipe(res);
+    return;
+  }
+
+  res.setHeader('Content-Length', String(totalSize));
+  res.status(200);
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(500).end();
+    else res.end();
+  });
+  stream.pipe(res);
+}
+
+async function headR2ObjectCached(
+  r2: { client: S3Client; bucket: string },
+  key: string
+): Promise<{ size: number; contentType: string } | null> {
+  const cacheKey = `${r2.bucket}:${key}`;
+  const cached = r2HeadSizeCache.get(cacheKey);
+  if (cached && Date.now() - cached.checkedAt < R2_HEAD_CACHE_TTL_MS) {
+    return { size: cached.size, contentType: cached.contentType };
+  }
+  try {
+    const head = await r2.client.send(
+      new HeadObjectCommand({ Bucket: r2.bucket, Key: key })
+    );
+    const size = Number(head.ContentLength || 0);
+    if (size <= 0) return null;
+    const contentType = String(head.ContentType || 'application/pdf');
+    r2HeadSizeCache.set(cacheKey, { size, contentType, checkedAt: Date.now() });
+    return { size, contentType };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Streams a PDF book with full HTTP Range support (`Accept-Ranges: bytes`, `206 Partial Content`)
+ * so pdf.js (`rangeChunkSize: 65536, disableAutoFetch: true`) renders page 1 in ~1–2s without
+ * buffering an entire 40 MB textbook on the server.
+ */
+export async function streamPdfWithRangeSupport(params: {
+  req: Request;
+  res: Response;
+  bookId: string;
+  storagePathHint?: string;
+  forceR2Key?: string;
+  deps: PdfRenderRouteDeps;
+}): Promise<boolean> {
+  const { req, res } = params;
+  const source = await resolvePdfStreamSource({
+    bookId: params.bookId,
+    storagePathHint: params.storagePathHint,
+    forceR2Key: params.forceR2Key,
+    deps: params.deps,
+  });
+
+  // 1) Local file: zero-copy fs.createReadStream range slice
+  if (source.localFilePath && fs.existsSync(source.localFilePath)) {
+    serveLocalPdfFileWithRange(req, res, source.localFilePath);
+    return true;
+  }
+
+  // 2) Cloudflare R2: direct byte-range S3 GetObjectCommand (zero full-file server buffering!)
+  if (source.r2Key && isR2Configured()) {
+    const r2 = getDirectR2Client();
+    if (r2) {
+      const r2Candidates = [source.r2Key];
+      if (source.r2Key.startsWith('bis-library/')) {
+        r2Candidates.push(source.r2Key.replace(/^bis-library\//, 'library-books/'));
+      }
+
+      for (const candidateKey of r2Candidates) {
+        const meta = await headR2ObjectCached(r2, candidateKey);
+        if (!meta || meta.size <= 0) continue;
+
+        sendCommonRangePdfHeaders(res, meta.contentType || 'application/pdf');
+        if (req.method === 'HEAD') {
+          res.setHeader('Content-Length', String(meta.size));
+          res.status(200).end();
+          return true;
+        }
+
+        const parsedRange = parseHttpByteRange(
+          typeof req.headers.range === 'string' ? req.headers.range : undefined,
+          meta.size
+        );
+        if (parsedRange.status === 'unsatisfiable') {
+          res.setHeader('Content-Range', `bytes */${meta.size}`);
+          res.status(416).end();
+          return true;
+        }
+
+        const getCmd =
+          parsedRange.status === 'ok'
+            ? new GetObjectCommand({
+                Bucket: r2.bucket,
+                Key: candidateKey,
+                Range: `bytes=${parsedRange.start}-${parsedRange.end}`,
+              })
+            : new GetObjectCommand({
+                Bucket: r2.bucket,
+                Key: candidateKey,
+              });
+
+        const out = await r2.client.send(getCmd);
+        if (!out.Body) continue;
+
+        if (parsedRange.status === 'ok') {
+          res.setHeader(
+            'Content-Range',
+            `bytes ${parsedRange.start}-${parsedRange.end}/${meta.size}`
+          );
+          res.setHeader('Content-Length', String(parsedRange.chunkLength));
+          res.status(206);
+        } else {
+          res.setHeader('Content-Length', String(meta.size));
+          res.status(200);
+        }
+
+        const bodyStream: any = out.Body;
+        if (typeof bodyStream.pipe === 'function') {
+          bodyStream.on('error', () => {
+            if (!res.headersSent) res.status(502).end();
+            else res.end();
+          });
+          bodyStream.pipe(res);
+          return true;
+        }
+        if (typeof bodyStream.transformToWebStream === 'function') {
+          const nodeReadable = Readable.fromWeb(bodyStream.transformToWebStream());
+          nodeReadable.on('error', () => {
+            if (!res.headersSent) res.status(502).end();
+            else res.end();
+          });
+          nodeReadable.pipe(res);
+          return true;
+        }
+        const bytes = await bodyStream.transformToByteArray();
+        res.end(Buffer.from(bytes));
+        return true;
+      }
+    }
+  }
+
+  // 3) Direct allowed remote / Supabase Storage URL with upstream Range passthrough
+  const cfg = params.deps.resolveSupabaseConfig();
+  const upstreamUrls: Array<{ url: string; headers: Record<string, string> }> = [];
+  if (source.storagePath && cfg.url && cfg.serviceKey) {
+    const slashIdx = source.storagePath.indexOf('/');
+    if (slashIdx > 0 && slashIdx < source.storagePath.length - 1) {
+      const bucket = source.storagePath.slice(0, slashIdx);
+      const objPath = source.storagePath
+        .slice(slashIdx + 1)
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/');
+      const sbHeaders = buildSupabaseAuthHeaders(cfg.serviceKey);
+      upstreamUrls.push({
+        url: `${cfg.url}/storage/v1/object/authenticated/${encodeURIComponent(bucket)}/${objPath}`,
+        headers: sbHeaders,
+      });
+      upstreamUrls.push({
+        url: `${cfg.url}/storage/v1/object/public/${encodeURIComponent(bucket)}/${objPath}`,
+        headers: sbHeaders,
+      });
+    }
+  }
+  if (source.directRemoteUrl && isAllowedRemoteStorageUrl(source.directRemoteUrl, cfg.url)) {
+    upstreamUrls.push({ url: source.directRemoteUrl, headers: {} });
+  }
+
+  for (const target of upstreamUrls) {
+    try {
+      const fwdHeaders: Record<string, string> = { ...target.headers };
+      if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
+        fwdHeaders.Range = req.headers.range.trim();
+      }
+      const upstreamResp = await fetch(target.url, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: fwdHeaders,
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!upstreamResp.ok && upstreamResp.status !== 206 && upstreamResp.status !== 416) {
+        continue;
+      }
+      sendCommonRangePdfHeaders(
+        res,
+        upstreamResp.headers.get('content-type') || 'application/pdf'
+      );
+      const cr = upstreamResp.headers.get('content-range');
+      const cl = upstreamResp.headers.get('content-length');
+      if (cr) res.setHeader('Content-Range', cr);
+      if (cl) res.setHeader('Content-Length', cl);
+      res.status(upstreamResp.status);
+      if (req.method === 'HEAD' || !upstreamResp.body) {
+        res.end();
+        return true;
+      }
+      const nodeStream = Readable.fromWeb(upstreamResp.body as any);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502).end();
+        else res.end();
+      });
+      nodeStream.pipe(res);
+      return true;
+    } catch {
+      // try next upstream candidate
+    }
+  }
+
+  // 4) Final fallback: resolve local cached copy and serve exact Range slice
+  const resolvedLocal = await resolveBookPdfLocalFile({
+    bookId: params.bookId,
+    storagePathHint: params.storagePathHint || params.forceR2Key,
+    deps: params.deps,
+  });
+  if (resolvedLocal?.filePath && fs.existsSync(resolvedLocal.filePath)) {
+    serveLocalPdfFileWithRange(req, res, resolvedLocal.filePath);
+    return true;
+  }
+
+  return false;
+}
+
+// ============================================================================
 // Express Route Registration
 // ============================================================================
 
 export function registerPdfRenderRoutes(app: Express, deps: PdfRenderRouteDeps): void {
   // 1) Serve pdfjs-dist WASM (jbig2.wasm, openjpeg.wasm, qcms_bg.wasm), cMaps, & standard_fonts
-  //    so client-side fallback rendering has full MRC/JBIG2 fidelity with zero 404s.
+  //    so client-side rendering has full MRC/JBIG2 fidelity with zero 404s.
   app.get('/api/pdfjs-assets/:dir/:file', (req: Request, res: Response) => {
     const check = resolveSafePdfJsAssetPath(
       String(req.params.dir || ''),
@@ -892,6 +1436,46 @@ export function registerPdfRenderRoutes(app: Express, deps: PdfRenderRouteDeps):
     res.sendFile(check.fullPath);
   });
 
+  // 1B) Fast HTTP Byte-Range PDF Stream (Accept-Ranges: bytes + 206 Partial Content)
+  //     Enables PDF.js `rangeChunkSize: 65536, disableAutoFetch: true` to open page 1 in ~1–2s!
+  const handleBookPdfRangeStream = async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const bookId = sanitizeBookIdSegment(req.params.bookId);
+    const storagePathHint = String(req.query.path || '').trim();
+    if (!bookId && !storagePathHint) {
+      res.status(400).json({ ok: false, error: 'Noto‘g‘ri kitob identifikatori' });
+      return;
+    }
+
+    const served = await streamPdfWithRangeSupport({
+      req,
+      res,
+      bookId: bookId || 'file',
+      storagePathHint,
+      deps,
+    });
+    if (!served && !res.headersSent) {
+      const isCatalogPath = storagePathHint.startsWith('catalog-books/');
+      res.status(404).json({
+        ok: false,
+        code: isCatalogPath ? 'R2_PDF_NOT_UPLOADED' : 'PDF_NOT_FOUND',
+        r2Key: isCatalogPath ? storagePathHint : undefined,
+        error: isCatalogPath
+          ? 'Katalog PDF fayli hali Cloudflare R2 omboriga yuklanmagan'
+          : 'PDF fayli topilmadi',
+      });
+    }
+  };
+
+  app.head('/api/books/:bookId/pdf-stream', handleBookPdfRangeStream);
+  app.get('/api/books/:bookId/pdf-stream', handleBookPdfRangeStream);
+  app.head('/api/books/:bookId/stream', handleBookPdfRangeStream);
+  app.get('/api/books/:bookId/stream', handleBookPdfRangeStream);
+
   // 2) Book PDF page count & server renderer metadata
   app.get('/api/books/:bookId/pages/meta', async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
@@ -902,6 +1486,16 @@ export function registerPdfRenderRoutes(app: Express, deps: PdfRenderRouteDeps):
     const bookId = sanitizeBookIdSegment(req.params.bookId);
     if (!bookId) {
       res.status(400).json({ ok: false, error: 'Noto‘g‘ri kitob identifikatori' });
+      return;
+    }
+    const capability = await checkServerPdfRenderCapability();
+    if (!capability.available) {
+      res.status(503).json({
+        ok: false,
+        fallbackToClientPdfJs: true,
+        totalPages: 0,
+        engine: 'none',
+      });
       return;
     }
     const storagePathHint = String(req.query.path || '').trim();

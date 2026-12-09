@@ -25,10 +25,13 @@ import {
 } from '../shared/catalogBooksData.ts';
 import {
   createR2PresignedPutUrlForCatalogKey,
+  getR2PresignedUrl,
   headObjectInR2,
   isR2Configured,
   uploadExactCatalogKeyToR2Detailed,
 } from './r2Storage.ts';
+import { streamPdfWithRangeSupport } from './pdfRenderService.ts';
+import { normalizeManualUnits } from './bookStructureExtractor.ts';
 import { sbRest } from './supabaseFallbackHelpers.ts';
 import { upsertGroupUnitProgress } from './teacherMemory.ts';
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
@@ -41,6 +44,7 @@ export interface CatalogRouteDeps {
 
 interface CatalogPersistedState {
   offsets: Record<string, number>;
+  customUnitsByBookId?: Record<string, any[]>;
   updatedAt: string;
 }
 
@@ -94,10 +98,14 @@ function readCatalogStateFile(): CatalogPersistedState {
   if (parsed && typeof parsed === 'object') {
     return {
       offsets: parsed.offsets && typeof parsed.offsets === 'object' ? parsed.offsets : {},
+      customUnitsByBookId:
+        parsed.customUnitsByBookId && typeof parsed.customUnitsByBookId === 'object'
+          ? parsed.customUnitsByBookId
+          : {},
       updatedAt: String(parsed.updatedAt || new Date().toISOString()),
     };
   }
-  return { offsets: {}, updatedAt: new Date().toISOString() };
+  return { offsets: {}, customUnitsByBookId: {}, updatedAt: new Date().toISOString() };
 }
 
 function writeCatalogStateFile(state: CatalogPersistedState): void {
@@ -474,6 +482,10 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     ]);
     const pairedBook = getPairedCatalogBook(book.slug);
     const pairedStatus = pairedBook ? await checkR2StatusForBook(pairedBook, false) : null;
+    const r2SignedUrl =
+      st.exists && isR2Configured()
+        ? await getR2PresignedUrl(book.r2Key, 3600).catch(() => null)
+        : null;
 
     res.json({
       ok: true,
@@ -486,6 +498,8 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         pairedPageOffset: pairedBook
           ? clampCatalogPageOffset(offsets[pairedBook.slug] ?? pairedBook.defaultPageOffset)
           : 0,
+        streamUrl: `/api/catalog/books/${encodeURIComponent(book.slug)}/pdf-stream`,
+        ...(r2SignedUrl ? { r2SignedUrl } : {}),
         r2Exists: Boolean(st.exists),
         pairedR2Exists: Boolean(pairedStatus?.exists),
         ...(perm.isAdmin
@@ -497,6 +511,48 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       },
     });
   });
+
+  // --------------------------------------------------------------------------
+  // 2B. HEAD/GET /api/catalog/books/:slug/pdf-stream — Range-capable (206 Partial Content) PDF stream
+  // --------------------------------------------------------------------------
+  const handleCatalogPdfRangeStream = async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const cfg = deps.resolveSupabaseConfig();
+    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    if (!book) {
+      res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
+      return;
+    }
+
+    const served = await streamPdfWithRangeSupport({
+      req,
+      res,
+      bookId: book.slug,
+      forceR2Key: book.r2Key,
+      deps: {
+        uploadsDir: path.resolve(process.cwd(), 'uploads'),
+        resolveSupabaseConfig: deps.resolveSupabaseConfig,
+        verifyBearerWithGo: deps.verifyBearerWithGo,
+      },
+    });
+
+    if (!served && !res.headersSent) {
+      res.status(404).json({
+        ok: false,
+        code: 'R2_PDF_NOT_UPLOADED',
+        slug: book.slug,
+        r2Key: book.r2Key,
+        error: 'Ushbu katalog darsligining PDF fayli hali Cloudflare R2 omboriga yuklanmagan',
+      });
+    }
+  };
+
+  app.head('/api/catalog/books/:slug/pdf-stream', handleCatalogPdfRangeStream);
+  app.get('/api/catalog/books/:slug/pdf-stream', handleCatalogPdfRangeStream);
 
   // --------------------------------------------------------------------------
   // 3. PATCH /api/catalog/books/:slug/offset — Admin-only printed-to-PDF offset calibration
@@ -858,6 +914,248 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       r2Exists: head.exists || true,
       r2SizeBytes: head.sizeBytes || bodyBuf.length,
       r2LastCheckedAt: new Date().toISOString(),
+    });
+  });
+
+  // --------------------------------------------------------------------------
+  // 7. GET & PUT /api/books/:bookId/units — Load & Save Unit Structure (book_units + book_unit_kits)
+  // --------------------------------------------------------------------------
+  app.get('/api/books/:bookId/units', async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const rawBookId = String(req.params.bookId || '').trim();
+    if (!rawBookId || rawBookId.length > 140) {
+      res.status(400).json({ ok: false, error: 'Noto‘g‘ri kitob identifikatori' });
+      return;
+    }
+
+    const cfg = deps.resolveSupabaseConfig();
+
+    // 1) Check built-in/DB catalog slug first -> always 100% ready immediately
+    const catalogBook = await resolveCatalogBookBySlug(cfg, rawBookId);
+    if (catalogBook) {
+      const offsets = await loadOffsetsMap(cfg);
+      const pageOffset = clampCatalogPageOffset(
+        offsets[catalogBook.slug] ?? catalogBook.defaultPageOffset
+      );
+      res.json({
+        ok: true,
+        bookId: catalogBook.slug,
+        source: 'catalog',
+        pageOffset,
+        units: catalogBook.units.map((u) => ({
+          unitNumber: u.unitNumber,
+          label: u.code || `Unit ${u.unitNumber}`,
+          title: u.title,
+          pageStart: u.pageStart,
+          pageEnd: u.pageEnd,
+          homeworkText: u.homeworkText || '',
+          subUnits: Array.isArray(u.subUnits) ? u.subUnits : [],
+        })),
+        revisions: catalogBook.revisions || [],
+      });
+      return;
+    }
+
+    // 2) Check Supabase book_units & book_unit_kits
+    if (isUuid(rawBookId) && cfg.url && cfg.serviceKey) {
+      const [buRes, kitRes] = await Promise.all([
+        sbRest(
+          cfg,
+          'GET',
+          `book_units?book_id=eq.${encodeURIComponent(rawBookId)}&order=unit_number.asc&limit=80`
+        ),
+        sbRest(
+          cfg,
+          'GET',
+          `book_unit_kits?book_id=eq.${encodeURIComponent(rawBookId)}&order=unit_number.asc&limit=80`
+        ),
+      ]);
+
+      const buRows = buRes.ok && Array.isArray(buRes.data) ? buRes.data : [];
+      const kitRows = kitRes.ok && Array.isArray(kitRes.data) ? kitRes.data : [];
+
+      if (buRows.length > 0 || kitRows.length > 0) {
+        const primaryRows = buRows.length >= kitRows.length ? buRows : kitRows;
+        const units = primaryRows.map((row: any, idx: number) => ({
+          unitNumber: Number(row.unit_number) || idx + 1,
+          label: String(row.unit_label || `Unit ${Number(row.unit_number) || idx + 1}`),
+          title: String(row.title || row.unit_title || `Unit ${idx + 1}`),
+          pageStart: Math.max(1, Number(row.page_start) || 1),
+          pageEnd: Math.max(1, Number(row.page_end) || Number(row.page_start) || 1),
+          topicSummary: String(row.topic_summary || row.summary_uz || ''),
+        }));
+        res.json({
+          ok: true,
+          bookId: rawBookId,
+          source: buRows.length >= kitRows.length ? 'book_units' : 'book_unit_kits',
+          pageOffset: 0,
+          units,
+        });
+        return;
+      }
+    }
+
+    // 3) Local persisted custom units store / local RAG fallback store
+    const state = readCatalogStateFile();
+    const localCustom = state.customUnitsByBookId?.[rawBookId];
+    if (Array.isArray(localCustom) && localCustom.length > 0) {
+      res.json({
+        ok: true,
+        bookId: rawBookId,
+        source: 'local_custom',
+        pageOffset: 0,
+        units: localCustom,
+      });
+      return;
+    }
+
+    const ragStore = readLocalJsonStore<any>(RAG_LOCAL_STORE_PATH, null);
+    const localBook = Array.isArray(ragStore?.books)
+      ? ragStore.books.find((b: any) => String(b?.id || '') === rawBookId)
+      : null;
+    const localUnits = Array.isArray(localBook?.analysis_json?.units)
+      ? localBook.analysis_json.units
+      : [];
+
+    res.json({
+      ok: true,
+      bookId: rawBookId,
+      source: localUnits.length > 0 ? 'local_rag' : 'empty',
+      pageOffset: Number(localBook?.page_offset || 0) || 0,
+      units: localUnits.map((u: any, idx: number) => ({
+        unitNumber: Number(u.unitNumber ?? u.unit_number) || idx + 1,
+        label: String(u.label || u.code || `Unit ${idx + 1}`),
+        title: String(u.title || u.unit_title || `Unit ${idx + 1}`),
+        pageStart: Math.max(1, Number(u.pageStart ?? u.page_start) || 1),
+        pageEnd: Math.max(1, Number(u.pageEnd ?? u.page_end) || 1),
+        topicSummary: String(u.topicSummary || u.summary_uz || ''),
+      })),
+    });
+  });
+
+  app.put('/api/books/:bookId/units', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const rawBookId = String(req.params.bookId || '').trim();
+    if (!rawBookId || rawBookId.length > 140) {
+      res.status(400).json({ ok: false, error: 'Noto‘g‘ri kitob identifikatori' });
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.floor(Number(req.body?.totalPages) || 5000));
+    const normalized = normalizeManualUnits(req.body?.units, totalPages);
+    if (normalized.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'Kamida 1 ta to‘g‘ri Unit (boshlanish va tugash beti bilan) kiriting',
+      });
+      return;
+    }
+
+    const cfg = deps.resolveSupabaseConfig();
+    const persistedTables: string[] = [];
+
+    // 1) Persist to BOTH `book_units` and `book_unit_kits` in Supabase / PostgreSQL
+    if (isUuid(rawBookId) && cfg.url && cfg.serviceKey) {
+      const bookUnitsRows = normalized.map((u) => ({
+        book_id: rawBookId,
+        unit_number: u.unitNumber,
+        unit_label: u.label,
+        title: u.title,
+        page_start: u.pageStart,
+        page_end: u.pageEnd,
+        topic_summary: u.topicSummary || `${u.title} (${u.pageStart}–${u.pageEnd}-bet)`,
+      }));
+
+      const kitRows = normalized.map((u) => ({
+        book_id: rawBookId,
+        unit_number: u.unitNumber,
+        unit_title: u.title,
+        page_start: u.pageStart,
+        page_end: u.pageEnd,
+        summary_uz: u.topicSummary || `${u.title} (${u.pageStart}–${u.pageEnd}-bet)`,
+        recommended_test_types: ['quiz', 'fill_blank'],
+        frozen_homework_json: {},
+        frozen_vocab_json: [],
+      }));
+
+      // Remove stale trailing unit numbers cleanly before upserting
+      await Promise.allSettled([
+        sbRest(
+          cfg,
+          'DELETE',
+          `book_units?book_id=eq.${encodeURIComponent(rawBookId)}&unit_number=gt.${normalized.length}`,
+          undefined,
+          'return=minimal'
+        ),
+        sbRest(
+          cfg,
+          'DELETE',
+          `book_unit_kits?book_id=eq.${encodeURIComponent(rawBookId)}&unit_number=gt.${normalized.length}`,
+          undefined,
+          'return=minimal'
+        ),
+      ]);
+
+      const [buSave, kitSave] = await Promise.all([
+        sbRest(cfg, 'POST', 'book_units?on_conflict=book_id,unit_number', bookUnitsRows),
+        sbRest(cfg, 'POST', 'book_unit_kits?on_conflict=book_id,unit_number', kitRows),
+      ]);
+      if (buSave.ok) persistedTables.push('book_units');
+      if (kitSave.ok) persistedTables.push('book_unit_kits');
+
+      await sbRest(cfg, 'PATCH', `library_books?id=eq.${encodeURIComponent(rawBookId)}`, {
+        total_units: normalized.length,
+        total_lessons: normalized.length,
+      }).catch(() => {});
+    }
+
+    // 2) Always mirror to local catalog state & RAG local store for offline/fallback durability
+    const state = readCatalogStateFile();
+    state.customUnitsByBookId = {
+      ...(state.customUnitsByBookId || {}),
+      [rawBookId]: normalized,
+    };
+    state.updatedAt = new Date().toISOString();
+    writeCatalogStateFile(state);
+    persistedTables.push('local_store');
+
+    const ragRaw = readLocalJsonStore<any>(RAG_LOCAL_STORE_PATH, null);
+    if (ragRaw && Array.isArray(ragRaw.books)) {
+      let touched = false;
+      for (const b of ragRaw.books) {
+        if (String(b?.id || '') === rawBookId) {
+          b.total_units = normalized.length;
+          b.total_lessons = normalized.length;
+          b.analysis_json = {
+            ...(b.analysis_json && typeof b.analysis_json === 'object' ? b.analysis_json : {}),
+            totalUnits: normalized.length,
+            unitTitles: normalized.map((u) => u.title),
+            units: normalized,
+          };
+          touched = true;
+        }
+      }
+      if (touched) {
+        writeLocalJsonStoreAtomic(RAG_LOCAL_STORE_PATH, ragRaw);
+      }
+    }
+
+    res.json({
+      ok: true,
+      bookId: rawBookId,
+      totalUnits: normalized.length,
+      persistedTables,
+      units: normalized,
     });
   });
 }

@@ -44,7 +44,7 @@ function normalizeDisplayText(raw) {
     .replace(/[‘’]/g, "'")
     .replace(
       /\b(?:nvidia|mistralai|deepseek-ai|google|moonshotai|z-ai)\/[a-z0-9._-]+\b/gi,
-      'BIS AI'
+      'Blue AI'
     )
     .replace(/^\s*[-*_]{3,}\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
@@ -243,7 +243,7 @@ export function AiMessageBlock({
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: 'BIS AI javobi',
+          title: 'Blue AI javobi',
           text: cleanFullText,
         });
         return;

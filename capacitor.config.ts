@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'uz.bis.teacher',
-  appName: 'BIS Teacher',
+  appName: 'Blue',
   webDir: 'dist',
   bundledWebRuntime: false,
   server: {

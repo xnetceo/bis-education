@@ -27,9 +27,11 @@ import {
   firstNonEmpty,
   formatFullDisplayDateUz,
   formatParentDisplayName,
+  formatSupabaseError,
   formatTimeRangeDisplay,
   getSupabaseTransportMode,
   getTashkentTimeMeta,
+  hasServerDatabaseWriteAccess,
   isMissingColumnErr,
   isUUID,
   mapLevelInputToDB,
@@ -1616,6 +1618,14 @@ async function handleLoginDirect(req: Request, res: Response) {
     });
   }
 
+  if (!hasServerDatabaseWriteAccess()) {
+    return res.status(503).json({
+      ok: false,
+      error:
+        "Ma'lumotlar bazasi server kaliti sozlanmagan (Secrets bo'limida SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY yoki DATABASE_URL hali namuna qiymatda). Haqiqiy Supabase kalitlarini kiriting.",
+    });
+  }
+
   const usersRes = await sbRest<any[]>('GET', 'users?select=*&order=created_at.asc');
   if (!usersRes.ok || !Array.isArray(usersRes.data)) {
     return res.status(503).json({
@@ -1627,7 +1637,8 @@ async function handleLoginDirect(req: Request, res: Response) {
   if (usersRes.data.length === 0 && getSupabaseTransportMode() === 'anon_rest') {
     return res.status(503).json({
       ok: false,
-      error: "Serverda ma'lumotlar bazasi kaliti noto'g'ri sozlangan. Administrator bilan bog'laning.",
+      error:
+        "Ma'lumotlar bazasi server kaliti noto'g'ri sozlangan (SUPABASE_SERVICE_ROLE_KEY yoki DATABASE_URL kerak). Secrets bo'limini tekshiring.",
     });
   }
 
@@ -1818,6 +1829,14 @@ async function handleRegisterDirect(req: Request, res: Response) {
     });
   }
 
+  if (!hasServerDatabaseWriteAccess()) {
+    return res.status(503).json({
+      ok: false,
+      error:
+        "Ma'lumotlar bazasi server kaliti sozlanmagan (Secrets bo'limida SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY yoki DATABASE_URL hali namuna qiymatda). Haqiqiy Supabase kalitlarini kiriting.",
+    });
+  }
+
   const usersRes = await sbRest<any[]>('GET', 'users?select=user_id,role,display_code,phone,email');
   if (!usersRes.ok || !Array.isArray(usersRes.data)) {
     return res.status(503).json({ ok: false, error: "Bazaga ulanib bo'lmadi" });
@@ -1861,7 +1880,9 @@ async function handleRegisterDirect(req: Request, res: Response) {
 
   const ins = await sbRest<any[]>('POST', 'users', userPayload, 'return=representation');
   if (!ins.ok) {
-    return res.status(500).json({ ok: false, error: "Ro'yxatdan o'tkazishda xatolik yuz berdi" });
+    console.error(`[Auth Register Error] status=${ins.status}: ${strVal(ins.errorText).slice(0, 300)}`);
+    const { httpStatus, message } = formatSupabaseError(ins, "Ro'yxatdan o'tkazishda xatolik yuz berdi");
+    return res.status(httpStatus).json({ ok: false, error: message });
   }
 
   const accessToken = randomHexToken('bis_at_', 24);
@@ -1999,11 +2020,18 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   // Public health check
   if (method === 'GET' && pathname === '/api/health') {
-    const ping = await sbRest<any[]>('GET', 'users?select=user_id&limit=1');
+    const hasWriteKey = hasServerDatabaseWriteAccess();
+    const ping = hasWriteKey
+      ? await sbRest<any[]>('GET', 'users?select=user_id&limit=1')
+      : { ok: false, status: 503, data: null, errorText: 'missing_server_db_key' };
+    const connected = Boolean(
+      ping.ok && (getSupabaseTransportMode() !== 'anon_rest' || hasWriteKey)
+    );
     res.json({
-      ok: ping.ok,
+      ok: connected,
       service: 'bis-node-direct-supabase',
-      supabaseConnected: ping.ok,
+      supabaseConnected: connected,
+      serverDbKeyConfigured: hasWriteKey,
       r2Configured: isR2Configured(),
       wsClients: getWsClientCount(),
       ...getTashkentTimeMeta(),

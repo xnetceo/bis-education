@@ -200,6 +200,49 @@ test('catalog routes enforce 403 for teachers on R2/offset endpoints and persist
     assert.equal(attachJson.progress?.current_unit, 5);
     assert.deepEqual(attachJson.progress?.completed_units, [1, 2, 3, 4]);
     assert.equal(attachJson.book?.startingUnit, 5);
+
+    // 4. GET /api/books/:slug/units returns ready catalog units immediately
+    const catalogUnitsRes = await fetch(`${baseUrl}/api/books/new-round-up-starter-sb/units`, {
+      headers: { Authorization: 'Bearer teacher-tok' },
+    });
+    assert.equal(catalogUnitsRes.status, 200);
+    const catalogUnitsJson = (await catalogUnitsRes.json()) as any;
+    assert.equal(catalogUnitsJson.ok, true);
+    assert.equal(catalogUnitsJson.source, 'catalog');
+    assert.equal(catalogUnitsJson.units.length, 17);
+    assert.equal(catalogUnitsJson.units[0].pageStart, 3);
+
+    // 5. PUT & GET /api/books/:customId/units saves & reloads teacher manual units for scanned PDFs
+    const customId = `custom-scanned-${Date.now()}`;
+    const saveUnitsRes = await fetch(`${baseUrl}/api/books/${customId}/units`, {
+      method: 'PUT',
+      headers: {
+        Authorization: 'Bearer teacher-tok',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        totalPages: 64,
+        units: [
+          { title: 'Unit 1: Alphabet', pageStart: 4, pageEnd: 12 },
+          { title: 'Unit 2: Numbers', pageStart: 13, pageEnd: 22 },
+        ],
+      }),
+    });
+    assert.equal(saveUnitsRes.status, 200);
+    const saveUnitsJson = (await saveUnitsRes.json()) as any;
+    assert.equal(saveUnitsJson.ok, true);
+    assert.equal(saveUnitsJson.totalUnits, 2);
+
+    const loadUnitsRes = await fetch(`${baseUrl}/api/books/${customId}/units`, {
+      headers: { Authorization: 'Bearer teacher-tok' },
+    });
+    assert.equal(loadUnitsRes.status, 200);
+    const loadUnitsJson = (await loadUnitsRes.json()) as any;
+    assert.equal(loadUnitsJson.ok, true);
+    assert.equal(loadUnitsJson.units.length, 2);
+    assert.equal(loadUnitsJson.units[0].title, 'Unit 1: Alphabet');
+    assert.equal(loadUnitsJson.units[0].pageStart, 4);
+    assert.equal(loadUnitsJson.units[1].pageEnd, 22);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

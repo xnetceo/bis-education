@@ -9,10 +9,19 @@ import {
   buildR2PageCacheKey,
   clampRenderDpi,
   parseEnhanceFlag,
+  parseHttpByteRange,
+  registerPdfRenderRoutes,
   renderLocalPdfPage,
   resolveSafePdfJsAssetPath,
   sanitizeBookIdSegment,
+  setServerPdfRenderCapabilityForTest,
 } from './pdfRenderService.ts';
+import {
+  MAX_PERSISTENT_PDF_CACHE_BYTES,
+  readRamCachedPdfBytes,
+  selectLruEntriesToEvict,
+  writeRamCachedPdfBytes,
+} from '../src/services/pdfSessionCache.ts';
 import {
   normalizeBookPageMode,
   normalizeDifficultyTier,
@@ -279,4 +288,154 @@ test('POST /api/books/:bookId/page-ai tracks exact pageStart=6, returns non-stub
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('HTTP Range streaming returns Accept-Ranges: bytes & 206 Partial Content and fast-fails when Python renderer is absent', async () => {
+  assert.deepEqual(parseHttpByteRange('bytes=0-65535', 100000), {
+    status: 'ok',
+    start: 0,
+    end: 65535,
+    chunkLength: 65536,
+  });
+  assert.deepEqual(parseHttpByteRange('bytes=99900-', 100000), {
+    status: 'ok',
+    start: 99900,
+    end: 99999,
+    chunkLength: 100,
+  });
+  assert.deepEqual(parseHttpByteRange('bytes=-128', 100000), {
+    status: 'ok',
+    start: 99872,
+    end: 99999,
+    chunkLength: 128,
+  });
+  assert.deepEqual(parseHttpByteRange('bytes=200000-250000', 100000), {
+    status: 'unsatisfiable',
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bis-range-test-'));
+  const sampleFileName = 'range-sample.pdf';
+  const samplePdfBuf = buildSampleMultiPagePdf([
+    'Unit 1 Fast Streaming Page 1',
+    'Unit 2 Second Page Content',
+  ]);
+  fs.writeFileSync(path.join(tmpDir, sampleFileName), samplePdfBuf);
+
+  const app = express();
+  registerPdfRenderRoutes(app, {
+    uploadsDir: tmpDir,
+    resolveSupabaseConfig: () => ({ url: '', serviceKey: '' }),
+    verifyBearerWithGo: async (authHeader) =>
+      authHeader === 'Bearer stream-tok'
+        ? { id: 'teacher-1', uuid: 'teacher-1', role: 'teacher' }
+        : null,
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    // 1) HEAD advertises Accept-Ranges: bytes & exact Content-Length
+    const headRes = await fetch(
+      `${baseUrl}/api/books/book-range-1/pdf-stream?path=${encodeURIComponent(sampleFileName)}`,
+      {
+        method: 'HEAD',
+        headers: { Authorization: 'Bearer stream-tok' },
+      }
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(Number(headRes.headers.get('content-length')), samplePdfBuf.length);
+
+    // 2) GET with Range: bytes=0-63 returns 206 Partial Content with exact PDF header slice
+    const rangeRes = await fetch(
+      `${baseUrl}/api/books/book-range-1/pdf-stream?path=${encodeURIComponent(sampleFileName)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer stream-tok',
+          Range: 'bytes=0-63',
+        },
+      }
+    );
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(
+      rangeRes.headers.get('content-range'),
+      `bytes 0-63/${samplePdfBuf.length}`
+    );
+    const sliceBuf = Buffer.from(await rangeRes.arrayBuffer());
+    assert.equal(sliceBuf.length, 64);
+    assert.ok(sliceBuf.toString('ascii').startsWith('%PDF-1.4'));
+
+    // 3) Out-of-bounds range returns 416
+    const badRangeRes = await fetch(
+      `${baseUrl}/api/books/book-range-1/pdf-stream?path=${encodeURIComponent(sampleFileName)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer stream-tok',
+          Range: `bytes=${samplePdfBuf.length + 100}-${samplePdfBuf.length + 200}`,
+        },
+      }
+    );
+    assert.equal(badRangeRes.status, 416);
+
+    // 4) Fast-fail when Python pypdfium2/PyMuPDF/Ghostscript is missing (< 50ms, immediate 503 fallbackToClientPdfJs)
+    setServerPdfRenderCapabilityForTest({
+      checked: true,
+      available: false,
+      engine: 'none',
+      reason: 'pypdfium2 not installed on serverless runtime',
+    });
+    const t0 = Date.now();
+    const renderRes = await fetch(
+      `${baseUrl}/api/books/book-range-1/pages/1/render?path=${encodeURIComponent(sampleFileName)}`,
+      {
+        headers: { Authorization: 'Bearer stream-tok' },
+      }
+    );
+    const elapsedMs = Date.now() - t0;
+    assert.equal(renderRes.status, 503);
+    const renderJson: any = await renderRes.json();
+    assert.equal(renderJson.fallbackToClientPdfJs, true);
+    assert.ok(elapsedMs < 500, `Expected fast fail when Python is absent, took ${elapsedMs}ms`);
+  } finally {
+    setServerPdfRenderCapabilityForTest(null);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+});
+
+test('pdfSessionCache enforces 250 MB LRU eviction policy and serves intact Uint8Array copies from RAM L1', () => {
+  const MB = 1024 * 1024;
+  assert.equal(MAX_PERSISTENT_PDF_CACHE_BYTES, 250 * MB);
+
+  const entries = [
+    { key: 'book-oldest', sizeBytes: 80 * MB, lastAccessedAt: 1000 },
+    { key: 'book-middle', sizeBytes: 90 * MB, lastAccessedAt: 2000 },
+    { key: 'book-recent', sizeBytes: 70 * MB, lastAccessedAt: 3000 },
+  ];
+  // Total = 240 MB. Incoming 60 MB => needs 50 MB freed => evicts ONLY 'book-oldest' (80 MB)!
+  const evicted = selectLruEntriesToEvict(entries, 'book-new', 60 * MB, 250 * MB);
+  assert.deepEqual(evicted, ['book-oldest']);
+
+  // Incoming 120 MB => needs 110 MB freed => evicts 'book-oldest' (80 MB) + 'book-middle' (90 MB), keeping 'book-recent' (70 MB)!
+  const evictedTwo = selectLruEntriesToEvict(entries, 'book-huge', 120 * MB, 250 * MB);
+  assert.deepEqual(evictedTwo, ['book-oldest', 'book-middle']);
+
+  // Verify RAM L1 write/read returns detached safe copies
+  const payload = new Uint8Array(128).fill(42);
+  writeRamCachedPdfBytes('test-roundup-ram', payload);
+  const hit1 = readRamCachedPdfBytes('test-roundup-ram');
+  assert.ok(hit1 && hit1.byteLength === 128 && hit1[0] === 42);
+  hit1[0] = 99;
+  const hit2 = readRamCachedPdfBytes('test-roundup-ram');
+  assert.equal(hit2?.[0], 42, 'Mutating returned copy must never corrupt cached bytes');
 });

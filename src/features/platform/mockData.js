@@ -896,7 +896,7 @@ export const CENTER_STAFF_LIST = [
   { id: 'STF-2', name: 'Sardorbek Nurmatov', role: "O'quv bo'limi Bosh Admini", cls: 'rt-admin', online: true, lastSeen: 'Hozir onlayn', avatar: AVT[3] },
   { id: 'STF-3', name: 'Dilnoza Karimova', role: "Qabulxona va To'lov Admini", cls: 'rt-admin', online: true, lastSeen: 'Hozir onlayn', avatar: AVT[4] },
   { id: 'STF-4', name: 'Bosh Direktor', role: 'Markaz Rahbariyati', cls: 'rt-admin', online: false, lastSeen: '15 daqiqa oldin onlayn edi', avatar: AVT[1] },
-  { id: 'STF-5', name: 'BIS AI Yordamchi', role: 'AI Yordamchi', cls: 'rt-support', online: true, lastSeen: 'Doim onlayn (24/7)', avatar: AVT[7] },
+  { id: 'STF-5', name: 'Blue AI Yordamchi', role: 'AI Yordamchi', cls: 'rt-support', online: true, lastSeen: 'Doim onlayn (24/7)', avatar: AVT[7] },
 ];
 
 export const INITIAL_CHAT_HISTORY = {
