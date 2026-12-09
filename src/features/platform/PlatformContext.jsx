@@ -270,6 +270,9 @@ export function PlatformProvider({ children }) {
   const [liveNotifBanner, setLiveNotifBanner] = useState(null);
   const [lessonPlans, setLessonPlans] = useState([]);
   const [coinsLog, setCoinsLog] = useState([]);
+  const [financeSummary, setFinanceSummary] = useState(null);
+  const [tuitionPayments, setTuitionPayments] = useState([]);
+  const [monthlyPayouts, setMonthlyPayouts] = useState([]);
   const [appLanguage, setAppLanguage] = useState(() => {
     try {
       return normalizeLang(localStorage.getItem('bis_app_lang'));
@@ -522,6 +525,15 @@ export function PlatformProvider({ children }) {
       }
       if (Array.isArray(stateObj.paymentHistory)) {
         setPaymentHistory(stateObj.paymentHistory);
+      }
+      if (stateObj.financeSummary && typeof stateObj.financeSummary === 'object') {
+        setFinanceSummary(stateObj.financeSummary);
+      }
+      if (Array.isArray(stateObj.tuitionPayments)) {
+        setTuitionPayments(stateObj.tuitionPayments);
+      }
+      if (Array.isArray(stateObj.monthlyPayouts)) {
+        setMonthlyPayouts(stateObj.monthlyPayouts);
       }
       if (Array.isArray(stateObj.supportSlots)) {
         setSupportSlots(stateObj.supportSlots);
@@ -849,6 +861,22 @@ export function PlatformProvider({ children }) {
     };
   }, [isAuthenticated, accessToken, teacherFetch, applyBackendState, showToast]);
 
+  // Fresh refs for dual real-time normalizers (avoids stale closures on supabase_realtime events)
+  const rawGroupsRef = useRef(rawGroups);
+  rawGroupsRef.current = rawGroups;
+  const studentsRef = useRef(students);
+  studentsRef.current = students;
+  const staffUsersRef = useRef(staffUsers);
+  staffUsersRef.current = staffUsers;
+  const teacherRef = useRef(teacher);
+  teacherRef.current = teacher;
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
+  const chatMutedMapRef = useRef(chatMutedMap);
+  chatMutedMapRef.current = chatMutedMap;
+  const chatHistoryRef = useRef(chatHistory);
+  chatHistoryRef.current = chatHistory;
+
   // Wire Dual Real-Time: Go WebSocket Hub (/api/ws) + Supabase Realtime (postgres_changes)
   useEffect(() => {
     if (!isAuthenticated || !accessToken) return;
@@ -935,32 +963,123 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:message') {
-        const rawMsg = evt.payload?.message || (evt.payload?.id ? evt.payload : null);
-        const senderUuid = evt.payload?.senderUuid || rawMsg?.senderId || '';
-        const senderCode = evt.payload?.senderCode || '';
-        const recipientUuid = evt.payload?.recipientUuid || '';
-        const recipientCode = evt.payload?.recipientCode || '';
-        const isDirectEvt = Boolean(evt.payload?.isDirect);
+        const curTeacher = teacherRef.current || teacher;
+        let rawMsg = evt.payload?.message || (evt.payload?.id ? evt.payload : null);
+        let senderUuid = String(evt.payload?.senderUuid || rawMsg?.senderId || '').trim();
+        let senderCode = String(evt.payload?.senderCode || '').trim();
+        let recipientUuid = String(evt.payload?.recipientUuid || '').trim();
+        let recipientCode = String(evt.payload?.recipientCode || '').trim();
+        let isDirectEvt = Boolean(evt.payload?.isDirect);
+        let resolvedChatKey = '';
+
+        // Normalize Supabase Realtime postgres_changes rows (direct_messages / group_contextual_messages)
+        if (!rawMsg && evt.payload?.newRow && typeof evt.payload.newRow === 'object') {
+          const row = evt.payload.newRow;
+          const tbl = String(evt.payload.table || evt.table || '');
+          const myUuid = String(curTeacher?.uuid || '').trim();
+          const rowSenderUuid = String(row.sender_user_id || row.sender_id || '').trim();
+          const rowRecipientUuid = String(row.recipient_user_id || row.recipient_id || '').trim();
+          senderUuid = rowSenderUuid;
+          recipientUuid = rowRecipientUuid;
+
+          const lookupPerson = (uid) => {
+            if (!uid) return null;
+            if (myUuid && uid === myUuid) {
+              return { id: curTeacher.id, name: curTeacher.name || 'Ustoz', uuid: myUuid };
+            }
+            const st = (studentsRef.current || []).find((x) => x.uuid === uid || x.id === uid);
+            if (st) return { id: st.id, name: st.name, uuid: st.uuid || uid };
+            const stf = (staffUsersRef.current || []).find((x) => x.uuid === uid || x.id === uid);
+            if (stf) return { id: stf.id, name: stf.name, uuid: stf.uuid || uid };
+            return null;
+          };
+
+          if (tbl === 'direct_messages') {
+            // Ignore direct messages not involving the current user
+            if (myUuid && rowSenderUuid !== myUuid && rowRecipientUuid !== myUuid) {
+              return;
+            }
+            isDirectEvt = true;
+            const senderPerson = lookupPerson(rowSenderUuid);
+            const recipPerson = lookupPerson(rowRecipientUuid);
+            senderCode = String(senderPerson?.id || '').trim();
+            recipientCode = String(recipPerson?.id || '').trim();
+            if (myUuid && rowSenderUuid === myUuid && rowRecipientUuid === myUuid) {
+              resolvedChatKey = 'saved';
+            } else if (myUuid && rowSenderUuid === myUuid) {
+              resolvedChatKey = recipientCode || String(row.chat_key || '').trim() || rowRecipientUuid;
+            } else {
+              resolvedChatKey = senderCode || String(row.chat_key || '').trim() || rowSenderUuid;
+            }
+          } else if (tbl === 'group_contextual_messages') {
+            isDirectEvt = false;
+            const rowGroupId = String(row.group_id || '').trim();
+            const grp = (rawGroupsRef.current || []).find(
+              (g) => g.uuid === rowGroupId || g.id === rowGroupId
+            );
+            if (!grp) return;
+            resolvedChatKey = grp.id;
+          }
+
+          const senderInfo = lookupPerson(rowSenderUuid);
+          const msgType = String(row.msg_type || 'text').toLowerCase();
+          const mediaUrl = String(row.media_url || '').trim();
+          const createdAt = String(row.created_at || new Date().toISOString());
+          const d = new Date(createdAt);
+          const timeStr = Number.isNaN(d.getTime())
+            ? getNowTimeStr()
+            : d.toLocaleTimeString('uz-UZ', {
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+                timeZone: 'Asia/Tashkent',
+              });
+
+          rawMsg = {
+            id: String(row.id || ''),
+            clientMsgId: row.client_msg_id || undefined,
+            sender: senderInfo?.name || (rowSenderUuid === myUuid ? curTeacher.name || 'Ustoz' : 'Foydalanuvchi'),
+            senderId: rowSenderUuid,
+            text: String(row.body_text ?? row.content ?? ''),
+            time: timeStr,
+            createdAt,
+            status: row.is_read ? 'read' : 'sent',
+            edited: Boolean(row.is_edited || row.edited_at),
+            mediaStoragePath: row.media_storage_path || undefined,
+            ...(msgType === 'voice'
+              ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: row.voice_duration_str || '0:05' }
+              : msgType === 'photo' || msgType === 'image'
+                ? { isPhoto: true, photoUrl: mediaUrl, photoTitle: row.media_name || 'Rasm', photoRevealed: true }
+                : msgType === 'video'
+                  ? { isVideo: true, videoUrl: mediaUrl, videoTitle: row.media_name || 'Video' }
+                  : msgType === 'doc' || msgType === 'file'
+                    ? { isDoc: true, docUrl: mediaUrl, docName: row.media_name || 'Fayl', docSize: row.media_size_label || '' }
+                    : {}),
+          };
+        }
+
         const isMineMsg = Boolean(
-          (teacher.uuid && senderUuid && senderUuid === teacher.uuid) ||
-            (teacher.id && senderCode && senderCode === teacher.id) ||
+          (curTeacher?.uuid && senderUuid && senderUuid === curTeacher.uuid) ||
+            (curTeacher?.id && senderCode && senderCode === curTeacher.id) ||
             (!senderUuid && (rawMsg?.mine ?? rawMsg?.me))
         );
         const isSavedSelf = Boolean(
           isDirectEvt &&
-            teacher.uuid &&
-            senderUuid === teacher.uuid &&
-            recipientUuid === teacher.uuid
+            curTeacher?.uuid &&
+            senderUuid === curTeacher.uuid &&
+            recipientUuid === curTeacher.uuid
         );
-        const chatKey = isSavedSelf
-          ? 'saved'
-          : isMineMsg
-            ? evt.payload?.peerChatKey || recipientCode || recipientUuid || evt.payload?.chatKey || evt.room || rawMsg?.chatKey
-            : isDirectEvt
-              ? senderCode || evt.payload?.chatKey || senderUuid || evt.room || rawMsg?.chatKey
-              : evt.payload?.chatKey || evt.room || rawMsg?.chatKey;
+        const chatKey =
+          resolvedChatKey ||
+          (isSavedSelf
+            ? 'saved'
+            : isMineMsg
+              ? evt.payload?.peerChatKey || recipientCode || recipientUuid || evt.payload?.chatKey || evt.room || rawMsg?.chatKey
+              : isDirectEvt
+                ? senderCode || evt.payload?.chatKey || senderUuid || evt.room || rawMsg?.chatKey
+                : evt.payload?.chatKey || evt.room || rawMsg?.chatKey);
 
-        if (evt.source === 'go_ws' && chatKey && rawMsg) {
+        if (chatKey && rawMsg) {
           const incoming = {
             ...rawMsg,
             clientMsgId: rawMsg.clientMsgId || evt.payload?.clientMsgId || undefined,
@@ -977,6 +1096,15 @@ export function PlatformProvider({ children }) {
               return next;
             });
           }
+          const existingListSnapshot = Array.isArray(chatHistoryRef.current?.[chatKey])
+            ? chatHistoryRef.current[chatKey]
+            : [];
+          const wasBrandNew = !existingListSnapshot.some(
+            (m) =>
+              (incoming.id && m.id === incoming.id) ||
+              (incoming.clientMsgId &&
+                (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+          );
           setChatHistory((prev) => {
             const list = prev[chatKey] || [];
             const existingIdx = list.findIndex(
@@ -997,26 +1125,46 @@ export function PlatformProvider({ children }) {
             }
             return { ...prev, [chatKey]: [...list, incoming] };
           });
+          const previewText =
+            incoming.text ||
+            (incoming.isVoice
+              ? 'Ovozli xabar'
+              : incoming.isPhoto
+              ? 'Rasm'
+              : incoming.isVideo
+              ? 'Video'
+              : incoming.docName || 'Yangi xabar');
+          const isViewingThisChat =
+            chatKey === activeChatIdRef.current &&
+            typeof document !== 'undefined' &&
+            !document.hidden &&
+            (window.location.pathname.includes('/messages') ||
+              drawerStateRef.current?.type === 'miniChat');
+
           setChatMeta((prev) => ({
             ...prev,
             [chatKey]: {
               ...(prev[chatKey] || {}),
               lastMessageTime: Date.now(),
-              lastText:
-                incoming.text ||
-                (incoming.isVoice
-                  ? 'Ovozli xabar'
-                  : incoming.isPhoto
-                  ? 'Rasm'
-                  : incoming.isVideo
-                  ? 'Video'
-                  : incoming.docName || 'Yangi xabar'),
+              lastText: previewText,
               unreadCount:
-                chatKey === activeChatId || incoming.mine
+                isViewingThisChat || incoming.mine
                   ? 0
-                  : (prev[chatKey]?.unreadCount || 0) + 1,
+                  : (prev[chatKey]?.unreadCount || 0) + (wasBrandNew ? 1 : 0),
             },
           }));
+
+          // Live sound + Browser Notification + visual banner when message arrives from someone else
+          if (!isMineMsg && wasBrandNew && !chatMutedMapRef.current?.[chatKey] && !isViewingThisChat) {
+            triggerLiveNotifBanner({
+              id: `chat-msg-${incoming.id || Date.now()}`,
+              title: incoming.sender || 'Yangi xabar',
+              text: previewText,
+              tag: isDirectEvt ? 'Shaxsiy xabar' : `${chatKey} chat`,
+              category: 'chat',
+              time: incoming.time || getNowTimeStr(),
+            });
+          }
         } else {
           scheduleSilentSync();
         }
@@ -1095,12 +1243,18 @@ export function PlatformProvider({ children }) {
 
       if (evt.type === 'chat:reaction') {
         const p = evt.payload || {};
-        const msgId = p.messageId;
-        const emoji = p.emoji;
-        const action = p.action;
-        const reactor = p.user || {};
-        if (evt.source === 'go_ws' && msgId && emoji) {
+        const rRow = p.newRow || p.oldRow || {};
+        const msgId = p.messageId || rRow.message_id || '';
+        const emoji = p.emoji || rRow.emoji || '';
+        const action = p.action || (evt.eventType === 'DELETE' ? 'removed' : 'added');
+        const reactor = p.user || {
+          id: rRow.user_id || 'peer',
+          name: 'Foydalanuvchi',
+          avatar: '',
+        };
+        if (msgId && emoji) {
           let matchedChatKey = p.chatKey || evt.room || '';
+          const curTeacher = teacherRef.current || teacher;
           setChatHistory((prev) => {
             let changed = false;
             const nextState = { ...prev };
@@ -1117,7 +1271,7 @@ export function PlatformProvider({ children }) {
                 avatar: reactor.avatar || '',
               };
               const isSelfReactor = Boolean(
-                teacher.uuid && actorUser.id && actorUser.id === teacher.uuid
+                curTeacher?.uuid && actorUser.id && actorUser.id === curTeacher.uuid
               );
               const nextReactions = applySingleUserReaction(
                 target.reactions,
@@ -1130,7 +1284,7 @@ export function PlatformProvider({ children }) {
                   isMine: Boolean(
                     u.isMine ||
                       u.id === 'me' ||
-                      (teacher.uuid && u.id === teacher.uuid) ||
+                      (curTeacher?.uuid && u.id === curTeacher.uuid) ||
                       (isSelfReactor && u.id === actorUser.id)
                   ),
                 })),
@@ -1198,10 +1352,18 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:edited' || evt.type === 'chat:message_updated') {
-        const msgId = evt.payload?.messageId;
-        const newText = evt.payload?.text;
-        const editedAt = evt.payload?.editedAt || new Date().toISOString();
-        if (evt.source === 'go_ws' && msgId && typeof newText === 'string') {
+        const uRow = evt.payload?.newRow || {};
+        const msgId = evt.payload?.messageId || uRow.id;
+        const newText =
+          typeof evt.payload?.text === 'string'
+            ? evt.payload.text
+            : typeof uRow.body_text === 'string'
+              ? uRow.body_text
+              : typeof uRow.content === 'string'
+                ? uRow.content
+                : undefined;
+        const editedAt = evt.payload?.editedAt || uRow.edited_at || new Date().toISOString();
+        if (msgId && typeof newText === 'string') {
           setChatHistory((prev) => {
             let changed = false;
             const nextState = { ...prev };
@@ -1230,8 +1392,8 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:deleted' || evt.type === 'chat:message_deleted') {
-        const msgId = evt.payload?.messageId;
-        if (evt.source === 'go_ws' && msgId) {
+        const msgId = evt.payload?.messageId || evt.payload?.oldRow?.id;
+        if (msgId) {
           setChatHistory((prev) => {
             let changed = false;
             const nextState = { ...prev };
@@ -1262,6 +1424,64 @@ export function PlatformProvider({ children }) {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
     };
   }, [isAuthenticated, accessToken, activeChatId, scheduleSilentSync, showToast, triggerLiveNotifBanner]);
+
+  // Lightweight 5-second active-chat delta sync fallback (guarantees delivery even if WS & Realtime drop)
+  useEffect(() => {
+    if (!isAuthenticated || !accessToken || !activeChatId) return;
+    let cancelled = false;
+    const syncActiveChatDelta = async () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const onChatView =
+        typeof window !== 'undefined' &&
+        (window.location.pathname.includes('/messages') ||
+          drawerStateRef.current?.type === 'miniChat');
+      if (!onChatView) return;
+      try {
+        const res = await teacherFetch(
+          `/api/chat/${encodeURIComponent(activeChatId)}/messages?limit=35`
+        );
+        if (!res.ok || cancelled) return;
+        const data = await res.json().catch(() => null);
+        const rows = Array.isArray(data?.messages) ? data.messages : null;
+        if (!rows || rows.length === 0) return;
+
+        setChatHistory((prev) => {
+          const existing = Array.isArray(prev[activeChatId]) ? prev[activeChatId] : [];
+          let changed = false;
+          const merged = [...existing];
+          for (const incoming of rows) {
+            const idx = merged.findIndex(
+              (m) =>
+                (incoming.id && m.id === incoming.id) ||
+                (incoming.clientMsgId &&
+                  (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+            );
+            if (idx === -1) {
+              merged.push(incoming);
+              changed = true;
+            } else if (
+              merged[idx].text !== incoming.text ||
+              merged[idx].status !== incoming.status ||
+              Boolean(merged[idx].edited) !== Boolean(incoming.edited)
+            ) {
+              merged[idx] = { ...merged[idx], ...incoming };
+              changed = true;
+            }
+          }
+          return changed ? { ...prev, [activeChatId]: merged } : prev;
+        });
+      } catch {
+        // non-blocking delta sync
+      }
+    };
+
+    const timer = setInterval(syncActiveChatDelta, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isAuthenticated, accessToken, activeChatId, teacherFetch]);
 
   const formatMoney = useCallback(
     (num) => translateUiText(baseFormatMoney(num, privacyMode), appLanguage),
@@ -2143,6 +2363,7 @@ export function PlatformProvider({ children }) {
         body: JSON.stringify({
           att,
           reason,
+          lessonDate: options?.lessonDate || options?.date || undefined,
           confirmedOverride: Boolean(options?.confirmedOverride),
         }),
       })
@@ -4137,6 +4358,9 @@ export function PlatformProvider({ children }) {
     deleteLibraryMaterial,
     rankingData,
     paymentHistory,
+    financeSummary,
+    tuitionPayments,
+    monthlyPayouts,
     calendarColsByMonth,
     serverTimeMeta,
     isPlatformLoading,

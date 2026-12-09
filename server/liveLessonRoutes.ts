@@ -17,6 +17,7 @@ import path from 'node:path';
 import express, { type Express } from 'express';
 import {
   firstNonEmpty,
+  isMissingColumnErr,
   isUUID,
   sbOptionalGet,
   sbRest,
@@ -27,6 +28,8 @@ import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard
 import { emitTeacherNotification } from './notificationScheduler.ts';
 import { broadcastWsEvent } from './wsHub.ts';
 import { getGroupUnitProgress, upsertGroupUnitProgress } from './teacherMemory.ts';
+import { ensureAutoHomeworkForGroupUnit } from './autoHomeworkService.ts';
+import { isCatalogAdminRole } from './catalogBooksRoutes.ts';
 
 export type LiveScheduleType = '3_days_weekly' | 'daily';
 
@@ -37,6 +40,8 @@ export interface LiveLessonSession {
   groupName: string;
   scheduleType: LiveScheduleType;
   durationMinutes: 60 | 90;
+  lessonDate?: string;
+  unitNumber?: number | null;
   actualDurationMinutes?: number;
   endedEarly?: boolean;
   confirmedUnits?: number[];
@@ -269,7 +274,40 @@ function mapDbSessionRow(row: Record<string, any>): LiveLessonSession {
     endedAt: row.ended_at ? strVal(row.ended_at) : null,
     status: row.status === 'completed' ? 'completed' : 'live',
     endNotified: Boolean(row.end_notified),
+    lessonDate: row.lesson_date ? strVal(row.lesson_date).slice(0, 10) : undefined,
+    unitNumber: row.unit_number != null && Number.isFinite(Number(row.unit_number)) ? Number(row.unit_number) : null,
+    actualDurationMinutes:
+      row.actual_duration_minutes != null && Number.isFinite(Number(row.actual_duration_minutes))
+        ? Number(row.actual_duration_minutes)
+        : undefined,
   };
+}
+
+function parseUnitNumberSafe(raw: unknown): number | null {
+  const m = String(raw || '').match(/(\d{1,2})/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 ? n : null;
+}
+
+async function sbAdaptiveWriteLiveSession(
+  method: 'POST' | 'PATCH',
+  relPath: string,
+  payload: Record<string, any>
+): Promise<void> {
+  const bodyObj = { ...payload };
+  let res = await sbRest(method, relPath, bodyObj, 'return=minimal');
+  for (let i = 0; i < 4 && !res.ok && isMissingColumnErr(res.errorText); i++) {
+    const m =
+      res.errorText.match(/Could not find the '([^']+)' column/i) ||
+      res.errorText.match(/column "([^"]+)" of relation/i);
+    if (m && m[1] && m[1] in bodyObj) {
+      delete bodyObj[m[1]];
+      res = await sbRest(method, relPath, bodyObj, 'return=minimal');
+    } else {
+      break;
+    }
+  }
 }
 
 // ============================================================================
@@ -283,7 +321,7 @@ async function resolveTeacherGroup(
   if (!teacherId || !groupKey) return null;
   const rows = isUUID(teacherId)
     ? await sbOptionalGet(
-        `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id,group_code,schedule_type,custom_days_list,lesson_duration_min,lesson_start_time,room_number&limit=50`
+        `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id,group_code,schedule_type,custom_days_list,lesson_duration_min,lesson_start_time,room_number,current_unit_code,start_date&limit=50`
       )
     : [];
   const cleanKey = strVal(groupKey).toLowerCase();
@@ -383,6 +421,19 @@ export async function startLiveLessonForTeacher(params: {
   const startedAtMs = Number.isFinite(parsedStartMs) ? parsedStartMs : Date.now();
   const startedAt = new Date(startedAtMs).toISOString();
   const endsAt = new Date(startedAtMs + durationMeta.durationMinutes * 60 * 1000).toISOString();
+  const lessonDate = getTashkentDateParts(startedAtMs).dateKey;
+
+  let resolvedUnitNumber: number | null = parseUnitNumberSafe(groupRow?.current_unit_code);
+  if (!resolvedUnitNumber && isUUID(teacherId)) {
+    const prog = await getGroupUnitProgress(
+      resolveSupabaseCfgForProgress(),
+      teacherId,
+      resolvedGroupName || resolvedGroupId
+    ).catch(() => null);
+    if (prog && Number(prog.current_unit) >= 1) {
+      resolvedUnitNumber = Number(prog.current_unit);
+    }
+  }
 
   const session: LiveLessonSession = {
     id: crypto.randomUUID(),
@@ -396,26 +447,26 @@ export async function startLiveLessonForTeacher(params: {
     endedAt: null,
     status: 'live',
     endNotified: false,
+    lessonDate,
+    unitNumber: resolvedUnitNumber,
   };
 
   if (isUUID(teacherId)) {
-    await sbRest(
-      'POST',
-      'live_lesson_sessions',
-      {
-        id: session.id,
-        teacher_id: session.teacherId,
-        group_id: session.groupId,
-        group_name: session.groupName,
-        schedule_type: session.scheduleType,
-        duration_minutes: session.durationMinutes,
-        started_at: session.startedAt,
-        ends_at: session.endsAt,
-        status: 'live',
-        end_notified: false,
-      },
-      'return=minimal'
-    ).catch(() => {});
+    const insertPayload: Record<string, any> = {
+      id: session.id,
+      teacher_id: session.teacherId,
+      group_id: session.groupId,
+      group_name: session.groupName,
+      schedule_type: session.scheduleType,
+      duration_minutes: session.durationMinutes,
+      started_at: session.startedAt,
+      ends_at: session.endsAt,
+      status: 'live',
+      end_notified: false,
+      lesson_date: lessonDate,
+    };
+    if (resolvedUnitNumber !== null) insertPayload.unit_number = resolvedUnitNumber;
+    await sbAdaptiveWriteLiveSession('POST', 'live_lesson_sessions', insertPayload).catch(() => {});
   }
 
   upsertLocalLiveSession(session);
@@ -576,6 +627,18 @@ export async function finishLiveLessonForTeacher(params: {
         ).catch(() => {});
       }
 
+      // Auto-generate homework for the next unit in background when unit advances
+      if (step.nextUnit && isUUID(teacherId)) {
+        ensureAutoHomeworkForGroupUnit(cfg, {
+          teacherId,
+          groupId: progressGroupKey,
+          groupUuid: isUUID(canonicalGroupId) ? canonicalGroupId : undefined,
+          bookId: bestProg?.book_id || undefined,
+          bookTitle: bestProg?.book_title || undefined,
+          unitNumber: step.nextUnit,
+        }).catch(() => {});
+      }
+
       nextUnit = step.nextUnit;
       autoAdvanced = Boolean(params.isAutoSweep);
       broadcastWsEvent(
@@ -594,11 +657,20 @@ export async function finishLiveLessonForTeacher(params: {
     }
   }
 
+  const archivedUnitNumber =
+    confirmedUnitsFinal.length > 0
+      ? confirmedUnitsFinal[0]
+      : session.unitNumber ?? (nextUnit ? Math.max(1, nextUnit - 1) : null);
+  const archivedLessonDate =
+    session.lessonDate || getTashkentDateParts(Date.parse(session.startedAt) || Date.now()).dateKey;
+
   const updated: LiveLessonSession = {
     ...session,
     status: 'completed',
     endedAt,
     endNotified: true,
+    lessonDate: archivedLessonDate,
+    unitNumber: archivedUnitNumber,
     actualDurationMinutes,
     endedEarly,
     confirmedUnits: confirmedUnitsFinal,
@@ -607,15 +679,18 @@ export async function finishLiveLessonForTeacher(params: {
   };
 
   if (isUUID(teacherId) && isUUID(sessionId)) {
-    await sbRest(
+    const finishPatch: Record<string, any> = {
+      status: 'completed',
+      ended_at: endedAt,
+      end_notified: true,
+      actual_duration_minutes: actualDurationMinutes,
+      lesson_date: archivedLessonDate,
+    };
+    if (archivedUnitNumber !== null) finishPatch.unit_number = archivedUnitNumber;
+    await sbAdaptiveWriteLiveSession(
       'PATCH',
       `live_lesson_sessions?id=eq.${encodeURIComponent(sessionId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
-      {
-        status: 'completed',
-        ended_at: endedAt,
-        end_notified: true,
-      },
-      'return=minimal'
+      finishPatch
     ).catch(() => {});
   }
 
@@ -701,7 +776,10 @@ export interface ServerAutoStartGroupRow {
   lesson_duration_min?: number | null;
   room_number?: string | null;
   is_live_now?: boolean | null;
+  is_active?: boolean | null;
   is_archived?: boolean | null;
+  start_date?: string | null;
+  current_unit_code?: string | null;
   status?: string | null;
 }
 
@@ -827,9 +905,14 @@ export function findGroupsDueForServerAutoStart(
 
   for (const g of groups) {
     if (!g || !g.group_id || !g.main_teacher_id) continue;
-    if (g.is_archived) continue;
+    if (g.is_active === false) continue;
+    if (g.is_archived === true) continue;
     if (g.status && String(g.status).toLowerCase() === 'archived') continue;
     if (g.is_live_now) continue;
+
+    // Respect group start_date (YYYY-MM-DD in Asia/Tashkent): do not auto-start before start_date
+    const startDateStr = strVal(g.start_date).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(startDateStr) && dateKey < startDateStr) continue;
 
     if (!doesGroupRunOnWeekday(g.schedule_type, g.custom_days_list, weekday)) continue;
     const startMin = parseStartTimeMinutes(g.lesson_start_time);
@@ -879,10 +962,16 @@ export async function sweepDueAutoStartLessons(opts?: {
   const { dateKey, dayStartUtcMs } = getTashkentDateParts(nowMs);
   const dayStartIso = new Date(dayStartUtcMs).toISOString();
 
-  // Fetch active groups across all teachers
-  const groupRows = (await sbOptionalGet(
-    'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_archived&limit=250'
+  // Fetch active groups across all teachers (use real is_active column, never non-existent is_archived!)
+  let groupRows = (await sbOptionalGet(
+    'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_active,start_date,current_unit_code&limit=250'
   )) as ServerAutoStartGroupRow[];
+  if (!Array.isArray(groupRows) || groupRows.length === 0) {
+    // Fallback if start_date column is not yet migrated
+    groupRows = (await sbOptionalGet(
+      'groups?select=group_id,group_code,main_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_duration_min,room_number,is_live_now,is_active,current_unit_code&limit=250'
+    )) as ServerAutoStartGroupRow[];
+  }
   if (!Array.isArray(groupRows) || groupRows.length === 0) {
     return { checkedCount: 0, startedIds: [] };
   }
@@ -1188,5 +1277,132 @@ export function registerLiveLessonRoutes(
       nextUnit: result.nextUnit ?? null,
       autoAdvanced: Boolean(result.autoAdvanced),
     });
+  });
+
+  // GET /api/reports/lessons-export?format=csv — Hidden Admin/Director lesson archive report
+  app.get('/api/reports/lessons-export', async (req, res) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const perm = isCatalogAdminRole(user);
+    const rawRole = strVal(user.dbRole || user.role).toLowerCase();
+    const isReportAllowed = perm.isAdmin || ['manager', 'super_admin'].includes(rawRole);
+    if (!isReportAllowed) {
+      res.status(403).json({
+        ok: false,
+        error: "Darslar hisobotini faqat admin yoki direktor yuklab olishi mumkin",
+      });
+      return;
+    }
+
+    const fromDate = strVal(req.query.from).slice(0, 10);
+    const toDate = strVal(req.query.to).slice(0, 10);
+    const format = strVal(req.query.format || 'csv').toLowerCase();
+
+    const dbRows = await sbOptionalGet(
+      'live_lesson_sessions?select=*&order=started_at.desc&limit=1000'
+    );
+    const byId = new Map<string, LiveLessonSession>();
+    for (const r of dbRows) {
+      if (r?.id) byId.set(strVal(r.id), mapDbSessionRow(r));
+    }
+    for (const loc of readLocalLiveSessions()) {
+      if (loc?.id && !byId.has(loc.id)) byId.set(loc.id, loc);
+    }
+
+    const teacherRows = await sbOptionalGet('users?select=user_id,full_name,display_code&limit=500');
+    const teacherNameById = new Map<string, string>();
+    for (const t of teacherRows) {
+      if (t?.user_id) {
+        teacherNameById.set(
+          strVal(t.user_id),
+          firstNonEmpty(t.full_name, t.display_code, t.user_id)
+        );
+      }
+    }
+
+    const rows = Array.from(byId.values())
+      .map((s) => {
+        const startMs = Date.parse(s.startedAt || '');
+        const endMs = s.endedAt ? Date.parse(s.endedAt) : NaN;
+        const tParts = getTashkentDateParts(Number.isFinite(startMs) ? startMs : Date.now());
+        const lessonDate = s.lessonDate || tParts.dateKey;
+        const startHHMM = Number.isFinite(startMs)
+          ? new Date(startMs + 5 * 3600 * 1000).toISOString().slice(11, 16)
+          : '';
+        const endHHMM = Number.isFinite(endMs)
+          ? new Date(endMs + 5 * 3600 * 1000).toISOString().slice(11, 16)
+          : '';
+        const actualMin =
+          typeof s.actualDurationMinutes === 'number'
+            ? s.actualDurationMinutes
+            : s.endedAt
+              ? computeActualDurationMinutes(s.startedAt, s.endedAt, s.durationMinutes)
+              : 0;
+        return {
+          id: s.id,
+          lessonDate,
+          groupName: s.groupName,
+          teacherName: teacherNameById.get(s.teacherId) || s.teacherId,
+          startedAt: startHHMM,
+          endedAt: endHHMM,
+          actualDurationMinutes: actualMin,
+          plannedDurationMinutes: s.durationMinutes,
+          unitNumber: s.unitNumber ?? '',
+          status: s.status === 'completed' ? 'Yakunlangan' : 'Jarayonda',
+        };
+      })
+      .filter((r) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate) && r.lessonDate < fromDate) return false;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(toDate) && r.lessonDate > toDate) return false;
+        return true;
+      })
+      .sort((a, b) => `${b.lessonDate} ${b.startedAt}`.localeCompare(`${a.lessonDate} ${a.startedAt}`));
+
+    if (format === 'json') {
+      res.json({ ok: true, count: rows.length, lessons: rows });
+      return;
+    }
+
+    const csvCell = (val: unknown): string => {
+      let s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+      if (/^[=+\-@]/.test(s)) s = `'${s}`;
+      if (/[",]/.test(s)) s = `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+
+    const header = [
+      'Sana',
+      'Guruh',
+      'Ustoz',
+      'Boshlanish',
+      'Tugash',
+      'Haqiqiy davomiylik (daq)',
+      'Reja (daq)',
+      'Unit',
+      'Holat',
+    ];
+    const lines = [
+      header.join(','),
+      ...rows.map((r) =>
+        [
+          csvCell(r.lessonDate),
+          csvCell(r.groupName),
+          csvCell(r.teacherName),
+          csvCell(r.startedAt),
+          csvCell(r.endedAt),
+          csvCell(r.actualDurationMinutes),
+          csvCell(r.plannedDurationMinutes),
+          csvCell(r.unitNumber ? `Unit ${r.unitNumber}` : ''),
+          csvCell(r.status),
+        ].join(',')
+      ),
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bis-lessons-report.csv"');
+    res.send(`\uFEFF${lines.join('\n')}`);
   });
 }

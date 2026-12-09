@@ -1498,10 +1498,14 @@ export default function HomeScreen() {
                           type="button"
                           id={`btn-xavf-${s.id}`}
                           aria-label={`${s.name} Xavf guruhi`}
-                          aria-pressed={Boolean(s.isPotentialFail)}
-                          className={`matrix-risk-btn ${s.isPotentialFail ? 'is-xavf-on' : ''}`}
+                          aria-pressed={Boolean(s.isPotentialFail || s.isXavfFlagged)}
+                          className={`matrix-risk-btn ${s.isPotentialFail || s.isXavfFlagged ? 'is-xavf-on' : ''}`}
                           onClick={() => toggleStudentRiskFlag(s.id, 'xavf')}
-                          title="Xavf guruhiga belgilash"
+                          title={
+                            Array.isArray(s.xavfReasons) && s.xavfReasons.length > 0
+                              ? `Xavf guruhi: ${s.xavfReasons.join(' • ')}`
+                              : "Xavf guruhi qoidasi: 3+ ketma-ket dars qoldirish, 5+ kun to'lov kechikishi, <60% reyting yoki qo'lda belgilash"
+                          }
                         >
                           <AlertCircle size={15} strokeWidth={2.2} />
                         </button>
@@ -1513,10 +1517,14 @@ export default function HomeScreen() {
                           type="button"
                           id={`btn-nazorat-${s.id}`}
                           aria-label={`${s.name} Nazorat`}
-                          aria-pressed={Boolean(s.isWatchlist)}
-                          className={`matrix-risk-btn ${s.isWatchlist ? 'is-nazorat-on' : ''}`}
+                          aria-pressed={Boolean(s.isWatchlist || s.isNazoratFlagged)}
+                          className={`matrix-risk-btn ${s.isWatchlist || s.isNazoratFlagged ? 'is-nazorat-on' : ''}`}
                           onClick={() => toggleStudentRiskFlag(s.id, 'nazorat')}
-                          title="Nazorat ostiga olish"
+                          title={
+                            Array.isArray(s.nazoratReasons) && s.nazoratReasons.length > 0
+                              ? `Nazorat: ${s.nazoratReasons.join(' • ')}`
+                              : "Nazorat qoidasi: 14 kunda 2+ sababsiz qoldirish, uy vazifasi <60%, 60–74% reyting yoki qo'lda belgilash"
+                          }
                         >
                           <AlertTriangle size={15} strokeWidth={2.2} />
                         </button>
@@ -1793,16 +1801,26 @@ export default function HomeScreen() {
                         <button
                           type="button"
                           aria-label={`${s.name} Xavf`}
-                          className={`matrix-risk-btn ${s.isPotentialFail ? 'is-xavf-on' : ''}`}
+                          className={`matrix-risk-btn ${s.isPotentialFail || s.isXavfFlagged ? 'is-xavf-on' : ''}`}
                           onClick={() => toggleStudentRiskFlag(s.id, 'xavf')}
+                          title={
+                            Array.isArray(s.xavfReasons) && s.xavfReasons.length > 0
+                              ? `Xavf guruhi: ${s.xavfReasons.join(' • ')}`
+                              : "Xavf guruhi: 3+ ketma-ket dars qoldirish, 5+ kun to'lov kechikishi yoki <60% reyting"
+                          }
                         >
                           <AlertCircle size={14} />
                         </button>
                         <button
                           type="button"
                           aria-label={`${s.name} Nazorat`}
-                          className={`matrix-risk-btn ${s.isWatchlist ? 'is-nazorat-on' : ''}`}
+                          className={`matrix-risk-btn ${s.isWatchlist || s.isNazoratFlagged ? 'is-nazorat-on' : ''}`}
                           onClick={() => toggleStudentRiskFlag(s.id, 'nazorat')}
+                          title={
+                            Array.isArray(s.nazoratReasons) && s.nazoratReasons.length > 0
+                              ? `Nazorat: ${s.nazoratReasons.join(' • ')}`
+                              : "Nazorat: 14 kunda 2+ sababsiz qoldirish, uy vazifasi <60% yoki 60–74% reyting"
+                          }
                         >
                           <AlertTriangle size={14} />
                         </button>

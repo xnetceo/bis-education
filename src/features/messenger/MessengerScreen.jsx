@@ -268,8 +268,48 @@ export default function MessengerScreen() {
     saveFolderConfig,
     openImagePreviewModal,
     openAiModal,
+    enableLessonNotifications,
     showToast,
   } = usePlatform();
+
+  const [browserNotifPerm, setBrowserNotifPerm] = useState(() =>
+    typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
+  );
+
+  const handleRequestChatNotifications = useCallback(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      showToast("Ushbu brauzer bildirishnomalarni qo'llab-quvvatlamaydi", 'warning');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setBrowserNotifPerm('granted');
+      showToast('Chat bildirishnomalari faol', 'success');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setBrowserNotifPerm('denied');
+      showToast("Brauzer sozlamalaridan bildirishnomaga ruxsat bering", 'warning');
+      return;
+    }
+    try {
+      const req = Notification.requestPermission((perm) => {
+        setBrowserNotifPerm(perm);
+      });
+      if (req && typeof req.then === 'function') {
+        req.then((perm) => {
+          setBrowserNotifPerm(perm);
+          if (perm === 'granted') {
+            showToast('Yangi xabarlar uchun bildirishnoma yoqildi', 'success');
+          }
+        }).catch(() => {});
+      }
+      if (typeof enableLessonNotifications === 'function') {
+        void enableLessonNotifications(10);
+      }
+    } catch {
+      // ignore
+    }
+  }, [enableLessonNotifications, showToast]);
 
   // Appearance settings synced to CSS variables
   const [chatSettings, setChatSettings] = useState(loadChatSettings);
@@ -1676,6 +1716,21 @@ export default function MessengerScreen() {
                   </div>
 
                   <div className="flex items-center gap-1.5">
+                    {browserNotifPerm !== 'unsupported' && browserNotifPerm !== 'granted' && (
+                      <button
+                        type="button"
+                        id="btnEnableChatNotifications"
+                        onClick={handleRequestChatNotifications}
+                        title={
+                          browserNotifPerm === 'denied'
+                            ? "Bildirishnomalar bloklangan — brauzer sozlamasidan yoqing"
+                            : "Yangi xabar bildirishnomalarini yoqish"
+                        }
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 transition hover:border-amber-500 hover:bg-amber-500/20"
+                      >
+                        {browserNotifPerm === 'denied' ? <BellOff size={15} /> : <Bell size={15} />}
+                      </button>
+                    )}
                     <button
                       type="button"
                       id="btnOpenSavedMessagesChat"

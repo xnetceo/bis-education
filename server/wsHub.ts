@@ -17,8 +17,39 @@ interface WsClientMeta {
 
 const wss = new WebSocketServer({ noServer: true });
 const clients = new Map<WebSocket, WsClientMeta>();
+const socketsByUserUuid = new Map<string, Set<WebSocket>>();
 
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+function registerClientSocket(ws: WebSocket, meta: WsClientMeta): void {
+  clients.set(ws, meta);
+  if (meta.userUuid) {
+    let set = socketsByUserUuid.get(meta.userUuid);
+    if (!set) {
+      set = new Set<WebSocket>();
+      socketsByUserUuid.set(meta.userUuid, set);
+    }
+    set.add(ws);
+  }
+}
+
+function unregisterClientSocket(ws: WebSocket): WsClientMeta | undefined {
+  const meta = clients.get(ws);
+  if (!meta) return undefined;
+  clients.delete(ws);
+  if (meta.userUuid) {
+    const set = socketsByUserUuid.get(meta.userUuid);
+    if (set) {
+      set.delete(ws);
+      if (set.size === 0) socketsByUserUuid.delete(meta.userUuid);
+    }
+  }
+  return meta;
+}
+
+export function getUserDeviceCount(userUuid: string): number {
+  return socketsByUserUuid.get(String(userUuid || ''))?.size || 0;
+}
 
 function safeSend(ws: WebSocket, payload: Record<string, any>) {
   if (ws.readyState !== WebSocket.OPEN) return;
@@ -39,6 +70,14 @@ export function getOnlineUserIds(): string[] {
 }
 
 function hasOtherSocketsForUser(userUuid: string, userCode: string, excludeWs?: WebSocket): boolean {
+  if (userUuid) {
+    const set = socketsByUserUuid.get(userUuid);
+    if (set) {
+      for (const s of set) {
+        if (s !== excludeWs) return true;
+      }
+    }
+  }
   for (const [ws, meta] of clients.entries()) {
     if (ws === excludeWs) continue;
     if ((userUuid && meta.userUuid === userUuid) || (userCode && meta.userCode === userCode)) {
@@ -67,7 +106,7 @@ function ensureHeartbeat() {
   heartbeatTimer = setInterval(() => {
     for (const [ws, meta] of clients.entries()) {
       if (!meta.isAlive) {
-        clients.delete(ws);
+        unregisterClientSocket(ws);
         try {
           ws.terminate();
         } catch {
@@ -82,7 +121,7 @@ function ensureHeartbeat() {
       try {
         ws.ping();
       } catch {
-        clients.delete(ws);
+        unregisterClientSocket(ws);
       }
     }
   }, 30_000);
@@ -94,7 +133,7 @@ function ensureHeartbeat() {
 wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) => {
   ensureHeartbeat();
   const wasAlreadyOnline = hasOtherSocketsForUser(meta.userUuid, meta.userCode);
-  clients.set(ws, meta);
+  registerClientSocket(ws, meta);
 
   const onlineUserIds = getOnlineUserIds();
   safeSend(ws, {
@@ -102,6 +141,7 @@ wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) 
     payload: {
       userId: meta.userCode,
       userUuid: meta.userUuid,
+      deviceCount: getUserDeviceCount(meta.userUuid),
       onlineUserIds,
       serverTimeMs: Date.now(),
     },
@@ -209,9 +249,8 @@ wss.on('connection', (ws: WebSocket, _req: IncomingMessage, meta: WsClientMeta) 
   });
 
   const handleDisconnect = () => {
-    const cur = clients.get(ws);
+    const cur = unregisterClientSocket(ws);
     if (!cur) return;
-    clients.delete(ws);
     if (!hasOtherSocketsForUser(cur.userUuid, cur.userCode)) {
       broadcastPresenceChange(cur, false);
     }
@@ -303,16 +342,49 @@ export function broadcastWsEvent(
       : [];
   const targetSet = normalizedTargets.length > 0 ? new Set(normalizedTargets) : null;
 
-  const message = {
-    type,
-    room: payload?.chatKey || payload?.room || undefined,
-    payload,
-    ts: Date.now(),
-  };
+  const baseTs = Date.now();
+  const senderUuid = String(payload?.senderUuid || payload?.message?.senderId || '').trim();
+  const senderCode = String(payload?.senderCode || '').trim();
 
   for (const [ws, meta] of clients.entries()) {
     if (targetSet && !targetSet.has(meta.userUuid) && !targetSet.has(meta.userCode)) continue;
-    safeSend(ws, message);
+
+    // Multi-device (2 phones = 1 account) precision for chat:message:
+    // Author's other connected phones immediately see mine:true in the recipient's chatKey,
+    // while recipient's all devices immediately see mine:false in the sender's chatKey.
+    if (type === 'chat:message' && payload?.message && senderUuid) {
+      const isAuthorDevice = Boolean(
+        (meta.userUuid && meta.userUuid === senderUuid) ||
+          (senderCode && meta.userCode && meta.userCode === senderCode)
+      );
+      const deviceChatKey =
+        isAuthorDevice && payload.isDirect
+          ? payload.peerChatKey || payload.recipientCode || payload.chatKey
+          : payload.chatKey;
+      const devicePayload = {
+        ...payload,
+        chatKey: deviceChatKey,
+        message: {
+          ...payload.message,
+          mine: isAuthorDevice,
+          me: isAuthorDevice,
+        },
+      };
+      safeSend(ws, {
+        type,
+        room: deviceChatKey || payload?.room || undefined,
+        payload: devicePayload,
+        ts: baseTs,
+      });
+      continue;
+    }
+
+    safeSend(ws, {
+      type,
+      room: payload?.chatKey || payload?.room || undefined,
+      payload,
+      ts: baseTs,
+    });
   }
 }
 

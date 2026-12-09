@@ -487,7 +487,12 @@ export function normalizeAssignment(raw: Record<string, unknown> = {}): Homework
     createdAt: String(raw.createdAt || raw.created_at || ''),
     submissions: subs,
     submittedCount: Number(raw.submittedCount ?? raw.submitted_count ?? subs.length) || 0,
-    totalStudents: Number(raw.totalStudents ?? raw.total_students ?? 0) || 0,
+    totalStudents:
+      Number(
+        raw.totalStudents ??
+          raw.total_students ??
+          (Array.isArray(raw.assigned_student_ids) ? raw.assigned_student_ids.length : 0)
+      ) || 0,
   };
 }
 

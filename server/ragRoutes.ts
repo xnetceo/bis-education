@@ -14,6 +14,7 @@ import crypto from 'node:crypto';
 import { buildSupabaseAuthHeaders, sbRest as sbUnifiedRest } from './supabaseFallbackHelpers.ts';
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
+import { ensureAutoHomeworkForGroupUnit } from './autoHomeworkService.ts';
 import {
   extractTextFromBuffer,
   detectUnitsAndChunkText,
@@ -2027,6 +2028,17 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         },
         'return=minimal'
       ).catch(() => {});
+
+      // Ensure unit homework exists automatically when currentUnit is set/advanced
+      if (Number(progress.current_unit) >= 1) {
+        void ensureAutoHomeworkForGroupUnit(cfg, {
+          teacherId,
+          groupId,
+          bookId: progress.book_id || undefined,
+          bookTitle: progress.book_title || undefined,
+          unitNumber: Number(progress.current_unit),
+        }).catch(() => {});
+      }
     }
 
     res.json({ ok: true, progress });

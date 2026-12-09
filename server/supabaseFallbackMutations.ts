@@ -120,10 +120,13 @@ export async function resolveStudentScoped(
   return { studentUUID: stuUUID, enrollment: matchedEnr };
 }
 
-export async function ensureTodaySchedule(groupUUID: string): Promise<string> {
-  const today = getTashkentTimeMeta().tashkentDateIso;
+export async function ensureTodaySchedule(groupUUID: string, targetDateIso?: string): Promise<string> {
+  const cleanDate = strVal(targetDateIso).slice(0, 10);
+  const lessonDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate)
+    ? cleanDate
+    : getTashkentTimeMeta().tashkentDateIso;
   const existing = await sbOptionalGet(
-    `group_lesson_schedule?group_id=eq.${encodeURIComponent(groupUUID)}&lesson_date=eq.${encodeURIComponent(today)}&select=schedule_id&limit=1`
+    `group_lesson_schedule?group_id=eq.${encodeURIComponent(groupUUID)}&lesson_date=eq.${encodeURIComponent(lessonDate)}&select=schedule_id&limit=1`
   );
   if (existing.length > 0) return strVal(existing[0].schedule_id);
 
@@ -132,7 +135,7 @@ export async function ensureTodaySchedule(groupUUID: string): Promise<string> {
   );
   const payload: Record<string, any> = {
     group_id: groupUUID,
-    lesson_date: today,
+    lesson_date: lessonDate,
   };
   if (grpRows.length > 0 && isUUID(grpRows[0].current_unit_id)) {
     payload.primary_unit_id = strVal(grpRows[0].current_unit_id);
@@ -148,9 +151,38 @@ export async function ensureTodaySchedule(groupUUID: string): Promise<string> {
   }
   // Handle race/unique constraint by re-fetching
   const retry = await sbOptionalGet(
-    `group_lesson_schedule?group_id=eq.${encodeURIComponent(groupUUID)}&lesson_date=eq.${encodeURIComponent(today)}&select=schedule_id&limit=1`
+    `group_lesson_schedule?group_id=eq.${encodeURIComponent(groupUUID)}&lesson_date=eq.${encodeURIComponent(lessonDate)}&select=schedule_id&limit=1`
   );
   return strVal(retry[0]?.schedule_id);
+}
+
+/**
+ * Safe upsert for student_parent_contacts without requiring on_conflict=student_id
+ * (works both before and after Migration 022 unique index is applied).
+ */
+async function upsertStudentParentContactSafe(
+  studentUUID: string,
+  payload: Record<string, any>
+) {
+  const existing = await sbOptionalGet(
+    `student_parent_contacts?student_id=eq.${encodeURIComponent(studentUUID)}&select=student_id&limit=1`
+  );
+  if (existing.length > 0) {
+    const patchBody = { ...payload };
+    delete patchBody.student_id;
+    return sbRest(
+      'PATCH',
+      `student_parent_contacts?student_id=eq.${encodeURIComponent(studentUUID)}`,
+      patchBody,
+      'return=minimal'
+    );
+  }
+  return sbRest(
+    'POST',
+    'student_parent_contacts',
+    { ...payload, student_id: studentUUID },
+    'return=minimal'
+  );
 }
 
 export async function computeGroupUnmarkedAttendance(
@@ -506,14 +538,32 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       }
     }
 
-    // Sync Journal curriculum / Biriktirish directly into group_unit_progress so Darslarim reflects it immediately
+    // Sync Journal curriculum / Biriktirish directly into group_unit_progress (including merged_units!)
     const unitSourceText = `${unitCode} ${unitTitle} ${mergedCodes.join(' ')}`;
     const unitNumMatch = unitSourceText.match(/(\d{1,2})/);
     const bookIdInput = strVal(body.bookId || body.book_id);
     const bookTitleInput = strVal(body.bookTitle || body.book_title);
     const totalUnitsInput = numVal(body.totalUnits || body.total_units, 0);
-    if (unitNumMatch || bookIdInput || bookTitleInput) {
-      const parsedUnitNum = unitNumMatch ? Math.max(1, Math.min(60, Number(unitNumMatch[1]) || 1)) : undefined;
+    const explicitMergedNums: number[] = Array.isArray(body.mergedUnits ?? body.merged_units)
+      ? (body.mergedUnits ?? body.merged_units)
+          .map((n: any) => Math.round(Number(n)))
+          .filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 60)
+      : [];
+    const parsedFromCodes: number[] = mergedCodes
+      .map((codeStr: string) => {
+        const m = String(codeStr || '').match(/(\d{1,2})/);
+        return m ? Number(m[1]) : 0;
+      })
+      .filter((n: number) => Number.isFinite(n) && n >= 1 && n <= 60);
+    const primaryNum = unitNumMatch ? Math.max(1, Math.min(60, Number(unitNumMatch[1]) || 1)) : undefined;
+    const rawMergedSet = new Set<number>(
+      explicitMergedNums.length > 0 ? explicitMergedNums : parsedFromCodes
+    );
+    if (primaryNum && rawMergedSet.size > 0) rawMergedSet.add(primaryNum);
+    const syncedMergedUnits =
+      rawMergedSet.size > 1 ? Array.from(rawMergedSet).sort((a, b) => a - b) : [];
+
+    if (primaryNum || bookIdInput || bookTitleInput || body.mergedUnits !== undefined || body.mergedUnitCodes !== undefined) {
       const groupCodeForProgress = firstNonEmpty(grpRow.group_code, groupRef);
       await upsertGroupUnitProgress(
         { url: process.env.SUPABASE_URL || '', serviceKey: process.env.SUPABASE_SERVICE_ROLE_KEY || 'pg' },
@@ -522,7 +572,8 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
           groupId: groupCodeForProgress,
           ...(bookIdInput ? { bookId: bookIdInput } : {}),
           ...(bookTitleInput ? { bookTitle: bookTitleInput } : {}),
-          ...(parsedUnitNum ? { currentUnit: parsedUnitNum } : {}),
+          ...(primaryNum ? { currentUnit: primaryNum } : {}),
+          mergedUnits: syncedMergedUnits,
           ...(totalUnitsInput > 0 ? { totalUnits: totalUnitsInput } : {}),
         }
       ).catch(() => {});
@@ -982,20 +1033,14 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     const primaryRel = firstNonEmpty(body.primaryParentRelation, 'father');
     const parentTg = firstNonEmpty(body.parentTelegram, body.parentTg);
     if (fatherName || fatherPhone || motherName || motherPhone || parentTg) {
-      await sbRest(
-        'POST',
-        'student_parent_contacts?on_conflict=student_id',
-        {
-          student_id: newUserID,
-          father_name: nullIfEmpty(fatherName),
-          father_phone: nullIfEmpty(fatherPhone),
-          mother_name: nullIfEmpty(motherName),
-          mother_phone: nullIfEmpty(motherPhone),
-          primary_parent_relation: primaryRel,
-          parent_telegram: nullIfEmpty(parentTg),
-        },
-        'resolution=merge-duplicates,return=minimal'
-      );
+      await upsertStudentParentContactSafe(newUserID, {
+        father_name: nullIfEmpty(fatherName),
+        father_phone: nullIfEmpty(fatherPhone),
+        mother_name: nullIfEmpty(motherName),
+        mother_phone: nullIfEmpty(motherPhone),
+        primary_parent_relation: primaryRel,
+        parent_telegram: nullIfEmpty(parentTg),
+      });
     }
 
     const isTrial = boolVal(body.isTrial, true);
@@ -1214,9 +1259,10 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     const { studentUUID, enrollment } = resolved;
     const groupUUID = strVal(enrollment.group_id);
     const targetAtt = normalizeAttendanceForDB(firstNonEmpty(body.att, body.attendance, 'present'));
-    const reason = strVal(body.reason);
+    const reason = strVal(body.reason ?? body.attendanceReason ?? body.attendance_reason);
     const confirmOverride = boolVal(body.confirmOverride ?? body.confirmedOverride, false);
-    const schedID = await ensureTodaySchedule(groupUUID);
+    const requestedLessonDate = strVal(body.lessonDate || body.lesson_date || body.date).slice(0, 10);
+    const schedID = await ensureTodaySchedule(groupUUID, requestedLessonDate);
     if (!schedID) {
       res.status(500).json({ ok: false, error: "Bugungi dars jadvalini yaratib bo'lmadi" });
       return true;
@@ -1543,21 +1589,15 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       return strVal(cur[dbKey]);
     };
 
-    const contactRes = await sbRest(
-      'POST',
-      'student_parent_contacts?on_conflict=student_id',
-      {
-        student_id: studentUUID,
-        father_name: nullIfEmpty(pick('fatherName', 'parentName', 'father_name')),
-        father_phone: nullIfEmpty(pick('fatherPhone', 'parentPhone', 'father_phone')),
-        mother_name: nullIfEmpty(pick('motherName', '', 'mother_name')),
-        mother_phone: nullIfEmpty(pick('motherPhone', '', 'mother_phone')),
-        primary_parent_relation: firstNonEmpty(pick('primaryParentRelation', '', 'primary_parent_relation'), 'father'),
-        parent_telegram: nullIfEmpty(pick('parentTelegram', 'parentTg', 'parent_telegram')),
-        updated_at: new Date().toISOString(),
-      },
-      'resolution=merge-duplicates,return=minimal'
-    );
+    const contactRes = await upsertStudentParentContactSafe(studentUUID, {
+      father_name: nullIfEmpty(pick('fatherName', 'parentName', 'father_name')),
+      father_phone: nullIfEmpty(pick('fatherPhone', 'parentPhone', 'father_phone')),
+      mother_name: nullIfEmpty(pick('motherName', '', 'mother_name')),
+      mother_phone: nullIfEmpty(pick('motherPhone', '', 'mother_phone')),
+      primary_parent_relation: firstNonEmpty(pick('primaryParentRelation', '', 'primary_parent_relation'), 'father'),
+      parent_telegram: nullIfEmpty(pick('parentTelegram', 'parentTg', 'parent_telegram')),
+      updated_at: new Date().toISOString(),
+    });
     if (!sbWriteOrFail(res, contactRes, 'PUT /api/students/contact parent', "Ota-ona aloqa ma'lumotlarini saqlab bo'lmadi")) {
       return true;
     }

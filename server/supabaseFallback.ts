@@ -15,6 +15,7 @@ import {
   uploadBufferToR2Detailed,
 } from './r2Storage.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
+import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import {
   PLAN_META_PREFIX,
   UUID_RE,
@@ -702,9 +703,17 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     examsByStudent.set(sid, cur);
   }
 
-  // Group records by today + historical stats per student
+  const scheduleDateById = new Map<string, string>();
+  for (const sc of allSchedule) {
+    const scId = strVal(sc.schedule_id);
+    const lDate = strVal(sc.lesson_date).slice(0, 10);
+    if (scId && lDate) scheduleDateById.set(scId, lDate);
+  }
+
+  // Group records by today + historical stats & per-date attendance timeline per student
   const todayRecordByKey = new Map<string, any>();
   const studentAttStats = new Map<string, { total: number; attended: number; hwSum: number; hwCount: number }>();
+  const studentAttTimeline = new Map<string, Array<{ lessonDate: string; attendance: string }>>();
   for (const r of allRecords) {
     const gid = strVal(r.group_id);
     const sid = strVal(r.student_id);
@@ -717,6 +726,13 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     if (attLow) {
       stat.total++;
       if (attLow === 'present' || attLow === 'late') stat.attended++;
+      const lDate =
+        scheduleDateById.get(strVal(r.schedule_id)) ||
+        strVal(r.marked_at).slice(0, 10) ||
+        timeMeta.tashkentDateIso;
+      const arr = studentAttTimeline.get(sid) || [];
+      arr.push({ lessonDate: lDate, attendance: attLow });
+      studentAttTimeline.set(sid, arr);
     }
     if (r.ai_homework_score_pct !== null && r.ai_homework_score_pct !== undefined) {
       stat.hwSum += numVal(r.ai_homework_score_pct, 0);
@@ -811,6 +827,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       isPinned: isPinnedNow,
       live: isLiveNow,
       isLive: isLiveNow,
+      startDate: strVal(g.start_date).slice(0, 10) || strVal(g.created_at).slice(0, 10) || timeMeta.tashkentDateIso,
       currentUnitId: strVal(g.current_unit_id),
       unit: unitCode ? `${levelLabel} • ${unitCode}` : levelLabel,
       unitCode,
@@ -880,12 +897,36 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
           : 0;
     const ratingVal = Math.round(numVal(enr.rolling_rating_pct, 0));
     const payStatusRaw = firstNonEmpty(enr.payment_status, 'paid').toLowerCase();
-    const isPaid = payStatusRaw === 'paid' || payStatusRaw === 'active';
+    const paidUntilIso = strVal(enr.paid_until_date).slice(0, 10);
+    const isPastDueDate = Boolean(
+      !isTrial && paidUntilIso && /^\d{4}-\d{2}-\d{2}$/.test(paidUntilIso) && paidUntilIso < timeMeta.tashkentDateIso
+    );
+    const isPaid =
+      isTrial ||
+      ((payStatusRaw === 'paid' || payStatusRaw === 'active') && !isPastDueDate);
     const remLessons = Math.max(0, Math.round(numVal(enr.remaining_paid_lessons, isPaid ? 12 : 0)));
     const quota = Math.max(1, Math.round(numVal(enr.monthly_lessons_quota, 12)));
-    const debtAmt = Math.max(0, Math.round(numVal(enr.debt_amount_som, isPaid ? 0 : grp.price)));
-    const isXavf = boolVal(enr.is_xavf_flagged, false);
-    const isNazorat = boolVal(enr.is_nazorat_flagged, false);
+    const debtAmt = isPaid ? 0 : Math.max(0, Math.round(numVal(enr.debt_amount_som, grp.price) || grp.price));
+
+    const manualXavf = boolVal(enr.is_xavf_flagged, false);
+    const manualNazorat = boolVal(enr.is_nazorat_flagged, false);
+    const riskEval = evaluateStudentRiskFlags({
+      attendanceHistory: studentAttTimeline.get(sid) || [],
+      todayDateIso: timeMeta.tashkentDateIso,
+      hwPct: todayHw,
+      hasHomeworkData:
+        hist.hwCount > 0 ||
+        (rec !== undefined && rec?.ai_homework_score_pct !== null && rec?.ai_homework_score_pct !== undefined),
+      rating: ratingVal,
+      isPaid,
+      isTrial,
+      paidUntilIso,
+      manualXavf,
+      manualNazorat,
+    });
+    const isXavf = riskEval.isXavf;
+    const isNazorat = riskEval.isNazorat;
+
     const fatherName = strVal(contact.father_name);
     const fatherPhone = strVal(contact.father_phone);
     const motherName = strVal(contact.mother_name);
@@ -899,7 +940,6 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     const parentTg = strVal(contact.parent_telegram);
     const rawPhone = strVal(uRow.phone);
     const cleanPhone = rawPhone.startsWith('no-phone:') ? '' : rawPhone;
-    const paidUntilIso = strVal(enr.paid_until_date);
     const lastPayIso = strVal(enr.last_payment_date);
     const fullName = firstNonEmpty(uRow.full_name, "O'quvchi");
     const actGrade = rec ? Math.round(numVal(rec.activity_grade_1_5, 0)) : 0;
@@ -932,11 +972,12 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       paid: isPaid,
       pay: isPaid ? 'paid' : 'debt',
       finance: isPaid ? 'paid' : 'unpaid',
-      paymentStatus: payStatusRaw,
+      paymentStatus: isPaid ? 'paid' : payStatusRaw === 'paid' ? 'overdue_locked' : payStatusRaw,
       paidUntil: paidUntilIso,
       dueDate: formatFullDisplayDateUz(paidUntilIso),
       nextPaymentDate: paidUntilIso,
       lastPaymentDate: lastPayIso,
+      paymentOverdueDays: riskEval.paymentOverdueDays,
       remainingPaidLessons: remLessons,
       monthlyLessonsQuota: quota,
       price: grp.price,
@@ -953,10 +994,19 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       flagged: isXavf,
       isPotentialFail: isXavf,
       isXavfFlagged: isXavf,
+      autoXavf: riskEval.autoXavf,
+      manualXavf,
+      xavfReasons: riskEval.xavfReasons,
       warned: isNazorat,
       isWatchlist: isNazorat,
       isNazoratFlagged: isNazorat,
-      watchlistReason: strVal(enr.lost_reason),
+      autoNazorat: riskEval.autoNazorat,
+      manualNazorat,
+      nazoratReasons: riskEval.nazoratReasons,
+      riskExplanation: riskEval.riskExplanation,
+      unexcusedAbsencesLast14Days: riskEval.unexcusedAbsencesLast14Days,
+      consecutiveAbsences: riskEval.consecutiveAbsences,
+      watchlistReason: firstNonEmpty(strVal(enr.lost_reason), riskEval.nazoratReasons[0] || ''),
       weak: firstNonEmpty(enr.main_weak_topic, 'Belgilanmagan'),
       weakTopic: firstNonEmpty(enr.main_weak_topic, 'Belgilanmagan'),
       lastQuizScore: exams.quiz,
@@ -1477,6 +1527,48 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       };
     });
 
+  const currentMonthKey = timeMeta.tashkentDateIso.slice(0, 7);
+  const currentMonthPayments = tuitionPayments.filter(
+    (p) =>
+      p.status !== 'refunded' &&
+      (p.billingMonth === currentMonthKey || String(p.paidAt || '').startsWith(currentMonthKey))
+  );
+  const currentMonthPayouts = monthlyPayouts.filter((mp) => mp.billingMonth === currentMonthKey);
+  const ledgerGrossSom = currentMonthPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const payoutGrossSom = currentMonthPayouts.reduce((sum, mp) => sum + (Number(mp.grossCollected) || 0), 0);
+  const payoutTeacherSom = currentMonthPayouts.reduce(
+    (sum, mp) => sum + (Number(mp.teacherAmountSom) || 0),
+    0
+  );
+  const activeNonArchivedStudents = students.filter((s) => !s.isArchived);
+  const enrollmentPaidSom = activeNonArchivedStudents
+    .filter((s) => s.paid && !s.isTrial)
+    .reduce((sum, s) => sum + (Number(s.price) || 0), 0);
+  const enrollmentDebtStudents = activeNonArchivedStudents.filter((s) => !s.paid && !s.isTrial);
+  const totalDebtSom = enrollmentDebtStudents.reduce(
+    (sum, s) => sum + (Number(s.debt) || Number(s.price) || 0),
+    0
+  );
+  const monthlyCollectedSom = Math.max(ledgerGrossSom, payoutGrossSom, enrollmentPaidSom);
+  const sharePct = Number(teacherProfile.sharePct || 50) || 50;
+  const teacherMonthlySalarySom =
+    payoutTeacherSom > 0 && payoutGrossSom >= monthlyCollectedSom
+      ? payoutTeacherSom
+      : Math.round(monthlyCollectedSom * (sharePct / 100));
+
+  const financeSummary = {
+    billingMonth: currentMonthKey,
+    monthlyCollectedSom,
+    ledgerCollectedSom: ledgerGrossSom,
+    teacherSalarySom: teacherMonthlySalarySom,
+    teacherSharePct: sharePct,
+    totalDebtSom,
+    expectedDebtShareSom: Math.round(totalDebtSom * (sharePct / 100)),
+    debtorsCount: enrollmentDebtStudents.length,
+    paidStudentsCount: activeNonArchivedStudents.filter((s) => s.paid && !s.isTrial).length,
+    paymentsCount: currentMonthPayments.length,
+  };
+
   return {
     ...timeMeta,
     teacher: teacherProfile,
@@ -1494,6 +1586,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     paymentHistory: monthlyPayouts,
     monthlyPayouts,
     tuitionPayments,
+    financeSummary,
     receptionGateAlerts,
     supportDispatchQueue,
     supportSlots,
@@ -2473,6 +2566,231 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       hasMore: rows.length === limit,
       nextBefore: ordered[0]?.created_at || null,
     });
+    return true;
+  }
+
+  // Backup POST /api/chat/:chatKey/messages handler (ensures chat send NEVER returns 404)
+  const chatPostMatch = pathname.match(/^\/api\/chat\/([^/]+)\/messages$/);
+  if (method === 'POST' && chatPostMatch) {
+    const chatKey = decodeURIComponent(chatPostMatch[1]).trim();
+    const text = strVal(body.text);
+    const msgType = firstNonEmpty(body.type, 'text');
+    const mediaUrl = strVal(body.mediaUrl || body.photoUrl || body.videoUrl || body.docUrl || body.voiceSrc);
+    if (!text && !mediaUrl) {
+      res.status(400).json({ ok: false, error: 'Xabar matnini kiriting' });
+      return true;
+    }
+
+    const timeMeta = getTashkentTimeMeta();
+    const nowIso = new Date().toISOString();
+    const clientMsgId = strVal(body.clientMsgId).slice(0, 120);
+    const mediaMeta: Record<string, any> = {};
+    if (body.docName) mediaMeta.docName = strVal(body.docName);
+    if (body.docSize) mediaMeta.docSize = strVal(body.docSize);
+    if (body.voiceDur) mediaMeta.voiceDur = strVal(body.voiceDur);
+    if (Number(body.voiceSeconds) > 0) mediaMeta.voiceSeconds = Number(body.voiceSeconds);
+    if (Array.isArray(body.voicePeaks)) mediaMeta.voicePeaks = body.voicePeaks.slice(0, 64);
+
+    // 1) Group match
+    const grpFilter = isUUID(chatKey)
+      ? `group_id=eq.${encodeURIComponent(chatKey)}`
+      : `group_code=ilike.${encodeURIComponent(chatKey)}`;
+    const grpRows = await sbOptionalGet(`groups?${grpFilter}&select=group_id,group_code&limit=1`);
+    if (grpRows[0]?.group_id) {
+      const grpPayload: Record<string, any> = {
+        group_id: strVal(grpRows[0].group_id),
+        sender_user_id: teacherUUID,
+        message_text: text,
+        message_type: msgType,
+      };
+      if (mediaUrl) grpPayload.media_url = mediaUrl;
+      if (clientMsgId) grpPayload.client_msg_id = clientMsgId;
+      if (Object.keys(mediaMeta).length > 0) grpPayload.media_meta = mediaMeta;
+
+      let ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+      for (let i = 0; i < 6 && !ins.ok && isMissingColumnErr(ins.errorText); i++) {
+        const m =
+          ins.errorText.match(/Could not find the '([^']+)' column/i) ||
+          ins.errorText.match(/column "([^"]+)" of relation/i);
+        if (!m?.[1]) break;
+        if (m[1] === 'sender_user_id') {
+          delete grpPayload.sender_user_id;
+          grpPayload.sender_id = teacherUUID;
+        } else {
+          delete grpPayload[m[1]];
+        }
+        ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+      }
+      if (!ins.ok || !ins.data?.[0]) {
+        console.error('[FallbackChat] Group send failed:', ins.status, ins.errorText);
+        res.status(500).json({ ok: false, error: "Guruh xabarini saqlab bo'lmadi" });
+        return true;
+      }
+      const row = ins.data[0];
+      const canonicalGroupKey = firstNonEmpty(grpRows[0].group_code, chatKey);
+      const sentMessage: Record<string, any> = {
+        id: strVal(row.message_id || row.id),
+        chatId: canonicalGroupKey,
+        ...(clientMsgId ? { clientMsgId } : {}),
+        sender: firstNonEmpty(user.name, 'Ustoz'),
+        senderId: teacherUUID,
+        mine: true,
+        me: true,
+        status: 'sent',
+        text: row.message_text ?? text,
+        type: msgType,
+        mediaUrl,
+        date: timeMeta.tashkentDateIso,
+        time: extractHHMM(row.created_at || nowIso),
+        createdAt: strVal(row.created_at) || nowIso,
+      };
+      enrichChatMediaFields(sentMessage, msgType, mediaUrl, mediaMeta, strVal(body.storagePath));
+      broadcastWsEvent('chat:message', {
+        chatKey: canonicalGroupKey,
+        isDirect: false,
+        clientMsgId: clientMsgId || undefined,
+        message: { ...sentMessage, mine: false, me: false },
+        senderUuid: teacherUUID,
+        senderCode: firstNonEmpty(user.id, teacherUUID),
+      });
+      res.json({ ok: true, clientMsgId: clientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
+      return true;
+    }
+
+    // 2) Direct / Saved message
+    const callerCode = strVal(user.id);
+    let peerUUID = teacherUUID;
+    let peerDisplayCode = chatKey;
+    const isSelf =
+      !chatKey ||
+      chatKey.toLowerCase() === 'saved' ||
+      chatKey === teacherUUID ||
+      (callerCode && chatKey.toLowerCase() === callerCode.toLowerCase());
+    if (!isSelf) {
+      if (isUUID(chatKey)) {
+        peerUUID = chatKey;
+        const uRows = await sbOptionalGet(`users?user_id=eq.${encodeURIComponent(chatKey)}&select=user_id,display_code&limit=1`);
+        if (uRows[0]?.display_code) peerDisplayCode = strVal(uRows[0].display_code);
+      } else {
+        const uRows = await sbOptionalGet(`users?display_code=ilike.${encodeURIComponent(chatKey)}&select=user_id,display_code&limit=1`);
+        if (!uRows[0]?.user_id) {
+          res.status(404).json({ ok: false, error: `"${chatKey}" foydalanuvchi yoki guruh topilmadi` });
+          return true;
+        }
+        peerUUID = strVal(uRows[0].user_id);
+        peerDisplayCode = firstNonEmpty(uRows[0].display_code, chatKey);
+      }
+    }
+
+    const [lowId, highId] = teacherUUID <= peerUUID ? [teacherUUID, peerUUID] : [peerUUID, teacherUUID];
+    let conversationId = '';
+    const existingConv = await sbOptionalGet(
+      `direct_conversations?user_low_id=eq.${encodeURIComponent(lowId)}&user_high_id=eq.${encodeURIComponent(highId)}&select=conversation_id&limit=1`
+    );
+    if (existingConv[0]?.conversation_id) {
+      conversationId = strVal(existingConv[0].conversation_id);
+    } else {
+      const cIns = await sbRest<any[]>(
+        'POST',
+        'direct_conversations',
+        { user_low_id: lowId, user_high_id: highId, last_message_at: nowIso },
+        'return=representation'
+      );
+      if (cIns.ok && cIns.data?.[0]?.conversation_id) conversationId = strVal(cIns.data[0].conversation_id);
+    }
+
+    const isSavedSelf = peerUUID === teacherUUID;
+    const canonicalDmKey = isSavedSelf ? 'saved' : peerDisplayCode;
+    const dmPayload: Record<string, any> = {
+      sender_user_id: teacherUUID,
+      recipient_user_id: peerUUID,
+      chat_key: canonicalDmKey,
+      message_text: text,
+      message_type: msgType,
+    };
+    if (conversationId) dmPayload.conversation_id = conversationId;
+    if (mediaUrl) dmPayload.media_url = mediaUrl;
+    if (clientMsgId) dmPayload.client_msg_id = clientMsgId;
+    if (Object.keys(mediaMeta).length > 0) dmPayload.media_meta = mediaMeta;
+
+    let dmIns = await sbRest<any[]>('POST', 'direct_messages', dmPayload, 'return=representation');
+    for (let i = 0; i < 8 && !dmIns.ok; i++) {
+      const errTxt = dmIns.errorText || '';
+      const m =
+        errTxt.match(/Could not find the '([^']+)' column/i) ||
+        errTxt.match(/column "([^"]+)" of relation/i);
+      if (m?.[1]) {
+        if (m[1] === 'sender_user_id') {
+          delete dmPayload.sender_user_id;
+          dmPayload.sender_id = teacherUUID;
+        } else if (m[1] === 'recipient_user_id') {
+          delete dmPayload.recipient_user_id;
+          dmPayload.recipient_id = peerUUID;
+        } else {
+          delete dmPayload[m[1]];
+        }
+        dmIns = await sbRest<any[]>('POST', 'direct_messages', dmPayload, 'return=representation');
+        continue;
+      }
+      if (errTxt.includes('23502')) {
+        let patched = false;
+        if (errTxt.includes('sender_id') && !dmPayload.sender_id) {
+          dmPayload.sender_id = teacherUUID;
+          patched = true;
+        }
+        if (errTxt.includes('recipient_id') && !dmPayload.recipient_id) {
+          dmPayload.recipient_id = peerUUID;
+          patched = true;
+        }
+        if (patched) {
+          dmIns = await sbRest<any[]>('POST', 'direct_messages', dmPayload, 'return=representation');
+          continue;
+        }
+      }
+      break;
+    }
+
+    if (!dmIns.ok || !dmIns.data?.[0]) {
+      console.error('[FallbackChat] Direct message insert failed:', dmIns.status, dmIns.errorText);
+      res.status(500).json({ ok: false, error: "Xabarni bazaga saqlab bo'lmadi" });
+      return true;
+    }
+
+    const dmRow = dmIns.data[0];
+    const sentMessage: Record<string, any> = {
+      id: strVal(dmRow.message_id || dmRow.id),
+      chatId: canonicalDmKey,
+      ...(clientMsgId ? { clientMsgId } : {}),
+      sender: firstNonEmpty(user.name, 'Ustoz'),
+      senderId: teacherUUID,
+      mine: true,
+      me: true,
+      status: 'sent',
+      text: dmRow.message_text ?? text,
+      type: msgType,
+      mediaUrl,
+      date: timeMeta.tashkentDateIso,
+      time: extractHHMM(dmRow.created_at || nowIso),
+      createdAt: strVal(dmRow.created_at) || nowIso,
+    };
+    enrichChatMediaFields(sentMessage, msgType, mediaUrl, mediaMeta, strVal(body.storagePath));
+    const senderCode = firstNonEmpty(user.id, teacherUUID);
+    broadcastWsEvent(
+      'chat:message',
+      {
+        chatKey: isSavedSelf ? 'saved' : senderCode,
+        peerChatKey: canonicalDmKey,
+        isDirect: true,
+        clientMsgId: clientMsgId || undefined,
+        message: { ...sentMessage, mine: false, me: false },
+        senderUuid: teacherUUID,
+        senderCode,
+        recipientUuid: peerUUID,
+        recipientCode: canonicalDmKey,
+      },
+      isSavedSelf ? [teacherUUID] : [peerUUID, teacherUUID]
+    );
+    res.json({ ok: true, clientMsgId: clientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
     return true;
   }
 

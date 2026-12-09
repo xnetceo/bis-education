@@ -23,6 +23,7 @@ import {
 } from '../finance/financeUtils';
 import FullscreenClassroomReader from '../lessons/FullscreenClassroomReader';
 import { getTodaysUnitForGroup, normalizeGroupBook } from '../lessons/curriculumPlanner';
+import { CATALOG_BOOKS } from '../../../shared/catalogBooksData';
 import {
   LogOut,
   Phone,
@@ -55,6 +56,7 @@ export default function PlatformOverlays() {
   const {
     teacher,
     groups,
+    groupUnitProgressMap,
     students,
     curriculumUnits,
     lessonPlans,
@@ -196,6 +198,8 @@ export default function PlatformOverlays() {
     const [currEditMerged, setCurrEditMerged] = useState('');
     const [currEditBookId, setCurrEditBookId] = useState('');
     const [currEditBookTitle, setCurrEditBookTitle] = useState('');
+    const [mergePrimaryUnitNum, setMergePrimaryUnitNum] = useState(1);
+    const [mergeSelectedUnitNums, setMergeSelectedUnitNums] = useState([]);
     const [isSavingCurriculum, setIsSavingCurriculum] = useState(false);
 
     // Pre-planned / Extra lesson state
@@ -249,8 +253,30 @@ export default function PlatformOverlays() {
             ? g.mergedUnitCodes.filter((c) => c && c !== g.unitCode)
             : [];
           setCurrEditMerged(extraMerged.join(', '));
-          setCurrEditBookId(g.bookId || '');
-          setCurrEditBookTitle(g.bookTitle || '');
+          const prog = groupUnitProgressMap?.[g.id] || null;
+          const parseNum = (v) => {
+            const m = String(v ?? '').match(/\d+/);
+            return m ? Number(m[0]) : null;
+          };
+          const primaryNum =
+            Number(prog?.current_unit || prog?.currentUnit) ||
+            parseNum(g.unitCode || g.unit) ||
+            1;
+          const mergedFromProg = Array.isArray(prog?.merged_units || prog?.mergedUnits)
+            ? (prog.merged_units || prog.mergedUnits)
+                .map((n) => Number(n))
+                .filter((n) => Number.isFinite(n) && n > primaryNum)
+            : [];
+          const mergedFromCodes = extraMerged
+            .map((c) => parseNum(c))
+            .filter((n) => Number.isFinite(n) && n > primaryNum);
+          const initialExtras = Array.from(
+            new Set(mergedFromProg.length > 0 ? mergedFromProg : mergedFromCodes)
+          ).sort((a, b) => a - b);
+          setMergePrimaryUnitNum(primaryNum);
+          setMergeSelectedUnitNums(initialExtras);
+          setCurrEditBookId(g.bookId || prog?.book_id || '');
+          setCurrEditBookTitle(g.bookTitle || prog?.book_title || '');
           const syl = GROUP_SYLLABUS_MAP[g.id];
           setPlanBookTitle(syl?.book || `English File ${g.level || 'Pre-Intermediate'}`);
           setPlanUnitCode('');
@@ -2611,50 +2637,322 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'mergeUnits') {
-      const targetGrp = groups.find((x) => x.id === activeGroupId) || groups[0];
+      const targetGrp = groups.find((x) => x.id === (payload?.groupId || activeGroupId)) || groups[0];
+      const prog = targetGrp ? groupUnitProgressMap?.[targetGrp.id] || null : null;
+      const attachedMaterial = (Array.isArray(libraryMaterials) ? libraryMaterials : []).find(
+        (m) =>
+          m?.kind === 'book' &&
+          ((targetGrp?.bookId && m.id === targetGrp.bookId) ||
+            (prog?.book_id && m.id === prog.book_id) ||
+            (targetGrp?.id && Array.isArray(m.groupIds) && m.groupIds.includes(targetGrp.id)))
+      );
+      const bookTitleRaw = String(
+        attachedMaterial?.title ||
+          targetGrp?.bookTitle ||
+          prog?.book_title ||
+          GROUP_SYLLABUS_MAP[targetGrp?.id]?.book ||
+          ''
+      ).trim();
+
+      const matchedCatalogBook =
+        CATALOG_BOOKS.find((b) => {
+          const tLow = bookTitleRaw.toLowerCase();
+          if (tLow && (b.title.toLowerCase().includes(tLow) || tLow.includes(b.title.toLowerCase()))) {
+            return true;
+          }
+          if (attachedMaterial?.catalogSlug && b.slug === attachedMaterial.catalogSlug) return true;
+          return false;
+        }) ||
+        CATALOG_BOOKS.find(
+          (b) =>
+            targetGrp?.level &&
+            String(b.cefrLevel || b.level || '')
+              .toLowerCase()
+              .includes(String(targetGrp.level).toLowerCase())
+        ) ||
+        null;
+
+      const resolvedBookTitle =
+        bookTitleRaw || matchedCatalogBook?.title || `${targetGrp?.level || 'Kurs'} darsligi`;
+
+      // Build ordered real Units list from attached book / catalog / progress
+      const realUnitsList = (() => {
+        if (matchedCatalogBook && Array.isArray(matchedCatalogBook.units) && matchedCatalogBook.units.length > 0) {
+          return matchedCatalogBook.units.map((u, idx) => ({
+            num: Number(u.unitNumber ?? u.number ?? idx + 1),
+            title: String(u.title || '').trim(),
+            pages:
+              u.pageStart && u.pageEnd
+                ? `${u.pageStart}–${u.pageEnd}-bet`
+                : u.pageStart
+                  ? `${u.pageStart}-bet`
+                  : '',
+          }));
+        }
+        const totalU = Math.max(
+          Number(prog?.total_units || prog?.totalUnits || attachedMaterial?.totalUnits || 12),
+          mergePrimaryUnitNum + 4
+        );
+        return Array.from({ length: Math.min(totalU, 30) }, (_, i) => ({
+          num: i + 1,
+          title: '',
+          pages: '',
+        }));
+      })();
+
+      const maxUnitNum = realUnitsList.length > 0 ? realUnitsList[realUnitsList.length - 1].num : 12;
+      const safePrimaryUnit = Math.max(1, Math.min(mergePrimaryUnitNum, maxUnitNum));
+      const primaryUnitObj = realUnitsList.find((u) => u.num === safePrimaryUnit) || {
+        num: safePrimaryUnit,
+        title: '',
+        pages: '',
+      };
+      const subsequentUnits = realUnitsList.filter(
+        (u) => u.num > safePrimaryUnit && u.num <= safePrimaryUnit + 6
+      );
+      const toggleUnitMergeSelection = (unitNum) => {
+        setMergeSelectedUnitNums((prev) =>
+          prev.includes(unitNum)
+            ? prev.filter((n) => n !== unitNum)
+            : [...prev, unitNum].sort((a, b) => a - b)
+        );
+      };
+
       title = 'Mavzularni birlashtirish';
       body = (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <p className="page-subtitle">
-            Bugungi darsda ikkita mavzuni birga o&apos;tish:
-          </p>
-          <div>
-            <label className="form-label" htmlFor="merge-primary-unit">Asosiy Unit</label>
-            <input
-              id="merge-primary-unit"
-              type="text"
-              className="form-input"
-              value={currEditUnitCode}
-              onChange={(e) => setCurrEditUnitCode(e.target.value)}
-              placeholder="Unit 12.3"
-            />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {/* Attached Book + Active Group Header */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+              <BookOpen size={16} style={{ color: 'var(--accent-primary)', flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                  Biriktirilgan kitob ({targetGrp?.name || 'Guruh'})
+                </div>
+                <div
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 800,
+                    color: 'var(--text-main)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {resolvedBookTitle}
+                </div>
+              </div>
+            </div>
+            <span
+              style={{
+                fontSize: 11.5,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 7,
+                background: 'rgba(79, 70, 229, 0.1)',
+                color: 'var(--accent-primary)',
+                flexShrink: 0,
+              }}
+            >
+              Jami {realUnitsList.length} Unit
+            </span>
           </div>
+
+          {/* Primary Unit Selector (crisp pill strip, NO text input) */}
           <div>
-            <label className="form-label" htmlFor="merge-extra-units">Qo&apos;shiladigan Unit (vergul bilan)</label>
-            <input
-              id="merge-extra-units"
-              type="text"
-              className="form-input"
-              value={currEditMerged}
-              onChange={(e) => setCurrEditMerged(e.target.value)}
-              placeholder="Unit 12.4"
-            />
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 6,
+              }}
+            >
+              <span className="form-label" style={{ marginBottom: 0 }}>
+                Asosiy Unit (joriy dars mavzusi)
+              </span>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent-primary)' }}>
+                Unit {safePrimaryUnit}
+                {primaryUnitObj.title ? ` — ${primaryUnitObj.title}` : ''}
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 6,
+                maxHeight: 84,
+                overflowY: 'auto',
+                padding: 2,
+              }}
+            >
+              {realUnitsList.map((u) => {
+                const isPrimary = u.num === safePrimaryUnit;
+                return (
+                  <button
+                    key={`primary-u-${u.num}`}
+                    type="button"
+                    onClick={() => {
+                      setMergePrimaryUnitNum(u.num);
+                      setMergeSelectedUnitNums((prev) => prev.filter((n) => n > u.num));
+                    }}
+                    style={{
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      fontSize: 12,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: isPrimary
+                        ? '1.5px solid var(--accent-primary)'
+                        : '1px solid var(--border)',
+                      background: isPrimary ? 'var(--accent-primary)' : 'var(--bg-surface)',
+                      color: isPrimary ? '#FFFFFF' : 'var(--text-main)',
+                    }}
+                  >
+                    Unit {u.num}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Selectable Checkbox / Pill Cards for Subsequent Real Units */}
+          <div>
+            <span className="form-label" style={{ display: 'block', marginBottom: 6 }}>
+              Qo&apos;shib o&apos;tiladigan keyingi mavzularni tanlang:
+            </span>
+            {subsequentUnits.length === 0 ? (
+              <div
+                style={{
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px dashed var(--border)',
+                }}
+              >
+                Ushbu kitobda Unit {safePrimaryUnit} dan keyingi mavzu qolmagan.
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
+                {subsequentUnits.map((u) => {
+                  const checked = mergeSelectedUnitNums.includes(u.num);
+                  return (
+                    <button
+                      key={`merge-opt-${u.num}`}
+                      type="button"
+                      aria-pressed={checked}
+                      onClick={() => toggleUnitMergeSelection(u.num)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 8,
+                        padding: '10px 11px',
+                        borderRadius: 10,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        border: checked
+                          ? '1.5px solid var(--accent-primary)'
+                          : '1px solid var(--border)',
+                        background: checked ? 'rgba(79, 70, 229, 0.08)' : 'var(--bg-surface)',
+                        color: 'var(--text-main)',
+                      }}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 18,
+                          height: 18,
+                          borderRadius: 5,
+                          marginTop: 1,
+                          flexShrink: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          border: checked ? 'none' : '1.5px solid var(--border)',
+                          background: checked ? 'var(--accent-primary)' : 'transparent',
+                          color: '#FFFFFF',
+                        }}
+                      >
+                        {checked && <Check size={12} strokeWidth={3} />}
+                      </span>
+                      <span style={{ minWidth: 0 }}>
+                        <span style={{ display: 'block', fontSize: 13, fontWeight: 800 }}>
+                          Unit {u.num}
+                        </span>
+                        {(u.title || u.pages) && (
+                          <span
+                            style={{
+                              display: 'block',
+                              fontSize: 11.5,
+                              color: 'var(--text-secondary)',
+                              marginTop: 2,
+                              lineHeight: 1.35,
+                            }}
+                          >
+                            {u.title || u.pages}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Live Preview of Merged Selection */}
+          <div
+            style={{
+              padding: '9px 12px',
+              borderRadius: 9,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border)',
+              fontSize: 12.5,
+              fontWeight: 700,
+              color: 'var(--text-main)',
+            }}
+          >
+            Tanlangan dars:{' '}
+            <span style={{ color: 'var(--accent-primary)' }}>
+              {[safePrimaryUnit, ...mergeSelectedUnitNums]
+                .sort((a, b) => a - b)
+                .map((n) => `Unit ${n}`)
+                .join(' + ')}
+            </span>
+          </div>
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <button
               type="button"
               className="btn btn-indigo"
-              disabled={isSavingCurriculum || !targetGrp}
+              disabled={isSavingCurriculum || !targetGrp || mergeSelectedUnitNums.length === 0}
               onClick={async () => {
                 if (!targetGrp) return;
                 setIsSavingCurriculum(true);
-                const extras = currEditMerged
-                  .split(',')
-                  .map((s) => s.trim())
-                  .filter(Boolean);
+                const sortedAll = Array.from(
+                  new Set([safePrimaryUnit, ...mergeSelectedUnitNums])
+                ).sort((a, b) => a - b);
+                const extraCodes = sortedAll
+                  .filter((n) => n !== safePrimaryUnit)
+                  .map((n) => `Unit ${n}`);
                 const res = await saveGroupCurriculum(targetGrp.id, {
-                  unitCode: currEditUnitCode.trim() || targetGrp.unitCode || 'Unit 12.3',
-                  mergedUnitCodes: extras.length > 0 ? extras : ['Unit 12.4'],
+                  unitCode: `Unit ${safePrimaryUnit}`,
+                  currentUnit: safePrimaryUnit,
+                  mergedUnitCodes: extraCodes,
+                  mergedUnits: sortedAll,
+                  totalUnits: realUnitsList.length,
                 });
                 setIsSavingCurriculum(false);
                 if (res?.ok) {
@@ -2673,11 +2971,15 @@ export default function PlatformOverlays() {
                 if (!targetGrp) return;
                 setIsSavingCurriculum(true);
                 const res = await saveGroupCurriculum(targetGrp.id, {
-                  unitCode: currEditUnitCode.trim() || targetGrp.unitCode || 'Unit 12.3',
+                  unitCode: `Unit ${safePrimaryUnit}`,
+                  currentUnit: safePrimaryUnit,
                   mergedUnitCodes: [],
+                  mergedUnits: [],
+                  totalUnits: realUnitsList.length,
                 });
                 setIsSavingCurriculum(false);
                 if (res?.ok) {
+                  setMergeSelectedUnitNums([]);
                   setMergedUnitsText('');
                   closeModal();
                 }

@@ -1,3 +1,4 @@
+import './server/loadEnv.ts';
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs';

@@ -663,11 +663,53 @@ export default function JournalScreen() {
                           </div>
                         )}
                         <div>
-                          <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)' }}>
-                            {s.name}{' '}
+                          <div style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span>{s.name}</span>
                             <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                               ({s.group})
                             </span>
+                            {(s.isPotentialFail || s.isXavfFlagged) && (
+                              <span
+                                title={
+                                  s.riskExplanation ||
+                                  (Array.isArray(s.xavfReasons) && s.xavfReasons.length > 0
+                                    ? `Xavf: ${s.xavfReasons.join(' • ')}`
+                                    : "Xavf guruhi: 3+ ketma-ket dars qoldirish, 5+ kun to'lov kechikishi yoki <60% reyting")
+                                }
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 6,
+                                  background: 'rgba(220, 38, 38, 0.12)',
+                                  color: '#DC2626',
+                                  border: '1px solid rgba(220, 38, 38, 0.25)',
+                                }}
+                              >
+                                Xavf
+                              </span>
+                            )}
+                            {(s.isWatchlist || s.isNazoratFlagged) && !(s.isPotentialFail || s.isXavfFlagged) && (
+                              <span
+                                title={
+                                  s.riskExplanation ||
+                                  (Array.isArray(s.nazoratReasons) && s.nazoratReasons.length > 0
+                                    ? `Nazorat: ${s.nazoratReasons.join(' • ')}`
+                                    : "Nazorat: 14 kunda 2+ sababsiz qoldirish, uy vazifasi <60% yoki 60–74% reyting")
+                                }
+                                style={{
+                                  fontSize: 10.5,
+                                  fontWeight: 700,
+                                  padding: '1px 6px',
+                                  borderRadius: 6,
+                                  background: 'rgba(217, 119, 6, 0.12)',
+                                  color: '#B45309',
+                                  border: '1px solid rgba(217, 119, 6, 0.25)',
+                                }}
+                              >
+                                Nazorat
+                              </span>
+                            )}
                           </div>
                           <div
                             style={{

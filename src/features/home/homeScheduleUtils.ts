@@ -12,6 +12,7 @@ export interface HomeGroupLike {
   sortMin?: number;
   isLive?: boolean;
   isPinned?: boolean;
+  startDate?: string;
 }
 
 export type HomeScheduleTab = 'today' | 'odd' | 'even' | 'daily';
@@ -36,11 +37,24 @@ function normalizeDayPrefix(raw: unknown): string {
 export function getTashkentNowParts(now: Date = new Date()): {
   weekdayUz: string;
   nowMinutes: number;
+  dateIso: string;
 } {
   const shifted = new Date(now.getTime() + 5 * 60 * 60 * 1000);
   const weekdayUz = UZ_WEEKDAYS_BY_JS_DAY[shifted.getUTCDay()] || 'Dushanba';
   const nowMinutes = shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
-  return { weekdayUz, nowMinutes };
+  const dateIso = shifted.toISOString().slice(0, 10);
+  return { weekdayUz, nowMinutes, dateIso };
+}
+
+export function getTashkentTodayIso(now: Date = new Date()): string {
+  return getTashkentNowParts(now).dateIso;
+}
+
+export function hasGroupStartedOnDate(group: HomeGroupLike, dateIso: string): boolean {
+  const start = String(group?.startDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return true;
+  return dateIso >= start;
 }
 
 export function parseGroupStartMinutes(group: HomeGroupLike): number | null {
@@ -94,8 +108,10 @@ export function pickNearestLessonGroup<T extends HomeGroupLike>(
   const liveGroup = groups.find((g) => Boolean(g?.isLive));
   if (liveGroup) return liveGroup;
 
-  const { weekdayUz, nowMinutes } = getTashkentNowParts(now);
-  const todays = groups.filter((g) => groupRunsOnWeekday(g, weekdayUz));
+  const { weekdayUz, nowMinutes, dateIso } = getTashkentNowParts(now);
+  const todays = groups.filter(
+    (g) => hasGroupStartedOnDate(g, dateIso) && groupRunsOnWeekday(g, weekdayUz)
+  );
 
   const scoreGroup = (g: T): number => {
     const start = parseGroupStartMinutes(g);
@@ -136,9 +152,9 @@ export function resolveInitialScheduleTab(
   now: Date = new Date()
 ): HomeScheduleTab {
   if (!Array.isArray(groups) || groups.length === 0) return 'today';
-  const { weekdayUz } = getTashkentNowParts(now);
+  const { weekdayUz, dateIso } = getTashkentNowParts(now);
   const hasTodayOrLive = groups.some(
-    (g) => Boolean(g?.isLive) || groupRunsOnWeekday(g, weekdayUz)
+    (g) => Boolean(g?.isLive) || (hasGroupStartedOnDate(g, dateIso) && groupRunsOnWeekday(g, weekdayUz))
   );
   if (hasTodayOrLive) return 'today';
 
@@ -196,11 +212,11 @@ export function filterGroupsByScheduleTab<T extends HomeGroupLike>(
   now: Date = new Date()
 ): T[] {
   const sorted = sortGroupsByStartTime(groups);
-  const { weekdayUz } = getTashkentNowParts(now);
+  const { weekdayUz, dateIso } = getTashkentNowParts(now);
 
   return sorted.filter((g) => {
     if (tab === 'today') {
-      return Boolean(g?.isLive) || groupRunsOnWeekday(g, weekdayUz);
+      return Boolean(g?.isLive) || (hasGroupStartedOnDate(g, dateIso) && groupRunsOnWeekday(g, weekdayUz));
     }
     const bucket = resolveGroupScheduleBucket(g);
     if (tab === 'odd') return bucket === 'odd';

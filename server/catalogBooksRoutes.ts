@@ -36,6 +36,7 @@ import { sbRest } from './supabaseFallbackHelpers.ts';
 import { upsertGroupUnitProgress } from './teacherMemory.ts';
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
+import { ensureAutoHomeworkForGroupUnit } from './autoHomeworkService.ts';
 
 export interface CatalogRouteDeps {
   resolveSupabaseConfig: () => { url: string; serviceKey: string };
@@ -796,6 +797,25 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       }).catch(() => {});
     }
 
+    // Auto-generate homework assignment for the attached book's starting Unit and assign to all group students
+    const startUnitDef =
+      book.units.find((u) => u.unitNumber === startingUnit) || book.units[0] || null;
+    const startUnitKit =
+      Array.isArray(kits)
+        ? kits.find((k: any) => Number(k?.unitNumber || k?.unit_number) === startingUnit) || null
+        : null;
+    const autoHomework = await ensureAutoHomeworkForGroupUnit(cfg, {
+      teacherId,
+      groupId,
+      bookId: String(savedRecord?.id || ''),
+      bookSlug: book.slug,
+      bookTitle: book.title,
+      unitNumber: startingUnit,
+      unitTitle: startUnitDef?.title || `Unit ${startingUnit}`,
+      homeworkText: startUnitDef?.homeworkText || '',
+      unitKit: startUnitKit,
+    }).catch(() => null);
+
     res.json({
       ok: true,
       reused: Boolean(existingRow),
@@ -814,6 +834,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       kits,
       startingUnit,
       progress: savedProgress,
+      autoHomework,
     });
   });
 
