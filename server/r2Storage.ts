@@ -441,6 +441,81 @@ export async function uploadBufferToR2(opts: {
   return res.ok ? res : null;
 }
 
+/**
+ * Content-addressable deduplicated upload to an exact SHA-256 object key
+ * (`${prefix}/sha256/${sha256}${ext}`). Rejects any path that fails strict R2 validation
+ * or lacks the `/sha256/` content-addressable segment.
+ */
+export async function uploadExactDedupBufferToR2(opts: {
+  objectKey: string;
+  buffer: Buffer;
+  contentType: string;
+  expiresInSeconds?: number;
+}): Promise<R2DetailedUploadResult> {
+  const cfg = getR2Config();
+  const client = getR2Client(cfg);
+  if (!cfg.configured || !client) {
+    return {
+      ok: false,
+      code: 'R2_NOT_CONFIGURED',
+      httpStatus: 503,
+      error: 'Cloudflare R2 sozlanmagan (R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME kerak).',
+    };
+  }
+
+  const check = validateR2StoragePath(opts.objectKey);
+  if (!check.valid || !check.normalizedPath || !check.normalizedPath.includes('/sha256/')) {
+    return {
+      ok: false,
+      code: 'INVALID_DEDUP_OBJECT_KEY',
+      httpStatus: 400,
+      error: "Noto'g'ri content-addressable fayl kaliti",
+    };
+  }
+
+  const objectKey = check.normalizedPath;
+  const expiresIn = Math.max(60, Math.min(604800, Number(opts.expiresInSeconds) || 3600));
+
+  try {
+    await client.send(
+      new PutObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: objectKey,
+        Body: opts.buffer,
+        ContentType: opts.contentType || 'application/octet-stream',
+        CacheControl: 'private, max-age=31536000, immutable',
+      })
+    );
+
+    const signedUrl = await getSignedUrl(
+      client,
+      new GetObjectCommand({
+        Bucket: cfg.bucketName,
+        Key: objectKey,
+      }),
+      { expiresIn }
+    );
+
+    return {
+      ok: true,
+      storage: 'r2',
+      storagePath: objectKey,
+      signedUrl,
+      expiresIn,
+      bucket: cfg.bucketName,
+    };
+  } catch (err: any) {
+    const classified = classifyR2Error(err, 'Cloudflare R2 dedup yuklash xatosi');
+    console.error('[BIS-R2] Dedup PutObject failed:', classified.code, classified.httpStatus, classified.message);
+    return {
+      ok: false,
+      code: classified.code,
+      httpStatus: classified.httpStatus,
+      error: classified.message,
+    };
+  }
+}
+
 export async function getR2PresignedUrl(
   storagePath: string,
   expiresInSeconds = 3600

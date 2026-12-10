@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { clearAllSessionCachedPdfs } from '../../services/pdfSessionCache';
+import { socketService } from '../../services/socket';
 import { resolveCanonicalTeacherId } from '../finance/financeUtils';
 
 export interface AuthUser {
@@ -83,9 +84,9 @@ function normalizeAuthUser(raw: any): AuthUser {
     bio: String(raw?.bio || raw?.bio_text || ''),
     sharePct: (() => {
       const candidate = raw?.sharePct ?? raw?.base_salary_share_pct ?? raw?.salary_share_pct;
-      if (candidate === null || candidate === undefined || candidate === '') return null;
+      if (candidate === null || candidate === undefined || candidate === '') return undefined;
       const n = Number(candidate);
-      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+      return Number.isFinite(n) && n >= 0 && n <= 100 ? n : undefined;
     })(),
     cardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
     payoutCardNumber: String(raw?.payoutCardNumber || raw?.cardNumber || raw?.payout_card_number || ''),
@@ -131,6 +132,10 @@ export async function refreshAuthTokenSilently(): Promise<{
         localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
         if (data.refreshToken) {
           localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
+        }
+        const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
+        if (rtJwt) {
+          socketService.setRealtimeAuthToken(rtJwt);
         }
         localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
         if (typeof window !== 'undefined') {
@@ -226,6 +231,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const data = await res.json();
             if (data.ok && data.user) {
               const normalized = normalizeAuthUser(data.user);
+              const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
+              if (rtJwt) {
+                socketService.setRealtimeAuthToken(rtJwt);
+              }
               localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
               if (mounted) {
                 setToken(localStorage.getItem(TOKEN_STORAGE_KEY) || savedToken);
@@ -359,6 +368,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const accessToken = data.accessToken;
       const refreshToken = data.refreshToken || '';
       const authUser = normalizeAuthUser(data.user);
+      const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
+      if (rtJwt) {
+        socketService.setRealtimeAuthToken(rtJwt);
+      }
 
       localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
       if (refreshToken) {
@@ -427,6 +440,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const refreshToken = data.refreshToken || '';
       const authUser = normalizeAuthUser(data.user);
       const assignedId = String(data.assignedId || authUser.id || '').trim();
+      const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
+      if (rtJwt) {
+        socketService.setRealtimeAuthToken(rtJwt);
+      }
 
       localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
       if (refreshToken) {
@@ -462,7 +479,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
-    void clearAllSessionCachedPdfs();
+    socketService.setRealtimeAuthToken(null);
+    // Keep permanently saved textbooks in IndexedDB across logouts; clear RAM only
+    void clearAllSessionCachedPdfs({ includePersistent: false });
     setToken(null);
     setUser(null);
   }, []);

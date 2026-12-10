@@ -66,13 +66,65 @@ export function normalizeCacheKey(url: string): string {
   const raw = String(url || '').trim();
   if (!raw) return '';
   try {
-    if (typeof window !== 'undefined' && raw.startsWith('/')) {
-      return new URL(raw, window.location.origin).toString();
+    const parsed =
+      typeof window !== 'undefined' && raw.startsWith('/')
+        ? new URL(raw, window.location.origin)
+        : new URL(raw);
+    // Strip transient auth token on /api/media/stream so cache entries survive token refreshes
+    if (parsed.pathname.includes('/api/media/stream') && parsed.searchParams.has('path')) {
+      const sp = parsed.searchParams.get('path') || '';
+      return `${parsed.origin}/api/media/stream?path=${encodeURIComponent(sp)}`;
     }
-    return new URL(raw).toString();
+    return parsed.toString();
   } catch {
     return raw;
   }
+}
+
+/**
+ * Resolves a permanent, authenticated `/api/media/stream?path=...&token=...` URL whenever
+ * a canonical `storagePath` exists (or can be extracted from a `/api/media/stream` / Supabase URL).
+ * Never lets 1-hour expiring signed URLs break images, voice messages, videos, or documents.
+ */
+export function resolveAuthenticatedMediaUrl(
+  url?: string | null,
+  storagePath?: string | null,
+  options: { apiBase?: string; token?: string } = {}
+): string {
+  const rawUrl = String(url || '').trim();
+  if (rawUrl && isTemporaryLocalUrl(rawUrl)) {
+    return rawUrl;
+  }
+
+  const cleanStoragePath = String(storagePath || '').trim().replace(/^\/+/, '') || extractStoragePath(rawUrl);
+  const token =
+    options.token !== undefined
+      ? String(options.token || '').trim()
+      : typeof window !== 'undefined'
+        ? String(window.localStorage.getItem('bis_access_token') || '').trim()
+        : '';
+  const base = String(options.apiBase || '').replace(/\/$/, '');
+
+  if (cleanStoragePath) {
+    const qs = new URLSearchParams({ path: cleanStoragePath });
+    if (token) qs.set('token', token);
+    return `${base}/api/media/stream?${qs.toString()}`;
+  }
+
+  if (rawUrl.includes('/api/media/stream')) {
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+      const parsed = new URL(rawUrl, origin);
+      if (token && !parsed.searchParams.get('token')) {
+        parsed.searchParams.set('token', token);
+      }
+      return rawUrl.startsWith('/') ? `${parsed.pathname}${parsed.search}` : parsed.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  return rawUrl;
 }
 
 function supportsCacheApi(): boolean {
@@ -337,7 +389,10 @@ export function extractStoragePath(
   try {
     const parsed = new URL(raw, typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000');
     const pathQuery = parsed.searchParams.get('path');
-    if (parsed.pathname.includes('/api/media/url') && pathQuery) {
+    if (
+      (parsed.pathname.includes('/api/media/url') || parsed.pathname.includes('/api/media/stream')) &&
+      pathQuery
+    ) {
       return decodeURIComponent(pathQuery).replace(/^\/+/, '');
     }
     const match = parsed.pathname.match(

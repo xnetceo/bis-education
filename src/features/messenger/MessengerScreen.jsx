@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
+import { useTheme } from '../../shared/hooks/useTheme';
 import { uploadMediaToStorage } from '../../services/nvidiaAiService';
 import { isTemporaryLocalUrl, putMediaInCache } from '../../services/chatMediaCache';
 import MessengerBubble from './components/MessengerBubble';
@@ -112,7 +113,9 @@ function buildChatDirectory({
       type: 'group',
       folder: 'channels',
       title: g.id,
-      sub: `${g.name} • ${g.room} • ${g.sched || g.daysUz || 'Toq'} ${g.time || ''}`.trim(),
+      sub: [g.name, g.room, `${g.sched || g.daysUz || ''} ${g.time || ''}`.trim()]
+        .filter(Boolean)
+        .join(' • ') || "Guruh chati",
       avatar: groupPhotosMap[g.id] || '',
       online: true,
       memberCount: rosterCount,
@@ -144,7 +147,7 @@ function buildChatDirectory({
       type: 'direct',
       folder: 'direct',
       title: st.name,
-      sub: `${st.group} • ${st.level}`,
+      sub: [st.group || st.groupId, st.level].filter(Boolean).join(' • ') || "O'quvchi",
       avatar: st.avatar,
       phone: st.phone || '+998 90 123 45 67',
       telegram:
@@ -259,18 +262,17 @@ export default function MessengerScreen() {
     typingByChat,
     emitChatTyping,
     markChatMessagesRead,
-    clearChatHistory,
-    deleteChat,
     toggleChatPin,
     toggleChatMute,
     toggleChatUnread,
     setAutoDeleteForChat,
     saveFolderConfig,
     openImagePreviewModal,
-    openAiModal,
     enableLessonNotifications,
     showToast,
   } = usePlatform();
+  const { isDark: isAppDark } = useTheme();
+  const effectiveChatTheme = isAppDark ? 'slate' : 'day';
 
   const [browserNotifPerm, setBrowserNotifPerm] = useState(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
@@ -409,14 +411,13 @@ export default function MessengerScreen() {
     setIsRecPreviewPlaying(false);
   }, []);
 
-  // Sync chat dark theme with body so mobile bottom nav never stays light in dark chat
+  // Sync chat dark theme strictly with main app Light/Dark theme
   useEffect(() => {
-    const isDarkChat = chatTheme !== 'day';
-    document.body.classList.toggle('in-chat-dark', isDarkChat);
+    document.body.classList.toggle('in-chat-dark', isAppDark);
     return () => {
       document.body.classList.remove('in-chat-dark');
     };
-  }, [chatTheme]);
+  }, [isAppDark]);
 
   // Cleanup all timers and recording streams on unmount
   useEffect(() => {
@@ -1020,9 +1021,9 @@ export default function MessengerScreen() {
 
         const preferredMimeTypes = [
           'audio/webm;codecs=opus',
-          'audio/ogg;codecs=opus',
           'audio/webm',
           'audio/mp4',
+          'audio/ogg;codecs=opus',
           '',
         ];
         const supportedMime =
@@ -1604,8 +1605,12 @@ export default function MessengerScreen() {
   const handleConfirmForward = (targetId, targetTitle) => {
     if (!forwardMessages || forwardMessages.length === 0) return;
     forwardMessages.forEach((m) => {
+      const sp = m.storagePath || m.storage_path || m.mediaStoragePath || m.mediaMeta?.storage_path || '';
       sendMessageToChat(targetId, {
         text: m.text,
+        mediaUrl: m.mediaUrl || '',
+        storagePath: sp,
+        storage_path: sp,
         isPhoto: m.isPhoto,
         photoUrl: m.photoUrl,
         photoTitle: m.photoTitle,
@@ -1613,12 +1618,14 @@ export default function MessengerScreen() {
         videoUrl: m.videoUrl,
         videoTitle: m.videoTitle,
         isDoc: m.isDoc,
+        docUrl: m.docUrl,
         docName: m.docName,
         docSize: m.docSize,
         isVoice: m.isVoice,
         voiceDur: m.voiceDur,
         voiceSeconds: m.voiceSeconds,
         voiceSrc: m.voiceSrc,
+        voicePeaks: m.voicePeaks,
         forwardedFrom: m.sender || activeChat?.title || 'Chat',
       });
     });
@@ -1632,30 +1639,44 @@ export default function MessengerScreen() {
   const activeAutoDelete = activeChat ? autoDeleteMap[activeChat.id] || "O'chirilgan" : "O'chirilgan";
   const isSendMode = draftText.trim().length > 0 || Boolean(editTarget);
 
-  // Build custom appearance inline style tokens & wallpaper
+  // Build custom appearance inline style tokens & wallpaper locked to main app Light/Dark polarity
   const activeThemeObj = useMemo(() => {
-    const fallbackId = chatTheme === 'day' ? 'diamond_day' : 'classic_dark';
-    return (
-      COLOR_THEMES.find((t) => t.id === (chatSettings.colorThemeId || fallbackId)) ||
-      COLOR_THEMES[0]
-    );
-  }, [chatSettings.colorThemeId, chatTheme]);
+    const targetMode = effectiveChatTheme === 'day' ? 'day' : 'dark';
+    const fallbackId = targetMode === 'day' ? 'diamond_day' : 'classic_dark';
+    const picked = COLOR_THEMES.find((t) => t.id === chatSettings.colorThemeId);
+    if (picked && picked.mode === targetMode) {
+      return picked;
+    }
+    return COLOR_THEMES.find((t) => t.id === fallbackId) || COLOR_THEMES[0];
+  }, [chatSettings.colorThemeId, effectiveChatTheme]);
 
   const shellCustomVars = useMemo(() => {
+    const pickedMatchesPolarity =
+      !chatSettings.colorThemeId ||
+      COLOR_THEMES.find((t) => t.id === chatSettings.colorThemeId)?.mode ===
+        (effectiveChatTheme === 'day' ? 'day' : 'dark');
     const vars = {
       '--chat-font-size': `${chatSettings.fontSize || 15}px`,
-      '--custom-chat-bubble-mine': chatSettings.bubbleMine || activeThemeObj.bubbleMine,
+      '--custom-chat-bubble-mine':
+        (pickedMatchesPolarity && chatSettings.bubbleMine) || activeThemeObj.bubbleMine,
       '--custom-chat-bubble-mine-text':
-        chatSettings.bubbleMineText || activeThemeObj.bubbleMineText || '#FFFFFF',
-      '--custom-chat-bubble-theirs': chatSettings.bubbleTheirs || activeThemeObj.bubbleTheirs,
+        (pickedMatchesPolarity && chatSettings.bubbleMineText) ||
+        activeThemeObj.bubbleMineText ||
+        (effectiveChatTheme === 'day' ? '#0F172A' : '#FFFFFF'),
+      '--custom-chat-bubble-theirs':
+        (pickedMatchesPolarity && chatSettings.bubbleTheirs) || activeThemeObj.bubbleTheirs,
       '--custom-chat-bubble-theirs-text':
-        chatSettings.bubbleTheirsText || activeThemeObj.bubbleTheirsText || '#F8FAFC',
-      '--custom-chat-header-bg': chatSettings.headerBg || activeThemeObj.headerBg,
-      '--custom-chat-input-bg': chatSettings.inputBg || activeThemeObj.inputBg,
+        (pickedMatchesPolarity && chatSettings.bubbleTheirsText) ||
+        activeThemeObj.bubbleTheirsText ||
+        (effectiveChatTheme === 'day' ? '#0F172A' : '#F8FAFC'),
+      '--custom-chat-header-bg':
+        (pickedMatchesPolarity && chatSettings.headerBg) || activeThemeObj.headerBg,
+      '--custom-chat-input-bg':
+        (pickedMatchesPolarity && chatSettings.inputBg) || activeThemeObj.inputBg,
       '--custom-chat-accent': chatSettings.accentColor || activeThemeObj.accent || '#8774E1',
     };
     return vars;
-  }, [chatSettings, activeThemeObj]);
+  }, [chatSettings, activeThemeObj, effectiveChatTheme]);
 
   const centerWallpaperStyle = useMemo(() => {
     let bg = activeThemeObj.wallpaper;
@@ -1679,7 +1700,7 @@ export default function MessengerScreen() {
         id="qimmatChatShell"
         style={shellCustomVars}
         className={`qimmat-chat-shell ${
-          chatTheme === 'day' ? 'theme-chat-day' : 'theme-chat-slate'
+          effectiveChatTheme === 'day' ? 'theme-chat-day' : 'theme-chat-slate'
         } ${mobileChatOpen ? 'mobile-chat-open' : ''} ${
           chatSettings.blurWallpaper ? 'has-wallpaper-blur' : ''
         }`}
@@ -1694,7 +1715,7 @@ export default function MessengerScreen() {
             <ChatSettingsSubview
               settings={chatSettings}
               onUpdateSettings={handleUpdateSettings}
-              chatTheme={chatTheme}
+              chatTheme={effectiveChatTheme}
               onChangeChatTheme={updateChatTheme}
               onBack={() => setLeftSubView(null)}
               onToast={showToast}
@@ -2047,21 +2068,11 @@ export default function MessengerScreen() {
                     </div>
                   </div>
 
-                  {/* O'ng tugmalar: BIS AI, Qidiruv va 3-nuqta */}
+                  {/* O'ng tugmalar: Qidiruv va 3-nuqta */}
                   <div
                     className="relative flex items-center gap-1.5"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <button
-                      type="button"
-                      id="btnOpenBisAiFromChat"
-                      onClick={() => openAiModal()}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-[12px] font-bold text-indigo-300 transition hover:bg-indigo-500/25"
-                      title="Ustoz yordamchisini ochish"
-                    >
-                      <GraduationCap size={14} />
-                      <span>Yordamchi</span>
-                    </button>
                     <button
                       type="button"
                       onClick={() => setInChatSearchOpen((prev) => !prev)}
@@ -2145,45 +2156,6 @@ export default function MessengerScreen() {
                           <ChevronRight size={15} />
                           <span>Xabarlarni tanlash</span>
                         </button>
-
-                        <button
-                          type="button"
-                          className="chat-dots-item"
-                          onClick={() => {
-                            setDotsMenuOpen(false);
-                            setConfirmDialog({
-                              type: 'clear',
-                              chatId: activeChat.id,
-                              title: 'Tarixni tozalash',
-                              message: `«${activeChat.title}» chatidagi barcha xabarlar tozalansinmi?`,
-                              confirmLabel: 'Tozalash',
-                            });
-                          }}
-                        >
-                          <Trash2 size={15} />
-                          <span>Tarixni tozalash</span>
-                        </button>
-
-                        {activeChat.id !== 'saved' && (
-                          <button
-                            type="button"
-                            className="chat-dots-item danger"
-                            onClick={() => {
-                              setDotsMenuOpen(false);
-                              setConfirmDialog({
-                                type: 'deleteChat',
-                                chatId: activeChat.id,
-                                folderKey: activeChat.folder || msgTabType,
-                                title: "Chatni o'chirish",
-                                message: `«${activeChat.title}» chati ro'yxatdan o'chirilsinmi?`,
-                                confirmLabel: "O'chirish",
-                              });
-                            }}
-                          >
-                            <Trash2 size={15} />
-                            <span>Chatni o&apos;chirish</span>
-                          </button>
-                        )}
                       </div>
                     )}
                   </div>
@@ -2263,15 +2235,6 @@ export default function MessengerScreen() {
                     setFullProfileOpen(false);
                   }}
                   onToggleMute={toggleChatMute}
-                  onRequestClearHistory={(chatId) =>
-                    setConfirmDialog({
-                      type: 'clear',
-                      chatId,
-                      title: 'Tarixni tozalash',
-                      message: 'Barcha yozishmalarni tozalashni tasdiqlaysizmi?',
-                      confirmLabel: 'Tozalash',
-                    })
-                  }
                   onUpdateGroupPhoto={(chatId, dataUrl) => {
                     setGroupPhotosMap((prev) => ({ ...prev, [chatId]: dataUrl }));
                     showToast('Guruh rasmi yangilandi');
@@ -2898,27 +2861,6 @@ export default function MessengerScreen() {
             toggleChatUnread(id);
             setChatItemMenu(null);
           }}
-          onClearHistory={(id) => {
-            setChatItemMenu(null);
-            setConfirmDialog({
-              type: 'clear',
-              chatId: id,
-              title: 'Tarixni tozalash',
-              message: 'Ushbu chatdagi barcha xabarlar tozalansinmi?',
-              confirmLabel: 'Tozalash',
-            });
-          }}
-          onDeleteChat={(id, folderKey) => {
-            setChatItemMenu(null);
-            setConfirmDialog({
-              type: 'deleteChat',
-              chatId: id,
-              folderKey,
-              title: "Chatni o'chirish",
-              message: "Ushbu chatni ro'yxatdan o'chirishni tasdiqlaysizmi?",
-              confirmLabel: "O'chirish",
-            });
-          }}
         />
 
         <MediaUploadPreviewModal
@@ -2970,10 +2912,6 @@ export default function MessengerScreen() {
               deleteMessagesInChat(confirmDialog.chatId, confirmDialog.indices, scope);
               setSelectMode(false);
               setSelectedIndices([]);
-            } else if (confirmDialog.type === 'clear') {
-              clearChatHistory(confirmDialog.chatId);
-            } else if (confirmDialog.type === 'deleteChat') {
-              deleteChat(confirmDialog.chatId, confirmDialog.folderKey);
             }
             setConfirmDialog(null);
           }}

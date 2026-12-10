@@ -1333,7 +1333,7 @@ function pluralRu(n: number, one: string, few: string, many: string): string {
 function translateCore(core: string, lang: AppLanguage): string {
   // 1. Exact full-string dictionary match wins immediately
   const exactFull = NORMALIZED_DICT.get(normalizeLookupKey(core));
-  if (exactFull) return exactFull[lang];
+  if (exactFull && lang !== 'uz') return exactFull[lang];
 
   // 2. For compound UI strings joined by " • " or " · ", translate each segment recursively
   if (/\s[•·]\s/.test(core)) {

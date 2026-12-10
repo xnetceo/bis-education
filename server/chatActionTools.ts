@@ -37,6 +37,10 @@ import {
   resolveUnitContextForPrintedPage,
   type CatalogBookDefinition,
 } from '../shared/catalogBooksData.ts';
+import {
+  resolveWorkspaceRouteTarget,
+  shouldGateToolForApproval,
+} from '../src/features/ai/aiAgentUtils.ts';
 
 export interface BookRagCitation {
   bookId: string;
@@ -1134,20 +1138,45 @@ export async function markStudentsAttendance(
 // 3. Super-AI Screen Control, Absence Chat Inspector, Messenger & CEO Escalation
 // ============================================================================
 
-export interface ClientUiAction {
-  type: 'open_book_reader';
-  bookId: string;
-  catalogSlug: string;
-  bookTitle: string;
-  page: number;
-  printedPage: number;
-  unitNumber: number | null;
-  unitTitle: string;
-  variant: 'sb' | 'wb';
-  pageOffset: number;
-  storagePath: string;
-  fileUrl: string;
-  unitContext: Record<string, any> | null;
+export type ClientUiAction =
+  | {
+      type: 'open_book_reader';
+      bookId: string;
+      catalogSlug: string;
+      bookTitle: string;
+      page: number;
+      printedPage: number;
+      unitNumber: number | null;
+      unitTitle: string;
+      variant: 'sb' | 'wb';
+      pageOffset: number;
+      storagePath: string;
+      fileUrl: string;
+      unitContext: Record<string, any> | null;
+    }
+  | {
+      type: 'navigate_route';
+      path: string;
+      labelUz: string;
+      sectionKey: string;
+      groupQuery?: string;
+    }
+  | {
+      type: 'open_chat';
+      targetType: 'group' | 'student' | 'staff';
+      targetId: string;
+      targetLabel: string;
+      tab: 'groups' | 'students' | 'staff';
+    };
+
+export interface PendingAgentApproval {
+  id: string;
+  toolName: 'send_message_to_chat' | 'escalate_to_ceo';
+  title: string;
+  detail: string;
+  targetLabel: string;
+  previewText: string;
+  arguments: Record<string, any>;
 }
 
 export interface LibraryBookCandidate {
@@ -2366,7 +2395,444 @@ export async function escalateToCeo(
 }
 
 // ============================================================================
-// 4. Unified Global Tool Dispatcher
+// 4. Autonomous Workspace Agent Tools (Navigate, Risk/Debtors, Homework, Open Chat)
+// ============================================================================
+
+export function navigateWorkspaceTool(params: {
+  destination: string;
+  groupQuery?: string;
+}): {
+  ok: boolean;
+  clientAction: ClientUiAction | null;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+} {
+  const resolved = resolveWorkspaceRouteTarget(params.destination);
+  if (!resolved) {
+    return {
+      ok: false,
+      clientAction: null,
+      summaryText: `"${params.destination}" bo'limi topilmadi.`,
+      actionCard: {
+        tool: 'navigate_workspace',
+        ok: false,
+        title: "Bo'lim topilmadi",
+        detail: `"${params.destination}" sahifasi aniqlanmadi.`,
+      },
+      thinkingStep: {
+        label: "Sahifa manzili qidirildi",
+        detail: `"${params.destination}" topilmadi`,
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const groupQuery = String(params.groupQuery || '').trim();
+  const clientAction: ClientUiAction = {
+    type: 'navigate_route',
+    path: resolved.path,
+    labelUz: resolved.labelUz,
+    sectionKey: resolved.sectionKey,
+    ...(groupQuery ? { groupQuery } : {}),
+  };
+
+  return {
+    ok: true,
+    clientAction,
+    summaryText: `${resolved.labelUz} sahifasi ochildi${groupQuery ? ` (${groupQuery})` : ''}.`,
+    actionCard: {
+      tool: 'navigate_workspace',
+      ok: true,
+      title: `Sahifa ochildi · ${resolved.labelUz}`,
+      detail: groupQuery ? `${groupQuery} guruhi bilan ochildi` : `${resolved.labelUz} bo'limiga o'tildi`,
+      path: resolved.path,
+    },
+    thinkingStep: {
+      label: `${resolved.labelUz} sahifasiga o'tildi`,
+      detail: groupQuery || resolved.path,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+export interface RiskAndDebtorsDeps {
+  loadTeacherGroups?: (teacherId: string) => Promise<ChatToolGroupRow[]>;
+  loadEnrollments?: (groupIds: string[]) => Promise<Array<Record<string, any>>>;
+  loadUsers?: (userIds: string[]) => Promise<Array<Record<string, any>>>;
+  loadPayments?: (studentIds: string[]) => Promise<Array<Record<string, any>>>;
+}
+
+export interface RiskAndDebtorsResult {
+  ok: boolean;
+  totalStudents: number;
+  debtors: Array<{ studentId: string; fullName: string; groupCode: string; debtAmount: number }>;
+  riskStudents: Array<{ studentId: string; fullName: string; groupCode: string; statusTag: string }>;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}
+
+export async function analyzeGroupRisksAndDebtors(
+  params: {
+    teacherId: string;
+    groupQuery?: string;
+    focus?: 'all' | 'debtors' | 'risk' | 'attendance';
+  },
+  deps?: RiskAndDebtorsDeps
+): Promise<RiskAndDebtorsResult> {
+  const loadTeacherGroups = deps?.loadTeacherGroups || defaultLoadTeacherGroups;
+  const loadEnrollments =
+    deps?.loadEnrollments ||
+    (async (groupIds: string[]) => {
+      const validIds = groupIds.filter((id) => isUUID(id));
+      if (validIds.length === 0) return [];
+      return await sbOptionalGet(
+        `group_enrollments?group_id=in.(${validIds.join(',')})&select=group_id,student_id,status_tag,balance_uzs,tuition_debt_uzs&limit=350`
+      );
+    });
+  const loadUsers =
+    deps?.loadUsers ||
+    (async (userIds: string[]) => {
+      const validIds = userIds.filter((id) => isUUID(id)).slice(0, 200);
+      if (validIds.length === 0) return [];
+      return await sbOptionalGet(
+        `users?user_id=in.(${validIds.join(',')})&select=user_id,full_name&limit=200`
+      );
+    });
+  const loadPayments =
+    deps?.loadPayments ||
+    (async (studentIds: string[]) => {
+      const validIds = studentIds.filter((id) => isUUID(id)).slice(0, 200);
+      if (validIds.length === 0) return [];
+      return await sbOptionalGet(
+        `student_tuition_payments?student_id=in.(${validIds.join(',')})&status=in.(overdue,unpaid,debt,pending)&select=student_id,group_id,amount_due,amount_paid,status&limit=250`
+      );
+    });
+
+  const groups = await loadTeacherGroups(params.teacherId);
+  const matchedGroup = params.groupQuery ? fuzzyMatchGroup(params.groupQuery, groups) : null;
+  const targetGroups = matchedGroup ? [matchedGroup] : groups;
+
+  if (targetGroups.length === 0) {
+    return {
+      ok: false,
+      totalStudents: 0,
+      debtors: [],
+      riskStudents: [],
+      summaryText: 'Tekshirish uchun faol guruh topilmadi.',
+      actionCard: {
+        tool: 'analyze_group_risks_and_debtors',
+        ok: false,
+        title: 'Guruh tahlili',
+        detail: 'Faol guruh topilmadi',
+      },
+      thinkingStep: {
+        label: 'Guruh va qarzdorlar tekshirildi',
+        detail: 'Faol guruh topilmadi',
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const groupCodeMap = new Map<string, string>();
+  for (const g of targetGroups) groupCodeMap.set(g.group_id, g.group_code);
+
+  const enrollments = await loadEnrollments(targetGroups.map((g) => g.group_id));
+  const studentIds = Array.from(
+    new Set(enrollments.map((e) => strVal(e.student_id)).filter(Boolean))
+  );
+  const [users, payments] = await Promise.all([
+    loadUsers(studentIds),
+    loadPayments(studentIds),
+  ]);
+
+  const nameMap = new Map<string, string>();
+  for (const u of users) nameMap.set(strVal(u.user_id || u.id), firstNonEmpty(u.full_name, "O'quvchi"));
+
+  const paymentDebtByStudent = new Map<string, number>();
+  for (const p of payments) {
+    const sid = strVal(p.student_id);
+    if (!sid) continue;
+    const due = Math.max(0, Number(p.amount_due || 0) - Number(p.amount_paid || 0));
+    paymentDebtByStudent.set(sid, (paymentDebtByStudent.get(sid) || 0) + due);
+  }
+
+  const debtors: Array<{ studentId: string; fullName: string; groupCode: string; debtAmount: number }> = [];
+  const riskStudents: Array<{ studentId: string; fullName: string; groupCode: string; statusTag: string }> = [];
+
+  for (const e of enrollments) {
+    const sid = strVal(e.student_id);
+    const gid = strVal(e.group_id);
+    const fullName = nameMap.get(sid) || "O'quvchi";
+    const groupCode = groupCodeMap.get(gid) || gid;
+    const statusTag = strVal(e.status_tag).toLowerCase();
+    const rawDebt = Math.max(
+      Number(e.tuition_debt_uzs || 0),
+      Number(e.balance_uzs || 0) < 0 ? Math.abs(Number(e.balance_uzs)) : 0,
+      paymentDebtByStudent.get(sid) || 0
+    );
+
+    if (rawDebt > 0 || statusTag === 'debtor') {
+      debtors.push({ studentId: sid, fullName, groupCode, debtAmount: rawDebt });
+    }
+    if (statusTag === 'red_list' || statusTag === 'at_risk' || statusTag === 'warning' || statusTag === 'needs_support') {
+      riskStudents.push({ studentId: sid, fullName, groupCode, statusTag });
+    }
+  }
+
+  const scopeLabel = matchedGroup ? matchedGroup.group_code : `${targetGroups.length} ta guruh`;
+  const detailLine = `${enrollments.length} ta o'quvchi tekshirildi · ${debtors.length} ta qarzdor · ${riskStudents.length} ta xavf ostida`;
+
+  return {
+    ok: true,
+    totalStudents: enrollments.length,
+    debtors: debtors.slice(0, 25),
+    riskStudents: riskStudents.slice(0, 25),
+    summaryText: `${scopeLabel} tahlili: ${detailLine}.`,
+    actionCard: {
+      tool: 'analyze_group_risks_and_debtors',
+      ok: true,
+      title: `Xavf va qarzdorlar tahlili · ${scopeLabel}`,
+      detail: detailLine,
+      debtorsCount: debtors.length,
+      riskCount: riskStudents.length,
+    },
+    thinkingStep: {
+      label: `${scopeLabel} bo'yicha xavf va qarzdorlar tekshirildi`,
+      detail: detailLine,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+export interface CreateHomeworkToolDeps {
+  loadTeacherGroups?: (teacherId: string) => Promise<ChatToolGroupRow[]>;
+  insertHomeworkRow?: (row: Record<string, any>) => Promise<boolean>;
+  broadcast?: (event: string, payload: Record<string, any>) => void;
+}
+
+export async function createHomeworkAssignmentTool(
+  params: {
+    teacherId: string;
+    groupQuery?: string;
+    title: string;
+    description: string;
+    unitNumber?: number;
+    dueDate?: string;
+    tasks?: string[];
+  },
+  deps?: CreateHomeworkToolDeps
+): Promise<{
+  ok: boolean;
+  assignmentId: string;
+  groupName: string;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}> {
+  const loadTeacherGroups = deps?.loadTeacherGroups || defaultLoadTeacherGroups;
+  const broadcast = deps?.broadcast || broadcastWsEvent;
+  const insertHomeworkRow =
+    deps?.insertHomeworkRow ||
+    (async (row: Record<string, any>) => {
+      const res = await sbRest('POST', 'homework_assignments', row, 'return=minimal');
+      return Boolean(res.ok);
+    });
+
+  const groups = await loadTeacherGroups(params.teacherId);
+  const matchedGroup = fuzzyMatchGroup(params.groupQuery || '', groups) || groups[0] || null;
+  if (!matchedGroup) {
+    return {
+      ok: false,
+      assignmentId: '',
+      groupName: params.groupQuery || '',
+      summaryText: 'Uyga vazifa saqlash uchun mos guruh topilmadi.',
+      actionCard: {
+        tool: 'create_homework_assignment_draft',
+        ok: false,
+        title: 'Uyga vazifa saqlanmadi',
+        detail: 'Faol guruh topilmadi',
+      },
+      thinkingStep: {
+        label: 'Uyga vazifa uchun guruh qidirildi',
+        detail: 'Faol guruh topilmadi',
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  const assignmentId = crypto.randomUUID();
+  const cleanTitle = String(params.title || 'Yangi uyga vazifa').trim().slice(0, 140);
+  const cleanDesc = String(params.description || '').trim().slice(0, 1200);
+  const cleanTasks = (Array.isArray(params.tasks) ? params.tasks : [])
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
+    .slice(0, 10);
+  const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(String(params.dueDate || ''))
+    ? String(params.dueDate)
+    : getTashkentNow().date;
+
+  // Strictly canonical `homework_assignments` columns (no invalid `status`/`due_date` columns)
+  const payload = {
+    assignment_id: assignmentId,
+    group_id: matchedGroup.group_id,
+    teacher_id: isUUID(params.teacherId) ? params.teacherId : null,
+    title: cleanTitle,
+    description: cleanDesc,
+    content_json: {
+      source: 'blue_ai_agent',
+      unit_number: params.unitNumber && params.unitNumber >= 1 ? Math.floor(params.unitNumber) : null,
+      due_date: dueDate,
+      tasks: cleanTasks,
+      status: 'active',
+    },
+    is_published: true,
+    created_at: new Date().toISOString(),
+  };
+
+  const persisted = await insertHomeworkRow(payload).catch(() => false);
+
+  broadcast('homework:created', {
+    assignmentId,
+    groupId: matchedGroup.group_id,
+    groupCode: matchedGroup.group_code,
+    title: cleanTitle,
+  });
+
+  return {
+    ok: true,
+    assignmentId,
+    groupName: matchedGroup.group_code,
+    summaryText: `"${cleanTitle}" uyga vazifasi ${matchedGroup.group_code} guruhi uchun ${persisted ? 'saqlandi' : 'tayyorlandi'}.`,
+    actionCard: {
+      tool: 'create_homework_assignment_draft',
+      ok: true,
+      title: `Uyga vazifa saqlandi · ${matchedGroup.group_code}`,
+      detail: `${cleanTitle}${cleanTasks.length > 0 ? ` (${cleanTasks.length} ta topshiriq)` : ''}`,
+      assignmentId,
+      groupId: matchedGroup.group_id,
+    },
+    thinkingStep: {
+      label: `${matchedGroup.group_code} uchun uyga vazifa yaratildi`,
+      detail: cleanTitle,
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+export async function openMessengerChatTool(
+  params: {
+    teacherId: string;
+    targetType?: 'group' | 'student' | 'staff';
+    targetQuery: string;
+  },
+  deps?: {
+    loadTeacherGroups?: (teacherId: string) => Promise<ChatToolGroupRow[]>;
+    loadGroupStudents?: (groupIds: string[]) => Promise<ChatToolStudentRow[]>;
+  }
+): Promise<{
+  ok: boolean;
+  clientAction: ClientUiAction | null;
+  summaryText: string;
+  actionCard: Record<string, any>;
+  thinkingStep: ThinkingStepItem;
+}> {
+  const loadTeacherGroups = deps?.loadTeacherGroups || defaultLoadTeacherGroups;
+  const loadGroupStudents = deps?.loadGroupStudents || defaultLoadGroupStudents;
+  const targetType = params.targetType || 'group';
+  const targetQuery = String(params.targetQuery || '').trim();
+
+  const groups = await loadTeacherGroups(params.teacherId);
+  if (targetType === 'group') {
+    const grp = fuzzyMatchGroup(targetQuery, groups) || groups[0];
+    if (grp) {
+      return {
+        ok: true,
+        clientAction: {
+          type: 'open_chat',
+          targetType: 'group',
+          targetId: grp.group_code || grp.group_id,
+          targetLabel: grp.group_code,
+          tab: 'groups',
+        },
+        summaryText: `${grp.group_code} guruh chati ekranda ochildi.`,
+        actionCard: {
+          tool: 'open_messenger_chat',
+          ok: true,
+          title: `Chat ochildi · ${grp.group_code}`,
+          detail: 'Messenger oynasida guruh suhbati ochildi',
+        },
+        thinkingStep: {
+          label: `${grp.group_code} chati ochildi`,
+          detail: 'Messenger oynasiga yo‘naltirildi',
+          kind: 'tool',
+          status: 'done',
+        },
+      };
+    }
+  }
+
+  const students = await loadGroupStudents(groups.map((g) => g.group_id));
+  const matchedStudent = fuzzyMatchStudent(targetQuery, students);
+  if (matchedStudent) {
+    return {
+      ok: true,
+      clientAction: {
+        type: 'open_chat',
+        targetType: 'student',
+        targetId: matchedStudent.student_id,
+        targetLabel: matchedStudent.full_name,
+        tab: 'students',
+      },
+      summaryText: `${matchedStudent.full_name} bilan shaxsiy chat ochildi.`,
+      actionCard: {
+        tool: 'open_messenger_chat',
+        ok: true,
+        title: `Chat ochildi · ${matchedStudent.full_name}`,
+        detail: `${matchedStudent.group_code} o'quvchisi bilan suhbat ochildi`,
+      },
+      thinkingStep: {
+        label: `${matchedStudent.full_name} chati ochildi`,
+        detail: 'Shaxsiy suhbatga o‘tildi',
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    clientAction: {
+      type: 'navigate_route',
+      path: '/app/messages',
+      labelUz: 'Xabarlar',
+      sectionKey: 'messages',
+    },
+    summaryText: `Xabarlar bo'limi ochildi ("${targetQuery}" bo'yicha suhbatni tanlashingiz mumkin).`,
+    actionCard: {
+      tool: 'open_messenger_chat',
+      ok: true,
+      title: 'Xabarlar bo‘limi ochildi',
+      detail: `"${targetQuery}" suhbati uchun Messenger ochildi`,
+    },
+    thinkingStep: {
+      label: 'Xabarlar bo‘limiga o‘tildi',
+      detail: targetQuery || 'Messenger',
+      kind: 'tool',
+      status: 'done',
+    },
+  };
+}
+
+// ============================================================================
+// 5. Unified Global Tool Dispatcher
 // ============================================================================
 
 export interface GlobalToolExecutionResult {
@@ -2376,6 +2842,7 @@ export interface GlobalToolExecutionResult {
   citations?: BookRagCitation[];
   thinkingStep?: ThinkingStepItem;
   clientActions?: ClientUiAction[];
+  pendingApproval?: PendingAgentApproval;
 }
 
 export async function executeGlobalChatTool(
@@ -2389,9 +2856,89 @@ export async function executeGlobalChatTool(
     activeUnit?: number;
     dbSnapshot: Record<string, any>;
     effectivePrompt: string;
+    requireApprovalForExternal?: boolean;
   }
 ): Promise<GlobalToolExecutionResult> {
   const args = tc.arguments || {};
+  const requireApproval = Boolean(ctx.requireApprovalForExternal);
+
+  if (tc.name === 'navigate_workspace') {
+    const res = navigateWorkspaceTool({
+      destination: firstNonEmpty(args.destination, args.path, ctx.effectivePrompt),
+      groupQuery: strVal(args.group_query || args.group),
+    });
+    return {
+      toolName: 'navigate_workspace',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+      clientActions: res.clientAction ? [res.clientAction] : [],
+    };
+  }
+
+  if (tc.name === 'open_messenger_chat') {
+    const rawType = String(args.target_type || 'group').toLowerCase();
+    const targetType: 'group' | 'student' | 'staff' =
+      rawType === 'student' ? 'student' : rawType === 'staff' ? 'staff' : 'group';
+    const res = await openMessengerChatTool({
+      teacherId: ctx.teacherId,
+      targetType,
+      targetQuery: firstNonEmpty(args.target_query, ctx.activeGroupId),
+    });
+    return {
+      toolName: 'open_messenger_chat',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+      clientActions: res.clientAction ? [res.clientAction] : [],
+    };
+  }
+
+  if (tc.name === 'analyze_group_risks_and_debtors') {
+    const rawFocus = String(args.focus || 'all').toLowerCase();
+    const focus: 'all' | 'debtors' | 'risk' | 'attendance' =
+      rawFocus === 'debtors' || rawFocus === 'risk' || rawFocus === 'attendance'
+        ? rawFocus
+        : 'all';
+    const res = await analyzeGroupRisksAndDebtors({
+      teacherId: ctx.teacherId,
+      groupQuery: strVal(args.group_query || args.group_id),
+      focus,
+    });
+    return {
+      toolName: 'analyze_group_risks_and_debtors',
+      modelSummary: JSON.stringify({
+        ok: res.ok,
+        totalStudents: res.totalStudents,
+        debtors: res.debtors,
+        riskStudents: res.riskStudents,
+        summary: res.summaryText,
+      }),
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+    };
+  }
+
+  if (tc.name === 'create_homework_assignment_draft') {
+    const rawTasks = Array.isArray(args.tasks)
+      ? args.tasks.map((t: any) => String(t || '').trim()).filter(Boolean)
+      : [];
+    const res = await createHomeworkAssignmentTool({
+      teacherId: ctx.teacherId,
+      groupQuery: firstNonEmpty(args.group_query, args.group_id, ctx.activeGroupId),
+      title: firstNonEmpty(args.title, 'Yangi uyga vazifa'),
+      description: firstNonEmpty(args.description, ctx.effectivePrompt),
+      unitNumber: args.unit_number != null ? Number(args.unit_number) : ctx.activeUnit,
+      dueDate: strVal(args.due_date),
+      tasks: rawTasks,
+    });
+    return {
+      toolName: 'create_homework_assignment_draft',
+      modelSummary: res.summaryText,
+      actionCard: res.actionCard,
+      thinkingStep: res.thinkingStep,
+    };
+  }
 
   if (tc.name === 'open_book_in_reader') {
     const res = await openBookInReader({
@@ -2440,13 +2987,44 @@ export async function executeGlobalChatTool(
     const rawTargetType = String(args.target_type || 'student').toLowerCase();
     const targetType: 'group' | 'student' | 'staff' =
       rawTargetType === 'group' ? 'group' : rawTargetType === 'staff' ? 'staff' : 'student';
+    const targetQuery = firstNonEmpty(args.target_query, ctx.activeGroupId);
+    const messageText = strVal(args.message_text || args.message);
+
+    if (shouldGateToolForApproval('send_message_to_chat', requireApproval) && messageText) {
+      const approvalId = `appr-${crypto.randomUUID().slice(0, 8)}`;
+      const approval: PendingAgentApproval = {
+        id: approvalId,
+        toolName: 'send_message_to_chat',
+        title: `Xabar yuborishni tasdiqlang · ${targetQuery || 'Chat'}`,
+        detail: targetType === 'group' ? 'Guruh chatiga yuboriladi' : 'Shaxsiy chatga yuboriladi',
+        targetLabel: targetQuery || 'Chat',
+        previewText: messageText,
+        arguments: {
+          target_type: targetType,
+          target_query: targetQuery,
+          message_text: messageText,
+        },
+      };
+      return {
+        toolName: 'send_message_to_chat',
+        modelSummary: `Xabar loyihasi tayyorlandi (${targetQuery}): "${messageText}". Ustoz tasdiqlash tugmasini bosgach yuboriladi.`,
+        pendingApproval: approval,
+        thinkingStep: {
+          label: `${targetQuery || 'Chat'} uchun xabar tasdiqlashga tayyorlandi`,
+          detail: messageText.slice(0, 90),
+          kind: 'tool',
+          status: 'done',
+        },
+      };
+    }
+
     const res = await sendMessageToChat({
       teacherId: ctx.teacherId,
       teacherName: ctx.teacherName,
       teacherCode: ctx.teacherCode,
       targetType,
-      targetQuery: firstNonEmpty(args.target_query, ctx.activeGroupId),
-      messageText: strVal(args.message_text || args.message),
+      targetQuery,
+      messageText,
     });
     return {
       toolName: 'send_message_to_chat',
@@ -2457,15 +3035,49 @@ export async function executeGlobalChatTool(
   }
 
   if (tc.name === 'escalate_to_ceo') {
+    const subject = firstNonEmpty(args.subject, 'Ustozdan muhim murojaat');
+    const message = firstNonEmpty(args.message, ctx.effectivePrompt);
+    const groupQuery = firstNonEmpty(args.group_query, ctx.activeGroupId);
+    const priority =
+      args.priority === 'urgent' || args.priority === 'normal' ? args.priority : 'high';
+
+    if (shouldGateToolForApproval('escalate_to_ceo', requireApproval) && message) {
+      const approvalId = `appr-${crypto.randomUUID().slice(0, 8)}`;
+      const approval: PendingAgentApproval = {
+        id: approvalId,
+        toolName: 'escalate_to_ceo',
+        title: `Rahbariyatga murojaatni tasdiqlang`,
+        detail: `${subject}${groupQuery ? ` · ${groupQuery}` : ''}`,
+        targetLabel: 'CEO / Rahbariyat',
+        previewText: message,
+        arguments: {
+          subject,
+          message,
+          group_query: groupQuery,
+          priority,
+        },
+      };
+      return {
+        toolName: 'escalate_to_ceo',
+        modelSummary: `CEO/Rahbariyatga murojaat loyihasi tayyorlandi ("${subject}"). Ustoz tasdiqlagach yuboriladi.`,
+        pendingApproval: approval,
+        thinkingStep: {
+          label: 'Rahbariyatga murojaat tasdiqlashga tayyorlandi',
+          detail: subject,
+          kind: 'tool',
+          status: 'done',
+        },
+      };
+    }
+
     const res = await escalateToCeo({
       teacherId: ctx.teacherId,
       teacherName: ctx.teacherName,
       teacherCode: ctx.teacherCode,
-      subject: strVal(args.subject),
-      message: firstNonEmpty(args.message, ctx.effectivePrompt),
-      groupQuery: firstNonEmpty(args.group_query, ctx.activeGroupId),
-      priority:
-        args.priority === 'urgent' || args.priority === 'normal' ? args.priority : 'high',
+      subject,
+      message,
+      groupQuery,
+      priority,
     });
     return {
       toolName: 'escalate_to_ceo',

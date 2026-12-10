@@ -14,11 +14,14 @@ import {
   Mic,
   Pause,
   Play,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { getInitials } from '../messengerConstants';
 import { uploadPlatformFile } from '../../../services/nvidiaAiService';
+import {
+  extractStoragePath,
+  resolveAuthenticatedMediaUrl,
+} from '../../../services/chatMediaCache';
 import {
   extractLinksFromMessages,
   formatGroupPresenceLabel,
@@ -31,7 +34,6 @@ export default function MessengerFullProfile({
   messages,
   onClose,
   onToggleMute,
-  onRequestClearHistory,
   onUpdateGroupPhoto,
   onOpenImage,
   onSelectDirectChat,
@@ -60,7 +62,7 @@ export default function MessengerFullProfile({
     ...safeMessages
       .filter((m) => (m.isPhoto || m.photoUrl) && !(sharedMedia?.photos || []).some((p) => p.url === (m.photoUrl || m.mediaUrl)))
       .map((m) => ({
-        url: m.photoUrl || m.mediaUrl,
+        url: resolveAuthenticatedMediaUrl(m.photoUrl || m.mediaUrl, extractStoragePath(m)),
         title: m.photoTitle || m.fileName || 'Rasm',
       })),
   ].filter((p) => Boolean(p?.url));
@@ -72,7 +74,7 @@ export default function MessengerFullProfile({
       .map((m) => ({
         name: m.docName || m.fileName || 'Hujjat',
         size: m.docSize || '',
-        url: m.docUrl || m.mediaUrl || '',
+        url: resolveAuthenticatedMediaUrl(m.docUrl || m.mediaUrl || '', extractStoragePath(m)),
         date: m.date || m.time || '',
       })),
   ];
@@ -84,7 +86,7 @@ export default function MessengerFullProfile({
     ...safeMessages
       .filter((m) => m.isVoice && !(sharedMedia?.voices || []).some((v) => v.src && v.src === (m.voiceSrc || m.audioUrl || m.mediaUrl)))
       .map((m) => ({
-        src: m.voiceSrc || m.audioUrl || m.mediaUrl || '',
+        src: resolveAuthenticatedMediaUrl(m.voiceSrc || m.audioUrl || m.mediaUrl || '', extractStoragePath(m)),
         dur: m.voiceDur || m.voiceDuration || '0:05',
         date: m.date || m.time || '',
         sender: m.sender || chat.title,
@@ -206,8 +208,8 @@ export default function MessengerFullProfile({
           <p className="tg-prof-status">{subStatus}</p>
         </div>
 
-        {/* 3 ta toza tugma */}
-        <div className="tg-prof-actions-grid">
+        {/* 2 ta toza tugma */}
+        <div className="tg-prof-actions-grid" style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}>
           <button
             type="button"
             onClick={() => {
@@ -227,15 +229,6 @@ export default function MessengerFullProfile({
           >
             {isMuted ? <BellOff size={19} /> : <Bell size={19} />}
             <span>{isMuted ? 'Ovozini yoqish' : 'Sukut qilish'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onRequestClearHistory(chat.id)}
-            className="tg-prof-action-tile is-danger"
-          >
-            <Trash2 size={19} />
-            <span>Tozalash</span>
           </button>
         </div>
 

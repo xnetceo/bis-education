@@ -20,7 +20,7 @@ import {
   resolveDirectSupabaseConfig,
   verifyBearerDirectSupabase,
 } from './server/supabaseFallback.ts';
-import { sbRest as sbUnifiedRest } from './server/supabaseFallbackHelpers.ts';
+import { isUUID, sbRest as sbUnifiedRest } from './server/supabaseFallbackHelpers.ts';
 import { ensureAuxiliaryTablesOnce } from './server/pgFallback.ts';
 import { startNotificationScheduler } from './server/notificationScheduler.ts';
 import { closeNodeWsHub, handleNodeWsUpgrade } from './server/wsHub.ts';
@@ -30,7 +30,15 @@ import {
   normalizeR2Prefix,
   testR2Roundtrip,
   uploadBufferToR2Detailed,
+  uploadExactDedupBufferToR2,
 } from './server/r2Storage.ts';
+import {
+  buildDedupObjectKey,
+  buildPermanentMediaStreamUrl,
+  computeBufferSha256Hex,
+  lookupMediaBlobBySha256,
+  recordMediaBlob,
+} from './server/mediaDedupService.ts';
 import {
   initAiEngineBridge,
   stopAiEngineServer,
@@ -64,7 +72,12 @@ import {
 import {
   executeGlobalChatTool,
   searchAllBooksRag,
+  type PendingAgentApproval,
 } from './server/chatActionTools.ts';
+import {
+  buildSuggestedFollowUps,
+  classifyAutoAgentMode,
+} from './src/features/ai/aiAgentUtils.ts';
 import {
   registerLiveLessonRoutes,
   startLiveLessonAutoFinishScheduler,
@@ -888,55 +901,96 @@ async function startServer() {
             ? `${(buf.length / (1024 * 1024)).toFixed(1)} MB`
             : `${Math.max(1, Math.round(buf.length / 1024))} KB`;
 
-        // Primary: Cloudflare R2 Object Storage
+        const sha256 = computeBufferSha256Hex(buf);
+        const existingBlob = await lookupMediaBlobBySha256(sha256);
+        if (existingBlob?.storagePath) {
+          const streamUrl = buildPermanentMediaStreamUrl(existingBlob.storagePath);
+          res.json({
+            ok: true,
+            deduplicated: true,
+            sha256,
+            url: streamUrl,
+            signedUrl: streamUrl,
+            storage: 'r2',
+            storage_path: existingBlob.storagePath,
+            storagePath: existingBlob.storagePath,
+            bucket: existingBlob.bucket,
+            objectPath: existingBlob.storagePath,
+            fileName: decodedName || existingBlob.originalName || storedName,
+            mimeType: existingBlob.mimeType || detectedMime,
+            sizeBytes: existingBlob.sizeBytes || buf.length,
+            sizeLabel,
+          });
+          return;
+        }
+
+        // Primary: Cloudflare R2 Content-Addressable Object Storage
         if (isR2Configured()) {
           const r2Prefix = normalizeR2Prefix(targetBucket);
-          const r2Uploaded = await uploadBufferToR2Detailed({
-            prefix: r2Prefix,
-            ownerFolder,
-            fileName: decodedName || storedName,
+          const dedupObjectKey = buildDedupObjectKey(r2Prefix, sha256, ext);
+          const r2Uploaded = await uploadExactDedupBufferToR2({
+            objectKey: dedupObjectKey,
             contentType: detectedMime || 'application/octet-stream',
             buffer: buf,
             expiresInSeconds: 7 * 24 * 3600,
           });
           if (r2Uploaded?.ok && r2Uploaded?.storagePath) {
-            const signedUrl =
-              r2Uploaded.signedUrl ||
-              (await getR2PresignedUrl(r2Uploaded.storagePath, 7 * 24 * 3600));
-            if (signedUrl) {
-              res.json({
-                ok: true,
-                url: signedUrl,
-                signedUrl,
-                storage: 'r2',
-                storage_path: r2Uploaded.storagePath,
-                storagePath: r2Uploaded.storagePath,
-                bucket: r2Prefix,
-                objectPath: r2Uploaded.storagePath,
-                fileName: decodedName || storedName,
-                mimeType: detectedMime,
-                sizeBytes: buf.length,
-                sizeLabel,
-              });
-              return;
-            }
+            await recordMediaBlob({
+              sha256,
+              storagePath: r2Uploaded.storagePath,
+              bucket: r2Prefix,
+              mimeType: detectedMime || 'application/octet-stream',
+              sizeBytes: buf.length,
+              originalName: decodedName || storedName,
+              uploadedBy: String(user.uuid || user.user_id || ''),
+            });
+            const streamUrl = buildPermanentMediaStreamUrl(r2Uploaded.storagePath);
+            res.json({
+              ok: true,
+              deduplicated: false,
+              sha256,
+              url: streamUrl,
+              signedUrl: streamUrl,
+              storage: 'r2',
+              storage_path: r2Uploaded.storagePath,
+              storagePath: r2Uploaded.storagePath,
+              bucket: r2Prefix,
+              objectPath: r2Uploaded.storagePath,
+              fileName: decodedName || storedName,
+              mimeType: detectedMime,
+              sizeBytes: buf.length,
+              sizeLabel,
+            });
+            return;
           }
         }
 
         // Secondary Fallback: Supabase Storage
         const supaUploaded = await uploadBufferToSupabaseStorage({
           bucket: targetBucket,
-          objectPath,
+          objectPath: `sha256/${sha256}${ext}`,
           contentType: detectedMime || 'application/octet-stream',
           buffer: buf,
         });
 
         if (supaUploaded?.publicUrl) {
           const fullStoragePath = `${supaUploaded.bucket}/${supaUploaded.objectPath}`;
+          await recordMediaBlob({
+            sha256,
+            storagePath: fullStoragePath,
+            bucket: supaUploaded.bucket,
+            mimeType: detectedMime || 'application/octet-stream',
+            sizeBytes: buf.length,
+            originalName: decodedName || storedName,
+            uploadedBy: String(user.uuid || user.user_id || ''),
+          });
+          const streamUrl = buildPermanentMediaStreamUrl(fullStoragePath);
           res.json({
             ok: true,
-            url: supaUploaded.publicUrl,
-            signedUrl: supaUploaded.publicUrl,
+            deduplicated: false,
+            sha256,
+            url: streamUrl,
+            signedUrl: streamUrl,
             storage: 'supabase',
             storage_path: fullStoragePath,
             storagePath: fullStoragePath,
@@ -1008,6 +1062,9 @@ async function startServer() {
       const conversationId = String(body.conversationId || '').trim();
       const incomingHistory = Array.isArray(body.messages) ? body.messages : [];
       const mode = String(body.mode || 'chat').trim();
+      const rawAgentMode = String(body.agentMode || 'auto').trim().toLowerCase();
+      const currentRoute = String(body.currentRoute || '').trim().slice(0, 120);
+      const requireApprovalForExternal = Boolean(body.requireApprovalForExternal);
       const imageDataUrl = String(body.imageDataUrl || '').trim();
       const imageUrl = String(body.imageUrl || '').trim();
       const visionSource = imageDataUrl || imageUrl;
@@ -1018,6 +1075,13 @@ async function startServer() {
       }
 
       const effectivePrompt = prompt || "Ushbu rasmni ko'rib chiqib qisqa izoh bering.";
+      const autoDecision = classifyAutoAgentMode(effectivePrompt, Boolean(visionSource));
+      const agentMode: 'agent' | 'chat' =
+        rawAgentMode === 'agent'
+          ? 'agent'
+          : rawAgentMode === 'chat'
+            ? 'chat'
+            : autoDecision.mode;
       const canonicalRole = normalizeCanonicalRole(user.dbRole || user.role);
       const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
       const sbCfg = resolveSupabaseStorageConfig();
@@ -1098,6 +1162,8 @@ async function startServer() {
             citations: [],
             sources: [],
             thinkingSteps: [],
+            resolvedMode: 'chat',
+            resolvedIntent: 'casual',
             durationSec,
             conversationId: savedConvId || undefined,
           });
@@ -1160,7 +1226,7 @@ async function startServer() {
             loadAiFeedbackLessons(sbCfg, teacherUuid, 8).catch(() => []),
             teacherUuid
               ? querySupabaseRest(
-                  `ai_message_feedback?user_id=eq.${encUid}&rating=in.(dislike,report)&select=issue_category,comment,user_prompt&order=created_at.desc&limit=4`
+                  `ai_message_feedback?user_id=eq.${encUid}&rating=in.(like,dislike,report)&select=rating,issue_category,comment,user_prompt&order=created_at.desc&limit=8`
                 ).catch(() => ({ ok: false, rows: [] }))
               : Promise.resolve({ ok: false, rows: [] }),
             teacherUuid
@@ -1180,7 +1246,7 @@ async function startServer() {
               : Promise.resolve({ ok: false, rows: [] }),
           ]);
 
-        // Combine ai_feedback_lessons (primary) + legacy ai_message_feedback (deduped)
+        // Combine ai_feedback_lessons (primary) + legacy ai_message_feedback (deduped, both positive likes & negative corrections)
         const learnedRuleSet = new Set<string>();
         const feedbackLessons: string[] = [];
         for (const item of learnedFeedbackRows || []) {
@@ -1191,15 +1257,27 @@ async function startServer() {
           }
         }
         for (const f of legacyFeedbackRes.rows || []) {
+          const ratingVal = String(f?.rating || '').toLowerCase();
           const cat = String(f?.issue_category || '').trim();
           const note = String(f?.comment || '').trim();
-          const joined = [cat, note].filter(Boolean).join(': ');
+          const promptHint = String(f?.user_prompt || '').replace(/\s+/g, ' ').trim().slice(0, 70);
+          let joined = '';
+          if (ratingVal === 'like') {
+            joined = note
+              ? `Ustozga ma'qul kelgan uslub: ${note}`
+              : promptHint
+                ? `"${promptHint}" kabi savollardagi qisqa va amaliy javob uslubini saqlab qol`
+                : '';
+          } else {
+            const rawNeg = [cat, note].filter(Boolean).join(': ');
+            joined = rawNeg ? `Tuzatish (takrorlama): ${rawNeg}` : '';
+          }
           if (joined && !learnedRuleSet.has(joined.toLowerCase())) {
             learnedRuleSet.add(joined.toLowerCase());
             feedbackLessons.push(joined);
           }
         }
-        const topFeedbackLessons = feedbackLessons.slice(0, 6);
+        const topFeedbackLessons = feedbackLessons.slice(0, 8);
 
         // Build complete teacher group + active book + current unit + today's lesson context
         const progressByGroup = new Map<string, any>();
@@ -1274,22 +1352,22 @@ async function startServer() {
           ...topFeedbackLessons.map((l) => `Ustoz fikri asosidagi qoida (albatta amal qil): ${l}`),
         ].slice(0, 22);
 
+        // Only record REAL thinking steps relevant to the prompt & executed tools
+        // (NEVER fabricate "Unit 1 bo'limi o'qildi" on unrelated or casual questions!)
         const thinkingSteps: ThinkingStepItem[] = [];
-        if (activeGroupLabel || myGroupsSummary.length > 0) {
+        const isGroupRelatedIntent =
+          autoDecision.intent === 'attendance' ||
+          autoDecision.intent === 'risk_finance' ||
+          autoDecision.intent === 'homework' ||
+          autoDecision.intent === 'schedule_brief';
+        if (isGroupRelatedIntent && (activeGroupLabel || myGroupsSummary.length > 0)) {
           thinkingSteps.push({
             label: activeGroupLabel
-              ? `${activeGroupLabel} guruhi holati tekshirildi`
-              : `Ustozning ${myGroupsSummary.length} ta faol guruhi va bugungi jadvali ko‘rib chiqildi`,
+              ? `${activeGroupLabel} guruhi ma’lumotlari tekshirildi`
+              : `${myGroupsSummary.length} ta faol guruh va bugungi jadval tekshirildi`,
             detail: activeGroupLabel
-              ? `Guruh tarkibi, dars jadvali va joriy ko‘rsatkichlar yuklandi`
-              : `Bugungi sana (${todayIso}) bo‘yicha darslar va faol guruhlar kontekstga qo‘shildi`,
-            kind: 'context',
-            status: 'done',
-          });
-        } else {
-          thinkingSteps.push({
-            label: 'Ustoz ish maydoni konteksti tekshirildi',
-            detail: 'Faqat joriy ustozga tegishli guruh va ma’lumotlar ochildi',
+              ? `Guruh tarkibi va joriy ko‘rsatkichlar olindi`
+              : `Bugungi sana (${todayIso}) bo‘yicha darslar ko‘rib chiqildi`,
             kind: 'context',
             status: 'done',
           });
@@ -1297,28 +1375,16 @@ async function startServer() {
 
         const meaningfulBookLabel =
           activeBookLabel && activeBookLabel.trim().length >= 3 ? activeBookLabel.trim() : '';
-        if (meaningfulBookLabel || activeUnitResolved != null || bookId) {
+        if (autoDecision.intent === 'book' && (meaningfulBookLabel || activeUnitResolved != null || bookId)) {
           const bookDesc = meaningfulBookLabel
             ? `${meaningfulBookLabel}${activeUnitResolved != null ? ` · Unit ${activeUnitResolved}` : ''}`
             : activeUnitResolved != null
               ? `Unit ${activeUnitResolved}`
               : 'Biriktirilgan darslik';
           thinkingSteps.push({
-            label: `${bookDesc} bo‘limi o‘qildi`,
-            detail: 'Darslik mundarijasi va joriy mavzu bosqichi tahlil qilindi',
+            label: `${bookDesc} konteksti aniqlandi`,
+            detail: 'So‘ralgan darslik bo‘limi tekshirildi',
             kind: 'book',
-            status: 'done',
-          });
-        }
-
-        if (memCtx.facts.length > 0 || topFeedbackLessons.length > 0) {
-          thinkingSteps.push({
-            label: 'Ustoz xotirasi va avvalgi fikrlari inobatga olindi',
-            detail:
-              topFeedbackLessons.length > 0
-                ? `${topFeedbackLessons.length} ta ustoz tavsiyasi va uslub qoidasi qo‘llandi`
-                : 'Ustozning afzal ko‘rgan dars uslubi hisobga olindi',
-            kind: 'memory',
             status: 'done',
           });
         }
@@ -1327,16 +1393,16 @@ async function startServer() {
           incomingHistory.length > 0 ? incomingHistory.slice(-10) : memCtx.recentMessages.slice(-8);
 
         const clientActions: any[] = [];
+        const pendingApprovals: PendingAgentApproval[] = [];
 
-        // Detect when prompt clearly needs Global Super-AI Agent tools (screen book reader, chat inspect/send, CEO escalation, attendance, multi-book RAG)
+        // Run full Autonomous Agent tools ONLY when auto-classifier or explicit mode selects Agent
         const needsGlobalAgentTools =
           (canonicalRole === 'teacher' || canonicalRole === 'admin') &&
-          /(davomat|attendance|keldi|kelmadi|sababli|kasal|reception|qabulxona|kutubxona|library|kitob|darslik|bet|sahifa|unit|mashq|grammar|vocab|lug['’`]?at|ielts|reading|listening|dictation|diktant|ochib\s+ber|ekran\w*\s+och|xabar\s+yubor|chat\w*\s+(yoz|tekshir)|ceo|direktor|rahbar|murojaat)/i.test(
-            effectivePrompt
-          );
+          agentMode === 'agent';
 
-        // 1) Fast sidecar path for general queries (skip straight to Global Tool Loop when attendance or multi-book RAG is requested)
-        if (nvidiaKey && !needsGlobalAgentTools) {
+        // 1) Fast sidecar path ONLY if an external AI_ENGINE_URL sidecar is explicitly configured
+        const hasConfiguredSidecar = Boolean(String(process.env.AI_ENGINE_URL || '').trim());
+        if (nvidiaKey && !needsGlobalAgentTools && hasConfiguredSidecar) {
           const sidecarRes = await forwardToAiEngine('/v1/ai/chat', {
             message: effectivePrompt,
             prompt: effectivePrompt,
@@ -1373,9 +1439,30 @@ async function startServer() {
           }
         }
 
-        // 2) Global Teacher AI Tool Loop (strictly teacher-scoped live DB + multi-book/library RAG + batch attendance & Reception alerts)
+        // 2) Global Teacher AI Tool Loop (fast lightweight snapshot on pure chat turns; full live DB snapshot on agent/data turns)
         if (!replyText) {
-          const realDb = await fetchRealSupabaseAiContext(user, null);
+          const needsHeavyDbSnapshot =
+            needsGlobalAgentTools ||
+            adaptiveMode === 'action_executor' ||
+            /\b(o['’`]?quvchi|student|qarzdor|debt|oylik|maosh|ulush|daromad|kpi|davomat|kelmadi|ball|reyting|red\s*list|xavf|nazorat|vazifa|homework|baho)\b/i.test(
+              effectivePrompt
+            );
+
+          const realDb = needsHeavyDbSnapshot
+            ? await fetchRealSupabaseAiContext(user, null)
+            : {
+                dbSnapshot: {
+                  teacher: {
+                    name: user.name || "O'qituvchi",
+                    role: canonicalRole,
+                    branch: user.branch || '',
+                  },
+                  today: todayIso,
+                  active_group: activeGroupLabel || groupId || undefined,
+                  my_groups_and_today_lessons: myGroupsSummary,
+                } as Record<string, any>,
+              };
+
           if (myGroupsSummary.length > 0) {
             realDb.dbSnapshot.my_groups_and_today_lessons = myGroupsSummary;
           } else if (groupBookSummaryFacts.length > 0) {
@@ -1383,7 +1470,7 @@ async function startServer() {
           }
 
           // Strict Unit page_start..page_end RAG binding when bookId / activeUnitResolved is provided
-          if (bookId && isUuid(String(bookId))) {
+          if (bookId && isUUID(String(bookId))) {
             try {
               const unitNumToQuery = Number(activeUnitResolved) || 1;
               const kitCheck = await querySupabaseRest(
@@ -1448,6 +1535,7 @@ async function startServer() {
           const systemInstruction = buildAdaptiveSystemPrompt(realDb.dbSnapshot, {
             role: canonicalRole,
             adaptiveMode,
+            currentRoute,
             memoryFacts: enrichedMemoryFacts.map((fact) => ({
               category: 'preference',
               fact_text: fact,
@@ -1476,19 +1564,21 @@ async function startServer() {
               : effectivePrompt;
             nimMessages.push({ role: 'user', content: userPayload });
 
-            const task = shouldUseReasoningTask(effectivePrompt, mode) ? 'reasoning' : 'chat';
-            const tools =
-              canonicalRole === 'teacher' || canonicalRole === 'admin'
-                ? getBisToolDefinitions()
-                : undefined;
+            const task =
+              adaptiveMode === 'casual_short'
+                ? 'chat'
+                : shouldUseReasoningTask(effectivePrompt, mode)
+                  ? 'reasoning'
+                  : 'chat';
+            const tools = needsGlobalAgentTools ? getBisToolDefinitions() : undefined;
 
             const loopResult = await runNvidiaToolLoop({
               task,
               messages: nimMessages,
-              maxTokens: adaptiveMode === 'casual_short' ? 320 : task === 'reasoning' ? 1600 : 1100,
+              maxTokens: adaptiveMode === 'casual_short' ? 260 : task === 'reasoning' ? 1400 : 950,
               temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
               tools,
-              maxRounds: 4,
+              maxRounds: needsGlobalAgentTools ? 5 : 1,
               onExecuteTool: async (tc) => {
                 const execRes = await executeGlobalChatTool(tc, {
                   teacherId: teacherUuid,
@@ -1499,9 +1589,13 @@ async function startServer() {
                   activeUnit: activeUnitResolved,
                   dbSnapshot: realDb.dbSnapshot,
                   effectivePrompt,
+                  requireApprovalForExternal,
                 });
                 if (execRes.actionCard) {
                   actionsExecuted.push(execRes.actionCard);
+                }
+                if (execRes.pendingApproval) {
+                  pendingApprovals.push(execRes.pendingApproval);
                 }
                 if (Array.isArray(execRes.citations) && execRes.citations.length > 0) {
                   citations.push(...execRes.citations);
@@ -1580,12 +1674,22 @@ async function startServer() {
           assistantText: replyText,
         });
 
+        const suggestedFollowUps = buildSuggestedFollowUps(
+          actionsExecuted,
+          currentRoute || '/app/home',
+          activeGroupLabel
+        );
+
         // Strict public contract: ZERO model names, ZERO internal engine/debug fields, ZERO raw tool tags
         res.json({
           ok: true,
           reply: replyText,
+          resolvedMode: agentMode,
+          resolvedIntent: autoDecision.intent,
           actionsExecuted,
           clientActions,
+          pendingApprovals,
+          suggestedFollowUps,
           citations,
           sources: citations,
           thinkingSteps,
@@ -1607,6 +1711,66 @@ async function startServer() {
           ok: false,
           error: 'AI javob berishda xatolik yuz berdi. Qaytadan urining.',
         });
+      }
+    }
+  );
+
+  // Autonomous Agent Human-in-the-Loop Confirmation Execution Endpoint
+  app.post(
+    '/api/ai/agent/confirm',
+    express.json({ limit: '1mb' }),
+    async (req, res) => {
+      const authHeader = String(req.headers.authorization || '');
+      const user = await verifyBearerWithGo(authHeader);
+      if (!user) {
+        res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+        return;
+      }
+      const canonicalRole = normalizeCanonicalRole(user.dbRole || user.role);
+      if (canonicalRole !== 'teacher' && canonicalRole !== 'admin') {
+        res.status(403).json({ ok: false, error: 'Bu amalga ruxsat yo‘q' });
+        return;
+      }
+
+      const body = req.body || {};
+      const toolName = String(body.toolName || '').trim();
+      const args = body.arguments && typeof body.arguments === 'object' ? body.arguments : {};
+      const allowedConfirmTools = new Set([
+        'send_message_to_chat',
+        'escalate_to_ceo',
+        'mark_students_attendance',
+        'create_homework_assignment_draft',
+      ]);
+      if (!allowedConfirmTools.has(toolName)) {
+        res.status(400).json({ ok: false, error: 'Tasdiqlanadigan amal turi noto‘g‘ri' });
+        return;
+      }
+
+      try {
+        const teacherUuid = String(user.uuid || user.user_id || user.id || '').trim();
+        const execRes = await executeGlobalChatTool(
+          { id: `confirm-${Date.now()}`, name: toolName, arguments: args },
+          {
+            teacherId: teacherUuid,
+            teacherName: String(user.name || "O'qituvchi"),
+            teacherCode: String(user.id || user.display_code || ''),
+            activeGroupId: String(body.groupId || '').trim(),
+            dbSnapshot: {},
+            effectivePrompt: String(args.message_text || args.message || args.title || ''),
+            requireApprovalForExternal: false,
+          }
+        );
+
+        res.json({
+          ok: execRes.actionCard?.ok !== false,
+          summaryText: execRes.modelSummary,
+          actionCard: execRes.actionCard || null,
+          thinkingStep: execRes.thinkingStep || null,
+          clientActions: execRes.clientActions || [],
+        });
+      } catch (err: any) {
+        console.error('[BIS Agent Confirm Error]:', err?.message || err);
+        res.status(500).json({ ok: false, error: 'Amalni bajarishda xatolik yuz berdi' });
       }
     }
   );
@@ -1939,7 +2103,7 @@ async function startServer() {
     viteServer = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: !disableHmr,
+        ...(disableHmr ? { ws: false } : {}),
         hmr: disableHmr ? false : true,
       },
       appType: 'spa',

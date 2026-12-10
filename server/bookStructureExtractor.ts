@@ -823,7 +823,7 @@ export async function extractBookStructureAndPages(
         isEvalSupported: false,
         disableFontFace: true,
         verbosity: 0,
-      });
+      } as any);
       doc = await loadingTask.promise;
       totalPages = Math.max(1, Number(doc.numPages) || 1);
 

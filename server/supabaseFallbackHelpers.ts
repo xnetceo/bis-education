@@ -139,7 +139,10 @@ function cleanEnvSecret(raw: unknown): string {
     .trim();
 }
 
-export function buildSupabaseAuthHeaders(apiKey: string): Record<string, string> {
+export function buildSupabaseAuthHeaders(
+  apiKey: string,
+  extraHeaders?: Record<string, string>
+): Record<string, string> {
   const key = cleanEnvSecret(apiKey);
   const headers: Record<string, string> = {
     apikey: key,
@@ -149,6 +152,9 @@ export function buildSupabaseAuthHeaders(apiKey: string): Record<string, string>
   // New opaque Supabase keys (sb_secret_... / sb_publishable_...) are passed via apikey only.
   if (key && !key.startsWith('sb_')) {
     headers.Authorization = `Bearer ${key}`;
+  }
+  if (extraHeaders) {
+    Object.assign(headers, extraHeaders);
   }
   return headers;
 }
@@ -597,10 +603,10 @@ export interface SbRestResult<T = any> {
  * and clear Uzbek error message (while logging the full error server-side).
  */
 export function formatSupabaseError(
-  result: { status: number; errorText: string },
+  result: { status: number; errorText?: string; errText?: string },
   fallbackMsg: string
 ): { httpStatus: number; message: string } {
-  const raw = strVal(result.errorText);
+  const raw = strVal(result.errorText ?? result.errText);
   const low = raw.toLowerCase();
 
   let parsedMsg = '';

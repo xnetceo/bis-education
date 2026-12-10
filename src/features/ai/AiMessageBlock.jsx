@@ -20,6 +20,14 @@ import {
   Bookmark,
   Wrench,
   BellRing,
+  Compass,
+  ShieldAlert,
+  ClipboardCheck,
+  MessageSquare,
+  ArrowUpRight,
+  ShieldCheck,
+  Pencil,
+  RotateCcw,
 } from 'lucide-react';
 import { buildLiveThinkingLines, formatThinkingDurationUz } from './aiUxUtils';
 
@@ -52,6 +60,10 @@ function normalizeDisplayText(raw) {
 }
 
 export function AiThinkingIndicator({
+  prompt = '',
+  detectedMode = 'chat',
+  detectedIntent = '',
+  modeLabel = '',
   hasImage = false,
   groupName = '',
   bookTitle = '',
@@ -59,8 +71,12 @@ export function AiThinkingIndicator({
 }) {
   const [elapsedSec, setElapsedSec] = useState(1);
   const [expanded, setExpanded] = useState(false);
+  const [typedWordCount, setTypedWordCount] = useState(1);
 
   const liveLines = buildLiveThinkingLines({
+    prompt,
+    detectedMode,
+    detectedIntent,
     hasImage,
     groupName,
     bookTitle,
@@ -73,85 +89,336 @@ export function AiThinkingIndicator({
       setElapsedSec((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, [hasImage, groupName, bookTitle, unitLabel]);
+  }, [prompt, detectedMode, detectedIntent, hasImage, groupName, bookTitle, unitLabel]);
 
   const activeIdx = Math.min(liveLines.length - 1, Math.floor((elapsedSec - 1) / 2));
   const currentLine = liveLines[activeIdx] || 'O‘ylamoqda...';
   const visibleTrail = liveLines.slice(0, activeIdx + 1);
+  const words = currentLine.split(/\s+/).filter(Boolean);
+
+  // Word-by-word Gemini-style reveal of the active thinking line
+  useEffect(() => {
+    setTypedWordCount(1);
+    if (words.length <= 1) return;
+    const timer = setInterval(() => {
+      setTypedWordCount((prev) => {
+        if (prev >= words.length) {
+          clearInterval(timer);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 110);
+    return () => clearInterval(timer);
+  }, [currentLine, words.length]);
+
+  const displayedThinkingText = words.slice(0, Math.max(1, typedWordCount)).join(' ');
+  void modeLabel;
 
   return (
     <div
-      className="w-full max-w-2xl select-none"
+      className="w-full max-w-3xl select-none"
       role="status"
       aria-live="polite"
       data-testid="ai-thinking-indicator"
     >
-      <div
-        className={`rounded-xl transition-colors duration-200 ${
-          expanded
-            ? 'border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922]'
-            : ''
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => setExpanded((p) => !p)}
-          aria-expanded={expanded}
-          className="group/think flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[13px] text-slate-600 dark:text-slate-300 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] transition-colors cursor-pointer"
+      <div className="flex items-start gap-2.5">
+        <span
+          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-50 dark:bg-[#1B2130] text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-white/[0.08]"
+          aria-hidden="true"
         >
-          <span className="inline-flex items-center gap-2 min-w-0">
-            <span className="relative flex h-2 w-2 shrink-0">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-indigo-400 opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-indigo-500 dark:bg-indigo-400" />
-            </span>
-            <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-              {currentLine}
-            </span>
-            <span className="text-[12px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-              {elapsedSec}s
-            </span>
-          </span>
-          <ChevronDown
-            size={14}
-            className={`shrink-0 text-slate-400 dark:text-slate-500 transition-all duration-200 ${
-              expanded
-                ? 'rotate-180 opacity-100'
-                : 'opacity-0 group-hover/think:opacity-100 group-focus-visible/think:opacity-100'
-            }`}
-          />
-        </button>
+          <Loader2 size={14} className="animate-spin" />
+        </span>
 
-        {expanded && (
-          <div className="border-t border-slate-200/70 dark:border-white/[0.08] px-3.5 py-2.5 space-y-2">
-            {visibleTrail.map((line, idx) => {
-              const isLatest = idx === visibleTrail.length - 1;
-              return (
-                <div
-                  key={`${idx}-${line}`}
-                  className="flex items-start gap-2.5 text-[12.5px] leading-relaxed"
-                >
-                  <span
-                    className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${
-                      isLatest
-                        ? 'bg-indigo-500 dark:bg-indigo-400 animate-pulse'
-                        : 'bg-slate-300 dark:bg-slate-600'
-                    }`}
-                  />
-                  <span
-                    className={
+        <div className="min-w-0 flex-1 pt-0.5">
+          <button
+            type="button"
+            onClick={() => setExpanded((p) => !p)}
+            aria-expanded={expanded}
+            className="group/think inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13.5px] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
+          >
+            <span className="font-medium leading-snug">{displayedThinkingText}</span>
+            <ChevronDown
+              size={14}
+              data-testid="ai-thinking-chevron"
+              className={`shrink-0 text-slate-500 dark:text-slate-400 transition-all duration-150 ${
+                expanded
+                  ? 'opacity-100 rotate-180'
+                  : 'opacity-0 group-hover/think:opacity-100 focus-visible:opacity-100'
+              }`}
+            />
+          </button>
+
+          {expanded && (
+            <div className="mt-1.5 pl-3 border-l-2 border-slate-200 dark:border-white/[0.1] space-y-1.5">
+              {visibleTrail.map((line, idx) => {
+                const isLatest = idx === visibleTrail.length - 1;
+                return (
+                  <div
+                    key={`${idx}-${line}`}
+                    className={`text-[12.5px] leading-snug ${
                       isLatest
                         ? 'font-medium text-slate-800 dark:text-slate-100'
                         : 'text-slate-500 dark:text-slate-400'
-                    }
+                    }`}
                   >
                     {line}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
+    </div>
+  );
+}
+
+export function UserMessageBlock({
+  msg,
+  disabled = false,
+  onEditSubmit,
+  onResend,
+}) {
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(msg.content || '');
+  const [ctxMenu, setCtxMenu] = useState(null); // { x, y } | null
+  const editAreaRef = useRef(null);
+  const menuRef = useRef(null);
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft(msg.content || '');
+    } else {
+      requestAnimationFrame(() => {
+        if (editAreaRef.current) {
+          editAreaRef.current.focus();
+          const len = editAreaRef.current.value.length;
+          editAreaRef.current.setSelectionRange(len, len);
+        }
+      });
+    }
+  }, [editing, msg.content]);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const handleClose = (e) => {
+      if (menuRef.current && menuRef.current.contains(e.target)) return;
+      setCtxMenu(null);
+    };
+    const handleKey = (e) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', handleClose);
+    window.addEventListener('scroll', handleClose, true);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleClose);
+      window.removeEventListener('scroll', handleClose, true);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [ctxMenu]);
+
+  const openMenuAt = (clientX, clientY) => {
+    const menuW = 176;
+    const menuH = 132;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const x = Math.max(12, Math.min(clientX, vw - menuW - 12));
+    const y = Math.max(12, Math.min(clientY, vh - menuH - 12));
+    setCtxMenu({ x, y });
+  };
+
+  const handleCopyUser = async () => {
+    const text = String(msg.content || '');
+    setCtxMenu(null);
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+  };
+
+  const handleSaveEdit = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || disabled) return;
+    setEditing(false);
+    if (typeof onEditSubmit === 'function') {
+      onEditSubmit(msg.id, trimmed);
+    }
+  };
+
+  if (editing) {
+    return (
+      <div className="flex flex-col items-end w-full" data-testid="user-message-bubble">
+        <div className="w-full max-w-[92%] rounded-2xl border border-indigo-300 dark:border-indigo-400/50 bg-slate-50 dark:bg-[#141822] p-3 space-y-2.5">
+          <textarea
+            ref={editAreaRef}
+            data-testid="user-edit-textarea"
+            rows={3}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setEditing(false);
+                setDraft(msg.content || '');
+              } else if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSaveEdit();
+              }
+            }}
+            className="w-full resize-none rounded-xl border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0E1116] px-3 py-2 text-[14px] leading-relaxed text-slate-900 dark:text-white outline-none focus:border-[#4F46E5] dark:focus:border-[#5E6AD2]"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(false);
+                setDraft(msg.content || '');
+              }}
+              className="rounded-full border border-slate-200 dark:border-white/[0.12] px-3 py-1.5 text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] cursor-pointer"
+            >
+              Bekor qilish
+            </button>
+            <button
+              type="button"
+              data-testid="btn-user-edit-save"
+              disabled={disabled || !draft.trim()}
+              onClick={handleSaveEdit}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] dark:bg-[#5E6AD2] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[#4338CA] dark:hover:bg-[#6B77DF] disabled:opacity-50 cursor-pointer"
+            >
+              <Send size={12} />
+              <span>Saqlash va yuborish</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex flex-col items-end gap-1.5" data-testid="user-message-bubble">
+      <div
+        data-testid="user-msg-bubble"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openMenuAt(e.clientX, e.clientY);
+        }}
+        onClick={(e) => {
+          const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
+          if (sel) return;
+          if (ctxMenu) {
+            setCtxMenu(null);
+            return;
+          }
+          openMenuAt(e.clientX, e.clientY);
+        }}
+        title="Amallar uchun bosing yoki o‘ng tugmani bosing"
+        className="max-w-[82%] rounded-2xl rounded-tr-sm bg-[#4F46E5] dark:bg-[#5E6AD2] px-4 py-2.5 text-[14.5px] leading-[1.55] text-white whitespace-pre-line cursor-pointer select-text"
+      >
+        {msg.imageDataUrl && (
+          <img
+            src={msg.imageDataUrl}
+            alt="Yuklangan rasm"
+            className="mb-2 max-h-48 rounded-xl object-cover"
+          />
+        )}
+        <div>{msg.content}</div>
+      </div>
+
+      {copied && (
+        <span className="text-[11.5px] font-medium text-emerald-600 dark:text-emerald-400 pr-1">
+          Nusxalandi
+        </span>
+      )}
+
+      {/* Direct retry button appears ONLY when this message failed */}
+      {msg.failed && typeof onResend === 'function' && (
+        <button
+          type="button"
+          data-testid="btn-user-retry-failed"
+          disabled={disabled}
+          onClick={() => onResend(msg.id)}
+          className="inline-flex items-center gap-1.5 rounded-full border border-rose-300 dark:border-rose-500/40 bg-rose-50 dark:bg-rose-500/15 px-3 py-1 text-[12px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/25 disabled:opacity-40 transition-colors cursor-pointer"
+        >
+          <RotateCcw size={12.5} />
+          <span>Qaytadan</span>
+        </button>
+      )}
+
+      {/* Right-click / tap context menu rendered via portal for Copy, Edit, Resend */}
+      {ctxMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            data-testid="user-msg-context-menu"
+            style={{ position: 'fixed', left: ctxMenu.x, top: ctxMenu.y, zIndex: 2500 }}
+            className="w-44 rounded-2xl border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#171B26] p-1.5 shadow-[0_12px_32px_rgba(15,23,42,0.18)]"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="btn-user-copy"
+              onClick={handleCopyUser}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.08] transition-colors cursor-pointer"
+            >
+              <Copy size={14} />
+              <span>Nusxa</span>
+            </button>
+
+            {typeof onEditSubmit === 'function' && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="btn-user-edit"
+                disabled={disabled}
+                onClick={() => {
+                  setCtxMenu(null);
+                  setEditing(true);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <Pencil size={14} />
+                <span>Tahrirlash</span>
+              </button>
+            )}
+
+            {typeof onResend === 'function' && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="btn-user-resend"
+                disabled={disabled}
+                onClick={() => {
+                  setCtxMenu(null);
+                  onResend(msg.id);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                <RotateCcw size={14} />
+                <span>Qayta</span>
+              </button>
+            )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
@@ -161,6 +428,11 @@ export function AiMessageBlock({
   isFresh,
   onFeedback,
   onOpenReport,
+  onConfirmApproval,
+  onCancelApproval,
+  onSelectFollowUp,
+  onRegenerate,
+  showFollowUps = false,
 }) {
   const cleanFullText = normalizeDisplayText(msg.content);
   const [visibleText, setVisibleText] = useState(isFresh ? '' : cleanFullText);
@@ -191,7 +463,7 @@ export function AiMessageBlock({
       return;
     }
     let idx = 0;
-    const stepSize = tokens.length > 140 ? 4 : 2;
+    const stepSize = tokens.length > 100 ? 6 : 4;
     setVisibleText('');
     setIsRevealing(true);
 
@@ -202,7 +474,7 @@ export function AiMessageBlock({
         clearInterval(timer);
         setIsRevealing(false);
       }
-    }, 22);
+    }, 14);
 
     return () => clearInterval(timer);
   }, [cleanFullText, isFresh]);
@@ -285,97 +557,22 @@ export function AiMessageBlock({
   };
 
   const activeRating = msg.rating || '';
-  const durationVal = msg.durationSec || msg.thinkingSeconds || 0;
-  const hasTrace = Array.isArray(msg.thinkingSteps) && msg.thinkingSteps.length > 0;
-  const traceSummaryLabel = durationVal
-    ? `${formatThinkingDurationUz(durationVal)} · Harakatlar tarixi`
-    : 'Harakatlar tarixi';
-
-  const renderStepIcon = (step) => {
-    const kind = step?.kind || '';
-    if (kind === 'book') return <BookOpen size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
-    if (kind === 'tool') return <Wrench size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
-    if (kind === 'memory') return <Bookmark size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
-    return <FileText size={13.5} className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500" />;
-  };
+  void formatThinkingDurationUz;
+  void stepsExpanded;
+  void setStepsExpanded;
 
   return (
     <div className="w-full max-w-3xl" data-testid="ai-response-block">
       {/* Borderless, shadowless, flush AI prose on canvas */}
       <div className="flex items-start gap-2.5">
         <span
-          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-indigo-50 dark:bg-[#1B2130] text-indigo-700 dark:text-indigo-300 border border-indigo-100/80 dark:border-white/[0.08]"
+          className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-50 dark:bg-[#1B2130] text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-white/[0.08]"
           aria-hidden="true"
         >
           <AssistantBadgeIcon className="w-4 h-4" />
         </span>
 
         <div className="min-w-0 flex-1">
-          {hasTrace && (
-            <div className="mb-2.5" data-testid="ai-thinking-trace">
-              <div
-                className={`rounded-xl transition-all duration-200 ${
-                  stepsExpanded
-                    ? 'border border-slate-200/85 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922]'
-                    : 'inline-block max-w-full'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => setStepsExpanded((prev) => !prev)}
-                  aria-expanded={stepsExpanded}
-                  className={`group/think flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100/90 dark:hover:bg-white/[0.05] hover:text-slate-800 dark:hover:text-slate-200 transition-colors cursor-pointer ${
-                    stepsExpanded ? 'w-full' : ''
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <Lightbulb size={13.5} className="shrink-0 text-slate-400 dark:text-slate-500" />
-                    <span className="truncate">{traceSummaryLabel}</span>
-                  </span>
-                  <ChevronDown
-                    size={14}
-                    className={`shrink-0 text-slate-400 dark:text-slate-500 transition-all duration-200 ${
-                      stepsExpanded
-                        ? 'rotate-180 opacity-100'
-                        : 'opacity-0 group-hover/think:opacity-100 group-focus-visible/think:opacity-100'
-                    }`}
-                  />
-                </button>
-
-                {stepsExpanded && (
-                  <div className="border-t border-slate-200/75 dark:border-white/[0.08] px-3.5 py-3 space-y-2.5">
-                    {durationVal > 0 && (
-                      <div className="flex items-start gap-2.5 text-[12.5px]">
-                        <Lightbulb
-                          size={13.5}
-                          className="mt-0.5 shrink-0 text-slate-400 dark:text-slate-500"
-                        />
-                        <div className="font-medium text-slate-700 dark:text-slate-200">
-                          {formatThinkingDurationUz(durationVal)}
-                        </div>
-                      </div>
-                    )}
-                    {msg.thinkingSteps.map((step, idx) => (
-                      <div key={idx} className="flex items-start gap-2.5 text-[12.5px] leading-relaxed">
-                        {renderStepIcon(step)}
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-700 dark:text-slate-200">
-                            {step.label}
-                          </div>
-                          {step.detail && (
-                            <div className="text-slate-500 dark:text-slate-400 mt-0.5">
-                              {step.detail}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           <div className="bis-ai-markdown">
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
@@ -413,21 +610,33 @@ export function AiMessageBlock({
                     .join(' · ');
                 const failed = act?.ok === false || act?.status === 'failed';
                 const receptionCount = Number(act?.receptionNotifiedCount || 0);
+                const toolName = String(act?.tool || '');
+                const iconClass = `mt-0.5 shrink-0 ${
+                  failed ? 'text-rose-500' : 'text-indigo-600 dark:text-indigo-400'
+                }`;
+                const renderActionIcon = () => {
+                  if (toolName === 'navigate_workspace') return <Compass size={14} className={iconClass} />;
+                  if (toolName === 'analyze_group_risks_and_debtors') return <ShieldAlert size={14} className={iconClass} />;
+                  if (toolName === 'create_homework_assignment_draft') return <ClipboardCheck size={14} className={iconClass} />;
+                  if (toolName === 'open_messenger_chat' || toolName === 'send_message_to_chat' || toolName === 'inspect_student_absence_context') {
+                    return <MessageSquare size={14} className={iconClass} />;
+                  }
+                  if (toolName === 'open_book_in_reader' || toolName === 'search_all_books_rag') {
+                    return <BookOpen size={14} className={iconClass} />;
+                  }
+                  if (toolName === 'escalate_to_ceo') return <BellRing size={14} className={iconClass} />;
+                  return <Wrench size={14} className={iconClass} />;
+                };
                 return (
                   <div
                     key={act?.id || idx}
-                    className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] ${
+                    className={`flex items-start gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[13px] ${
                       failed
                         ? 'border-rose-500/25 bg-rose-500/[0.06] text-rose-700 dark:text-rose-300'
                         : 'border-slate-200/85 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#151922] text-slate-800 dark:text-slate-200'
                     }`}
                   >
-                    <Wrench
-                      size={14}
-                      className={`mt-0.5 shrink-0 ${
-                        failed ? 'text-rose-500' : 'text-indigo-600 dark:text-indigo-400'
-                      }`}
-                    />
+                    {renderActionIcon()}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-semibold leading-snug">{title}</span>
@@ -447,6 +656,104 @@ export function AiMessageBlock({
               })}
             </div>
           )}
+
+          {/* Interactive Human-in-the-Loop Pending Approval Cards */}
+          {!isRevealing && Array.isArray(msg.pendingApprovals) && msg.pendingApprovals.length > 0 && (
+            <div className="mt-3 space-y-2.5" data-testid="ai-pending-approvals">
+              {msg.pendingApprovals.map((appr) => {
+                const st = appr.status || 'pending'; // 'pending' | 'executing' | 'approved' | 'cancelled' | 'error'
+                return (
+                  <div
+                    key={appr.id}
+                    className="rounded-2xl border border-amber-300/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/[0.08] p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <ShieldCheck size={16} className="mt-0.5 shrink-0 text-amber-700 dark:text-amber-300" />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-bold text-slate-900 dark:text-white leading-snug">
+                          {appr.title}
+                        </div>
+                        {appr.detail && (
+                          <div className="text-[12px] text-slate-600 dark:text-slate-300 mt-0.5">
+                            {appr.detail}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {appr.previewText && (
+                      <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111520] px-3 py-2 text-[12.5px] leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                        {appr.previewText}
+                      </div>
+                    )}
+
+                    {st === 'approved' ? (
+                      <div className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        <Check size={14} />
+                        <span>{appr.resultSummary || 'Tasdiqlandi va bajarildi'}</span>
+                      </div>
+                    ) : st === 'cancelled' ? (
+                      <div className="text-[12.5px] font-medium text-slate-500 dark:text-slate-400">
+                        Bekor qilindi
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {st === 'error' && appr.errorText && (
+                          <div className="text-[12px] font-medium text-rose-600 dark:text-rose-400">
+                            {appr.errorText}
+                          </div>
+                        )}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={st === 'executing'}
+                            onClick={() => onConfirmApproval && onConfirmApproval(msg.id, appr)}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#4F46E5] dark:bg-[#5E6AD2] px-3.5 py-1.5 text-[12.5px] font-semibold text-white hover:bg-[#4338CA] dark:hover:bg-[#6B77DF] disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            {st === 'executing' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <Check size={13} />
+                            )}
+                            <span>Tasdiqlash va yuborish</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={st === 'executing'}
+                            onClick={() => onCancelApproval && onCancelApproval(msg.id, appr.id)}
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-300 dark:border-white/15 bg-white dark:bg-transparent px-3 py-1.5 text-[12.5px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            <span>Bekor qilish</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Contextual Multi-Step Next Actions */}
+          {!isRevealing &&
+            showFollowUps &&
+            typeof onSelectFollowUp === 'function' &&
+            Array.isArray(msg.suggestedFollowUps) &&
+            msg.suggestedFollowUps.length > 0 && (
+              <div className="mt-3 flex flex-wrap gap-1.5" data-testid="ai-followup-actions">
+                {msg.suggestedFollowUps.map((promptText, idx) => (
+                  <button
+                    key={`${idx}-${promptText}`}
+                    type="button"
+                    onClick={() => onSelectFollowUp(promptText)}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 dark:border-white/[0.1] bg-slate-50/90 dark:bg-[#151922] px-3 py-1.5 text-[12px] font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 dark:hover:border-indigo-400/50 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors cursor-pointer"
+                  >
+                    <span>{promptText}</span>
+                    <ArrowUpRight size={12} className="shrink-0 opacity-70" />
+                  </button>
+                ))}
+              </div>
+            )}
 
           {/* Compact NotebookLM-style RAG Source Citations */}
           {!isRevealing && (() => {
@@ -502,7 +809,7 @@ export function AiMessageBlock({
                 onClick={handleCopy}
                 aria-label="Nusxa olish"
                 title="Nusxa olish"
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 ${
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer ${
                   copied ? 'text-emerald-600 dark:text-emerald-400' : ''
                 }`}
               >
@@ -510,12 +817,26 @@ export function AiMessageBlock({
                 {copied && <span>Nusxalandi</span>}
               </button>
 
+              {typeof onRegenerate === 'function' && (
+                <button
+                  type="button"
+                  data-testid="btn-ai-regenerate"
+                  onClick={() => onRegenerate(msg)}
+                  aria-label="Qayta javob berish"
+                  title="Qayta javob berish"
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
+                >
+                  <RotateCcw size={13.5} />
+                  <span>Qaytadan</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={handleShare}
                 aria-label="Ulashish"
                 title="Ulashish"
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-[12px] font-medium transition-colors hover:bg-slate-200/70 dark:hover:bg-white/[0.08] hover:text-slate-800 dark:hover:text-slate-100 cursor-pointer"
               >
                 <Share2 size={14} />
                 {sharedToast && <span>Ulashish uchun nusxalandi</span>}

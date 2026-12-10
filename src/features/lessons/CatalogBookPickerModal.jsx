@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { CATALOG_BOOKS } from '../../../shared/catalogBooksData';
 import { fetchCatalogBooks } from '../../services/nvidiaAiService';
+import { resolveFirstEffectiveLessonDate } from './curriculumPlanner';
 
 const LEVEL_FILTERS = [
   { id: 'all', label: 'Barchasi' },
@@ -165,6 +166,21 @@ export default function CatalogBookPickerModal({
     });
   }, [catalogBooks, search, levelFilter]);
 
+  const firstLessonPreview = useMemo(() => {
+    if (!activeGroup) return null;
+    const schedSrc =
+      Array.isArray(activeGroup.daysList) && activeGroup.daysList.length > 0
+        ? activeGroup.daysList
+        : activeGroup.sched || activeGroup.daysUz || 'odd';
+    return resolveFirstEffectiveLessonDate({
+      scheduleDays: schedSrc,
+      groupStartDateIso: activeGroup.startDate || activeGroup.start_date || null,
+      lessonTime: activeGroup.time || activeGroup.startTime || null,
+      lessonDurationMin: activeGroup.durationMin || null,
+      isLive: Boolean(activeGroup.isLive),
+    });
+  }, [activeGroup]);
+
   if (!open) return null;
 
   const showAdminR2Footer = Boolean(
@@ -221,6 +237,9 @@ export default function CatalogBookPickerModal({
               <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                 {activeGroup.name}
                 {activeGroup.level ? ` · ${activeGroup.level}` : ''}
+                {firstLessonPreview?.displayDate
+                  ? ` · Dars boshlanishi: ${firstLessonPreview.displayDate}`
+                  : ''}
               </p>
             )}
           </div>

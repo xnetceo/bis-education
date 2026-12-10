@@ -62,6 +62,85 @@ import {
   isMessageHiddenForUser,
   resolveMessageDeletePermission,
 } from './chatPermissions.ts';
+import {
+  groupReactionRowsForMessage,
+  resolvePermanentMessageMediaUrl,
+} from './chatMessageMapper.ts';
+
+const reactionMutexMap = new Map<string, Promise<void>>();
+
+function runSerializedReaction<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = reactionMutexMap.get(lockKey) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next);
+  reactionMutexMap.set(lockKey, chained);
+
+  return prev.then(async () => {
+    try {
+      return await task();
+    } finally {
+      release();
+      if (reactionMutexMap.get(lockKey) === chained) {
+        reactionMutexMap.delete(lockKey);
+      }
+    }
+  });
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+/**
+ * Mints a short-lived HS256 Supabase Realtime JWT signed with `SUPABASE_JWT_SECRET`
+ * so browsers can authenticate `supabase.realtime.setAuth(jwt)` across devices & internet.
+ */
+export function mintSupabaseRealtimeJwt(opts: {
+  sub: string;
+  ttlSeconds?: number;
+  secret?: string;
+}): string | undefined {
+  const rawSecret = String(
+    opts.secret ?? process.env.SUPABASE_JWT_SECRET ?? ''
+  ).trim();
+  if (
+    !rawSecret ||
+    rawSecret.length < 16 ||
+    /your_|placeholder|example|changeme/i.test(rawSecret)
+  ) {
+    return undefined;
+  }
+  const sub = String(opts.sub || '').trim();
+  if (!sub) return undefined;
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const ttl = Math.max(300, Math.min(7 * 24 * 3600, Number(opts.ttlSeconds) || 24 * 3600));
+  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const payload = base64UrlEncode(
+    JSON.stringify({
+      sub,
+      role: 'authenticated',
+      aud: 'authenticated',
+      iat: nowSec,
+      exp: nowSec + ttl,
+    })
+  );
+  const signature = crypto
+    .createHmac('sha256', rawSecret)
+    .update(`${header}.${payload}`)
+    .digest('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+  return `${header}.${payload}.${signature}`;
+}
 
 export {
   buildUnmarkedSummary,
@@ -512,21 +591,26 @@ function enrichChatMediaFields(
 ) {
   const meta = mediaMeta && typeof mediaMeta === 'object' ? mediaMeta : {};
   const storagePath = firstNonEmpty(rowStoragePath, meta.storage_path, meta.storagePath);
+  const effectiveMediaUrl = resolvePermanentMessageMediaUrl(mediaUrl, storagePath);
   if (storagePath) {
     msgObj.storagePath = storagePath;
     msgObj.storage_path = storagePath;
+    msgObj.mediaStoragePath = storagePath;
+  }
+  if (effectiveMediaUrl) {
+    msgObj.mediaUrl = effectiveMediaUrl;
   }
   if (msgType === 'photo' || msgType === 'image') {
     msgObj.isPhoto = true;
-    msgObj.photoUrl = mediaUrl || firstNonEmpty(meta.photoUrl, meta.url);
+    msgObj.photoUrl = effectiveMediaUrl || firstNonEmpty(meta.photoUrl, meta.url);
     msgObj.photoRevealed = true;
     msgObj.fileName = firstNonEmpty(meta.fileName, meta.photoTitle, 'rasm.jpg');
   } else if (msgType === 'video') {
     msgObj.isVideo = true;
-    msgObj.videoUrl = mediaUrl || firstNonEmpty(meta.videoUrl, meta.url);
+    msgObj.videoUrl = effectiveMediaUrl || firstNonEmpty(meta.videoUrl, meta.url);
     msgObj.fileName = firstNonEmpty(meta.fileName, meta.videoTitle, 'video.mp4');
   } else if (msgType === 'voice' || msgType === 'audio') {
-    const resolvedVoiceUrl = mediaUrl || firstNonEmpty(meta.voiceSrc, meta.audioUrl, meta.url);
+    const resolvedVoiceUrl = effectiveMediaUrl || firstNonEmpty(meta.voiceSrc, meta.audioUrl, meta.url);
     const resolvedDur = firstNonEmpty(meta.voiceDur, meta.voiceDuration, meta.duration, '0:05');
     msgObj.isVoice = true;
     msgObj.voiceSrc = resolvedVoiceUrl;
@@ -541,7 +625,7 @@ function enrichChatMediaFields(
     }
   } else if (msgType === 'document' || msgType === 'file') {
     msgObj.isDoc = true;
-    msgObj.docUrl = mediaUrl || firstNonEmpty(meta.docUrl, meta.url);
+    msgObj.docUrl = effectiveMediaUrl || firstNonEmpty(meta.docUrl, meta.url);
     msgObj.docName = firstNonEmpty(meta.docName, meta.fileName, 'Hujjat');
     msgObj.docSize = firstNonEmpty(meta.docSize, meta.sizeLabel, '');
   } else if (msgType === 'system') {
@@ -1322,7 +1406,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       const title = firstNonEmpty(n.title_text, n.title, 'Bildirishnoma');
       const bodyText = firstNonEmpty(n.body_text, n.message, '');
       const rawTag = firstNonEmpty(n.category_tag, n.category, 'Xabarnoma');
-      const normalizedCategory = classifyNotificationCategory(rawTag, title, bodyText);
+      const normalizedCategory = classifyNotificationCategory(rawTag, `${title} ${bodyText}`);
       const grpRef = groupByUUID.get(strVal(n.group_id));
       const isRead = boolVal(n.is_read, false);
       return {
@@ -1878,6 +1962,9 @@ async function handleLoginDirect(req: Request, res: Response) {
   }
 
   const profile = mapUserRowToProfile(matched, fallbackCode);
+  const realtimeJwt = mintSupabaseRealtimeJwt({
+    sub: authBridge?.authUid || strVal(matched.auth_uid) || userUUID,
+  });
   sessionCache.set(sha256Hex(accessToken), { profile, expiresAt: Date.now() + 25_000 });
   return res.json({
     ok: true,
@@ -1887,6 +1974,7 @@ async function handleLoginDirect(req: Request, res: Response) {
     authUid: authBridge?.authUid || strVal(matched.auth_uid) || undefined,
     supabaseAccessToken: authBridge?.supabaseAccessToken || undefined,
     supabaseRefreshToken: authBridge?.supabaseRefreshToken || undefined,
+    ...(realtimeJwt ? { realtimeJwt } : {}),
     user: profile,
     ...getTashkentTimeMeta(),
   });
@@ -2001,6 +2089,7 @@ async function handleRegisterDirect(req: Request, res: Response) {
   );
 
   const profile = mapUserRowToProfile(ins.data?.[0] || userPayload, assignedCode);
+  const realtimeJwt = mintSupabaseRealtimeJwt({ sub: newUserId });
   sessionCache.set(sha256Hex(accessToken), { profile, expiresAt: Date.now() + 25_000 });
   return res.json({
     ok: true,
@@ -2008,6 +2097,7 @@ async function handleRegisterDirect(req: Request, res: Response) {
     accessToken,
     refreshToken,
     expiresAt,
+    ...(realtimeJwt ? { realtimeJwt } : {}),
     user: profile,
     message: `Ro'yxatdan o'tish muvaffaqiyatli yakunlandi. Sizning ID: ${assignedCode}`,
     ...getTashkentTimeMeta(),
@@ -2061,12 +2151,16 @@ async function handleRefreshDirect(req: Request, res: Response) {
     return res.status(401).json({ ok: false, error: 'Foydalanuvchi topilmadi' });
   }
   const profile = mapUserRowToProfile(userRes.data[0]);
+  const realtimeJwt = mintSupabaseRealtimeJwt({
+    sub: strVal(userRes.data[0]?.auth_uid) || strVal(sess.user_id),
+  });
   sessionCache.set(sha256Hex(newAccessToken), { profile, expiresAt: Date.now() + 25_000 });
   return res.json({
     ok: true,
     accessToken: newAccessToken,
     refreshToken: rawRefresh,
     expiresAt: newExpiresAt,
+    ...(realtimeJwt ? { realtimeJwt } : {}),
     user: profile,
     ...getTashkentTimeMeta(),
   });
@@ -2178,7 +2272,15 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   // Session check
   if (method === 'GET' && pathname === '/api/auth/me') {
-    res.json({ ok: true, user, ...getTashkentTimeMeta() });
+    const realtimeJwt = mintSupabaseRealtimeJwt({
+      sub: strVal(user.authUid) || teacherUUID,
+    });
+    res.json({
+      ok: true,
+      user,
+      ...(realtimeJwt ? { realtimeJwt } : {}),
+      ...getTashkentTimeMeta(),
+    });
     return true;
   }
 
@@ -2284,7 +2386,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
   // Reception / Admin controlled teacher salary share update (never self-editable by teachers)
   const shareMatch = pathname.match(/^\/api\/reception\/teachers\/([^/]+)\/share$/);
   if ((method === 'PATCH' || method === 'PUT') && shareMatch) {
-    const callerRole = strVal(authUser.dbRole || authUser.role).toLowerCase();
+    const callerRole = strVal(user.dbRole || user.role).toLowerCase();
     const isReceptionOrAdmin = ['reception', 'admin', 'director', 'super_admin', 'owner'].includes(callerRole);
     if (!isReceptionOrAdmin) {
       res.status(403).json({ ok: false, error: "Ustoz ulushini faqat Qabulxona yoki Admin o'zgartira oladi" });
@@ -2349,16 +2451,16 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     }
 
     const r2Res = await uploadBufferToR2Detailed({
-      prefix: 'avatars',
-      ownerId: teacherUUID,
+      prefix: 'chat-media',
+      ownerFolder: `avatar-${teacherUUID}`,
       fileName: `avatar-${Date.now()}${validated.ext}`,
-      mimeType: validated.mimeType,
+      contentType: validated.mimeType,
       buffer: buf,
     });
     if (!r2Res.ok || !r2Res.storagePath) {
       res.status(502).json({
         ok: false,
-        error: r2Res.error || "Cloudflare R2 ga profil rasmini yuklab bo'lmadi",
+        error: (!r2Res.ok && r2Res.error) || "Cloudflare R2 ga profil rasmini yuklab bo'lmadi",
       });
       return true;
     }
@@ -2597,6 +2699,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       : `group_code=ilike.${encodeURIComponent(chatKey)}`;
     const grpRows = await sbOptionalGet(`groups?${grpFilter}&select=group_id,group_code&limit=1`);
     if (grpRows[0]?.group_id) {
+      const canonicalGroupKey = firstNonEmpty(grpRows[0].group_code, chatKey);
       const grpPayload: Record<string, any> = {
         group_id: strVal(grpRows[0].group_id),
         sender_user_id: teacherUUID,
@@ -2604,32 +2707,95 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
         message_type: msgType,
       };
       if (mediaUrl) grpPayload.media_url = mediaUrl;
-      if (clientMsgId) grpPayload.client_msg_id = clientMsgId;
+      if (clientMsgId) {
+        mediaMeta.clientMsgId = clientMsgId;
+        if (isUUID(clientMsgId)) grpPayload.client_msg_id = clientMsgId;
+      }
       if (Object.keys(mediaMeta).length > 0) grpPayload.media_meta = mediaMeta;
 
       let ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
-      for (let i = 0; i < 6 && !ins.ok && isMissingColumnErr(ins.errorText); i++) {
-        const m =
-          ins.errorText.match(/Could not find the '([^']+)' column/i) ||
-          ins.errorText.match(/column "([^"]+)" of relation/i);
-        if (!m?.[1]) break;
-        if (m[1] === 'sender_user_id') {
-          delete grpPayload.sender_user_id;
-          grpPayload.sender_id = teacherUUID;
-        } else {
-          delete grpPayload[m[1]];
+      for (let i = 0; i < 10 && !ins.ok; i++) {
+        const errTxt = ins.errorText || '';
+        if (isMissingColumnErr(errTxt)) {
+          const m =
+            errTxt.match(/Could not find the '([^']+)' column/i) ||
+            errTxt.match(/column "([^"]+)" of relation/i);
+          if (!m?.[1]) break;
+          if (m[1] === 'sender_user_id') {
+            delete grpPayload.sender_user_id;
+            grpPayload.sender_id = teacherUUID;
+          } else {
+            delete grpPayload[m[1]];
+          }
+          ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+          continue;
         }
-        ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+        if (errTxt.includes('22P02') || /invalid input syntax/i.test(errTxt)) {
+          if ('client_msg_id' in grpPayload) {
+            delete grpPayload.client_msg_id;
+            ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+            continue;
+          }
+          if ('media_meta' in grpPayload) {
+            delete grpPayload.media_meta;
+            ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+            continue;
+          }
+        }
+        if (errTxt.includes('23502') || /not-null constraint/i.test(errTxt)) {
+          let patched = false;
+          if (errTxt.includes('sender_id') && !grpPayload.sender_id) {
+            grpPayload.sender_id = teacherUUID;
+            patched = true;
+          }
+          if (errTxt.includes('sender_role') && !grpPayload.sender_role) {
+            grpPayload.sender_role = 'teacher';
+            patched = true;
+          }
+          if (errTxt.includes('context_type') && !grpPayload.context_type) {
+            grpPayload.context_type = 'group';
+            patched = true;
+          }
+          if (errTxt.includes('chat_key') && !grpPayload.chat_key) {
+            grpPayload.chat_key = canonicalGroupKey;
+            patched = true;
+          }
+          if (patched) {
+            ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+            continue;
+          }
+        }
+        if ((errTxt.includes('23514') || /check constraint/i.test(errTxt)) && grpPayload.message_type !== 'text') {
+          grpPayload.message_type = 'text';
+          ins = await sbRest<any[]>('POST', 'group_contextual_messages', grpPayload, 'return=representation');
+          continue;
+        }
+        break;
       }
-      if (!ins.ok || !ins.data?.[0]) {
+      if (!ins.ok) {
+        const minPayload: Record<string, any> = {
+          group_id: strVal(grpRows[0].group_id),
+          sender_user_id: teacherUUID,
+          message_text: text || (mediaUrl ? '[Media]' : ''),
+          message_type: 'text',
+        };
+        if (mediaUrl) minPayload.media_url = mediaUrl;
+        const retryMin = await sbRest<any[]>('POST', 'group_contextual_messages', minPayload, 'return=representation');
+        if (retryMin.ok) ins = retryMin;
+      }
+      if (!ins.ok) {
         console.error('[FallbackChat] Group send failed:', ins.status, ins.errorText);
         res.status(500).json({ ok: false, error: "Guruh xabarini saqlab bo'lmadi" });
         return true;
       }
-      const row = ins.data[0];
-      const canonicalGroupKey = firstNonEmpty(grpRows[0].group_code, chatKey);
+      const row =
+        (Array.isArray(ins.data) ? ins.data[0] : ins.data && typeof ins.data === 'object' ? ins.data : null) || {
+          message_id: crypto.randomUUID(),
+          message_text: text,
+          created_at: nowIso,
+        };
       const sentMessage: Record<string, any> = {
-        id: strVal(row.message_id || row.id),
+        id: strVal(row.message_id || row.id) || crypto.randomUUID(),
         chatId: canonicalGroupKey,
         ...(clientMsgId ? { clientMsgId } : {}),
         sender: firstNonEmpty(user.name, 'Ustoz'),
@@ -3068,75 +3234,136 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       res.status(400).json({ ok: false, error: 'Reaksiya tanlanmadi' });
       return true;
     }
-
-    // Fetch ALL existing reactions by this user on this message to enforce strict 1 person = 1 sticker
-    const existing = await sbOptionalGet(
-      `message_reactions?user_id=eq.${encodeURIComponent(teacherUUID)}&or=(group_message_id.eq.${encodeURIComponent(msgId)},direct_message_id.eq.${encodeURIComponent(msgId)})&select=reaction_id,reaction_value&limit=20`
-    );
-    const plan = computeNextUserReaction(
-      existing.map((row: any) => ({
-        id: strVal(row.reaction_id),
-        emoji: strVal(row.reaction_value),
-      })),
-      emoji
-    );
-
-    // Delete any previous reaction(s) by this user on this message
-    for (const delId of plan.toDeleteIds) {
-      const delRes = await sbRest(
-        'DELETE',
-        `message_reactions?reaction_id=eq.${encodeURIComponent(delId)}`,
-        undefined,
-        'return=minimal'
-      );
-      if (!sbWriteOrFail(res, delRes, 'DELETE message_reactions', "Reaksiyani yangilab bo'lmadi")) {
-        return true;
-      }
+    if (!isUUID(msgId)) {
+      res.status(400).json({ ok: false, error: "Xabar identifikatori noto'g'ri" });
+      return true;
     }
 
-    // Insert new reaction if added or replaced
-    if (plan.toInsertEmoji) {
-      const isDirect = await sbOptionalGet(
+    const lockKey = `${teacherUUID}:${msgId}`;
+    await runSerializedReaction(lockKey, async () => {
+      // Determine target column directly so queries never trigger PostgREST or-filter quirks
+      const isDirectRows = await sbOptionalGet(
         `direct_messages?message_id=eq.${encodeURIComponent(msgId)}&select=message_id&limit=1`
       );
-      const payload: Record<string, any> = {
-        user_id: teacherUUID,
-        reaction_value: plan.toInsertEmoji,
-        reaction_kind: kind,
-      };
-      if (isDirect.length > 0) payload.direct_message_id = msgId;
-      else payload.group_message_id = msgId;
-      const insRes = await sbRest('POST', 'message_reactions', payload, 'return=minimal');
-      if (!sbWriteOrFail(res, insRes, 'POST message_reactions', "Reaksiyani saqlab bo'lmadi")) {
-        return true;
+      const targetCol = isDirectRows.length > 0 ? 'direct_message_id' : 'group_message_id';
+
+      // Fetch ALL existing reactions by this user on this message to enforce strict 1 person = 1 sticker
+      const existing = await sbOptionalGet(
+        `message_reactions?user_id=eq.${encodeURIComponent(teacherUUID)}&${targetCol}=eq.${encodeURIComponent(msgId)}&select=reaction_id,reaction_value&limit=20`
+      );
+      const plan = computeNextUserReaction(
+        existing.map((row: any) => ({
+          id: strVal(row.reaction_id),
+          emoji: strVal(row.reaction_value),
+        })),
+        emoji
+      );
+
+      // Delete any previous reaction(s) by this user on this message
+      for (const delId of plan.toDeleteIds) {
+        const delRes = await sbRest(
+          'DELETE',
+          `message_reactions?reaction_id=eq.${encodeURIComponent(delId)}`,
+          undefined,
+          'return=minimal'
+        );
+        if (!sbWriteOrFail(res, delRes, 'DELETE message_reactions', "Reaksiyani yangilab bo'lmadi")) {
+          return;
+        }
       }
-    }
 
-    const reactedAt = new Date().toISOString();
-    broadcastWsEvent('chat:reaction', {
-      chatKey,
-      messageId: msgId,
-      emoji,
-      previousEmoji: plan.previousEmoji,
-      action: plan.action,
-      added: plan.added,
-      reactedAt,
-      user: {
-        id: teacherUUID,
-        code: strVal(user.id),
-        name: firstNonEmpty(user.name, "O'qituvchi"),
-        avatar: strVal(user.avatar),
-      },
-    });
+      // Insert new reaction if added or replaced (with idempotent 23505/409 recovery)
+      if (plan.toInsertEmoji) {
+        const payload: Record<string, any> = {
+          user_id: teacherUUID,
+          reaction_value: plan.toInsertEmoji,
+          reaction_kind: kind,
+          [targetCol]: msgId,
+        };
+        let insRes = await sbRest('POST', 'message_reactions', payload, 'return=minimal');
+        if (
+          !insRes.ok &&
+          (insRes.status === 409 || String(insRes.errorText || '').includes('23505'))
+        ) {
+          await sbRest(
+            'DELETE',
+            `message_reactions?user_id=eq.${encodeURIComponent(teacherUUID)}&${targetCol}=eq.${encodeURIComponent(msgId)}`,
+            undefined,
+            'return=minimal'
+          );
+          insRes = await sbRest('POST', 'message_reactions', payload, 'return=minimal');
+        }
+        if (!sbWriteOrFail(res, insRes, 'POST message_reactions', "Reaksiyani saqlab bo'lmadi")) {
+          return;
+        }
+      }
 
-    res.json({
-      ok: true,
-      added: plan.added,
-      action: plan.action,
-      emoji,
-      previousEmoji: plan.previousEmoji,
-      reactedAt,
-      message: 'Reaksiya yangilandi',
+      // Query authoritative final reactions list for this message
+      const allMsgReactions = await sbOptionalGet(
+        `message_reactions?${targetCol}=eq.${encodeURIComponent(msgId)}&select=reaction_id,user_id,reaction_value,reaction_kind&order=created_at.asc`
+      );
+      const reactorIds = Array.from(
+        new Set(allMsgReactions.map((r: any) => strVal(r.user_id)).filter(isUUID))
+      );
+      const userInfoMap = new Map<string, { full_name?: string; avatar_gcs_url?: string }>();
+      userInfoMap.set(teacherUUID, {
+        full_name: firstNonEmpty(user.name, "O'qituvchi"),
+        avatar_gcs_url: strVal(user.avatar),
+      });
+      if (reactorIds.length > 0) {
+        const uRows = await sbOptionalGet(
+          `users?user_id=in.(${reactorIds.join(',')})&select=user_id,full_name,avatar_gcs_url`
+        );
+        for (const u of uRows) {
+          if (u?.user_id) {
+            userInfoMap.set(strVal(u.user_id), {
+              full_name: firstNonEmpty(u.full_name, 'Foydalanuvchi'),
+              avatar_gcs_url: strVal(u.avatar_gcs_url),
+            });
+          }
+        }
+      }
+
+      const finalReactionsForCaller = groupReactionRowsForMessage(
+        allMsgReactions,
+        teacherUUID,
+        userInfoMap
+      );
+      // Neutral broadcast list (clients compute `isMine` against their own user UUID)
+      const finalReactionsNeutral = groupReactionRowsForMessage(
+        allMsgReactions,
+        '',
+        userInfoMap
+      );
+
+      const reactedAt = new Date().toISOString();
+      broadcastWsEvent('chat:reaction', {
+        chatKey,
+        messageId: msgId,
+        emoji,
+        previousEmoji: plan.previousEmoji,
+        action: plan.action,
+        added: plan.added,
+        reactedAt,
+        reactions: finalReactionsNeutral,
+        user: {
+          id: teacherUUID,
+          code: strVal(user.id),
+          name: firstNonEmpty(user.name, "O'qituvchi"),
+          avatar: strVal(user.avatar),
+        },
+      });
+
+      res.json({
+        ok: true,
+        added: plan.added,
+        action: plan.action,
+        emoji,
+        previousEmoji: plan.previousEmoji,
+        reactedAt,
+        reactions: finalReactionsForCaller,
+        message: 'Reaksiya yangilandi',
+      });
     });
     return true;
   }

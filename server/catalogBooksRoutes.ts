@@ -37,6 +37,7 @@ import { upsertGroupUnitProgress } from './teacherMemory.ts';
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
 import { ensureAutoHomeworkForGroupUnit } from './autoHomeworkService.ts';
+import { resolveFirstEffectiveLessonDate } from '../src/features/lessons/curriculumPlanner.ts';
 
 export interface CatalogRouteDeps {
   resolveSupabaseConfig: () => { url: string; serviceKey: string };
@@ -163,7 +164,7 @@ async function seedCatalogTablesIfNeeded(cfg: { url: string; serviceKey: string 
   if (catalogSeedAttempted) return;
   catalogSeedAttempted = true;
   try {
-    const existing = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=50');
+    const existing = await sbRest('GET', 'catalog_books?select=slug,page_offset&limit=50');
     if (!existing.ok) return;
     const existingMap = new Map<string, number>();
     if (Array.isArray(existing.data)) {
@@ -173,7 +174,7 @@ async function seedCatalogTablesIfNeeded(cfg: { url: string; serviceKey: string 
     }
     for (const book of CATALOG_BOOKS) {
       if (!existingMap.has(book.slug)) {
-        await sbRest(cfg, 'POST', 'catalog_books?on_conflict=slug', {
+        await sbRest('POST', 'catalog_books?on_conflict=slug', {
           slug: book.slug,
           order_index: book.orderIndex,
           title: book.title,
@@ -209,7 +210,7 @@ async function seedCatalogTablesIfNeeded(cfg: { url: string; serviceKey: string 
         sub_units_json: u.subUnits,
       }));
       if (unitRows.length > 0 && !existingMap.has(book.slug)) {
-        await sbRest(cfg, 'POST', 'catalog_book_units?on_conflict=book_slug,unit_number', unitRows);
+        await sbRest('POST', 'catalog_book_units?on_conflict=book_slug,unit_number', unitRows);
       }
     }
   } catch {
@@ -230,7 +231,6 @@ async function loadMergedCatalogBooks(
   }
   try {
     const dbBooksRes = await sbRest(
-      cfg,
       'GET',
       'catalog_books?select=*&order=order_index.asc&limit=100'
     );
@@ -245,7 +245,6 @@ async function loadMergedCatalogBooks(
     }
 
     const dbUnitsRes = await sbRest(
-      cfg,
       'GET',
       'catalog_book_units?select=*&order=unit_number.asc&limit=2000'
     );
@@ -298,7 +297,7 @@ async function loadMergedCatalogBooks(
         orderIndex: Number(row.order_index || bySlug.size + 1),
         title: String(row.title || slug),
         shortTitle: String(row.short_title || row.title || slug),
-        series: String(row.series || 'Katalog'),
+        series: String(row.series || 'Solutions') as CatalogBookDefinition['series'],
         level: String(row.level || 'Elementary'),
         category: (row.category || 'coursebook') as CatalogBookDefinition['category'],
         bookRole: (row.book_role || 'student_book') as CatalogBookDefinition['bookRole'],
@@ -307,6 +306,7 @@ async function loadMergedCatalogBooks(
         pairedR2Key: row.paired_r2_key ? String(row.paired_r2_key) : undefined,
         defaultPageOffset: clampCatalogPageOffset(row.page_offset ?? 0),
         coverAccent: String(row.cover_accent || '#4F46E5'),
+        coverGradient: String(row.cover_gradient || 'from-indigo-600 to-blue-700'),
         descriptionUz: String(row.description_uz || ''),
         totalPrintedPages: Math.max(1, Number(row.total_printed_pages || 100)),
         units,
@@ -334,7 +334,7 @@ async function loadOffsetsMap(cfg: { url: string; serviceKey: string }): Promise
   const local = readCatalogStateFile();
   const merged: Record<string, number> = { ...local.offsets };
   try {
-    const res = await sbRest(cfg, 'GET', 'catalog_books?select=slug,page_offset&limit=100');
+    const res = await sbRest('GET', 'catalog_books?select=slug,page_offset&limit=100');
     if (res.ok && Array.isArray(res.data)) {
       for (const row of res.data) {
         if (row?.slug && Number.isFinite(Number(row.page_offset))) {
@@ -472,7 +472,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     }
     const perm = isCatalogAdminRole(user);
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -523,7 +523,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -570,7 +570,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -592,11 +592,11 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     // 2) Persist in PostgreSQL / Supabase
     await seedCatalogTablesIfNeeded(cfg);
     await Promise.allSettled([
-      sbRest(cfg, 'PATCH', `catalog_books?slug=eq.${encodeURIComponent(book.slug)}`, {
+      sbRest('PATCH', `catalog_books?slug=eq.${encodeURIComponent(book.slug)}`, {
         page_offset: pageOffset,
         updated_at: new Date().toISOString(),
       }),
-      sbRest(cfg, 'PATCH', `library_books?catalog_slug=eq.${encodeURIComponent(book.slug)}`, {
+      sbRest('PATCH', `library_books?catalog_slug=eq.${encodeURIComponent(book.slug)}`, {
         page_offset: pageOffset,
       }),
     ]);
@@ -618,7 +618,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -649,6 +649,35 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
           ? 'grammar_book'
           : 'main_textbook';
 
+    // Resolve the group's real schedule & start_date so Unit counting starts from
+    // the group's first effective lesson day — NEVER from an arbitrary non-lesson attachment day.
+    let groupRowForSchedule: Record<string, any> | null = null;
+    if (isUuid(teacherId)) {
+      const grpLookupFilter = isUuid(groupId)
+        ? `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,schedule_type,custom_days_list,start_date,lesson_start_time,lesson_duration_min,is_live_now&limit=1`
+        : `groups?group_code=eq.${encodeURIComponent(groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id,group_code,schedule_type,custom_days_list,start_date,lesson_start_time,lesson_duration_min,is_live_now&limit=1`;
+      const grpLookupRes = await sbRest('GET', grpLookupFilter).catch(() => null);
+      if (grpLookupRes?.ok && Array.isArray(grpLookupRes.data) && grpLookupRes.data[0]) {
+        groupRowForSchedule = grpLookupRes.data[0];
+      }
+    }
+    const groupScheduleInput =
+      Array.isArray(groupRowForSchedule?.custom_days_list) &&
+      groupRowForSchedule.custom_days_list.length > 0
+        ? groupRowForSchedule.custom_days_list
+        : String(groupRowForSchedule?.schedule_type || 'odd');
+    const firstLessonAnchor = resolveFirstEffectiveLessonDate({
+      scheduleDays: groupScheduleInput,
+      groupStartDateIso: groupRowForSchedule?.start_date
+        ? String(groupRowForSchedule.start_date).slice(0, 10)
+        : null,
+      lessonTime: groupRowForSchedule?.lesson_start_time
+        ? String(groupRowForSchedule.lesson_start_time)
+        : null,
+      lessonDurationMin: Number(groupRowForSchedule?.lesson_duration_min) || null,
+      isLive: Boolean(groupRowForSchedule?.is_live_now),
+    });
+
     const analysisJson = {
       source: 'central_catalog',
       catalogSlug: book.slug,
@@ -662,6 +691,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       level: book.level,
       pageOffset,
       startingUnit,
+      scheduleStartDateIso: firstLessonAnchor.dateIso,
       totalPages: book.totalPrintedPages,
       totalUnits: book.units.length,
       unitTitles: book.units.map((u) => `${u.code}: ${u.title}`),
@@ -670,11 +700,10 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     };
 
     // Check if this catalog book is already attached to this group by this teacher
-    let bookId = crypto.randomUUID();
+    let bookId: string = crypto.randomUUID();
     let existingRow: any = null;
     if (isUuid(teacherId)) {
       const checkRes = await sbRest(
-        cfg,
         'GET',
         `library_books?teacher_id=eq.${encodeURIComponent(teacherId)}&group_id=eq.${encodeURIComponent(groupId)}&limit=40`
       );
@@ -710,7 +739,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     if (existingRow?.id) {
       bookId = String(existingRow.id);
       if (isUuid(teacherId)) {
-        await sbRest(cfg, 'PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, {
+        await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, {
           title: book.title,
           file_path: book.r2Key,
           catalog_slug: book.slug,
@@ -722,7 +751,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         });
       }
     } else if (isUuid(teacherId)) {
-      const insertRes = await sbRest(cfg, 'POST', 'library_books', {
+      const insertRes = await sbRest('POST', 'library_books', {
         id: bookId,
         teacher_id: teacherId,
         group_id: groupId,
@@ -756,7 +785,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         frozen_homework_json: k.frozen_homework_json,
         frozen_vocab_json: k.frozen_vocab_json,
       }));
-      await sbRest(cfg, 'POST', 'book_unit_kits?on_conflict=book_id,unit_number', dbKitRows).catch(() => {});
+      await sbRest('POST', 'book_unit_kits?on_conflict=book_id,unit_number', dbKitRows).catch(() => {});
     }
 
     // Mirror locally so offline/fallback GET /api/library/books sees it immediately
@@ -792,7 +821,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       const groupFilter = isUuid(groupId)
         ? `groups?group_id=eq.${encodeURIComponent(groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`
         : `groups?group_code=eq.${encodeURIComponent(groupId)}&main_teacher_id=eq.${encodeURIComponent(teacherId)}`;
-      await sbRest(cfg, 'PATCH', groupFilter, {
+      await sbRest('PATCH', groupFilter, {
         current_unit_code: `Unit ${startingUnit}`,
       }).catch(() => {});
     }
@@ -813,6 +842,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       unitNumber: startingUnit,
       unitTitle: startUnitDef?.title || `Unit ${startingUnit}`,
       homeworkText: startUnitDef?.homeworkText || '',
+      firstLessonDateIso: firstLessonAnchor.dateIso,
       unitKit: startUnitKit,
     }).catch(() => null);
 
@@ -827,12 +857,15 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
         pairedPageOffset,
         startingUnit,
         starting_unit: startingUnit,
+        startDateIso: firstLessonAnchor.dateIso,
         bookType,
         r2Exists: Boolean(r2Status.exists),
         unitTitles: analysisJson.unitTitles,
       },
       kits,
       startingUnit,
+      firstLessonDateIso: firstLessonAnchor.dateIso,
+      firstLessonDisplayDate: firstLessonAnchor.displayDate,
       progress: savedProgress,
       autoHomework,
     });
@@ -853,7 +886,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -893,7 +926,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
-    const book = await resolveCatalogBookBySlug(cfg, req.params.slug);
+    const book = await resolveCatalogBookBySlug(cfg, String(req.params.slug || ''));
     if (!book) {
       res.status(404).json({ ok: false, error: 'Katalog kitobi topilmadi' });
       return;
@@ -986,12 +1019,10 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     if (isUuid(rawBookId) && cfg.url && cfg.serviceKey) {
       const [buRes, kitRes] = await Promise.all([
         sbRest(
-          cfg,
           'GET',
           `book_units?book_id=eq.${encodeURIComponent(rawBookId)}&order=unit_number.asc&limit=80`
         ),
         sbRest(
-          cfg,
           'GET',
           `book_unit_kits?book_id=eq.${encodeURIComponent(rawBookId)}&order=unit_number.asc&limit=80`
         ),
@@ -1112,14 +1143,12 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       // Remove stale trailing unit numbers cleanly before upserting
       await Promise.allSettled([
         sbRest(
-          cfg,
           'DELETE',
           `book_units?book_id=eq.${encodeURIComponent(rawBookId)}&unit_number=gt.${normalized.length}`,
           undefined,
           'return=minimal'
         ),
         sbRest(
-          cfg,
           'DELETE',
           `book_unit_kits?book_id=eq.${encodeURIComponent(rawBookId)}&unit_number=gt.${normalized.length}`,
           undefined,
@@ -1128,13 +1157,13 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       ]);
 
       const [buSave, kitSave] = await Promise.all([
-        sbRest(cfg, 'POST', 'book_units?on_conflict=book_id,unit_number', bookUnitsRows),
-        sbRest(cfg, 'POST', 'book_unit_kits?on_conflict=book_id,unit_number', kitRows),
+        sbRest('POST', 'book_units?on_conflict=book_id,unit_number', bookUnitsRows),
+        sbRest('POST', 'book_unit_kits?on_conflict=book_id,unit_number', kitRows),
       ]);
       if (buSave.ok) persistedTables.push('book_units');
       if (kitSave.ok) persistedTables.push('book_unit_kits');
 
-      await sbRest(cfg, 'PATCH', `library_books?id=eq.${encodeURIComponent(rawBookId)}`, {
+      await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(rawBookId)}`, {
         total_units: normalized.length,
         total_lessons: normalized.length,
       }).catch(() => {});

@@ -7,6 +7,11 @@ import { uploadPlatformFile } from '../../services/nvidiaAiService';
 import { resolveTeacherShareRate } from '../finance/financeUtils';
 import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 import {
+  DEVICE_BOOKS_CHANGED_EVENT,
+  listSavedDeviceBooks,
+  removeBookFromDeviceStorage,
+} from '../../services/pdfSessionCache';
+import {
   User,
   Send,
   Globe,
@@ -100,6 +105,53 @@ export default function CabinetScreen() {
     const digits = String(raw || '').replace(/\D/g, '').slice(0, 16);
     return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
   };
+
+  const [savedDeviceBooks, setSavedDeviceBooks] = useState([]);
+  const [removingBookKey, setRemovingBookKey] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    const loadSavedBooks = () => {
+      listSavedDeviceBooks()
+        .then((items) => {
+          if (alive) setSavedDeviceBooks(Array.isArray(items) ? items : []);
+        })
+        .catch(() => {});
+    };
+    loadSavedBooks();
+    if (typeof window !== 'undefined') {
+      window.addEventListener(DEVICE_BOOKS_CHANGED_EVENT, loadSavedBooks);
+    }
+    return () => {
+      alive = false;
+      if (typeof window !== 'undefined') {
+        window.removeEventListener(DEVICE_BOOKS_CHANGED_EVENT, loadSavedBooks);
+      }
+    };
+  }, []);
+
+  const handleRemoveSavedDeviceBook = async (book) => {
+    if (!book?.key || removingBookKey) return;
+    setRemovingBookKey(book.key);
+    try {
+      await removeBookFromDeviceStorage(book.key);
+      setSavedDeviceBooks((prev) => prev.filter((b) => b.key !== book.key));
+      showToast(`"${book.title || 'Kitob'}" qurilma xotirasidan o'chirildi`, 'info');
+    } finally {
+      setRemovingBookKey('');
+    }
+  };
+
+  const totalSavedBooksBytes = savedDeviceBooks.reduce(
+    (sum, b) => sum + (Number(b?.sizeBytes) || 0),
+    0
+  );
+  const totalSavedBooksMbLabel =
+    totalSavedBooksBytes >= 1024 * 1024
+      ? `${(totalSavedBooksBytes / (1024 * 1024)).toFixed(1)} MB`
+      : totalSavedBooksBytes > 0
+        ? `${Math.max(1, Math.round(totalSavedBooksBytes / 1024))} KB`
+        : '0 MB';
 
   useEffect(() => {
     setPhone(teacher.phone || '');
@@ -814,6 +866,129 @@ export default function CabinetScreen() {
                 </div>
               </div>
               <LanguageSwitcher variant="segmented" onLanguageChange={updateAppLanguage} />
+            </div>
+
+            <div className="card-box" data-testid="cabinet-saved-books-card">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  marginBottom: 10,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span
+                    style={{
+                      width: 34,
+                      height: 34,
+                      borderRadius: 10,
+                      background: 'var(--bg-subtle)',
+                      border: '1px solid var(--border)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: '#059669',
+                    }}
+                  >
+                    <BookOpen size={17} strokeWidth={1.85} />
+                  </span>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-main)' }}>
+                      Saqlangan kitoblar ({savedDeviceBooks.length} ta · {totalSavedBooksMbLabel})
+                    </div>
+                    <div className="page-subtitle" style={{ fontSize: 12, margin: 0 }}>
+                      Ushbu qurilmada doimiy saqlangan darsliklar internetsiz ham 0ms ochiladi
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {savedDeviceBooks.length === 0 ? (
+                <div
+                  style={{
+                    fontSize: 12.5,
+                    color: 'var(--text-secondary)',
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--bg-subtle)',
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  Hozircha qurilmada saqlangan kitob yo&apos;q. Darslikni bir marta ochsangiz, avtomatik shu yerda saqlanadi.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {savedDeviceBooks.map((sb) => {
+                    const mb =
+                      sb.sizeBytes >= 1024 * 1024
+                        ? `${(sb.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : `${Math.max(1, Math.round((sb.sizeBytes || 0) / 1024))} KB`;
+                    return (
+                      <div
+                        key={sb.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '9px 12px',
+                          borderRadius: 10,
+                          background: 'var(--bg-subtle)',
+                          border: '1px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 700,
+                              color: 'var(--text-main)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {sb.title || sb.key}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                            {mb} · Qurilmada saqlangan
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={removingBookKey === sb.key}
+                          onClick={() => handleRemoveSavedDeviceBook(sb)}
+                          title="Qurilma xotirasidan o'chirish"
+                          aria-label={`${sb.title || 'Kitob'}ni qurilmadan o'chirish`}
+                          style={{
+                            border: '1px solid var(--border)',
+                            background: 'var(--bg-card)',
+                            color: '#DC2626',
+                            borderRadius: 8,
+                            padding: '6px 9px',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 12,
+                            fontWeight: 600,
+                            flexShrink: 0,
+                          }}
+                        >
+                          {removingBookKey === sb.key ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
+                          <span>O&apos;chirish</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

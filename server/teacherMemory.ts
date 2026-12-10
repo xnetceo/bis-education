@@ -202,11 +202,11 @@ export async function loadTeacherMemoryContext(
       recentMessages = msgsRes.data
         .slice()
         .reverse()
-        .map((m: any) => ({
+        .map((m: any): { role: 'user' | 'assistant'; content: string } => ({
           role: m.role === 'assistant' ? 'assistant' : 'user',
           content: String(m.content || ''),
         }))
-        .filter((m: any) => m.content.trim().length > 0);
+        .filter((m) => m.content.trim().length > 0);
     }
   }
 

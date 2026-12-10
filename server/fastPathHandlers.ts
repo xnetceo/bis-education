@@ -38,6 +38,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
+import {
+  formatChatMessageRow,
+  groupReactionRowsForMessage,
+  resolvePermanentMessageMediaUrl,
+  type ReplyPreview,
+} from './chatMessageMapper.ts';
+import { isMessageHiddenForUser } from './chatPermissions.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LOCAL_FEEDBACK_FILE = path.resolve(process.cwd(), 'uploads', '.ai-feedback-store.json');
@@ -534,8 +541,8 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
 
     try {
       const chatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
-      const rawLimit = Number(req.query.limit || 35);
-      const limit = Number.isFinite(rawLimit) ? Math.max(5, Math.min(100, Math.floor(rawLimit))) : 35;
+      const rawLimit = Number(req.query.limit || 50);
+      const limit = Number.isFinite(rawLimit) ? Math.max(5, Math.min(100, Math.floor(rawLimit))) : 50;
       if (!chatKey) {
         res.status(400).json({ ok: false, error: 'chatKey talab qilinadi' });
         return;
@@ -543,106 +550,192 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
 
       const teacherDisplayCode = String(user.id || user.display_code || '').trim();
       const isSelfCode = Boolean(
-        chatKey === 'saved' ||
+        chatKey.toLowerCase() === 'saved' ||
           chatKey === teacherUUID ||
-          (teacherDisplayCode && chatKey === teacherDisplayCode)
+          (teacherDisplayCode && chatKey.toLowerCase() === teacherDisplayCode.toLowerCase())
       );
 
-      const formatRow = (row: any, senderName: string, isMine: boolean) => {
-        const msgType = String(row.msg_type || 'text').toLowerCase();
-        const mediaUrl = String(row.media_url || '').trim();
-        const createdAt = String(row.created_at || new Date().toISOString());
-        const d = new Date(createdAt);
-        const timeStr = Number.isNaN(d.getTime())
-          ? nowTimeTashkent()
-          : d.toLocaleTimeString('uz-UZ', {
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-              timeZone: 'Asia/Tashkent',
-            });
-        const out: Record<string, any> = {
-          id: String(row.id || ''),
-          clientMsgId: row.client_msg_id || undefined,
-          sender: senderName || 'Foydalanuvchi',
-          senderId: String(row.sender_user_id || row.sender_id || ''),
-          text: String(row.body_text ?? row.content ?? ''),
-          time: timeStr,
-          createdAt,
-          mine: isMine,
-          me: isMine,
-          status: row.is_read ? 'read' : 'sent',
-          edited: Boolean(row.is_edited || row.edited_at),
-          mediaStoragePath: row.media_storage_path || undefined,
-        };
-        if (msgType === 'voice') {
-          out.isVoice = true;
-          out.voiceSrc = mediaUrl;
-          out.voiceDur = row.voice_duration_str || '0:05';
-        } else if (msgType === 'photo' || msgType === 'image') {
-          out.isPhoto = true;
-          out.photoUrl = mediaUrl;
-          out.photoTitle = row.media_name || 'Rasm';
-          out.photoRevealed = true;
-        } else if (msgType === 'video') {
-          out.isVideo = true;
-          out.videoUrl = mediaUrl;
-          out.videoTitle = row.media_name || 'Video';
-        } else if (msgType === 'doc' || msgType === 'file') {
-          out.isDoc = true;
-          out.docUrl = mediaUrl;
-          out.docName = row.media_name || 'Fayl';
-          out.docSize = row.media_size_label || '';
+      const hydrateMessages = async (
+        rawRows: any[],
+        dbTable: 'direct_messages' | 'group_contextual_messages',
+        fallbackUserInfo?: Map<string, { full_name?: string; avatar_gcs_url?: string; role?: string }>
+      ) => {
+        const visibleRows = rawRows.filter((r: any) => !isMessageHiddenForUser(r, teacherUUID));
+        if (visibleRows.length === 0) return [];
+
+        const msgIds = Array.from(
+          new Set(visibleRows.map((r: any) => String(r.message_id || r.id || '')).filter(isUUID))
+        );
+        const targetCol = dbTable === 'direct_messages' ? 'direct_message_id' : 'group_message_id';
+
+        // Batch load reactions for all returned messages
+        const reactionsByMsgId = new Map<string, any[]>();
+        const extraUserIds = new Set<string>();
+        visibleRows.forEach((r: any) => {
+          const sId = String(r.sender_user_id || r.sender_id || '').trim();
+          if (isUUID(sId)) extraUserIds.add(sId);
+        });
+
+        if (msgIds.length > 0) {
+          const rxRes = await sbRest(
+            cfg,
+            'GET',
+            `message_reactions?select=reaction_id,${targetCol},user_id,reaction_value,reaction_kind&${targetCol}=in.(${msgIds.join(',')})&order=created_at.asc`
+          );
+          if (rxRes.ok && Array.isArray(rxRes.data)) {
+            for (const rx of rxRes.data) {
+              const mid = String(rx?.[targetCol] || '').trim();
+              if (!mid) continue;
+              const list = reactionsByMsgId.get(mid) || [];
+              list.push(rx);
+              reactionsByMsgId.set(mid, list);
+              const uid = String(rx?.user_id || '').trim();
+              if (isUUID(uid)) extraUserIds.add(uid);
+            }
+          }
         }
-        return out;
+
+        // Batch load any missing reply targets so replyTo preview always resolves
+        const rowById = new Map<string, any>();
+        visibleRows.forEach((r: any) => {
+          const id = String(r.message_id || r.id || '').trim();
+          if (id) rowById.set(id, r);
+        });
+        const missingReplyIds = Array.from(
+          new Set(
+            visibleRows
+              .map((r: any) => String(r.reply_to_message_id || r.reply_to_id || '').trim())
+              .filter((rid) => isUUID(rid) && !rowById.has(rid))
+          )
+        );
+        if (missingReplyIds.length > 0) {
+          const repRes = await sbRest(
+            cfg,
+            'GET',
+            `${dbTable}?select=message_id,sender_user_id,message_text,message_type&message_id=in.(${missingReplyIds.join(',')})`
+          );
+          if (repRes.ok && Array.isArray(repRes.data)) {
+            for (const rr of repRes.data) {
+              const rid = String(rr?.message_id || rr?.id || '').trim();
+              if (!rid) continue;
+              rowById.set(rid, rr);
+              const sId = String(rr?.sender_user_id || rr?.sender_id || '').trim();
+              if (isUUID(sId)) extraUserIds.add(sId);
+            }
+          }
+        }
+
+        // Batch load user info (senders + reactors + reply authors)
+        const userInfoMap = new Map<string, { full_name?: string; avatar_gcs_url?: string; role?: string }>(
+          fallbackUserInfo ? Array.from(fallbackUserInfo.entries()) : []
+        );
+        userInfoMap.set(teacherUUID, {
+          full_name: String(user.name || 'Ustoz'),
+          avatar_gcs_url: String(user.avatar || ''),
+          role: String(user.role || 'Ustoz'),
+        });
+        const missingUsers = Array.from(extraUserIds).filter((uid) => !userInfoMap.has(uid));
+        if (missingUsers.length > 0) {
+          const uRes = await sbRest(
+            cfg,
+            'GET',
+            `users?select=user_id,full_name,avatar_gcs_url,role&user_id=in.(${missingUsers.join(',')})`
+          );
+          if (uRes.ok && Array.isArray(uRes.data)) {
+            for (const u of uRes.data) {
+              if (u?.user_id) {
+                userInfoMap.set(String(u.user_id), {
+                  full_name: String(u.full_name || 'Foydalanuvchi'),
+                  avatar_gcs_url: String(u.avatar_gcs_url || ''),
+                  role: String(u.role || ''),
+                });
+              }
+            }
+          }
+        }
+
+        return visibleRows.map((r: any) => {
+          const mid = String(r.message_id || r.id || '').trim();
+          const sId = String(r.sender_user_id || r.sender_id || '').trim();
+          const isMine = sId === teacherUUID;
+          const sInfo = userInfoMap.get(sId);
+          const replyId = String(r.reply_to_message_id || r.reply_to_id || '').trim();
+          let replyTo: ReplyPreview | null = null;
+          if (replyId && rowById.has(replyId)) {
+            const repRow = rowById.get(replyId);
+            const repSenderId = String(repRow.sender_user_id || repRow.sender_id || '').trim();
+            const repSenderName =
+              repSenderId === teacherUUID
+                ? String(user.name || 'Ustoz')
+                : String(userInfoMap.get(repSenderId)?.full_name || 'Foydalanuvchi');
+            replyTo = {
+              id: replyId,
+              sender: repSenderName,
+              text: String(repRow.message_text ?? repRow.body_text ?? repRow.content ?? ''),
+              type: String(repRow.message_type || repRow.msg_type || 'text'),
+            };
+          }
+
+          return formatChatMessageRow(r, {
+            senderName: isMine ? String(user.name || 'Ustoz') : sInfo?.full_name || 'Foydalanuvchi',
+            senderAvatar: sInfo?.avatar_gcs_url || '',
+            isMine,
+            dbTable,
+            reactions: groupReactionRowsForMessage(reactionsByMsgId.get(mid) || [], teacherUUID, userInfoMap),
+            replyTo,
+          });
+        });
       };
 
-      // Check if chatKey is a group first (when not self/saved)
+      const fetchTableMessages = async (
+        table: 'direct_messages' | 'group_contextual_messages',
+        filterQuery: string
+      ): Promise<any[]> => {
+        const attempts = [
+          `${table}?select=*&${filterQuery}&is_deleted=neq.true&order=created_at.desc&limit=${limit}`,
+          `${table}?select=*&${filterQuery}&is_deleted=neq.true&order=sent_at.desc&limit=${limit}`,
+          `${table}?select=*&${filterQuery}&order=created_at.desc&limit=${limit}`,
+          `${table}?select=*&${filterQuery}&order=sent_at.desc&limit=${limit}`,
+        ];
+        for (const relPath of attempts) {
+          const r = await sbRest(cfg, 'GET', relPath);
+          if (r.ok && Array.isArray(r.data)) {
+            return r.data.slice().reverse();
+          }
+          if (!extractMissingColumn(r.errText || '')) {
+            break;
+          }
+        }
+        return [];
+      };
+
+      // 1) Check if chatKey is a group first (when not self/saved)
       if (!isSelfCode) {
         const gFilter = isUUID(chatKey)
           ? `group_id=eq.${encodeURIComponent(chatKey)}`
-          : `group_code=eq.${encodeURIComponent(chatKey)}`;
-        const gRes = await sbRestFetch(cfg, `groups?select=group_id,group_code&${gFilter}&limit=1`);
+          : `group_code=ilike.${encodeURIComponent(chatKey)}`;
+        const gRes = await sbRest(cfg, 'GET', `groups?select=group_id,group_code&${gFilter}&limit=1`);
         const gRow = gRes.ok && Array.isArray(gRes.data) && gRes.data[0] ? gRes.data[0] : null;
         if (gRow?.group_id) {
-          const msgRes = await sbRestFetch(
-            cfg,
-            `group_contextual_messages?select=id,group_id,sender_user_id,body_text,msg_type,media_url,media_name,media_size_label,media_storage_path,voice_duration_str,is_edited,created_at&group_id=eq.${encodeURIComponent(gRow.group_id)}&order=created_at.desc&limit=${limit}`
+          const rows = await fetchTableMessages(
+            'group_contextual_messages',
+            `group_id=eq.${encodeURIComponent(String(gRow.group_id))}`
           );
-          const rows = msgRes.ok && Array.isArray(msgRes.data) ? msgRes.data.reverse() : [];
-          const senderIds = Array.from(
-            new Set(rows.map((r: any) => String(r.sender_user_id || '')).filter(isUUID))
-          );
-          const nameMap = new Map<string, string>();
-          if (senderIds.length > 0) {
-            const uRes = await sbRestFetch(
-              cfg,
-              `users?select=user_id,full_name&user_id=in.(${senderIds.join(',')})`
-            );
-            if (uRes.ok && Array.isArray(uRes.data)) {
-              uRes.data.forEach((u: any) => {
-                if (u?.user_id) nameMap.set(String(u.user_id), String(u.full_name || 'Foydalanuvchi'));
-              });
-            }
-          }
-          const messages = rows.map((r: any) => {
-            const sId = String(r.sender_user_id || '');
-            const isMine = sId === teacherUUID;
-            return formatRow(r, isMine ? String(user.name || 'Ustoz') : nameMap.get(sId) || 'Foydalanuvchi', isMine);
-          });
+          const messages = await hydrateMessages(rows, 'group_contextual_messages');
           res.json({ ok: true, chatKey: gRow.group_code || chatKey, messages });
           return;
         }
       }
 
-      // Otherwise treat as direct / saved chat
+      // 2) Otherwise treat as direct / saved chat
       let peerUuid = teacherUUID;
       let peerName = String(user.name || 'Ustoz');
+      let peerAvatar = String(user.avatar || '');
       if (!isSelfCode) {
         const uFilter = isUUID(chatKey)
           ? `user_id=eq.${encodeURIComponent(chatKey)}`
-          : `display_code=eq.${encodeURIComponent(chatKey)}`;
-        const uRes = await sbRestFetch(cfg, `users?select=user_id,full_name,display_code&${uFilter}&limit=1`);
+          : `display_code=ilike.${encodeURIComponent(chatKey)}`;
+        const uRes = await sbRest(cfg, 'GET', `users?select=user_id,full_name,display_code,avatar_gcs_url&${uFilter}&limit=1`);
         const uRow = uRes.ok && Array.isArray(uRes.data) && uRes.data[0] ? uRes.data[0] : null;
         if (!uRow?.user_id) {
           res.json({ ok: true, chatKey, messages: [] });
@@ -650,20 +743,40 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         }
         peerUuid = String(uRow.user_id);
         peerName = String(uRow.full_name || 'Foydalanuvchi');
+        peerAvatar = String(uRow.avatar_gcs_url || '');
       }
 
-      const orFilter = isSelfCode
-        ? `and(sender_user_id.eq.${teacherUUID},recipient_user_id.eq.${teacherUUID})`
-        : `and(sender_user_id.eq.${teacherUUID},recipient_user_id.eq.${peerUuid}),and(sender_user_id.eq.${peerUuid},recipient_user_id.eq.${teacherUUID})`;
-      const dmRes = await sbRestFetch(
+      const [lowId, highId] = teacherUUID <= peerUuid ? [teacherUUID, peerUuid] : [peerUuid, teacherUUID];
+      const convRes = await sbRest(
         cfg,
-        `direct_messages?select=id,sender_user_id,recipient_user_id,body_text,msg_type,media_url,media_name,media_size_label,media_storage_path,voice_duration_str,is_read,is_edited,created_at&or=(${orFilter})&order=created_at.desc&limit=${limit}`
+        'GET',
+        `direct_conversations?user_low_id=eq.${encodeURIComponent(lowId)}&user_high_id=eq.${encodeURIComponent(highId)}&select=conversation_id&limit=1`
       );
-      const dmRows = dmRes.ok && Array.isArray(dmRes.data) ? dmRes.data.reverse() : [];
-      const messages = dmRows.map((r: any) => {
-        const isMine = String(r.sender_user_id || '') === teacherUUID;
-        return formatRow(r, isMine ? String(user.name || 'Ustoz') : peerName, isMine);
-      });
+      const convId =
+        convRes.ok && Array.isArray(convRes.data) && convRes.data[0]?.conversation_id
+          ? String(convRes.data[0].conversation_id)
+          : '';
+
+      const orParts: string[] = [];
+      if (convId) {
+        orParts.push(`conversation_id.eq.${convId}`);
+      }
+      if (isSelfCode) {
+        orParts.push(`and(sender_user_id.eq.${teacherUUID},recipient_user_id.eq.${teacherUUID})`);
+      } else {
+        orParts.push(`and(sender_user_id.eq.${teacherUUID},recipient_user_id.eq.${peerUuid})`);
+        orParts.push(`and(sender_user_id.eq.${peerUuid},recipient_user_id.eq.${teacherUUID})`);
+      }
+
+      let dmRows = await fetchTableMessages('direct_messages', `or=(${orParts.join(',')})`);
+      if (dmRows.length === 0 && convId) {
+        dmRows = await fetchTableMessages('direct_messages', `conversation_id=eq.${encodeURIComponent(convId)}`);
+      }
+
+      const peerInfoMap = new Map<string, { full_name?: string; avatar_gcs_url?: string; role?: string }>();
+      peerInfoMap.set(peerUuid, { full_name: peerName, avatar_gcs_url: peerAvatar });
+
+      const messages = await hydrateMessages(dmRows, 'direct_messages', peerInfoMap);
       res.json({ ok: true, chatKey: isSelfCode ? 'saved' : chatKey, messages });
     } catch (err: any) {
       console.error('[ChatFastPath GET messages Error]:', err?.message || err);
@@ -707,14 +820,9 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const body = req.body || {};
       const text = String(body.text || '').trim();
       const msgType = String(body.type || 'text').trim() || 'text';
-      const mediaUrl = String(
+      const rawMediaUrl = String(
         body.mediaUrl || body.photoUrl || body.videoUrl || body.docUrl || body.voiceSrc || ''
       ).trim();
-
-      if (!text && !mediaUrl) {
-        res.status(400).json({ ok: false, error: 'Xabar matnini kiriting' });
-        return;
-      }
 
       const mediaMeta: Record<string, any> = {};
       if (body.docName) mediaMeta.docName = String(body.docName).trim();
@@ -728,6 +836,15 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           .slice(0, 64)
           .map((n: any) => Math.max(3, Math.min(24, Math.round(Number(n) || 3))));
       }
+      const incomingStoragePath = String(
+        body.storage_path || body.storagePath || body.mediaStoragePath || mediaMeta.storage_path || ''
+      ).trim();
+      const mediaUrl = resolvePermanentMessageMediaUrl(rawMediaUrl, incomingStoragePath);
+
+      if (!text && !mediaUrl) {
+        res.status(400).json({ ok: false, error: 'Xabar matnini kiriting' });
+        return;
+      }
 
       const { dateIso, timeStr } = getTashkentTimeParts();
 
@@ -735,12 +852,17 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const groupFilter = isUUID(chatKey)
         ? `group_id=eq.${encodeURIComponent(chatKey)}`
         : `group_code=ilike.${encodeURIComponent(chatKey)}`;
-      const grpLookup = await sbRest(cfg, 'GET', `groups?${groupFilter}&select=group_id,group_code&limit=1`);
+      const grpLookup = await sbRest(
+        cfg,
+        'GET',
+        `groups?${groupFilter}&select=group_id,group_code,main_teacher_id,support_teacher_id&limit=1`
+      );
       const matchedGroup = Array.isArray(grpLookup.data) && grpLookup.data[0] ? grpLookup.data[0] : null;
 
       if (matchedGroup?.group_id) {
         const clientMsgId = String(body.clientMsgId || '').trim().slice(0, 120);
-        const storagePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
+        const storagePath = incomingStoragePath;
+        const canonicalGroupKey = matchedGroup.group_code || chatKey;
         const insertPayload: Record<string, any> = {
           group_id: matchedGroup.group_id,
           sender_user_id: teacherUUID,
@@ -753,23 +875,130 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           mediaMeta.storage_path = storagePath;
         }
         if (isUUID(String(body.replyToId || ''))) insertPayload.reply_to_message_id = body.replyToId;
-        if (clientMsgId) insertPayload.client_msg_id = clientMsgId;
+        if (clientMsgId) {
+          mediaMeta.clientMsgId = clientMsgId;
+          if (isUUID(clientMsgId)) {
+            insertPayload.client_msg_id = clientMsgId;
+          }
+        }
         if (Object.keys(mediaMeta).length > 0) insertPayload.media_meta = mediaMeta;
 
         let ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
-        for (let attempt = 0; attempt < 6 && !ins.ok && extractMissingColumn(ins.errText); attempt++) {
-          const badCol = extractMissingColumn(ins.errText)!;
-          if (badCol === 'sender_user_id') {
-            delete insertPayload.sender_user_id;
-            insertPayload.sender_id = teacherUUID;
-          } else {
-            delete insertPayload[badCol];
+        for (let attempt = 0; attempt < 12 && !ins.ok; attempt++) {
+          const errTxt = ins.errText || '';
+          const badCol = extractMissingColumn(errTxt);
+          if (badCol) {
+            if (badCol === 'sender_user_id') {
+              delete insertPayload.sender_user_id;
+              insertPayload.sender_id = teacherUUID;
+            } else {
+              delete insertPayload[badCol];
+            }
+            ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+            continue;
           }
-          ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+          // 22P02: invalid input syntax (e.g. non-UUID client_msg_id or reply_to_message_id)
+          if (errTxt.includes('22P02') || /invalid input syntax/i.test(errTxt)) {
+            let stripped = false;
+            if ('client_msg_id' in insertPayload) {
+              delete insertPayload.client_msg_id;
+              stripped = true;
+            } else if ('reply_to_message_id' in insertPayload) {
+              delete insertPayload.reply_to_message_id;
+              stripped = true;
+            } else if ('media_meta' in insertPayload) {
+              delete insertPayload.media_meta;
+              stripped = true;
+            }
+            if (stripped) {
+              ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+              continue;
+            }
+          }
+          // 23502: legacy NOT NULL columns (sender_id, sender_role, context_type, content, body, chat_key)
+          if (errTxt.includes('23502') || /not-null constraint/i.test(errTxt)) {
+            let patched = false;
+            if (errTxt.includes('sender_id') && !insertPayload.sender_id) {
+              insertPayload.sender_id = teacherUUID;
+              patched = true;
+            }
+            if (errTxt.includes('sender_user_id') && !insertPayload.sender_user_id) {
+              insertPayload.sender_user_id = teacherUUID;
+              patched = true;
+            }
+            if (errTxt.includes('sender_role') && !insertPayload.sender_role) {
+              insertPayload.sender_role = 'teacher';
+              patched = true;
+            }
+            if (errTxt.includes('context_type') && !insertPayload.context_type) {
+              insertPayload.context_type = 'group';
+              patched = true;
+            }
+            if (errTxt.includes('chat_key') && !insertPayload.chat_key) {
+              insertPayload.chat_key = canonicalGroupKey;
+              patched = true;
+            }
+            if (errTxt.includes('"content"') && insertPayload.content === undefined) {
+              insertPayload.content = text || ' ';
+              patched = true;
+            }
+            if (errTxt.includes('"body"') && insertPayload.body === undefined) {
+              insertPayload.body = text || ' ';
+              patched = true;
+            }
+            if (patched) {
+              ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+              continue;
+            }
+          }
+          // 23514: CHECK constraint violation on message_type
+          if ((errTxt.includes('23514') || /check constraint/i.test(errTxt)) && insertPayload.message_type !== 'text') {
+            insertPayload.message_type = 'text';
+            ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+            continue;
+          }
+          // 23505: duplicate client_msg_id -> idempotent lookup
+          if ((errTxt.includes('23505') || /duplicate key/i.test(errTxt)) && insertPayload.client_msg_id) {
+            const existing = await sbRest(
+              cfg,
+              'GET',
+              `group_contextual_messages?group_id=eq.${encodeURIComponent(matchedGroup.group_id)}&client_msg_id=eq.${encodeURIComponent(String(insertPayload.client_msg_id))}&limit=1`
+            );
+            if (existing.ok && Array.isArray(existing.data) && existing.data[0]) {
+              ins = existing;
+              break;
+            }
+            delete insertPayload.client_msg_id;
+            ins = await sbRest(cfg, 'POST', 'group_contextual_messages', insertPayload, 'return=representation');
+            continue;
+          }
+          break;
         }
-        if (!ins.ok || !Array.isArray(ins.data) || !ins.data[0]) {
+
+        // Last-resort minimal core insert if optional fields caused an unexpected schema error
+        if (!ins.ok) {
+          const minimalPayload: Record<string, any> = {
+            group_id: matchedGroup.group_id,
+            sender_user_id: teacherUUID,
+            message_text: text || (mediaUrl ? '[Media]' : ''),
+            message_type: 'text',
+          };
+          if (mediaUrl) minimalPayload.media_url = mediaUrl;
+          const minIns = await sbRest(cfg, 'POST', 'group_contextual_messages', minimalPayload, 'return=representation');
+          if (minIns.ok) {
+            ins = minIns;
+          }
+        }
+
+        const insertedRow = Array.isArray(ins.data)
+          ? ins.data[0]
+          : ins.data && typeof ins.data === 'object'
+            ? ins.data
+            : null;
+        if (!ins.ok) {
           console.error('[ChatFastPath] Group message insert failed:', {
             chatKey,
+            groupId: matchedGroup.group_id,
             status: ins.status,
             err: ins.errText,
           });
@@ -779,10 +1008,13 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           });
           return;
         }
-        const row = ins.data[0];
-        const canonicalGroupKey = matchedGroup.group_code || chatKey;
+        const row = insertedRow || {
+          message_id: crypto.randomUUID(),
+          message_text: text,
+          created_at: new Date().toISOString(),
+        };
         const sentMessage: Record<string, any> = {
-          id: row.message_id || row.id,
+          id: row.message_id || row.id || crypto.randomUUID(),
           chatId: canonicalGroupKey,
           ...(clientMsgId ? { clientMsgId } : {}),
           sender: user.name || 'Ustoz',
@@ -796,7 +1028,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           text: row.message_text ?? text,
           type: msgType,
           mediaUrl,
-          ...(storagePath ? { storagePath, storage_path: storagePath } : {}),
+          ...(storagePath ? { storagePath, storage_path: storagePath, mediaStoragePath: storagePath } : {}),
+          ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+          ...(isUUID(String(body.replyToId || '')) ? { replyToId: String(body.replyToId) } : {}),
+          reactions: [],
           date: dateIso,
           time: timeStr,
           createdAt: row.created_at || new Date().toISOString(),
@@ -817,14 +1052,42 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
               }
             : {}),
         };
-        broadcastWsEvent('chat:message', {
-          chatKey: canonicalGroupKey,
-          isDirect: false,
-          clientMsgId: clientMsgId || undefined,
-          message: { ...sentMessage, mine: false, me: false },
-          senderUuid: teacherUUID,
-          senderCode: String(user.id || user.display_code || teacherUUID),
-        });
+
+        // Resolve group member UUIDs + center admins/directors for scoped WS broadcast
+        const targetMembers = new Set<string>([teacherUUID]);
+        if (isUUID(String(matchedGroup.main_teacher_id || ''))) targetMembers.add(String(matchedGroup.main_teacher_id));
+        if (isUUID(String(matchedGroup.support_teacher_id || ''))) targetMembers.add(String(matchedGroup.support_teacher_id));
+        try {
+          const [enrRes, adminRes] = await Promise.all([
+            sbRest(cfg, 'GET', `group_enrollments?group_id=eq.${encodeURIComponent(String(matchedGroup.group_id))}&select=student_id`),
+            sbRest(cfg, 'GET', 'users?role=in.(admin,director,super_admin,owner)&select=user_id'),
+          ]);
+          if (enrRes.ok && Array.isArray(enrRes.data)) {
+            enrRes.data.forEach((e: any) => {
+              if (isUUID(String(e?.student_id || ''))) targetMembers.add(String(e.student_id));
+            });
+          }
+          if (adminRes.ok && Array.isArray(adminRes.data)) {
+            adminRes.data.forEach((a: any) => {
+              if (isUUID(String(a?.user_id || ''))) targetMembers.add(String(a.user_id));
+            });
+          }
+        } catch {
+          // fallback cleanly to teacherUUID + group teachers
+        }
+
+        broadcastWsEvent(
+          'chat:message',
+          {
+            chatKey: canonicalGroupKey,
+            isDirect: false,
+            clientMsgId: clientMsgId || undefined,
+            message: { ...sentMessage, mine: false, me: false },
+            senderUuid: teacherUUID,
+            senderCode: String(user.id || user.display_code || teacherUUID),
+          },
+          Array.from(targetMembers)
+        );
         res.json({ ok: true, clientMsgId: clientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
         return;
       }
@@ -921,7 +1184,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       }
 
       const dmClientMsgId = String(body.clientMsgId || '').trim().slice(0, 120);
-      const dmStoragePath = String(body.storage_path || body.storagePath || mediaMeta.storage_path || '').trim();
+      const dmStoragePath = incomingStoragePath;
       const isSavedSelf = peerUUID === teacherUUID;
       const canonicalDmChatKey = isSavedSelf ? 'saved' : peerDisplayCode;
 
@@ -939,7 +1202,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         mediaMeta.storage_path = dmStoragePath;
       }
       if (isUUID(String(body.replyToId || ''))) dmPayload.reply_to_message_id = body.replyToId;
-      if (dmClientMsgId) dmPayload.client_msg_id = dmClientMsgId;
+      if (dmClientMsgId) {
+        mediaMeta.clientMsgId = dmClientMsgId;
+        if (isUUID(dmClientMsgId)) dmPayload.client_msg_id = dmClientMsgId;
+      }
       if (Object.keys(mediaMeta).length > 0) dmPayload.media_meta = mediaMeta;
 
       let dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
@@ -958,6 +1224,13 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           }
           dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
           continue;
+        }
+        if (errTxt.includes('22P02') || /invalid input syntax/i.test(errTxt)) {
+          if ('client_msg_id' in dmPayload) {
+            delete dmPayload.client_msg_id;
+            dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
+            continue;
+          }
         }
         // Handle NOT NULL constraints on legacy schemas (sender_id / recipient_id / chat_key)
         if (errTxt.includes('23502')) {
@@ -1011,7 +1284,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         text: dmRow.message_text ?? text,
         type: msgType,
         mediaUrl,
-        ...(dmStoragePath ? { storagePath: dmStoragePath, storage_path: dmStoragePath } : {}),
+        ...(dmStoragePath ? { storagePath: dmStoragePath, storage_path: dmStoragePath, mediaStoragePath: dmStoragePath } : {}),
+        ...(body.replyTo ? { replyTo: body.replyTo } : {}),
+        ...(isUUID(String(body.replyToId || '')) ? { replyToId: String(body.replyToId) } : {}),
+        reactions: [],
         date: dateIso,
         time: timeStr,
         createdAt: dmRow.created_at || nowIso,

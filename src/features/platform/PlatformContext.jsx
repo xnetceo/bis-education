@@ -85,7 +85,7 @@ const EMPTY_TEACHER_SHELL = {
   title: '',
   telegram: '',
   bio: '',
-  sharePct: null,
+  sharePct: 50,
   cardNumber: '',
   notificationsEnabled: false,
   notifyBeforeMinutes: 10,
@@ -132,7 +132,7 @@ export function PlatformProvider({ children }) {
   const { user, isAuthenticated, accessToken, updateProfile, logout } = useAuth();
   const { privacyMode, togglePrivacy } = usePrivacy();
   const { toast } = useToast();
-  const { setTheme } = useTheme();
+  const { isDark, setTheme } = useTheme();
 
   const [teacher, setTeacher] = useState(() => ({
     ...EMPTY_TEACHER_SHELL,
@@ -148,7 +148,7 @@ export function PlatformProvider({ children }) {
     sharePct:
       user?.sharePct !== null && user?.sharePct !== undefined && Number.isFinite(Number(user.sharePct))
         ? Number(user.sharePct)
-        : null,
+        : 50,
     notificationsEnabled: Boolean(user?.notificationsEnabled),
     notifyBeforeMinutes: Number(user?.notifyBeforeMinutes || 10),
     uiThemeMode: user?.uiThemeMode || 'light',
@@ -314,7 +314,7 @@ export function PlatformProvider({ children }) {
   // Messenger state (100% live from DB + WS + Supabase Realtime)
   const [msgTabType, setMsgTabType] = useState('channels');
   const [activeChatId, setActiveChatId] = useState('');
-  const [chatTheme, setChatTheme] = useState(() => localStorage.getItem('bis_chat_theme') || 'slate');
+  const chatTheme = isDark ? 'slate' : 'day';
   const [chatHistory, setChatHistory] = useState({});
   const [chatMeta, setChatMeta] = useState({});
   const [chatPinnedMap, setChatPinnedMap] = useState({});
@@ -647,7 +647,7 @@ export function PlatformProvider({ children }) {
         const normalizedShare =
           rawShare !== null && rawShare !== undefined && rawShare !== '' && Number.isFinite(Number(rawShare))
             ? Number(rawShare)
-            : null;
+            : 50;
         const cleanServerAvt = sanitizeAvatarUrl(
           stateObj.teacher.avatar ?? stateObj.teacher.avatarUrl ?? ''
         );
@@ -876,6 +876,8 @@ export function PlatformProvider({ children }) {
   chatMutedMapRef.current = chatMutedMap;
   const chatHistoryRef = useRef(chatHistory);
   chatHistoryRef.current = chatHistory;
+  const realtimeStatusRef = useRef({ wsConnected: false, supabaseRealtimeConnected: false });
+  const pendingTmpReactionsRef = useRef(new Map());
 
   // Wire Dual Real-Time: Go WebSocket Hub (/api/ws) + Supabase Realtime (postgres_changes)
   useEffect(() => {
@@ -883,6 +885,10 @@ export function PlatformProvider({ children }) {
 
     socketService.connect(accessToken).catch(() => {});
     const unsubStatus = socketService.onConnectionChange((st) => {
+      realtimeStatusRef.current = {
+        wsConnected: Boolean(st?.wsConnected),
+        supabaseRealtimeConnected: Boolean(st?.supabaseRealtimeConnected),
+      };
       setRealtimeStatus(st);
     });
 
@@ -1022,8 +1028,17 @@ export function PlatformProvider({ children }) {
           }
 
           const senderInfo = lookupPerson(rowSenderUuid);
-          const msgType = String(row.msg_type || 'text').toLowerCase();
-          const mediaUrl = String(row.media_url || '').trim();
+          const mediaMeta =
+            row.media_meta && typeof row.media_meta === 'object' ? row.media_meta : {};
+          const msgType = String(
+            row.message_type || row.msg_type || mediaMeta.msgType || 'text'
+          ).toLowerCase();
+          const storagePath = String(
+            row.storage_path || row.media_storage_path || mediaMeta.storage_path || mediaMeta.storagePath || ''
+          ).trim();
+          const mediaUrl = storagePath
+            ? `/api/media/stream?path=${encodeURIComponent(storagePath)}`
+            : String(row.media_url || mediaMeta.media_url || mediaMeta.mediaUrl || '').trim();
           const createdAt = String(row.created_at || new Date().toISOString());
           const d = new Date(createdAt);
           const timeStr = Number.isNaN(d.getTime())
@@ -1034,26 +1049,47 @@ export function PlatformProvider({ children }) {
                 hour12: false,
                 timeZone: 'Asia/Tashkent',
               });
+          const rawText = String(row.message_text ?? row.body_text ?? row.content ?? '');
+          const mediaName = String(
+            row.media_name || mediaMeta.media_name || mediaMeta.docName || mediaMeta.photoTitle || mediaMeta.videoTitle || ''
+          ).trim();
+          const mediaSize = String(
+            row.media_size_label || mediaMeta.media_size_label || mediaMeta.docSize || ''
+          ).trim();
+          const voiceDur = String(
+            row.voice_duration_str || mediaMeta.voice_duration_str || mediaMeta.voiceDur || '0:05'
+          );
+          const voicePeaks = Array.isArray(mediaMeta.voicePeaks)
+            ? mediaMeta.voicePeaks
+            : Array.isArray(row.voice_peaks)
+              ? row.voice_peaks
+              : undefined;
 
           rawMsg = {
-            id: String(row.id || ''),
-            clientMsgId: row.client_msg_id || undefined,
+            id: String(row.message_id || row.id || ''),
+            clientMsgId: row.client_msg_id || mediaMeta.clientMsgId || undefined,
             sender: senderInfo?.name || (rowSenderUuid === myUuid ? curTeacher.name || 'Ustoz' : 'Foydalanuvchi'),
             senderId: rowSenderUuid,
-            text: String(row.body_text ?? row.content ?? ''),
+            text: rawText,
             time: timeStr,
             createdAt,
             status: row.is_read ? 'read' : 'sent',
             edited: Boolean(row.is_edited || row.edited_at),
-            mediaStoragePath: row.media_storage_path || undefined,
+            storagePath: storagePath || undefined,
+            mediaStoragePath: storagePath || undefined,
             ...(msgType === 'voice'
-              ? { isVoice: true, voiceSrc: mediaUrl, voiceDur: row.voice_duration_str || '0:05' }
+              ? {
+                  isVoice: true,
+                  voiceSrc: mediaUrl,
+                  voiceDur,
+                  ...(voicePeaks ? { voicePeaks } : {}),
+                }
               : msgType === 'photo' || msgType === 'image'
-                ? { isPhoto: true, photoUrl: mediaUrl, photoTitle: row.media_name || 'Rasm', photoRevealed: true }
+                ? { isPhoto: true, photoUrl: mediaUrl, photoTitle: mediaName || 'Rasm', photoRevealed: true }
                 : msgType === 'video'
-                  ? { isVideo: true, videoUrl: mediaUrl, videoTitle: row.media_name || 'Video' }
+                  ? { isVideo: true, videoUrl: mediaUrl, videoTitle: mediaName || 'Video' }
                   : msgType === 'doc' || msgType === 'file'
-                    ? { isDoc: true, docUrl: mediaUrl, docName: row.media_name || 'Fayl', docSize: row.media_size_label || '' }
+                    ? { isDoc: true, docUrl: mediaUrl, docName: mediaName || 'Fayl', docSize: mediaSize }
                     : {}),
           };
         }
@@ -1141,6 +1177,36 @@ export function PlatformProvider({ children }) {
             (window.location.pathname.includes('/messages') ||
               drawerStateRef.current?.type === 'miniChat');
 
+          // Dynamically surface new DM senders in chat list if not yet in staffUsers or students
+          if (isDirectEvt && !isMineMsg && chatKey !== 'saved') {
+            const knownStudent = (studentsRef.current || []).some(
+              (s) => s.id === chatKey || (senderUuid && s.uuid === senderUuid)
+            );
+            const knownStaff = (staffUsersRef.current || []).some(
+              (u) => u.id === chatKey || (senderUuid && u.uuid === senderUuid)
+            );
+            if (!knownStudent && !knownStaff) {
+              setStaffUsers((prev) => {
+                if (prev.some((u) => u.id === chatKey || (senderUuid && u.uuid === senderUuid))) {
+                  return prev;
+                }
+                return [
+                  {
+                    id: senderCode || chatKey,
+                    uuid: senderUuid || chatKey,
+                    name: incoming.sender || 'Foydalanuvchi',
+                    role: 'Foydalanuvchi',
+                    roleTag: 'Yangi chat',
+                    avatar: '',
+                    online: true,
+                    lastSeen: 'Hozir onlayn',
+                  },
+                  ...prev,
+                ];
+              });
+            }
+          }
+
           setChatMeta((prev) => ({
             ...prev,
             [chatKey]: {
@@ -1221,19 +1287,49 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:read') {
-        const chatKey = evt.payload?.chatKey || evt.room;
-        const readIds = Array.isArray(evt.payload?.messageIds) ? evt.payload.messageIds : [];
-        if (evt.source === 'go_ws' && chatKey && readIds.length > 0) {
+        const p = evt.payload || {};
+        const rRow = p.newRow || {};
+        const chatKey = p.chatKey || evt.room || '';
+        const rowMsgId = String(
+          rRow.direct_message_id || rRow.group_message_id || rRow.message_id || ''
+        ).trim();
+        const readIds = Array.isArray(p.messageIds)
+          ? p.messageIds.map((id) => String(id))
+          : rowMsgId
+            ? [rowMsgId]
+            : [];
+        if (readIds.length > 0) {
           const idSet = new Set(readIds);
           setChatHistory((prev) => {
-            const list = prev[chatKey];
-            if (!Array.isArray(list)) return prev;
-            return {
-              ...prev,
-              [chatKey]: list.map((m) =>
-                idSet.has(m.id) ? { ...m, status: 'read' } : m
-              ),
-            };
+            if (chatKey && Array.isArray(prev[chatKey])) {
+              let changed = false;
+              const updated = prev[chatKey].map((m) => {
+                if (idSet.has(String(m.id)) && m.status !== 'read') {
+                  changed = true;
+                  return { ...m, status: 'read' };
+                }
+                return m;
+              });
+              return changed ? { ...prev, [chatKey]: updated } : prev;
+            }
+            let changed = false;
+            const nextState = { ...prev };
+            for (const [k, list] of Object.entries(prev)) {
+              if (!Array.isArray(list)) continue;
+              let listChanged = false;
+              const updated = list.map((m) => {
+                if (idSet.has(String(m.id)) && m.status !== 'read') {
+                  listChanged = true;
+                  return { ...m, status: 'read' };
+                }
+                return m;
+              });
+              if (listChanged) {
+                changed = true;
+                nextState[k] = updated;
+              }
+            }
+            return changed ? nextState : prev;
           });
         } else {
           scheduleSilentSync();
@@ -1244,51 +1340,84 @@ export function PlatformProvider({ children }) {
       if (evt.type === 'chat:reaction') {
         const p = evt.payload || {};
         const rRow = p.newRow || p.oldRow || {};
-        const msgId = p.messageId || rRow.message_id || '';
-        const emoji = p.emoji || rRow.emoji || '';
+        const msgId = String(
+          p.messageId ||
+            rRow.direct_message_id ||
+            rRow.group_message_id ||
+            rRow.message_id ||
+            ''
+        ).trim();
+        const emoji = String(p.emoji || rRow.reaction_value || rRow.emoji || '').trim();
         const action = p.action || (evt.eventType === 'DELETE' ? 'removed' : 'added');
-        const reactor = p.user || {
-          id: rRow.user_id || 'peer',
-          name: 'Foydalanuvchi',
-          avatar: '',
-        };
-        if (msgId && emoji) {
+        const authoritativeReactions = Array.isArray(p.reactions) ? p.reactions : null;
+        const curTeacher = teacherRef.current || teacher;
+        const myUuid = String(curTeacher?.uuid || '').trim();
+
+        const mapIsMineBuckets = (buckets) =>
+          (Array.isArray(buckets) ? buckets : []).map((bucket) => ({
+            ...bucket,
+            users: (Array.isArray(bucket.users) ? bucket.users : []).map((u) => ({
+              ...u,
+              isMine: Boolean(
+                (myUuid && u.id === myUuid) || u.id === 'me'
+              ),
+            })),
+          }));
+
+        if (msgId && (authoritativeReactions || emoji)) {
           let matchedChatKey = p.chatKey || evt.room || '';
-          const curTeacher = teacherRef.current || teacher;
+          const reactorId = String(p.user?.id || rRow.user_id || 'peer').trim();
+          const reactorObj = {
+            id: reactorId || 'peer',
+            name: p.user?.name || (myUuid && reactorId === myUuid ? curTeacher?.name || 'Ustoz' : 'Foydalanuvchi'),
+            avatar: p.user?.avatar || '',
+          };
+
           setChatHistory((prev) => {
             let changed = false;
             const nextState = { ...prev };
             for (const [k, list] of Object.entries(prev)) {
               if (!Array.isArray(list)) continue;
-              const targetIdx = list.findIndex((m) => m.id === msgId);
+              const targetIdx = list.findIndex((m) => String(m.id) === msgId);
               if (targetIdx === -1) continue;
               matchedChatKey = k;
               changed = true;
               const target = list[targetIdx];
-              const actorUser = {
-                id: reactor.id || 'peer',
-                name: reactor.name || 'Foydalanuvchi',
-                avatar: reactor.avatar || '',
-              };
-              const isSelfReactor = Boolean(
-                curTeacher?.uuid && actorUser.id && actorUser.id === curTeacher.uuid
-              );
-              const nextReactions = applySingleUserReaction(
-                target.reactions,
-                emoji,
-                actorUser
-              ).map((bucket) => ({
-                ...bucket,
-                users: bucket.users.map((u) => ({
-                  ...u,
-                  isMine: Boolean(
-                    u.isMine ||
-                      u.id === 'me' ||
-                      (curTeacher?.uuid && u.id === curTeacher.uuid) ||
-                      (isSelfReactor && u.id === actorUser.id)
-                  ),
-                })),
-              }));
+
+              let nextReactions;
+              if (authoritativeReactions) {
+                // Server-authoritative list: set directly without toggling (prevents self-echo double-toggle)
+                nextReactions = mapIsMineBuckets(authoritativeReactions);
+              } else {
+                // Idempotent Supabase Realtime INSERT / UPDATE / DELETE application
+                const isSelfReactor = Boolean(myUuid && reactorObj.id === myUuid);
+                const stripped = (Array.isArray(target.reactions) ? target.reactions : [])
+                  .map((b) => ({
+                    ...b,
+                    users: (Array.isArray(b.users) ? b.users : []).filter(
+                      (u) => u.id !== reactorObj.id && !(isSelfReactor && u.id === 'me')
+                    ),
+                  }))
+                  .filter((b) => b.users.length > 0);
+
+                if (action !== 'removed' && evt.eventType !== 'DELETE' && emoji) {
+                  const existingBucket = stripped.find((b) => b.emoji === emoji);
+                  const entry = {
+                    ...reactorObj,
+                    isMine: isSelfReactor,
+                  };
+                  if (existingBucket) {
+                    existingBucket.users = [...existingBucket.users, entry];
+                  } else {
+                    stripped.push({ emoji, count: 1, users: [entry] });
+                  }
+                }
+                nextReactions = stripped.map((b) => ({
+                  ...b,
+                  count: b.users.length,
+                }));
+              }
+
               const updatedList = [...list];
               updatedList[targetIdx] = { ...target, reactions: nextReactions };
               nextState[k] = updatedList;
@@ -1353,15 +1482,34 @@ export function PlatformProvider({ children }) {
 
       if (evt.type === 'chat:edited' || evt.type === 'chat:message_updated') {
         const uRow = evt.payload?.newRow || {};
-        const msgId = evt.payload?.messageId || uRow.id;
+        const msgId = String(evt.payload?.messageId || uRow.message_id || uRow.id || '').trim();
+        const isSoftDeleted = Boolean(uRow.is_deleted === true || evt.payload?.isDeleted === true);
+        if (msgId && isSoftDeleted) {
+          setChatHistory((prev) => {
+            let changed = false;
+            const nextState = { ...prev };
+            for (const [k, list] of Object.entries(prev)) {
+              if (!Array.isArray(list)) continue;
+              const filtered = list.filter((m) => String(m.id) !== msgId);
+              if (filtered.length !== list.length) {
+                changed = true;
+                nextState[k] = filtered;
+              }
+            }
+            return changed ? nextState : prev;
+          });
+          return;
+        }
         const newText =
           typeof evt.payload?.text === 'string'
             ? evt.payload.text
-            : typeof uRow.body_text === 'string'
-              ? uRow.body_text
-              : typeof uRow.content === 'string'
-                ? uRow.content
-                : undefined;
+            : typeof uRow.message_text === 'string'
+              ? uRow.message_text
+              : typeof uRow.body_text === 'string'
+                ? uRow.body_text
+                : typeof uRow.content === 'string'
+                  ? uRow.content
+                  : undefined;
         const editedAt = evt.payload?.editedAt || uRow.edited_at || new Date().toISOString();
         if (msgId && typeof newText === 'string') {
           setChatHistory((prev) => {
@@ -1369,11 +1517,11 @@ export function PlatformProvider({ children }) {
             const nextState = { ...prev };
             for (const [k, list] of Object.entries(prev)) {
               if (!Array.isArray(list)) continue;
-              const hasTarget = list.some((m) => m.id === msgId);
+              const hasTarget = list.some((m) => String(m.id) === msgId);
               if (!hasTarget) continue;
               changed = true;
               nextState[k] = list.map((m) =>
-                m.id === msgId
+                String(m.id) === msgId
                   ? {
                       ...m,
                       text: newText,
@@ -1392,14 +1540,16 @@ export function PlatformProvider({ children }) {
       }
 
       if (evt.type === 'chat:deleted' || evt.type === 'chat:message_deleted') {
-        const msgId = evt.payload?.messageId || evt.payload?.oldRow?.id;
+        const msgId = String(
+          evt.payload?.messageId || evt.payload?.oldRow?.message_id || evt.payload?.oldRow?.id || ''
+        ).trim();
         if (msgId) {
           setChatHistory((prev) => {
             let changed = false;
             const nextState = { ...prev };
             for (const [k, list] of Object.entries(prev)) {
               if (!Array.isArray(list)) continue;
-              const filtered = list.filter((m) => m.id !== msgId);
+              const filtered = list.filter((m) => String(m.id) !== msgId);
               if (filtered.length !== list.length) {
                 changed = true;
                 nextState[k] = filtered;
@@ -1425,35 +1575,86 @@ export function PlatformProvider({ children }) {
     };
   }, [isAuthenticated, accessToken, activeChatId, scheduleSilentSync, showToast, triggerLiveNotifBanner]);
 
-  // Lightweight 5-second active-chat delta sync fallback (guarantees delivery even if WS & Realtime drop)
+  // Adaptive active-chat delta sync (3.5s fallback, slows to 15s when both WS + Supabase Realtime are healthy)
+  // Synchronizes messages, edits, deletions, and authoritative reactions
   useEffect(() => {
     if (!isAuthenticated || !accessToken || !activeChatId) return;
     let cancelled = false;
+    let timerId = null;
+
+    const getPollIntervalMs = () =>
+      realtimeStatusRef.current.wsConnected && realtimeStatusRef.current.supabaseRealtimeConnected
+        ? 15000
+        : 3500;
+
+    const reactionsEqual = (a, b) => {
+      const aa = Array.isArray(a) ? a : [];
+      const bb = Array.isArray(b) ? b : [];
+      if (aa.length !== bb.length) return false;
+      for (let i = 0; i < aa.length; i += 1) {
+        if (aa[i]?.emoji !== bb[i]?.emoji || aa[i]?.count !== bb[i]?.count) return false;
+        const au = Array.isArray(aa[i]?.users) ? aa[i].users : [];
+        const bu = Array.isArray(bb[i]?.users) ? bb[i].users : [];
+        if (au.length !== bu.length) return false;
+        for (let j = 0; j < au.length; j += 1) {
+          if (au[j]?.id !== bu[j]?.id || Boolean(au[j]?.isMine) !== Boolean(bu[j]?.isMine)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
     const syncActiveChatDelta = async () => {
       if (cancelled) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const onChatView =
-        typeof window !== 'undefined' &&
-        (window.location.pathname.includes('/messages') ||
-          drawerStateRef.current?.type === 'miniChat');
-      if (!onChatView) return;
       try {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const onChatView =
+          typeof window !== 'undefined' &&
+          (window.location.pathname.includes('/messages') ||
+            drawerStateRef.current?.type === 'miniChat');
+        if (!onChatView) return;
+
         const res = await teacherFetch(
-          `/api/chat/${encodeURIComponent(activeChatId)}/messages?limit=35`
+          `/api/chat/${encodeURIComponent(activeChatId)}/messages?limit=50`
         );
         if (!res.ok || cancelled) return;
         const data = await res.json().catch(() => null);
         const rows = Array.isArray(data?.messages) ? data.messages : null;
-        if (!rows || rows.length === 0) return;
+        if (!rows) return;
 
         setChatHistory((prev) => {
           const existing = Array.isArray(prev[activeChatId]) ? prev[activeChatId] : [];
           let changed = false;
-          const merged = [...existing];
+          const incomingIds = new Set(rows.map((r) => String(r.id || '')).filter(Boolean));
+          let minIncomingMs = Infinity;
+          for (const r of rows) {
+            const ts = Date.parse(String(r.createdAt || ''));
+            if (Number.isFinite(ts) && ts < minIncomingMs) minIncomingMs = ts;
+          }
+
+          // Prune server-deleted messages within the authoritative 50-message window
+          const merged = [];
+          for (const m of existing) {
+            const idStr = String(m.id || '');
+            const isLocalOnly = idStr.startsWith('tmp-') || idStr.startsWith('ai-');
+            if (!isLocalOnly && idStr && !incomingIds.has(idStr)) {
+              const mTs = Date.parse(String(m.createdAt || ''));
+              const withinWindow =
+                rows.length < 50 ||
+                (Number.isFinite(mTs) && Number.isFinite(minIncomingMs) && mTs >= minIncomingMs);
+              if (withinWindow) {
+                changed = true;
+                continue;
+              }
+            }
+            merged.push(m);
+          }
+
           for (const incoming of rows) {
             const idx = merged.findIndex(
               (m) =>
-                (incoming.id && m.id === incoming.id) ||
+                (incoming.id && String(m.id) === String(incoming.id)) ||
                 (incoming.clientMsgId &&
                   (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
             );
@@ -1463,7 +1664,8 @@ export function PlatformProvider({ children }) {
             } else if (
               merged[idx].text !== incoming.text ||
               merged[idx].status !== incoming.status ||
-              Boolean(merged[idx].edited) !== Boolean(incoming.edited)
+              Boolean(merged[idx].edited) !== Boolean(incoming.edited) ||
+              !reactionsEqual(merged[idx].reactions, incoming.reactions)
             ) {
               merged[idx] = { ...merged[idx], ...incoming };
               changed = true;
@@ -1473,13 +1675,17 @@ export function PlatformProvider({ children }) {
         });
       } catch {
         // non-blocking delta sync
+      } finally {
+        if (!cancelled) {
+          timerId = setTimeout(syncActiveChatDelta, getPollIntervalMs());
+        }
       }
     };
 
-    const timer = setInterval(syncActiveChatDelta, 5000);
+    timerId = setTimeout(syncActiveChatDelta, getPollIntervalMs());
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      if (timerId) clearTimeout(timerId);
     };
   }, [isAuthenticated, accessToken, activeChatId, teacherFetch]);
 
@@ -3609,10 +3815,50 @@ export function PlatformProvider({ children }) {
             ...prev,
             [chatId]: (prev[chatId] || []).map((m) =>
               m.id === tempId || m.clientMsgId === tempId
-                ? { ...m, ...savedMsg, mine: true, me: true, status: savedMsg.status || 'sent' }
+                ? {
+                    ...m,
+                    ...savedMsg,
+                    reactions:
+                      Array.isArray(savedMsg.reactions) && savedMsg.reactions.length > 0
+                        ? savedMsg.reactions
+                        : m.reactions,
+                    mine: true,
+                    me: true,
+                    status: savedMsg.status || 'sent',
+                  }
                 : m
             ),
           }));
+          // Flush any reaction queued while this message was still in tmp- state
+          const queuedReaction = pendingTmpReactionsRef.current.get(tempId);
+          if (queuedReaction) {
+            pendingTmpReactionsRef.current.delete(tempId);
+            teacherFetch(
+              `/api/chat/${encodeURIComponent(queuedReaction.chatId || chatId)}/messages/${encodeURIComponent(savedMsg.id)}/reactions`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  emoji: queuedReaction.emoji,
+                  kind: queuedReaction.kind || 'emoji',
+                }),
+              }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .then((rd) => {
+                if (Array.isArray(rd?.reactions)) {
+                  setChatHistory((prev) => ({
+                    ...prev,
+                    [chatId]: (prev[chatId] || []).map((m) =>
+                      String(m.id) === String(savedMsg.id)
+                        ? { ...m, reactions: rd.reactions }
+                        : m
+                    ),
+                  }));
+                }
+              })
+              .catch(() => {});
+          }
         } else if (d?.state) {
           applyBackendState(d.state);
         } else {
@@ -3902,10 +4148,17 @@ export function PlatformProvider({ children }) {
         },
       }));
 
-      if (targetMsg.id && !String(targetMsg.id).startsWith('tmp-') && !String(targetMsg.id).startsWith('ai-')) {
+      const msgIdStr = String(targetMsg.id || '');
+      if (msgIdStr.startsWith('tmp-')) {
+        // Queue reaction until server confirms the saved message ID
+        pendingTmpReactionsRef.current.set(msgIdStr, { chatId, emoji, kind });
+        return;
+      }
+
+      if (msgIdStr && !msgIdStr.startsWith('ai-')) {
         try {
           const res = await teacherFetch(
-            `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(targetMsg.id)}/reactions`,
+            `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgIdStr)}/reactions`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -3921,7 +4174,16 @@ export function PlatformProvider({ children }) {
             );
             return;
           }
-          if (d?.state) applyBackendState(d.state);
+          if (Array.isArray(d?.reactions)) {
+            setChatHistory((prev) => ({
+              ...prev,
+              [chatId]: (prev[chatId] || []).map((m) =>
+                String(m.id) === msgIdStr ? { ...m, reactions: d.reactions } : m
+              ),
+            }));
+          } else if (d?.state) {
+            applyBackendState(d.state);
+          }
         } catch {
           setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
           showToast("Reaksiya saqlanmadi, qayta urinib ko'ring", 'error');
@@ -3950,34 +4212,6 @@ export function PlatformProvider({ children }) {
       }
     },
     [chatHistory, teacherFetch]
-  );
-
-  const clearChatHistory = useCallback(
-    (chatId) => {
-      setChatHistory((prev) => ({ ...prev, [chatId]: [] }));
-      setChatMeta((prev) => ({
-        ...prev,
-        [chatId]: { ...(prev[chatId] || {}), lastText: 'Tarix tozalandi' },
-      }));
-      showToast('Yozishmalar tarixi tozalandi');
-    },
-    [showToast]
-  );
-
-  const deleteChat = useCallback(
-    (chatId, folderKey) => {
-      setChatHistory((prev) => ({ ...prev, [chatId]: [] }));
-      setChatFolders((prev) => {
-        const folder = prev[folderKey];
-        if (!folder || folder.excluded.includes(chatId)) return prev;
-        return {
-          ...prev,
-          [folderKey]: { ...folder, excluded: [...folder.excluded, chatId] },
-        };
-      });
-      showToast("Chat o'chirildi");
-    },
-    [showToast]
   );
 
   const toggleChatPin = useCallback(
@@ -4055,10 +4289,18 @@ export function PlatformProvider({ children }) {
     [chatFolders, showToast]
   );
 
-  const updateChatTheme = useCallback((nextTheme) => {
-    setChatTheme(nextTheme);
-    localStorage.setItem('bis_chat_theme', nextTheme);
-  }, []);
+  const updateChatTheme = useCallback(
+    (nextTheme) => {
+      const nextAppTheme = nextTheme === 'day' ? 'light' : 'dark';
+      setTheme(nextAppTheme);
+      try {
+        localStorage.setItem('bis_chat_theme', nextTheme);
+      } catch {
+        // ignore
+      }
+    },
+    [setTheme]
+  );
 
   const markAllNotificationsRead = useCallback(() => {
     setNotifications((prev) => {
@@ -4463,8 +4705,6 @@ export function PlatformProvider({ children }) {
     typingByChat,
     emitChatTyping,
     markChatMessagesRead,
-    clearChatHistory,
-    deleteChat,
     toggleChatPin,
     toggleChatMute,
     toggleChatUnread,

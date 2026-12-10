@@ -55,6 +55,7 @@ import { readCachedBookUnitKits } from './MyLessonsScreen';
 import { clampZoom, stepZoom } from './readerInteractionUtils';
 import PdfPageViewer from './PdfPageViewer';
 import BookAiSidePanel from './BookAiSidePanel';
+import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 
 const ANNOTATION_COLORS = [
   { id: 'yellow', label: 'Sariq', value: '#FACC15' },
@@ -709,6 +710,20 @@ export default function FullscreenClassroomReader({
                     </>
                   )}
                 </>
+              )}
+              {!isVideo && (
+                <DeviceBookStatusBadge
+                  slug={catalogDef?.slug || ''}
+                  r2Key={catalogDef?.r2Key || ''}
+                  storagePath={storagePath}
+                  bookId={material?.id || ''}
+                  rawUrl={signedUrl || material?.fileUrl || ''}
+                  title={catalogDef?.title || material?.title || 'Darslik'}
+                  interactive
+                  compact
+                  darkSurface
+                  className="ml-1.5"
+                />
               )}
             </div>
           </div>

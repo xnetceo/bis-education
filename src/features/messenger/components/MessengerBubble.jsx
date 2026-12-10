@@ -20,6 +20,7 @@ import {
   getCachedMediaObjectUrl,
   isTemporaryLocalUrl,
   refreshSignedMediaUrl,
+  resolveAuthenticatedMediaUrl,
   triggerDeviceFileDownload,
 } from '../../../services/chatMediaCache';
 
@@ -314,9 +315,13 @@ function startFallbackVoiceTone(durationSec = 5) {
   };
 }
 
+const VOICE_SPEEDS = [1, 1.5, 2];
+
 function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
   const [playing, setPlaying] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [speedIdx, setSpeedIdx] = useState(0);
+  const [audioFailed, setAudioFailed] = useState(false);
   const [actualDuration, setActualDuration] = useState(() =>
     Math.max(1, Number(msg.voiceSeconds) || 5)
   );
@@ -324,8 +329,13 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
   const synthStopRef = useRef(null);
   const timerRef = useRef(null);
 
+  const playbackRate = VOICE_SPEEDS[speedIdx] || 1;
   const totalSec = Math.max(1, actualDuration || Number(msg.voiceSeconds) || 5);
   const displayDur = msg.voiceDur || formatVoiceClock(totalSec);
+  const waveformBars =
+    Array.isArray(msg.voicePeaks) && msg.voicePeaks.length >= 6
+      ? msg.voicePeaks.slice(0, 32).map((p) => Math.max(4, Math.min(24, Number(p) || 8)))
+      : WAVEFORM_BARS;
 
   const stopAllPlayback = () => {
     if (timerRef.current) {
@@ -336,6 +346,7 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
       try {
         audioRef.current.onended = null;
         audioRef.current.ontimeupdate = null;
+        audioRef.current.onerror = null;
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
       } catch {
@@ -355,20 +366,51 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
     };
   }, []);
 
-  const togglePlay = (e) => {
-    e.stopPropagation();
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  const startPlayback = (e) => {
+    e?.stopPropagation?.();
+    setAudioFailed(false);
+
     if (playing) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        setPlaying(false);
+        return;
+      }
       stopAllPlayback();
       setPlaying(false);
       setElapsed(0);
       return;
     }
 
-    // Agar foydalanuvchi mikrofondan haqiqiy ovoz yozgan bo'lsa (msg.voiceSrc mavjud)
-    if (msg.voiceSrc || extractStoragePath(msg)) {
-      const startAudioFromUrl = (srcUrl, allowRefresh) => {
+    // Resume paused audio if already loaded
+    if (audioRef.current && audioRef.current.paused && audioRef.current.src) {
+      audioRef.current.playbackRate = playbackRate;
+      audioRef.current
+        .play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          stopAllPlayback();
+          setAudioFailed(true);
+        });
+      return;
+    }
+
+    const sp = extractStoragePath(msg);
+    const rawVoiceSrc = msg.voiceSrc || msg.audioUrl || msg.mediaUrl || '';
+    const resolvedSrc = resolveAuthenticatedMediaUrl(rawVoiceSrc, sp);
+
+    if (resolvedSrc || sp) {
+      const startAudioFromUrl = (srcUrl, allowFallback) => {
+        stopAllPlayback();
         const audio = new Audio(srcUrl);
         audio.preload = 'auto';
+        audio.playbackRate = playbackRate;
         audioRef.current = audio;
 
         audio.onloadedmetadata = () => {
@@ -390,64 +432,50 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
         };
 
         audio.onerror = async () => {
-          if (allowRefresh) {
-            const sp = extractStoragePath(msg);
-            if (sp) {
-              const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
-              if (freshUrl && freshUrl !== srcUrl) {
-                startAudioFromUrl(freshUrl, false);
-                return;
-              }
+          if (allowFallback && sp) {
+            const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+            if (freshUrl && freshUrl !== srcUrl) {
+              startAudioFromUrl(freshUrl, false);
+              return;
             }
           }
-          synthStopRef.current = startFallbackVoiceTone(totalSec);
+          stopAllPlayback();
+          setPlaying(false);
+          setAudioFailed(true);
         };
 
         setPlaying(true);
         setElapsed(0);
         audio.play().catch(async () => {
-          if (allowRefresh) {
-            const sp = extractStoragePath(msg);
-            if (sp) {
-              const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
-              if (freshUrl && freshUrl !== srcUrl) {
-                startAudioFromUrl(freshUrl, false);
-                return;
-              }
+          if (allowFallback && sp) {
+            const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+            if (freshUrl && freshUrl !== srcUrl) {
+              startAudioFromUrl(freshUrl, false);
+              return;
             }
           }
-          synthStopRef.current = startFallbackVoiceTone(totalSec);
+          stopAllPlayback();
+          setPlaying(false);
+          setAudioFailed(true);
         });
       };
 
-      try {
-        const initialVoiceSrc = msg.voiceSrc || '';
-        if (initialVoiceSrc && !isTemporaryLocalUrl(initialVoiceSrc)) {
-          startAudioFromUrl(initialVoiceSrc, true);
-          return;
-        }
-        const sp = extractStoragePath(msg);
-        if (sp) {
-          refreshSignedMediaUrl(sp, { force: true })
-            .then((fresh) => {
-              if (fresh) startAudioFromUrl(fresh, false);
-              else synthStopRef.current = startFallbackVoiceTone(totalSec);
-            })
-            .catch(() => {
-              synthStopRef.current = startFallbackVoiceTone(totalSec);
-            });
-          return;
-        }
-        if (initialVoiceSrc) {
-          startAudioFromUrl(initialVoiceSrc, false);
-          return;
-        }
-      } catch {
-        // Fallback pastda
+      if (resolvedSrc) {
+        startAudioFromUrl(resolvedSrc, true);
+        return;
+      }
+      if (sp) {
+        refreshSignedMediaUrl(sp, { force: true })
+          .then((fresh) => {
+            if (fresh) startAudioFromUrl(fresh, false);
+            else setAudioFailed(true);
+          })
+          .catch(() => setAudioFailed(true));
+        return;
       }
     }
 
-    // Demo xabar uchun (voiceSrc yo'q bo'lsa)
+    // Legacy synthetic fallback only when no real audio source exists
     synthStopRef.current = startFallbackVoiceTone(totalSec);
     setPlaying(true);
     setElapsed(0);
@@ -464,16 +492,36 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
     }, 250);
   };
 
+  const handleWaveformSeek = (e) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const nextSec = ratio * totalSec;
+    setElapsed(nextSec);
+    if (audioRef.current && Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0) {
+      audioRef.current.currentTime = ratio * audioRef.current.duration;
+    }
+  };
+
+  const cyclePlaybackRate = (e) => {
+    e.stopPropagation();
+    setSpeedIdx((prev) => (prev + 1) % VOICE_SPEEDS.length);
+  };
+
   return (
-    <div className="tg-voice-bubble-wrap">
+    <div className="tg-voice-bubble-wrap" data-no-bubble-menu="true">
       <div className="tg-voice-main-row">
         <button
           type="button"
-          onClick={togglePlay}
+          onClick={startPlayback}
           className={`tg-voice-play-circle ${isMine ? 'mine' : ''}`}
-          aria-label={playing ? "To'xtatish" : 'Tinglash'}
+          aria-label={audioFailed ? 'Qayta urinish' : playing ? "To'xtatish" : 'Tinglash'}
+          title={audioFailed ? 'Qayta yuklash' : playing ? "To'xtatish" : 'Tinglash'}
         >
-          {playing ? (
+          {audioFailed ? (
+            <RotateCw size={17} strokeWidth={2.5} />
+          ) : playing ? (
             <Pause size={18} strokeWidth={2.6} />
           ) : (
             <Play size={18} strokeWidth={2.6} className="ml-0.5" />
@@ -482,10 +530,18 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
 
         <div className="tg-voice-center-col">
           <div className="tg-voice-bars-row">
-            <div className="tg-voice-waveform-bars">
-              {WAVEFORM_BARS.map((h, i) => {
+            <div
+              className="tg-voice-waveform-bars cursor-pointer"
+              onClick={handleWaveformSeek}
+              role="slider"
+              aria-label="Ovozli xabar vaqti"
+              aria-valuemin={0}
+              aria-valuemax={Math.round(totalSec)}
+              aria-valuenow={Math.round(elapsed)}
+            >
+              {waveformBars.map((h, i) => {
                 const pct = totalSec > 0 ? elapsed / totalSec : 0;
-                const filled = playing ? i / WAVEFORM_BARS.length <= pct : false;
+                const filled = elapsed > 0 ? i / waveformBars.length <= pct : false;
                 return (
                   <span
                     key={i}
@@ -495,6 +551,15 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={cyclePlaybackRate}
+              className="ml-1 rounded-md bg-black/20 px-1.5 py-0.5 text-[10px] font-bold opacity-85 hover:opacity-100"
+              title="Ijro tezligi"
+            >
+              {playbackRate}x
+            </button>
 
             {onRequestDelete && (
               <button
@@ -514,8 +579,17 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
             )}
           </div>
 
-          <div className="tg-voice-time-sub">
-            {playing ? formatVoiceClock(Math.floor(elapsed)) : displayDur}
+          <div className="tg-voice-time-sub flex items-center gap-2">
+            <span>{playing || elapsed > 0 ? formatVoiceClock(Math.floor(elapsed)) : displayDur}</span>
+            {audioFailed && (
+              <button
+                type="button"
+                onClick={startPlayback}
+                className="text-[10.5px] font-bold underline opacity-90"
+              >
+                Yuklanmadi • Qayta
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -569,8 +643,9 @@ export default function MessengerBubble({
 }) {
   const isMine = Boolean(msg.mine ?? msg.me);
   const storagePath = extractStoragePath(msg);
-  const mediaTargetUrl = msg.photoUrl || msg.videoUrl || msg.docUrl || msg.mediaUrl || '';
-  const isLocalData = isTemporaryLocalUrl(mediaTargetUrl);
+  const rawMediaTargetUrl = msg.photoUrl || msg.videoUrl || msg.docUrl || msg.mediaUrl || '';
+  const mediaTargetUrl = resolveAuthenticatedMediaUrl(rawMediaTargetUrl, storagePath);
+  const isLocalData = isTemporaryLocalUrl(rawMediaTargetUrl);
 
   // Sender's own uploaded photos/videos are visible immediately; received media stays
   // behind a blurred download gate until cached on this device or tapped by the recipient.
@@ -586,8 +661,20 @@ export default function MessengerBubble({
     failed: false,
   });
   const downloadAbortRef = useRef(null);
+  const longPressTimerRef = useRef(null);
+  const touchStartRef = useRef({ x: 0, y: 0, moved: false });
+  const lastTapAtRef = useRef(0);
   const [imgBroken, setImgBroken] = useState(false);
   const showDatePill = Boolean(msg.date && msg.date !== prevDate);
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => () => clearLongPressTimer(), []);
 
   const tryRefreshExpiredMedia = async ({ manual = false } = {}) => {
     if (!storagePath) return '';
@@ -740,10 +827,86 @@ export default function MessengerBubble({
       !msg.isDoc &&
       reactionsList.length === 0
   );
-  const resolvedPhotoSrc = cachedObjectUrl || refreshedMediaUrl || msg.photoUrl;
-  const resolvedVideoSrc = cachedObjectUrl || refreshedMediaUrl || msg.videoUrl;
+  const resolvedPhotoSrc =
+    cachedObjectUrl ||
+    refreshedMediaUrl ||
+    resolveAuthenticatedMediaUrl(msg.photoUrl || msg.mediaUrl, storagePath);
+  const resolvedVideoSrc =
+    cachedObjectUrl ||
+    refreshedMediaUrl ||
+    resolveAuthenticatedMediaUrl(msg.videoUrl || msg.mediaUrl, storagePath);
   const isPhotoReady = Boolean(isMine || isLocalData || isCachedLocally);
   const isVideoReady = Boolean(isMine || isLocalData || isCachedLocally);
+
+  const isInteractiveTarget = (target) =>
+    Boolean(
+      target?.closest?.(
+        'button, a, input, textarea, video, audio, img, [data-no-bubble-menu="true"]'
+      )
+    );
+
+  const handleBubbleDoubleClick = (e) => {
+    if (selectMode || isInteractiveTarget(e.target)) return;
+    e.stopPropagation();
+    onToggleReaction?.(idx, '❤️');
+  };
+
+  const handleBubbleTouchStart = (e) => {
+    if (selectMode || isInteractiveTarget(e.target)) return;
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    const clientX = touch.clientX;
+    const clientY = touch.clientY;
+    touchStartRef.current = { x: clientX, y: clientY, moved: false };
+    clearLongPressTimer();
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      if (touchStartRef.current.moved) return;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // ignore
+        }
+      }
+      onContextMenu(
+        {
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          clientX,
+          clientY,
+        },
+        idx,
+        msg
+      );
+    }, 450);
+  };
+
+  const handleBubbleTouchMove = (e) => {
+    const touch = e.touches?.[0];
+    if (!touch) return;
+    const dx = Math.abs(touch.clientX - touchStartRef.current.x);
+    const dy = Math.abs(touch.clientY - touchStartRef.current.y);
+    if (dx > 10 || dy > 10) {
+      touchStartRef.current.moved = true;
+      clearLongPressTimer();
+    }
+  };
+
+  const handleBubbleTouchEnd = (e) => {
+    const hadPendingLongPress = Boolean(longPressTimerRef.current);
+    clearLongPressTimer();
+    if (!hadPendingLongPress || touchStartRef.current.moved || selectMode || isInteractiveTarget(e.target)) {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTapAtRef.current < 300) {
+      lastTapAtRef.current = 0;
+      onToggleReaction?.(idx, '❤️');
+    } else {
+      lastTapAtRef.current = now;
+    }
+  };
 
   return (
     <>
@@ -799,20 +962,11 @@ export default function MessengerBubble({
         )}
 
         <div
-          onClick={(e) => {
-            if (selectMode) return;
-            const selectedText =
-              typeof window !== 'undefined' && typeof window.getSelection === 'function'
-                ? String(window.getSelection()?.toString() || '').trim()
-                : '';
-            if (selectedText) return;
-            const interactiveTarget = e.target?.closest?.(
-              'button, a, input, textarea, video, audio, img, [data-no-bubble-menu="true"]'
-            );
-            if (interactiveTarget) return;
-            e.stopPropagation();
-            onContextMenu(e, idx, msg);
-          }}
+          onDoubleClick={handleBubbleDoubleClick}
+          onTouchStart={handleBubbleTouchStart}
+          onTouchMove={handleBubbleTouchMove}
+          onTouchEnd={handleBubbleTouchEnd}
+          onTouchCancel={clearLongPressTimer}
           className={`chat-bubble-card ${isMine ? 'mine' : 'theirs'} ${
             isPurePhoto ? 'is-photo-only' : ''
           }`}
@@ -1028,7 +1182,7 @@ export default function MessengerBubble({
 
           {(msg.isDoc || msg.docName) && (() => {
             const badge = getBubbleFileBadge(msg.docName);
-            const docUrl = msg.docUrl || msg.mediaUrl || '';
+            const docUrl = resolveAuthenticatedMediaUrl(msg.docUrl || msg.mediaUrl || '', storagePath);
             const docName = msg.docName || 'Hujjat';
 
             if (msg.isUploading) {

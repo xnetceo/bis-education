@@ -33,6 +33,7 @@ import {
   requestTtsAudio,
 } from '../../services/nvidiaAiService';
 import { normalizeGroupBook } from './curriculumPlanner';
+import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 
 const LEVEL_GRADIENTS = {
   Beginner: 'linear-gradient(145deg, #0369A1 0%, #0C4A6E 100%)',
@@ -681,16 +682,26 @@ export default function BookDetailPage() {
             <span className="tabular-nums">{mergedBook.likes || 0}</span>
           </button>
 
+          <DeviceBookStatusBadge
+            slug={mergedBook.catalogSlug || mergedBook.catalog_slug || ''}
+            r2Key={mergedBook.r2Key || ''}
+            storagePath={mergedBook.filePath || mergedBook.file_path || mergedBook.storagePath || ''}
+            bookId={mergedBook.id || ''}
+            rawUrl={mergedBook.fileUrl || ''}
+            title={mergedBook.title || 'Darslik'}
+            interactive
+          />
+
           {mergedBook.fileUrl && (
             <button
               type="button"
               onClick={handleDownload}
               disabled={downloading}
-              aria-label="Yuklab olish"
+              aria-label="Faylni eksport qilish"
               className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 transition cursor-pointer"
             >
               {downloading ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-              <span>Yuklab olish</span>
+              <span>Fayl</span>
             </button>
           )}
 

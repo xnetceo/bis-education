@@ -17,6 +17,7 @@ import {
   buildAdaptivePacingSchedule,
   buildJournalCalendarFromSchedule,
   normalizeGroupBook,
+  resolveFirstEffectiveLessonDate,
 } from '../lessons/curriculumPlanner';
 import {
   readCachedBookUnitKits,
@@ -424,10 +425,31 @@ export default function HomeScreen() {
             };
           });
 
+    const schedInput =
+      Array.isArray(currGroup?.daysList) && currGroup.daysList.length > 0
+        ? currGroup.daysList
+        : currGroup?.sched || currGroup?.daysUz || 'odd';
+    const cleanGroupStart = String(currGroup?.startDate || currGroup?.start_date || '').slice(0, 10);
+    const effectiveStartIso =
+      monthOffset === 0
+        ? resolveFirstEffectiveLessonDate({
+            scheduleDays: schedInput,
+            groupStartDateIso: cleanGroupStart || null,
+            bookStartDateIso: primaryBook?.startDateIso || null,
+            lessonTime: currGroup?.time || currGroup?.startTime || null,
+            lessonDurationMin: currGroup?.durationMin || null,
+            isLive: Boolean(currGroup?.isLive || isLessonLive),
+          }).dateIso
+        : cleanGroupStart &&
+            cleanGroupStart.slice(0, 7) === selectedMonthStartIso.slice(0, 7) &&
+            cleanGroupStart > selectedMonthStartIso
+          ? cleanGroupStart
+          : selectedMonthStartIso;
+
     const schedule = buildAdaptivePacingSchedule({
       units: effectiveUnits,
-      scheduleDays: currGroup?.sched || currGroup?.daysUz || 'odd',
-      startDateIso: selectedMonthStartIso,
+      scheduleDays: Array.isArray(schedInput) ? schedInput.join(',') : schedInput,
+      startDateIso: effectiveStartIso,
       startingUnit: startingUnitForMonth,
       pacingMode,
       includeWeeklyTests: true,
@@ -437,7 +459,7 @@ export default function HomeScreen() {
       monthOffset === 0 ? activeUnitNum : startingUnitForMonth
     );
     return cols.length > 0 ? cols : null;
-  }, [currGroup, primaryKits, activeUnitNum, monthOffset, selectedMonthStartIso]);
+  }, [currGroup, primaryBook?.startDateIso, isLessonLive, primaryKits, activeUnitNum, monthOffset, selectedMonthStartIso]);
 
   const fallbackMonthIdx = ((monthOffset + 1) % 3 + 3) % 3;
   const calendarCols =

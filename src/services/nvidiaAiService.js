@@ -15,6 +15,9 @@ export async function askNvidiaAI({
   messages,
   conversationId,
   mode = 'chat',
+  agentMode = 'auto',
+  currentRoute = '',
+  requireApprovalForExternal = true,
   imageDataUrl = '',
   imageUrl = '',
   groupId = '',
@@ -36,6 +39,9 @@ export async function askNvidiaAI({
       messages,
       conversationId: conversationId || '',
       mode,
+      agentMode,
+      currentRoute: currentRoute || '',
+      requireApprovalForExternal: Boolean(requireApprovalForExternal),
       imageDataUrl: imageDataUrl || '',
       ...(imageUrl ? { imageUrl } : {}),
       ...(groupId ? { groupId } : {}),
@@ -67,14 +73,35 @@ export async function askNvidiaAI({
   return {
     reply: (data?.reply || data?.content || '').trim(),
     conversationId: data?.conversationId || conversationId || '',
+    resolvedMode: data?.resolvedMode || 'chat',
+    resolvedIntent: data?.resolvedIntent || '',
     actionsExecuted: rawActions,
     clientActions: Array.isArray(data?.clientActions) ? data.clientActions : [],
+    pendingApprovals: Array.isArray(data?.pendingApprovals) ? data.pendingApprovals : [],
+    suggestedFollowUps: Array.isArray(data?.suggestedFollowUps) ? data.suggestedFollowUps : [],
     sources: rawSources,
     citations: rawSources,
     thinkingSteps: Array.isArray(data?.thinkingSteps) ? data.thinkingSteps : [],
     durationSec: typeof data?.durationSec === 'number' ? data.durationSec : undefined,
     routeTier: data?.routeTier || 'chat',
   };
+}
+
+export async function confirmAgentAction({ toolName, arguments: args, groupId = '' }) {
+  const response = await fetch(resolveApiUrl('/api/ai/agent/confirm'), {
+    method: 'POST',
+    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      toolName,
+      arguments: args || {},
+      groupId: groupId || '',
+    }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || data?.message || 'Amalni tasdiqlab bo‘lmadi');
+  }
+  return data;
 }
 
 export async function submitAiFeedback({
@@ -356,14 +383,65 @@ export async function uploadPlatformFile(fileOrOptions, extraOptions = {}) {
 }
 
 /**
- * Uploads chat or homework media via POST /api/media/upload (returns storagePath + signedUrl),
- * falling back cleanly to uploadPlatformFile (/api/uploads/binary) if the endpoint is unavailable.
+ * Uploads chat or homework media with client-side SHA-256 deduplication pre-check
+ * (`POST /api/media/check-hash`) followed by `POST /api/media/upload`,
+ * returning permanent `/api/media/stream?path=...` URLs and falling back to `/api/uploads/binary`.
  */
 export async function uploadMediaToStorage(file, extraOptions = {}) {
   if (!file) throw new Error('Yuklanadigan fayl topilmadi');
   const { bucket = 'bis-chat-media', fileName, mimeType, onProgress, signal } = extraOptions || {};
   const resolvedName = fileName || file.name || 'media';
   const resolvedMime = mimeType || file.type || 'application/octet-stream';
+  const token =
+    typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null;
+
+  // 1) Instant 0-byte SHA-256 deduplication pre-check
+  if (typeof Blob !== 'undefined' && file instanceof Blob && file.size > 0) {
+    try {
+      const sha256 = await computeFileSha256Hex(file);
+      if (sha256) {
+        if (signal?.aborted) {
+          throw new DOMException('Yuklash bekor qilindi', 'AbortError');
+        }
+        const checkRes = await fetch(resolveApiUrl('/api/media/check-hash'), {
+          method: 'POST',
+          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            sha256,
+            bucket,
+            fileName: resolvedName,
+            mimeType: resolvedMime,
+          }),
+          signal,
+        });
+        if (checkRes.ok) {
+          const hit = await checkRes.json().catch(() => null);
+          if (hit?.ok && hit?.exists && (hit?.storagePath || hit?.storage_path)) {
+            const sp = hit.storagePath || hit.storage_path;
+            const streamUrl = hit.url || hit.signedUrl || `/api/media/stream?path=${encodeURIComponent(sp)}`;
+            if (typeof onProgress === 'function') {
+              onProgress({ loaded: file.size || 1, total: file.size || 1, percent: 100 });
+            }
+            return {
+              ...hit,
+              deduplicated: true,
+              sha256,
+              url: streamUrl,
+              signedUrl: streamUrl,
+              storagePath: sp,
+              storage_path: sp,
+              fileName: hit.fileName || resolvedName,
+              mimeType: hit.mimeType || resolvedMime,
+              sizeBytes: hit.sizeBytes || file.size,
+            };
+          }
+        }
+      }
+    } catch (preErr) {
+      if (preErr?.name === 'AbortError') throw preErr;
+      // Non-blocking: fall through to standard upload if pre-check fails
+    }
+  }
 
   try {
     const formData = new FormData();
@@ -373,8 +451,6 @@ export async function uploadMediaToStorage(file, extraOptions = {}) {
     formData.append('mimeType', resolvedMime);
 
     const mediaUploadUrl = resolveApiUrl('/api/media/upload');
-    const token =
-      typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') : null;
 
     const result = await new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -986,7 +1062,14 @@ export function uploadFileDirectToR2({
  */
 export async function computeFileSha256Hex(file) {
   try {
-    if (!file || typeof crypto === 'undefined' || !crypto.subtle) return '';
+    if (
+      !file ||
+      typeof file.arrayBuffer !== 'function' ||
+      typeof crypto === 'undefined' ||
+      !crypto.subtle
+    ) {
+      return '';
+    }
     // Only hash up to 80MB files to keep browser memory safe
     if (Number(file.size || 0) > 80 * 1024 * 1024) return '';
     const buf = await file.arrayBuffer();

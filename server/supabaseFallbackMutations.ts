@@ -974,7 +974,7 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     const { groupUUID, row: grpRow } = resolved;
 
     let studentCode = await nextStudentCode();
-    let newUserID = crypto.randomUUID();
+    let newUserID: string = crypto.randomUUID();
     const rawPhone = strVal(body.phone);
     const dbPhone = rawPhone || `no-phone:${studentCode}`;
 

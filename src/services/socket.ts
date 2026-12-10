@@ -67,7 +67,28 @@ class RealtimeService {
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private shouldReconnect = false;
   private activeToken = '';
+  private realtimeJwt = '';
   private joinedRooms: Set<string> = new Set();
+
+  setRealtimeAuthToken(jwt?: string | null) {
+    const clean = String(jwt || '').trim();
+    this.realtimeJwt = clean;
+    if (typeof window !== 'undefined') {
+      try {
+        if (clean) window.localStorage.setItem('bis_realtime_jwt', clean);
+        else window.localStorage.removeItem('bis_realtime_jwt');
+      } catch {
+        // ignore storage quota
+      }
+    }
+    if (supabase && clean && typeof supabase.realtime?.setAuth === 'function') {
+      try {
+        supabase.realtime.setAuth(clean);
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   private notifyStatus() {
     const status: RealtimeConnectionStatus = {
@@ -198,6 +219,19 @@ class RealtimeService {
     if (!supabase || this.supabaseChannel) return;
 
     try {
+      const storedJwt =
+        this.realtimeJwt ||
+        (typeof window !== 'undefined'
+          ? String(window.localStorage.getItem('bis_realtime_jwt') || '').trim()
+          : '');
+      if (storedJwt && typeof supabase.realtime?.setAuth === 'function') {
+        try {
+          supabase.realtime.setAuth(storedJwt);
+        } catch {
+          // ignore
+        }
+      }
+
       let channel = supabase.channel('bis-live-platform-sync');
 
       for (const tableName of SUPABASE_WATCHED_TABLES) {

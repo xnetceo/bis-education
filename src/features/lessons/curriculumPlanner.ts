@@ -137,6 +137,44 @@ export function getTashkentTodayIso(nowMs: number = Date.now()): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getTashkentNowMinutes(nowMs: number = Date.now()): number {
+  const TASHKENT_OFFSET_MS = 5 * 60 * 60 * 1000;
+  const shifted = new Date(nowMs + TASHKENT_OFFSET_MS);
+  return shifted.getUTCHours() * 60 + shifted.getUTCMinutes();
+}
+
+function parseLessonEndMinutes(
+  lessonTime?: string | null,
+  lessonDurationMin?: number | null,
+  weekdaysCount = 3
+): number | null {
+  const raw = String(lessonTime || '').trim();
+  if (!raw) return null;
+  const matches = Array.from(raw.matchAll(/(\d{1,2})\s*:\s*(\d{2})/g));
+  if (matches.length === 0) return null;
+  const startH = Number(matches[0][1]);
+  const startM = Number(matches[0][2]);
+  if (!Number.isFinite(startH) || !Number.isFinite(startM) || startH > 23 || startM > 59) {
+    return null;
+  }
+  const startMin = startH * 60 + startM;
+  if (matches.length >= 2) {
+    const endH = Number(matches[1][1]);
+    const endM = Number(matches[1][2]);
+    if (Number.isFinite(endH) && Number.isFinite(endM) && endH <= 23 && endM <= 59) {
+      const endMin = endH * 60 + endM;
+      if (endMin > startMin) return endMin;
+    }
+  }
+  const fallbackDur =
+    Number.isFinite(Number(lessonDurationMin)) && Number(lessonDurationMin) > 0
+      ? Math.round(Number(lessonDurationMin))
+      : weekdaysCount >= 5
+        ? 60
+        : 90;
+  return startMin + fallbackDur;
+}
+
 export function resolveScheduleWeekdays(scheduleDays?: string | string[]): number[] {
   if (Array.isArray(scheduleDays) && scheduleDays.length > 0) {
     const tokenMap: Array<[number, string[]]> = [
@@ -453,7 +491,14 @@ export function normalizeGroupBook(raw: Record<string, unknown> = {}): Normalize
     status: String(raw.status || 'ready').trim(),
     totalUnits,
     lessonsPerMonth,
-    startDateIso: String(raw.startDateIso || raw.start_date || plan.startDate || '').trim(),
+    startDateIso: String(
+      raw.startDateIso ||
+        raw.start_date ||
+        plan.startDate ||
+        analysisObj?.scheduleStartDateIso ||
+        analysisObj?.startDateIso ||
+        ''
+    ).trim(),
     currentUnit,
     unitTitles: rawTitles.map((t) => String(t || '').trim()).filter(Boolean),
     unitPlan,
@@ -860,6 +905,104 @@ export interface ScheduledRevisionEntry {
   displayDate: string;
 }
 
+export interface EffectiveLessonAnchorParams {
+  scheduleDays?: string | string[];
+  /** Group's official start_date (YYYY-MM-DD). Units NEVER start before this date. */
+  groupStartDateIso?: string | null;
+  /** Optional saved book schedule anchor date (YYYY-MM-DD). */
+  bookStartDateIso?: string | null;
+  /** Group's lesson start time or range ("14:00" or "14:00–15:30"). */
+  lessonTime?: string | null;
+  /** Group's lesson duration in minutes (default 90, or 60 for 5-6 day groups). */
+  lessonDurationMin?: number | null;
+  /** True when the group's lesson is currently live right now. */
+  isLive?: boolean;
+  /** Override current Tashkent date (YYYY-MM-DD) for deterministic tests. */
+  todayIso?: string;
+  /** Override current Tashkent minutes since midnight (0..1439) for deterministic tests. */
+  nowTashkentMinutes?: number;
+}
+
+export interface EffectiveLessonAnchorResult {
+  dateIso: string;
+  displayDate: string;
+  weekdayShort: string;
+  isTodayLesson: boolean;
+  startedFromGroupStart: boolean;
+  skippedTodayEnded: boolean;
+}
+
+/**
+ * Resolves the exact first real scheduled lesson date for a group when attaching/planning a book:
+ * - NEVER counts from an arbitrary non-lesson attachment day (advances to the group's next weekday).
+ * - NEVER starts before `groupStartDateIso` if the group's classes begin on a future date.
+ * - If today IS a scheduled lesson day, respects the group's lesson time: once today's class
+ *   has ended (and is not live), advances to the NEXT scheduled lesson day.
+ */
+export function resolveFirstEffectiveLessonDate(
+  params: EffectiveLessonAnchorParams = {}
+): EffectiveLessonAnchorResult {
+  const todayIso =
+    params.todayIso && /^\d{4}-\d{2}-\d{2}/.test(params.todayIso)
+      ? params.todayIso.slice(0, 10)
+      : getTashkentTodayIso();
+  const nowMin =
+    typeof params.nowTashkentMinutes === 'number' && Number.isFinite(params.nowTashkentMinutes)
+      ? params.nowTashkentMinutes
+      : getTashkentNowMinutes();
+
+  const weekdays = resolveScheduleWeekdays(params.scheduleDays);
+  const cleanGroupStart =
+    params.groupStartDateIso && /^\d{4}-\d{2}-\d{2}/.test(String(params.groupStartDateIso))
+      ? String(params.groupStartDateIso).slice(0, 10)
+      : '';
+  const cleanBookStart =
+    params.bookStartDateIso && /^\d{4}-\d{2}-\d{2}/.test(String(params.bookStartDateIso))
+      ? String(params.bookStartDateIso).slice(0, 10)
+      : '';
+
+  const startedFromGroupStart = Boolean(cleanGroupStart && cleanGroupStart > todayIso);
+  let anchorIso = todayIso;
+  if (cleanGroupStart && cleanGroupStart > anchorIso) {
+    anchorIso = cleanGroupStart;
+  }
+  if (cleanBookStart && cleanBookStart > anchorIso) {
+    anchorIso = cleanBookStart;
+  }
+
+  const cursor = parseIsoDate(anchorIso);
+  let skippedTodayEnded = false;
+
+  // If anchoring on today and today is a lesson day, check whether today's lesson has already ended
+  if (anchorIso === todayIso && weekdays.includes(cursor.getUTCDay()) && !params.isLive) {
+    const lessonEndMin = parseLessonEndMinutes(
+      params.lessonTime,
+      params.lessonDurationMin,
+      weekdays.length
+    );
+    if (lessonEndMin !== null && nowMin >= lessonEndMin) {
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      skippedTodayEnded = true;
+    }
+  }
+
+  let guard = 0;
+  while (!weekdays.includes(cursor.getUTCDay()) && guard < 365) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+    guard += 1;
+  }
+
+  const dateIso = toIsoDate(cursor);
+  return {
+    dateIso,
+    displayDate: formatUzLessonDate(dateIso),
+    weekdayShort: UZ_WEEKDAYS_SHORT[cursor.getUTCDay()] || '',
+    isTodayLesson: dateIso === todayIso,
+    startedFromGroupStart,
+    skippedTodayEnded,
+  };
+}
+
 export interface UnitWeeklyScheduleResult {
   todayIso: string;
   weekdays: number[];
@@ -867,16 +1010,19 @@ export interface UnitWeeklyScheduleResult {
   revisionScheduleMap: Record<string, ScheduledRevisionEntry>;
   activeLessonDateIso: string | null;
   activeLessonDisplayDate: string;
+  isTodayActiveLesson: boolean;
+  startsFromFutureGroupDate: boolean;
 }
 
 /**
  * Distributes all textbook Units starting from `currentUnit` across the group's real weekly
- * lesson days in Asia/Tashkent timezone (e.g., 3-day odd group: Dush -> Unit 5, Chor -> Unit 6,
- * Jum -> Unit 7).
+ * lesson days in Asia/Tashkent timezone starting from the group's first effective lesson day
+ * (respecting `groupStartDateIso`, `scheduleDays`, and today's lesson end time — NEVER starting
+ * from an arbitrary non-lesson book attachment date).
  *
  * - Units `< currentUnit` are marked `'completed'` (already finished before starting unit).
  * - `currentUnit` (and `currentUnit + 1` if merged via `mergedUnits`) lands on the first valid
- *   scheduled lesson date `>= todayIso`.
+ *   scheduled lesson date computed by `resolveFirstEffectiveLessonDate`.
  * - Every subsequent Unit lands on the next real lesson date in sequence; merging 2 units or
  *   changing `currentUnit` immediately recalculates all downstream dates.
  */
@@ -886,7 +1032,13 @@ export function buildUnitWeeklySchedule(params: {
   mergedUnits?: number[];
   scheduleDays?: string | string[];
   revisions?: Array<{ id: string; afterUnitNumber: number }>;
+  groupStartDateIso?: string | null;
+  bookStartDateIso?: string | null;
+  lessonTime?: string | null;
+  lessonDurationMin?: number | null;
+  isLive?: boolean;
   todayIso?: string;
+  nowTashkentMinutes?: number;
 }): UnitWeeklyScheduleResult {
   const total = Math.max(1, Math.floor(Number(params.totalUnits) || 1));
   const curUnit = Math.max(1, Math.min(total, Math.floor(Number(params.currentUnit) || 1)));
@@ -896,6 +1048,17 @@ export function buildUnitWeeklySchedule(params: {
       : getTashkentTodayIso();
 
   const weekdays = resolveScheduleWeekdays(params.scheduleDays);
+  const firstAnchor = resolveFirstEffectiveLessonDate({
+    scheduleDays: params.scheduleDays,
+    groupStartDateIso: params.groupStartDateIso,
+    bookStartDateIso: params.bookStartDateIso,
+    lessonTime: params.lessonTime,
+    lessonDurationMin: params.lessonDurationMin,
+    isLive: params.isLive,
+    todayIso,
+    nowTashkentMinutes: params.nowTashkentMinutes,
+  });
+
   const validMerged = (Array.isArray(params.mergedUnits) ? params.mergedUnits : [])
     .map((n) => Math.floor(Number(n)))
     .filter((n) => Number.isFinite(n) && (n === curUnit || n === curUnit + 1) && n <= total);
@@ -905,9 +1068,9 @@ export function buildUnitWeeklySchedule(params: {
   const remainingUnitsCount = Math.max(1, total - curUnit + 1);
   const neededSlots = Math.max(1, remainingUnitsCount - (isMergedNext ? 1 : 0));
 
-  // Generate exact lesson dates >= todayIso on matching weekdays
+  // Generate exact lesson dates starting from firstAnchor.dateIso on matching weekdays
   const lessonDates: string[] = [];
-  const cursor = parseIsoDate(todayIso);
+  const cursor = parseIsoDate(firstAnchor.dateIso);
   let guard = 0;
   while (lessonDates.length < neededSlots && guard < 1500) {
     if (weekdays.includes(cursor.getUTCDay())) {
@@ -934,7 +1097,7 @@ export function buildUnitWeeklySchedule(params: {
     }
 
     if (u === curUnit) {
-      const iso = lessonDates[0] || todayIso;
+      const iso = lessonDates[0] || firstAnchor.dateIso;
       const d = parseIsoDate(iso);
       unitScheduleMap[u] = {
         unitNumber: u,
@@ -949,7 +1112,7 @@ export function buildUnitWeeklySchedule(params: {
     }
 
     if (isMergedNext && u === curUnit + 1) {
-      const iso = lessonDates[0] || todayIso;
+      const iso = lessonDates[0] || firstAnchor.dateIso;
       const d = parseIsoDate(iso);
       unitScheduleMap[u] = {
         unitNumber: u,
@@ -962,7 +1125,7 @@ export function buildUnitWeeklySchedule(params: {
       continue;
     }
 
-    const iso = lessonDates[slotIdx] || lessonDates[lessonDates.length - 1] || todayIso;
+    const iso = lessonDates[slotIdx] || lessonDates[lessonDates.length - 1] || firstAnchor.dateIso;
     const d = parseIsoDate(iso);
     unitScheduleMap[u] = {
       unitNumber: u,
@@ -997,6 +1160,8 @@ export function buildUnitWeeklySchedule(params: {
     revisionScheduleMap,
     activeLessonDateIso: activeEntry?.dateIso ?? null,
     activeLessonDisplayDate: activeEntry?.displayDate ?? '',
+    isTodayActiveLesson: Boolean(activeEntry?.isTodayLesson),
+    startsFromFutureGroupDate: firstAnchor.startedFromGroupStart,
   };
 }
 

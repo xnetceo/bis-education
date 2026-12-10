@@ -109,7 +109,7 @@ test('shuffleQuestionsForStudent is deterministic per student, differs across st
 
   for (const item of [...s1a, ...s2]) {
     const idx = item.answer.charCodeAt(0) - 65;
-    assert.equal(idx, item.correctIndex);
+    assert.equal(idx, (item as any).correctIndex);
     assert.equal(item.options[idx], expectedCorrectText[item.id]);
   }
 
@@ -229,7 +229,7 @@ test('ragEngine blocks banned stub patterns, double prefixes, and [object Object
 
   const fakeStub = {
     id: 'bad-1',
-    type: 'mcq',
+    type: 'mcq' as const,
     prompt: 'Choose the correct form',
     options: [
       'A) Contextually accurate form',
@@ -243,7 +243,7 @@ test('ragEngine blocks banned stub patterns, double prefixes, and [object Object
 
   const corruptObject = {
     id: 'bad-2',
-    type: 'fill_blank',
+    type: 'fill_blank' as const,
     prompt: 'Fill in [object Object]',
     correct_answer: 'something',
   };

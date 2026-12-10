@@ -4,6 +4,9 @@
  */
 
 export interface LiveThinkingContext {
+  prompt?: string;
+  detectedMode?: 'agent' | 'chat';
+  detectedIntent?: string;
   hasImage?: boolean;
   groupName?: string;
   bookTitle?: string;
@@ -54,37 +57,112 @@ export function formatThinkingDurationUz(seconds?: number | null): string {
 }
 
 /**
- * Builds clean, context-aware live status lines displayed while BIS AI is working
- * (Gemini / Claude streaming thinking aesthetic — zero fake green checkmarks).
+ * Builds accurate, prompt-specific live status lines while Blue AI is thinking.
+ * NEVER fabricates unrelated book/unit lookups when the teacher asked a general or non-book question.
  */
 export function buildLiveThinkingLines(ctx: LiveThinkingContext = {}): string[] {
-  const lines: string[] = ['O‘ylamoqda...'];
+  const intent = String(ctx.detectedIntent || '').trim();
+  const prompt = String(ctx.prompt || '').trim();
   const book = String(ctx.bookTitle || '').trim();
   const unit = String(ctx.unitLabel || '').trim();
   const group = String(ctx.groupName || '').trim();
 
-  if (ctx.hasImage) {
-    lines.push('Yuklangan rasm va matn qismlarini o‘qimoqda...');
+  if (ctx.hasImage || intent === 'vision') {
+    return [
+      'Yuklangan rasm o‘qilmoqda...',
+      'Matn va muhim qismlar tahlil qilinmoqda...',
+      'Aniq izoh tayyorlanmoqda...',
+    ];
   }
 
+  if (intent === 'casual') {
+    return ['Javob yozilmoqda...'];
+  }
+
+  if (intent === 'navigation') {
+    return [
+      'Kerakli bo‘lim aniqlanmoqda...',
+      'Sahifaga o‘tish bajarilmoqda...',
+    ];
+  }
+
+  if (intent === 'book') {
+    const cleanUnit = unit ? unit.replace(/^unit\s*/i, '') : '';
+    const bookStep =
+      book && cleanUnit
+        ? `${book} (${cleanUnit}-unit) bo‘yicha qidirilmoqda...`
+        : book
+          ? `${book} darsligi tekshirilmoqda...`
+          : 'Darslik va kutubxona bo‘yicha qidirilmoqda...';
+    return [
+      'So‘ralgan darslik va sahifa aniqlanmoqda...',
+      bookStep,
+      'Natija va javob tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'attendance') {
+    return [
+      group ? `${group} guruhi davomati tekshirilmoqda...` : 'Guruh davomati tekshirilmoqda...',
+      'O‘quvchilar holati va sabablari solishtirilmoqda...',
+      'Xulosa tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'chat_ops') {
+    return [
+      'Chat xabarlari va suhbatlar tekshirilmoqda...',
+      'Tegishli o‘quvchi va guruh konteksti aniqlanmoqda...',
+      'Harakat va javob tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'risk_finance') {
+    return [
+      group ? `${group} bo‘yicha xavf va qarzdorlik tekshirilmoqda...` : 'Guruhlar bo‘yicha xavf va qarzdorlik tekshirilmoqda...',
+      'Ustuvor ro‘yxat shakllantirilmoqda...',
+      'Amaliy tavsiyalar tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'homework') {
+    return [
+      group ? `${group} uchun uyga vazifa loyihalanmoqda...` : 'Uyga vazifa topshiriqlari tuzilmoqda...',
+      'Tizimga saqlashga tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'ceo') {
+    return [
+      'Murojaat mazmuni tartiblanmoqda...',
+      'Rahbariyatga yuborish tayyorlanmoqda...',
+    ];
+  }
+
+  if (intent === 'schedule_brief') {
+    return [
+      'Bugungi darslar va faol guruhlar ko‘rib chiqilmoqda...',
+      'Qisqa ish rejasi tuzilmoqda...',
+    ];
+  }
+
+  // Pure conversational / pedagogical question — NEVER pretend to open a unit/book
+  if (prompt.length > 0 && ctx.detectedMode === 'chat') {
+    return [
+      'Savol tahlil qilinmoqda...',
+      'Aniq misol va tushunarli javob tuzilmoqda...',
+    ];
+  }
+
+  // Fallback for explicit general / legacy callers (e.g., in-book reader context)
+  const lines: string[] = ['Savol tahlil qilinmoqda...'];
   if (book && unit) {
     const cleanUnit = unit.replace(/^unit\s*/i, '');
-    lines.push(`${book} ${cleanUnit}-unitini ko‘rmoqda...`);
-  } else if (book) {
-    lines.push(`${book} darsligini ko‘rmoqda...`);
-  } else if (unit) {
-    lines.push(`${unit} mavzusini ko‘rmoqda...`);
+    lines.push(`${book} ${cleanUnit}-unit konteksti ko‘rilmoqda...`);
+  } else if (group) {
+    lines.push(`${group} guruhi konteksti tekshirilmoqda...`);
   }
-
-  if (group) {
-    lines.push(`${group} guruhi holatini tekshirmoqda...`);
-  } else {
-    lines.push('Guruh holatini tekshirmoqda...');
-  }
-
-  lines.push('Ustoz xotirasi va dars uslubini hisobga olmoqda...');
-  lines.push('Aniq va amaliy javobni tartiblamoqda...');
-
+  lines.push('Aniq va amaliy javob tayyorlanmoqda...');
   return lines;
 }
 

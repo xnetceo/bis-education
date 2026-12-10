@@ -53,7 +53,6 @@ export default function FinanceScreen() {
   } = usePlatform();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [studentListGroupFilter, setStudentListGroupFilter] = useState('all');
   const [mobileStatusFilter, setMobileStatusFilter] = useState('all');
   const [desktopStudentTab, setDesktopStudentTab] = useState('all');
 
@@ -237,9 +236,6 @@ export default function FinanceScreen() {
     else if (mobileStatusFilter === 'debtors') base = debtorStudents;
     else if (mobileStatusFilter === 'absent') base = absentStudents;
 
-    if (studentListGroupFilter !== 'all') {
-      base = base.filter((s) => s.group === studentListGroupFilter);
-    }
     return filterBySearch(base);
   };
 
@@ -723,11 +719,7 @@ export default function FinanceScreen() {
     else if (desktopStudentTab === 'potential_fail') baseDesktopList = riskStudents;
     else if (desktopStudentTab === 'top') baseDesktopList = highPerformers;
 
-    const filteredByGroup =
-      studentListGroupFilter === 'all'
-        ? baseDesktopList
-        : baseDesktopList.filter((s) => s.group === studentListGroupFilter);
-    const desktopListRows = filterBySearch(filteredByGroup);
+    const desktopListRows = filterBySearch(baseDesktopList);
     const mobileList = getStudentsForMobileFilter();
 
     return (
@@ -742,54 +734,21 @@ export default function FinanceScreen() {
                 justifyContent: 'space-between',
                 gap: 12,
                 flexWrap: 'wrap',
-                marginBottom: 12,
-              }}
-            >
-              <span className="page-subtitle">
-                O&apos;quvchilar ro&apos;yxati, telefon raqamlari, qolgan darslar va o&apos;zlashtirish ko&apos;rsatkichlari
-              </span>
-              <span className="fin-capsule fin-shield" style={{ fontSize: 12.5 }}>
-                {desktopListRows.length} nafar o&apos;quvchi • {paidStudents.length} faol • {debtorStudents.length} qarzdor
-              </span>
-            </div>
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                flexWrap: 'wrap',
                 marginBottom: 14,
                 paddingBottom: 12,
                 borderBottom: '1px solid var(--border)',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={() => setStudentListGroupFilter('all')}
-                  className={`btn btn-sm ${
-                    studentListGroupFilter === 'all' ? 'btn-indigo' : 'btn-outline'
-                  }`}
-                >
-                  <span>Barchasi ({students.length})</span>
-                </button>
-                {groups.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => setStudentListGroupFilter(g.id)}
-                    className={`btn btn-sm ${
-                      studentListGroupFilter === g.id ? 'btn-indigo' : 'btn-outline'
-                    }`}
-                  >
-                    <span>{g.name}</span>
-                  </button>
-                ))}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span className="page-subtitle">
+                  O&apos;quvchilar ro&apos;yxati, telefon raqamlari, qolgan darslar va o&apos;zlashtirish ko&apos;rsatkichlari
+                </span>
+                <span className="fin-capsule fin-shield" style={{ fontSize: 12.5, width: 'fit-content' }}>
+                  {desktopListRows.length} nafar o&apos;quvchi • {paidStudents.length} faol • {debtorStudents.length} qarzdor
+                </span>
               </div>
 
-              <div className="header-search-box" style={{ width: 250 }}>
+              <div className="header-search-box" style={{ width: 280 }}>
                 <Search size={15} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
                 <input
                   type="text"
@@ -897,26 +856,6 @@ export default function FinanceScreen() {
               >
                 <span>{opt.label}</span>
                 <span className="mob-filter-chip-cnt">{opt.count}</span>
-              </button>
-            ))}
-          </div>
-
-          <div className="mob-filter-strip mob-filter-strip-sub" role="tablist" aria-label="Guruh bo'yicha saralash">
-            <button
-              type="button"
-              onClick={() => setStudentListGroupFilter('all')}
-              className={`mob-filter-chip ${studentListGroupFilter === 'all' ? 'is-active' : ''}`}
-            >
-              <span>Barcha guruhlar</span>
-            </button>
-            {groups.map((g) => (
-              <button
-                key={`mob-grp-chip-${g.id}`}
-                type="button"
-                onClick={() => setStudentListGroupFilter(g.id)}
-                className={`mob-filter-chip ${studentListGroupFilter === g.id ? 'is-active' : ''}`}
-              >
-                <span>{g.name}</span>
               </button>
             ))}
           </div>

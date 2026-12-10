@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import EmojiPicker, { Theme as EmojiTheme } from 'emoji-picker-react';
 import {
   Bookmark,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   Mail,
   Pencil,
   Pin,
+  Plus,
   Reply,
   Search,
   Send,
@@ -18,6 +20,11 @@ import {
   X,
 } from 'lucide-react';
 import { QUICK_REACTIONS, getInitials } from '../messengerConstants';
+
+const TELEGRAM_QUICK_REACTIONS =
+  Array.isArray(QUICK_REACTIONS) && QUICK_REACTIONS.length >= 7
+    ? QUICK_REACTIONS.slice(0, 7)
+    : ['👍', '❤️', '🔥', '😂', '😮', '😢', '🙏'];
 
 function clampMenuPos(x, y, width = 260, height = 360) {
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -49,14 +56,29 @@ export function MessageContextMenu({
   onSelect,
   onDelete,
 }) {
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+
+  useEffect(() => {
+    setShowEmojiPicker(false);
+  }, [context]);
+
   if (!context) return null;
   const { x, y, idx, msg } = context;
-  const posStyle = clampMenuPos(x, y, 270, 340);
+  const posStyle = clampMenuPos(
+    x,
+    y,
+    showEmojiPicker ? 336 : 296,
+    showEmojiPicker ? 430 : 350
+  );
 
   // Faqat xabar muallifi o'zining ovozli bo'lmagan xabarini tahrirlashi mumkin
   const isMine = Boolean(msg && (msg.mine || msg.me));
   const isVoiceMessage = Boolean(msg && (msg.isVoice || msg.type === 'voice'));
   const canEditTextOrCaption = Boolean(isMine && !isVoiceMessage);
+  const isDarkUi =
+    typeof document !== 'undefined' &&
+    (document.documentElement.classList.contains('dark') ||
+      document.documentElement.dataset.theme === 'dark');
 
   return (
     <div
@@ -66,18 +88,55 @@ export function MessageContextMenu({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="tg-reaction-quick-bar">
-        {QUICK_REACTIONS.map((emoji) => (
+        {TELEGRAM_QUICK_REACTIONS.map((emoji) => (
           <button
             key={emoji}
             type="button"
             className="tg-react-quick-btn"
-            onClick={() => onReact(idx, emoji)}
+            onClick={() => {
+              setShowEmojiPicker(false);
+              onReact(idx, emoji);
+            }}
           >
             {emoji}
           </button>
         ))}
+        <button
+          type="button"
+          className="tg-react-quick-btn inline-flex items-center justify-center rounded-full border border-white/15 bg-white/10 text-current hover:bg-white/20"
+          title="Barcha emojilar"
+          aria-label="Barcha emojilar"
+          onClick={(e) => {
+            e.stopPropagation();
+            setShowEmojiPicker((v) => !v);
+          }}
+        >
+          <Plus size={15} strokeWidth={2.5} />
+        </button>
       </div>
 
+      {showEmojiPicker ? (
+        <div
+          className="mt-1.5 overflow-hidden rounded-2xl border border-slate-500/25 shadow-xl"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <EmojiPicker
+            theme={isDarkUi ? EmojiTheme.DARK : EmojiTheme.LIGHT}
+            width={316}
+            height={340}
+            searchPlaceholder="Emoji qidirish..."
+            previewConfig={{ showPreview: false }}
+            skinTonesDisabled
+            lazyLoadEmojis
+            onEmojiClick={(emojiData) => {
+              if (emojiData?.emoji) {
+                onReact(idx, emojiData.emoji);
+                setShowEmojiPicker(false);
+              }
+            }}
+          />
+        </div>
+      ) : (
       <div className="tg-context-menu">
         <button type="button" className="chat-dots-item" onClick={() => onReply(idx, msg)}>
           <Reply size={16} />
@@ -117,6 +176,7 @@ export function MessageContextMenu({
           <span>O&apos;chirish</span>
         </button>
       </div>
+      )}
     </div>
   );
 }
@@ -272,11 +332,9 @@ export function ChatItemContextMenu({
   onTogglePin,
   onToggleMute,
   onToggleUnread,
-  onClearHistory,
-  onDeleteChat,
 }) {
   if (!context) return null;
-  const posStyle = clampMenuPos(context.x, context.y, 230, 290);
+  const posStyle = clampMenuPos(context.x, context.y, 230, 220);
 
   return (
     <div
@@ -302,21 +360,6 @@ export function ChatItemContextMenu({
           <Mail size={16} />
           <span>{unreadCount > 0 ? "O'qilgan deb belgilash" : "O'qilmagan deb belgilash"}</span>
         </button>
-        <div className="tg-ctx-divider" />
-        <button type="button" className="chat-dots-item" onClick={() => onClearHistory(context.id)}>
-          <Trash2 size={16} />
-          <span>Tarixni tozalash</span>
-        </button>
-        {context.id !== 'saved' && (
-          <button
-            type="button"
-            className="chat-dots-item danger"
-            onClick={() => onDeleteChat(context.id, context.folderKey)}
-          >
-            <Trash2 size={16} />
-            <span>Chatni o&apos;chirish</span>
-          </button>
-        )}
       </div>
     </div>
   );

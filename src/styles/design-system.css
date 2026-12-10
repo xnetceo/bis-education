@@ -1431,16 +1431,16 @@ body.theme-dark .bis-select-check {
 }
 
 .bis-rail-item {
-  width: 38px;
-  height: 34px;
-  border-radius: 8px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--bis-rail-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 10px;
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
@@ -1450,8 +1450,9 @@ body.theme-dark .bis-select-check {
 
 .bis-rail-sidebar.is-expanded .bis-rail-item {
   width: 100%;
-  height: 34px;
-  padding: 0 9px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 9999px;
   justify-content: flex-start;
 }
 
@@ -1478,8 +1479,8 @@ body.theme-dark .bis-rail-item.is-active .bis-rail-icon {
 /* Standalone Guruhlar split row (label -> all groups, chevron -> expand/collapse tree) */
 .bis-rail-split-row {
   width: 100%;
-  height: 34px;
-  border-radius: 8px;
+  height: 38px;
+  border-radius: 9999px;
   border: 1px solid transparent;
   display: flex;
   align-items: center;
@@ -1529,10 +1530,10 @@ body.theme-dark .bis-rail-split-row.is-active .bis-rail-icon {
 }
 
 .bis-rail-split-chevron {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   margin-right: 4px;
-  border-radius: 6px;
+  border-radius: 9999px;
   border: none;
   background: transparent;
   color: var(--bis-rail-text-muted);
@@ -1791,9 +1792,9 @@ body.theme-dark .bis-rail-popover-all {
 
 .bis-rail-tree-item {
   width: 100%;
-  height: 29px;
-  padding: 0 8px;
-  border-radius: 6px;
+  height: 31px;
+  padding: 0 10px;
+  border-radius: 9999px;
   border: none;
   background: transparent;
   color: var(--bis-rail-text);
@@ -2016,6 +2017,131 @@ body.theme-dark .bis-quickmsg-cta {
   color: var(--bis-rail-text-strong);
 }
 
+/* ==================== CIRCULAR LEFT-SIDEBAR AI AGENT TRIGGER (TOP SLOT) ==================== */
+.bis-rail-agent-slot {
+  width: 100%;
+  padding: 0 0 2px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bis-rail-sidebar.is-expanded .bis-rail-agent-slot {
+  padding: 0 0 2px;
+}
+
+.bis-rail-agent-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px !important;
+  border: 1px solid #4338CA;
+  background: #4F46E5;
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  cursor: pointer;
+  padding: 0;
+  box-shadow: none !important;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+.bis-rail-agent-btn:hover {
+  background: #4338CA;
+  border-color: #3730A3;
+  transform: scale(1.03);
+}
+
+.bis-rail-agent-btn:active {
+  transform: scale(0.96);
+}
+
+.bis-rail-agent-btn.is-open {
+  background: #3730A3;
+  border-color: #312E81;
+  color: #FFFFFF;
+}
+
+body.theme-dark .bis-rail-agent-btn {
+  background: #5E6AD2;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
+}
+
+body.theme-dark .bis-rail-agent-btn:hover {
+  background: #6B77DF;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+body.theme-dark .bis-rail-agent-btn.is-open {
+  background: #4F46E5;
+  border-color: rgba(165, 180, 252, 0.5);
+}
+
+.bis-rail-sidebar.is-expanded .bis-rail-agent-btn {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px 0 8px;
+  justify-content: flex-start;
+  border-radius: 9999px !important;
+}
+
+.bis-rail-agent-icon-circle {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.bis-rail-agent-label {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #FFFFFF;
+}
+
+.bis-rail-agent-chevron {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+@keyframes bisAiSlideInLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.bis-ai-left-panel {
+  animation: bisAiSlideInLeft 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bis-ai-left-panel {
+    animation: none;
+  }
+}
+
 .bis-rail-footer {
   padding: 6px 8px 8px;
   border-top: 1px solid var(--bis-rail-border);
@@ -2082,8 +2208,8 @@ body.theme-dark .bis-quickmsg-cta {
 .bis-rail-profile-trigger {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 4px 6px;
-  border-radius: 8px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 9999px;
   border: none;
   background: transparent;
   display: flex;
@@ -2099,9 +2225,9 @@ body.theme-dark .bis-quickmsg-cta {
 }
 
 .bis-rail-avatar-btn {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
   border: 1px solid transparent;
   background: transparent;
   display: inline-flex;
@@ -2186,9 +2312,9 @@ body.theme-dark .bis-rail-avatar-initials {
 }
 
 .bis-rail-footer-icon-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
   border: none;
   background: transparent;
   color: var(--bis-rail-text-muted);

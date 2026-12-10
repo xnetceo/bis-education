@@ -51,6 +51,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
   uploadBufferToR2Detailed,
+  uploadExactDedupBufferToR2,
   getR2PresignedUrl,
   getObjectBufferFromR2,
   deleteObjectFromR2,
@@ -62,6 +63,14 @@ import {
   headObjectInR2,
   testR2Roundtrip,
 } from './r2Storage.ts';
+import {
+  buildDedupObjectKey,
+  buildPermanentMediaStreamUrl,
+  computeBufferSha256Hex,
+  lookupMediaBlobBySha256,
+  normalizeSha256Hex,
+  recordMediaBlob,
+} from './mediaDedupService.ts';
 import {
   getGroupUnitProgress,
   listAllGroupUnitProgress,
@@ -1035,6 +1044,48 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     });
   });
 
+  // Content-Addressable SHA-256 pre-check (0-byte instant deduplication)
+  app.post('/api/media/check-hash', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const sha256 = normalizeSha256Hex(String(req.body?.sha256 || req.body?.hash || ''));
+    if (!sha256) {
+      res.status(400).json({ ok: false, error: "Yaroqli SHA-256 xesh ko'rsatilmadi" });
+      return;
+    }
+
+    const existing = await lookupMediaBlobBySha256(sha256);
+    if (!existing) {
+      res.json({
+        ok: true,
+        exists: false,
+        deduplicated: false,
+        sha256,
+      });
+      return;
+    }
+
+    const streamUrl = buildPermanentMediaStreamUrl(existing.storagePath);
+    res.json({
+      ok: true,
+      exists: true,
+      deduplicated: true,
+      sha256: existing.sha256,
+      bucket: existing.bucket,
+      storagePath: existing.storagePath,
+      storage_path: existing.storagePath,
+      url: streamUrl,
+      signedUrl: streamUrl,
+      mimeType: existing.mimeType,
+      sizeBytes: existing.sizeBytes,
+      fileName: String(req.body?.fileName || existing.originalName || 'file'),
+    });
+  });
+
   app.post('/api/media/upload', rawMultipartLimit, jsonLimit, async (req: Request, res: Response) => {
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
@@ -1100,36 +1151,100 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const safeOrigName = sanitizeFileName(fileName);
     const finalName = safeOrigName.includes('.') ? safeOrigName : `${safeOrigName}${ext}`;
 
-    let uploaded: Awaited<ReturnType<typeof uploadMediaR2First>> = null;
-    try {
-      uploaded = await uploadMediaR2First(deps, bucket, ownerFolder, finalName, buffer, mimeType, 3600);
-    } catch (r2Err: any) {
-      res.status(r2Err?.httpStatus || 502).json({
-        ok: false,
-        code: r2Err?.code || 'R2_UPLOAD_FAILED',
-        httpStatus: r2Err?.httpStatus || 502,
-        error: r2Err?.message || 'Cloudflare R2 ga yuklashda xatolik yuz berdi.',
-      });
-      return;
-    }
-    if (!uploaded) {
-      res.status(503).json({
-        ok: false,
-        code: 'STORAGE_NOT_CONFIGURED',
-        error: 'Bulutli xotira ulanmagan. Iltimos, R2 yoki Supabase Storage sozlamalarini tekshiring.',
+    // 1) SHA-256 content-addressable deduplication check
+    const sha256 = computeBufferSha256Hex(buffer);
+    const existingBlob = await lookupMediaBlobBySha256(sha256);
+    if (existingBlob?.storagePath) {
+      const streamUrl = buildPermanentMediaStreamUrl(existingBlob.storagePath);
+      res.json({
+        ok: true,
+        deduplicated: true,
+        sha256,
+        storage: 'r2',
+        bucket: existingBlob.bucket,
+        storage_path: existingBlob.storagePath,
+        storagePath: existingBlob.storagePath,
+        signedUrl: streamUrl,
+        url: streamUrl,
+        fileName: safeOrigName,
+        mimeType: existingBlob.mimeType || mimeType,
+        sizeBytes: existingBlob.sizeBytes || buffer.length,
       });
       return;
     }
 
+    // 2) Upload new content-addressed object to R2 (or fallback to standard upload)
+    let uploadedStorage: 'r2' | 'supabase' = 'r2';
+    let uploadedBucket = normalizeR2Prefix(bucket);
+    let uploadedPath = '';
+
+    if (isR2Configured()) {
+      const dedupKey = buildDedupObjectKey(bucket, sha256, ext);
+      const r2Res = await uploadExactDedupBufferToR2({
+        objectKey: dedupKey,
+        buffer,
+        contentType: mimeType,
+        expiresInSeconds: 3600,
+      });
+      if (!r2Res.ok) {
+        res.status(r2Res.httpStatus || 502).json({
+          ok: false,
+          code: r2Res.code || 'R2_UPLOAD_FAILED',
+          httpStatus: r2Res.httpStatus || 502,
+          error: r2Res.error || 'Cloudflare R2 ga yuklashda xatolik yuz berdi.',
+        });
+        return;
+      }
+      uploadedStorage = 'r2';
+      uploadedBucket = normalizeR2Prefix(bucket);
+      uploadedPath = r2Res.storagePath;
+    } else {
+      let uploaded: Awaited<ReturnType<typeof uploadMediaR2First>> = null;
+      try {
+        uploaded = await uploadMediaR2First(deps, bucket, ownerFolder, finalName, buffer, mimeType, 3600);
+      } catch (r2Err: any) {
+        res.status(r2Err?.httpStatus || 502).json({
+          ok: false,
+          code: r2Err?.code || 'R2_UPLOAD_FAILED',
+          httpStatus: r2Err?.httpStatus || 502,
+          error: r2Err?.message || 'Cloudflare R2 ga yuklashda xatolik yuz berdi.',
+        });
+        return;
+      }
+      if (!uploaded) {
+        res.status(503).json({
+          ok: false,
+          code: 'STORAGE_NOT_CONFIGURED',
+          error: 'Bulutli xotira ulanmagan. Iltimos, R2 yoki Supabase Storage sozlamalarini tekshiring.',
+        });
+        return;
+      }
+      uploadedStorage = uploaded.storage as 'r2' | 'supabase';
+      uploadedBucket = normalizeR2Prefix(uploaded.bucket || bucket);
+      uploadedPath = uploaded.storagePath;
+    }
+
+    await recordMediaBlob({
+      sha256,
+      storagePath: uploadedPath,
+      bucket: uploadedBucket,
+      mimeType,
+      sizeBytes: buffer.length,
+      originalName: safeOrigName,
+      uploadedBy: teacherId,
+    });
+
+    const streamUrl = buildPermanentMediaStreamUrl(uploadedPath);
     res.json({
       ok: true,
-      storage: uploaded.storage,
-      bucket: uploaded.bucket,
-      storage_path: uploaded.storagePath,
-      storagePath: uploaded.storagePath,
-      signedUrl: uploaded.signedUrl,
-      url: uploaded.signedUrl,
-      expiresIn: uploaded.expiresIn,
+      deduplicated: false,
+      sha256,
+      storage: uploadedStorage,
+      bucket: uploadedBucket,
+      storage_path: uploadedPath,
+      storagePath: uploadedPath,
+      signedUrl: streamUrl,
+      url: streamUrl,
       fileName: safeOrigName,
       mimeType,
       sizeBytes: buffer.length,
@@ -1341,7 +1456,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.setHeader('Content-Type', contentType);
       res.setHeader('Content-Disposition', 'inline');
       res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'private, max-age=1800');
+      res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 
@@ -1391,8 +1506,24 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         ? 'image/jpeg'
         : ext === '.webp'
         ? 'image/webp'
+        : ext === '.gif'
+        ? 'image/gif'
+        : ext === '.heic'
+        ? 'image/heic'
         : ext === '.mp3'
         ? 'audio/mpeg'
+        : ext === '.webm'
+        ? 'audio/webm'
+        : ext === '.ogg' || ext === '.oga' || ext === '.opus'
+        ? 'audio/ogg'
+        : ext === '.m4a'
+        ? 'audio/mp4'
+        : ext === '.wav'
+        ? 'audio/wav'
+        : ext === '.mp4'
+        ? 'video/mp4'
+        : ext === '.mov'
+        ? 'video/quicktime'
         : 'application/octet-stream';
 
     // 1) Primary: Cloudflare R2 direct object fetch
@@ -2310,7 +2441,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           try {
             const tocSample = extractedText.slice(0, 4500);
             const aiToc = await callNvidiaChat({
-              tier: 'fast',
+              task: 'fast_router',
               maxTokens: 900,
               temperature: 0.2,
               messages: [
@@ -4434,11 +4565,11 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const validateOpts = {
       allowedTypes: allowedTypesForPrompt,
       defaultPage,
-      pageStart: isPagesScope ? pStart : undefined,
-      pageEnd: isPagesScope ? pEnd : undefined,
+      pageStart: isPagesScope && pStart != null ? pStart : undefined,
+      pageEnd: isPagesScope && pEnd != null ? pEnd : undefined,
     };
 
-    const runValidatedGeneration = async (taskTier: 'reasoning' | 'chat' | 'fast', retryHint = '') => {
+    const runValidatedGeneration = async (taskTier: 'reasoning' | 'chat' | 'fast_router', retryHint = '') => {
       const resLlm = await callNvidiaChat({
         task: taskTier,
         messages: [
@@ -4469,7 +4600,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
     if (attempt.validQs.length === 0) {
       const fastAttempt = await runValidatedGeneration(
-        'fast',
+        'fast_router',
         `Return ONLY valid JSON with real English questions from ${displayBook} (${scopeLabel}).`
       );
       if (fastAttempt.validQs.length > 0 || !attempt.parsed) {
@@ -4493,8 +4624,8 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         bookTitle: displayBook,
         allowedTypes: allowedTypesForPrompt,
         count: Math.min(safeCount, 8),
-        pageStart: isPagesScope ? pStart : undefined,
-        pageEnd: isPagesScope ? pEnd : undefined,
+        pageStart: isPagesScope && pStart != null ? pStart : undefined,
+        pageEnd: isPagesScope && pEnd != null ? pEnd : undefined,
       });
     }
 
@@ -4585,7 +4716,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const generatedContent =
       parsedJson && (normalizedQuestions.length > 0 || normalizedSections.length > 0 || normalizedVocab.length > 0)
         ? mdLines.join('\n')
-        : sanitizeUzbekAiReply(llmRes.text);
+        : sanitizeUzbekAiReply(llmRes?.text || '');
 
     // Optional Magpie TTS audio clip for voice_dictation
     let audioAttachment: { storage_path?: string; signedUrl?: string; audioDataUrl?: string; script?: string } | undefined;

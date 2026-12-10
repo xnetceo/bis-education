@@ -91,13 +91,19 @@ const QUICK_SEARCH_ROUTES = [
 
 function formatRelativeShort(ts) {
   if (!ts) return '';
-  const diffMin = Math.max(0, Math.floor((Date.now() - Number(ts)) / 60000));
-  if (diffMin < 1) return 'hozir';
-  if (diffMin < 60) return `${diffMin}d`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}s`;
-  const diffDay = Math.floor(diffHr / 24);
-  return `${diffDay}k`;
+  const dt = new Date(Number(ts));
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mm}`;
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mo = String(dt.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mo} ${hh}:${mm}`;
 }
 
 function getInitials(name, fallback = 'U') {
@@ -145,6 +151,7 @@ export default function AppLayout() {
     drawerState,
     updateUiThemeMode,
     activeLiveSession,
+    aiModalOpen,
     setAiModalOpen,
   } = usePlatform();
 
@@ -195,12 +202,9 @@ export default function AppLayout() {
     const onKeyDown = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSidebarExpanded(true);
-        setSidebarMessagesOpen(false);
         setProfileMenuOpen(false);
         setCollapsedGroupsPopoverOpen(false);
-        setSearchMode(true);
-        requestAnimationFrame(() => searchInputRef.current?.focus());
+        setAiModalOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
         if (profileMenuOpen) {
           setProfileMenuOpen(false);
@@ -543,78 +547,48 @@ export default function AppLayout() {
             {/* PANE 1: 4-SECTION MAIN NAVIGATION */}
             <div className="bis-rail-pane">
               <div className="bis-rail-scroll">
-                {/* Search row */}
-                {sidebarExpanded ? (
-                  searchMode ? (
-                    <div className="bis-rail-search-inline">
-                      <Search size={14} strokeWidth={1.65} className="bis-rail-icon" />
-                      <input
-                        ref={searchInputRef}
-                        type="text"
-                        value={sidebarQuery}
-                        onChange={(e) => setSidebarQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && filteredSearchResults[0]) {
-                            const hit = filteredSearchResults[0];
-                            if (hit.type === 'route') {
-                              handleNavigateRoute(hit.path);
-                            } else if (hit.type === 'group') {
-                              handleSelectSidebarGroup(hit.id);
-                            } else {
-                              handleNavigateRoute('/app/students/list');
-                            }
-                            setSearchMode(false);
-                            setSidebarQuery('');
-                          }
-                        }}
-                        placeholder="Bo'lim yoki guruh..."
-                        aria-label="Tezkor qidiruv"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSearchMode(false);
-                          setSidebarQuery('');
-                        }}
-                        aria-label="Qidiruvni yopish"
-                        className="bis-rail-icon"
-                      >
-                        <X size={13} strokeWidth={1.65} />
-                      </button>
-                    </div>
-                  ) : (
+                {/* Top AI Agent Trigger (replaces Search at the top of the Left Sidebar — never shows X when open) */}
+                <div className="bis-rail-agent-slot">
+                  <div className="bis-rail-item-wrap" style={{ width: sidebarExpanded ? '100%' : 'auto' }}>
                     <button
                       type="button"
-                      id="btnSidebarQuickSearch"
-                      className="bis-rail-search-btn"
-                      onClick={handleOpenSearch}
+                      id="btnSidebarAiAgent"
+                      className={`bis-rail-agent-btn ${aiModalOpen ? 'is-open' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCollapsedGroupsPopoverOpen(false);
+                        setProfileMenuOpen(false);
+                        setAiModalOpen((prev) => !prev);
+                      }}
+                      aria-label={aiModalOpen ? 'Blue AI Agent faol' : 'Blue AI Agentni ochish'}
+                      aria-pressed={Boolean(aiModalOpen)}
+                      title="Blue AI Agent (⌘K)"
                     >
-                      <Search size={14} strokeWidth={1.65} />
-                      <span>Qidiruv...</span>
-                      <span className="bis-rail-kbd">⌘K</span>
+                      {sidebarExpanded ? (
+                        <>
+                          <span className="bis-rail-agent-icon-circle" aria-hidden="true">
+                            <Sparkles size={14} strokeWidth={2} />
+                          </span>
+                          <span className="bis-rail-agent-label">Blue AI</span>
+                          <span className="bis-rail-agent-chevron" aria-hidden="true">
+                            <ChevronRight size={14} strokeWidth={2} />
+                          </span>
+                        </>
+                      ) : (
+                        <Sparkles size={17} strokeWidth={2} />
+                      )}
                     </button>
-                  )
-                ) : (
-                  <div className="bis-rail-item-wrap">
-                    <button
-                      type="button"
-                      className="bis-rail-item"
-                      onClick={handleOpenSearch}
-                      aria-label="Qidiruv"
-                    >
-                      <span className="bis-rail-icon">
-                        <Search size={16} strokeWidth={1.65} />
+                    {!sidebarExpanded && (
+                      <span className="bis-rail-tooltip">
+                        <span>Blue AI</span>
+                        <span className="bis-rail-tooltip-count">⌘K</span>
                       </span>
-                    </button>
-                    <span className="bis-rail-tooltip">
-                      <span>Qidiruv</span>
-                      <span className="bis-rail-tooltip-count">⌘K</span>
-                    </span>
+                    )}
                   </div>
-                )}
+                </div>
 
-                {/* Search Results Mode */}
-                {sidebarExpanded && searchMode && sidebarQuery.trim().length > 0 ? (
+                {/* Main Navigation */}
+                {false ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                     {filteredSearchResults.length === 0 ? (
                       <div
@@ -1452,19 +1426,6 @@ export default function AppLayout() {
           </div>
 
           <div className="header-actions">
-            {/* Compact AI Assistant Trigger */}
-            <button
-              type="button"
-              id="btnHeaderAiAssistant"
-              className="header-ai-btn"
-              onClick={() => setAiModalOpen(true)}
-              aria-label="Ustoz yordamchisi"
-              title="Ustoz yordamchisi"
-            >
-              <Sparkles size={16} strokeWidth={1.75} />
-              <span className="header-ai-label">Yordamchi</span>
-            </button>
-
             <button
               type="button"
               className="theme-switch-pill"
@@ -1795,11 +1756,25 @@ export default function AppLayout() {
         </div>
       )}
 
+      {/* Circular Mobile Left-Side AI Agent Trigger (hidden on md+ where Left Sidebar hosts it) */}
+      {!aiModalOpen && location.pathname !== '/app/messages' && (
+        <button
+          type="button"
+          id="btnMobileAiAgent"
+          onClick={() => setAiModalOpen(true)}
+          aria-label="Blue AI Agentni ochish"
+          title="Blue AI Agent"
+          className="md:hidden fixed left-3 bottom-[76px] z-[1200] inline-flex h-11 w-11 items-center justify-center rounded-full bg-[#4F46E5] dark:bg-[#5E6AD2] text-white border border-[#4338CA] dark:border-white/15 shadow-sm active:scale-95 transition-transform duration-150"
+        >
+          <Sparkles size={18} strokeWidth={2} />
+        </button>
+      )}
+
       {/* Modals, Drawers, Fullscreen Classroom Reader */}
       <PlatformOverlays />
 
-      {/* Spacious BIS AI Workspace Modal */}
-      <AIAssistantPanel hideFloatingTrigger={location.pathname === '/app/messages'} />
+      {/* Left-Docked Rounded Autonomous AI Agent Workspace */}
+      <AIAssistantPanel hideFloatingTrigger sidebarExpanded={sidebarExpanded} />
     </div>
   );
 }

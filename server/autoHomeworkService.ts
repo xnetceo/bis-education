@@ -26,6 +26,7 @@ export interface AutoHomeworkParams {
   unitNumber: number;
   unitTitle?: string;
   homeworkText?: string;
+  firstLessonDateIso?: string;
   unitKit?: {
     unitTitle?: string;
     workbookExercises?: Array<{
@@ -151,7 +152,7 @@ function buildAutoQuestions(params: AutoHomeworkParams): Array<Record<string, an
         });
       });
     } else {
-      const hwNote = strVal(params.homeworkText || catalogUnit?.homeworkHint);
+      const hwNote = strVal(params.homeworkText || catalogUnit?.homeworkText || (catalogUnit as any)?.homeworkHint);
       questions.push(
         {
           id: `auto-u${unitNum}-grammar`,
@@ -291,7 +292,14 @@ export async function ensureAutoHomeworkForGroupUnit(
     };
   }
 
-  const dueDate = new Date(Date.now() + 2 * 24 * 3600 * 1000);
+  const baseLessonMs =
+    params.firstLessonDateIso && /^\d{4}-\d{2}-\d{2}/.test(params.firstLessonDateIso)
+      ? Math.max(
+          Date.now(),
+          Date.parse(`${params.firstLessonDateIso.slice(0, 10)}T12:00:00+05:00`) || Date.now()
+        )
+      : Date.now();
+  const dueDate = new Date(baseLessonMs + 2 * 24 * 3600 * 1000);
   const dueDateIso = getTashkentTimeMeta(dueDate).tashkentDateIso;
   const assignmentId = crypto.randomUUID();
   const instructionsText =
@@ -302,27 +310,35 @@ export async function ensureAutoHomeworkForGroupUnit(
     id: assignmentId,
     teacher_id: teacherId,
     group_id: resolvedGroupCode,
-    group_uuid: isUUID(resolvedGroupUuid) ? resolvedGroupUuid : undefined,
-    book_id: params.bookId || undefined,
-    book_title: bookTitle || undefined,
+    book_id: isUUID(strVal(params.bookId)) ? strVal(params.bookId) : null,
     unit_number: unitNumber,
     title: assignmentTitle,
-    description: instructionsText,
-    instructions: instructionsText,
-    due_date: dueDateIso,
-    status: 'active',
-    is_auto_generated: true,
+    type: 'exercise',
+    category: 'course_lesson',
+    source_book_id: strVal(params.bookSlug || params.bookId) || undefined,
     questions_json: questions,
-    exercises: questions,
-    assigned_student_ids: assignedStudentIds,
-    total_questions: questions.length,
+    content_json: {
+      instructions: instructionsText,
+      bookTitle: bookTitle || '',
+      bookSlug: strVal(params.bookSlug),
+      unitNumber,
+      unitTitle: unitTitle || `Unit ${unitNumber}`,
+      status: 'active',
+      is_auto_generated: true,
+      due_date: dueDateIso,
+      assigned_student_ids: assignedStudentIds,
+      total_questions: questions.length,
+      exercises: questions,
+    },
+    due_at: dueDate.toISOString(),
+    created_at: new Date().toISOString(),
   };
   Object.keys(payload).forEach((k) => {
     if (payload[k] === undefined) delete payload[k];
   });
 
   let ins = await sbReq(cfg, 'POST', 'homework_assignments', payload, 'return=representation');
-  for (let attempt = 0; attempt < 8 && !ins.ok && isMissingColumnErr(ins.errText); attempt++) {
+  for (let attempt = 0; attempt < 12 && !ins.ok && isMissingColumnErr(ins.errText); attempt++) {
     const m =
       ins.errText.match(/Could not find the '([^']+)' column/i) ||
       ins.errText.match(/column "([^"]+)" of relation/i);

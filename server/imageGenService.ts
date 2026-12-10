@@ -302,16 +302,16 @@ export async function generateClassroomVisual(
           if (isR2Configured()) {
             try {
               const folder = String(req.ownerFolder || 'classroom').replace(/[^a-zA-Z0-9_-]/g, '');
-              const key = `library-books/visuals/${folder}/${id}.${ext}`;
               const uploadRes = await uploadBufferToR2Detailed({
-                objectKey: key,
+                prefix: 'library-books',
+                ownerFolder: `visuals-${folder}`,
+                fileName: `${id}.${ext}`,
                 buffer: imgBuffer,
                 contentType: mimeType,
-                originalFileName: `${id}.${ext}`,
               });
-              if (uploadRes.ok && uploadRes.key) {
-                storagePath = uploadRes.key;
-                const signed = await getR2PresignedUrl(uploadRes.key, 3600);
+              if (uploadRes.ok && uploadRes.storagePath) {
+                storagePath = uploadRes.storagePath;
+                const signed = await getR2PresignedUrl(uploadRes.storagePath, 3600);
                 if (signed) imageUrl = signed;
               }
             } catch {

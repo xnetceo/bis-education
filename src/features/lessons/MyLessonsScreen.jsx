@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Select from '../../shared/components/ui/Select';
+import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 import {
   BookMarked,
   BookOpen,
@@ -62,6 +63,12 @@ import {
 import GroupScheduleAndBooksModal from './GroupScheduleAndBooksModal';
 import CatalogBookPickerModal from './CatalogBookPickerModal';
 import AdminCatalogR2Modal from './AdminCatalogR2Modal';
+import {
+  collectBookCacheAliases,
+  downloadAndSaveBookToDevice,
+  resolveCanonicalBookCacheKey,
+} from '../../services/pdfSessionCache';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 // Module + sessionStorage caches for instant 0ms group & unit navigation across screens
 const SESSION_LESSONS_CACHE_KEY = 'bis_group_lessons_cache_v1';
@@ -848,6 +855,11 @@ export default function MyLessonsScreen() {
         groupLessonsCache.delete(targetGroupId);
         await loadData({ force: true, silent: true });
 
+        // Immediately pre-cache the uploaded book PDF onto device storage for 0ms classroom opening
+        if (createdBook) {
+          preloadBookToDeviceInBackground(createdBook);
+        }
+
         // Auto-remove completed queue item after 3 seconds
         setTimeout(() => {
           setUploadQueue((prev) => prev.filter((it) => it.id !== itemId || it.status !== 'done'));
@@ -984,11 +996,68 @@ export default function MyLessonsScreen() {
     }
   };
 
+  const preloadBookToDeviceInBackground = useCallback((bookObj, catalogObj = null) => {
+    try {
+      const slug = String(
+        catalogObj?.slug || bookObj?.catalogSlug || bookObj?.catalog_slug || ''
+      ).trim();
+      const r2Key = String(
+        catalogObj?.r2Key || bookObj?.r2_key || bookObj?.storagePath || bookObj?.file_path || ''
+      ).trim();
+      const storagePath = String(
+        bookObj?.storagePath || bookObj?.file_path || r2Key || ''
+      ).trim();
+      const bookId = String(bookObj?.id || '').trim();
+      const rawUrl = String(bookObj?.fileUrl || bookObj?.file_url || '').trim();
+      const title = String(catalogObj?.title || bookObj?.title || 'Darslik').trim();
+
+      const key = resolveCanonicalBookCacheKey({
+        slug,
+        r2Key,
+        storagePath,
+        bookId,
+        rawUrl,
+      });
+      if (!key) return;
+
+      let dlUrl = '';
+      if (slug) {
+        dlUrl = resolveApiUrl(`/api/catalog/books/${encodeURIComponent(slug)}/pdf-stream`);
+      } else if (bookId || storagePath) {
+        const qs = storagePath ? `?path=${encodeURIComponent(storagePath)}` : '';
+        dlUrl = resolveApiUrl(`/api/books/${encodeURIComponent(bookId || 'file')}/pdf-stream${qs}`);
+      } else if (rawUrl && !rawUrl.startsWith('data:')) {
+        dlUrl = rawUrl;
+      }
+      if (!dlUrl) return;
+
+      const aliases = collectBookCacheAliases({
+        slug,
+        r2Key,
+        storagePath,
+        bookId,
+        rawUrl,
+      });
+      const authToken =
+        typeof window !== 'undefined' ? window.localStorage.getItem('bis_access_token') : null;
+
+      void downloadAndSaveBookToDevice({
+        key,
+        aliases,
+        title,
+        url: dlUrl,
+        authToken,
+      }).catch(() => {});
+    } catch {
+      // non-fatal background pre-cache
+    }
+  }, []);
+
   // Attach an already-uploaded teacher book to the active group with 1 click (zero re-upload)
   const handleAttachExistingBook = async (sourceBookId, { bookType = 'main_textbook', startingUnit = 1 } = {}) => {
     if (!sourceBookId || !activeGroup?.id) return;
     try {
-      await attachExistingBookToGroup(sourceBookId, {
+      const attachRes = await attachExistingBookToGroup(sourceBookId, {
         groupId: activeGroup.id,
         bookType,
         startingUnit,
@@ -996,7 +1065,13 @@ export default function MyLessonsScreen() {
       groupLessonsCache.delete(activeGroup.id);
       persistGroupLessonsCache();
       await loadData({ force: true, silent: true });
-      showToast('Kitob ushbu guruhga biriktirildi', 'success');
+      const attachedBook =
+        attachRes?.book ||
+        attachRes?.data ||
+        books.find((b) => String(b.id) === String(sourceBookId)) ||
+        { id: sourceBookId };
+      preloadBookToDeviceInBackground(attachedBook);
+      showToast('Kitob ushbu guruhga biriktirildi va qurilmaga yuklanmoqda', 'success');
     } catch (err) {
       showToast(err?.message || "Kitobni biriktirib bo'lmadi", 'error');
     }
@@ -1069,13 +1144,19 @@ export default function MyLessonsScreen() {
       setSelectedRoadmapBookId(res.book.id);
       setPreviewUnit(null);
     }
+    // Immediately download & cache the attached book PDF onto the device in background
+    preloadBookToDeviceInBackground(res?.book || null, catalogBook);
+
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('bis:curriculum-synced', { detail: { groupId: activeGroup.id } })
       );
     }
+    const startDateNote = res?.firstLessonDisplayDate
+      ? ` — ${res.firstLessonDisplayDate} darsidan boshlanadi`
+      : ' dan boshlab saqlandi';
     showToast(
-      `"${catalogBook.title}" · Unit ${safeStart} dan boshlab saqlandi`,
+      `"${catalogBook.title}" · Unit ${safeStart}${startDateNote}`,
       'success'
     );
   };
@@ -1214,8 +1295,26 @@ export default function MyLessonsScreen() {
         mergedUnits,
         scheduleDays: groupScheduleSource,
         revisions: roadmapCatalogRevisions,
+        groupStartDateIso: activeGroup?.startDate || activeGroup?.start_date || null,
+        bookStartDateIso: primaryBook?.startDateIso || null,
+        lessonTime: activeGroup?.time || activeGroup?.startTime || null,
+        lessonDurationMin: activeGroup?.durationMin || null,
+        isLive: Boolean(activeGroup?.isLive),
       }),
-    [totalUnits, currentUnit, mergedUnits, groupScheduleSource, roadmapCatalogRevisions]
+    [
+      totalUnits,
+      currentUnit,
+      mergedUnits,
+      groupScheduleSource,
+      roadmapCatalogRevisions,
+      activeGroup?.startDate,
+      activeGroup?.start_date,
+      activeGroup?.time,
+      activeGroup?.startTime,
+      activeGroup?.durationMin,
+      activeGroup?.isLive,
+      primaryBook?.startDateIso,
+    ]
   );
 
   const handleDeleteGroupBook = async (book, ev) => {
@@ -1358,7 +1457,13 @@ export default function MyLessonsScreen() {
 
             <div className="min-w-0 space-y-1.5">
               <div className="flex items-center flex-wrap gap-2 text-[12px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                <span>Bugungi dars</span>
+                <span>
+                  {groupBooks.length === 0 || weeklySchedule.isTodayActiveLesson
+                    ? 'Bugungi dars'
+                    : weeklySchedule.startsFromFutureGroupDate
+                      ? 'Boshlanish darsi'
+                      : 'Keyingi dars'}
+                </span>
                 {weeklySchedule.activeLessonDisplayDate && groupBooks.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -1463,7 +1568,9 @@ export default function MyLessonsScreen() {
                 className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#3730A3] hover:bg-[#312E81] text-white text-[13.5px] font-semibold shadow-sm transition cursor-pointer"
               >
                 <Maximize2 size={15} />
-                <span>Bugungi darsni ochish</span>
+                <span>
+                  {weeklySchedule.isTodayActiveLesson ? 'Bugungi darsni ochish' : 'Darsni ochish'}
+                </span>
               </button>
             )}
 
@@ -1534,6 +1641,15 @@ export default function MyLessonsScreen() {
                   >
                     <BookOpen size={13} style={{ color: meta.color }} />
                     <span className="truncate max-w-[200px]">{book.title}</span>
+                    <DeviceBookStatusBadge
+                      slug={book.catalogSlug || book.catalog_slug || ''}
+                      r2Key={book.r2Key || ''}
+                      storagePath={book.filePath || book.file_path || book.storagePath || ''}
+                      bookId={book.id || ''}
+                      rawUrl={book.fileUrl || ''}
+                      title={book.title || 'Darslik'}
+                      compact
+                    />
                     <button
                       type="button"
                       onClick={(ev) => {
@@ -1690,7 +1806,7 @@ export default function MyLessonsScreen() {
                   className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 px-3 py-1 text-[12.5px] font-semibold text-indigo-700 dark:text-indigo-300"
                 >
                   <Layers size={13} />
-                  Bugun: {canonicalUnitDisplay.unitCode}
+                  {weeklySchedule.isTodayActiveLesson ? 'Bugun' : 'Keyingi'}: {canonicalUnitDisplay.unitCode}
                 </span>
               </div>
             </div>
@@ -1873,7 +1989,13 @@ export default function MyLessonsScreen() {
                       <div className="flex items-center flex-wrap gap-2 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300">
                         <span>
                           {activeUnitCatalogDef?.code || `Unit ${displayedUnitNum}`}{' '}
-                          {isPreviewingOtherUnit ? "(Ko'rilmoqda)" : '(Bugungi dars)'}
+                          {isPreviewingOtherUnit
+                            ? "(Ko'rilmoqda)"
+                            : weeklySchedule.isTodayActiveLesson
+                              ? '(Bugungi dars)'
+                              : weeklySchedule.activeLessonDisplayDate
+                                ? `(${weeklySchedule.activeLessonDisplayDate})`
+                                : '(Keyingi dars)'}
                         </span>
                         <span aria-hidden="true">·</span>
                         {hasLaserDual ? (

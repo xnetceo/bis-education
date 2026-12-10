@@ -4,6 +4,7 @@ import { usePlatform } from '../platform/PlatformContext';
 import LibraryUploadModal from './LibraryUploadModal';
 import LibraryMaterialViewer from './LibraryMaterialViewer';
 import AiStudioModal from './AiStudioModal';
+import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 import { fetchGroupLibraryBooks } from '../../services/nvidiaAiService';
 import { getTodaysUnitForGroup, normalizeGroupBook } from './curriculumPlanner';
 import {
@@ -617,6 +618,19 @@ export default function LessonsScreen() {
                       </>
                     ) : null}
                   </div>
+                  {item.kind === 'book' && (
+                    <div className="flex items-center">
+                      <DeviceBookStatusBadge
+                        slug={item.catalogSlug || item.catalog_slug || ''}
+                        r2Key={item.r2Key || ''}
+                        storagePath={item.filePath || item.file_path || item.storagePath || ''}
+                        bookId={item.id || ''}
+                        rawUrl={item.fileUrl || ''}
+                        title={item.title || 'Darslik'}
+                        compact
+                      />
+                    </div>
+                  )}
 
                   <div>
                     <div

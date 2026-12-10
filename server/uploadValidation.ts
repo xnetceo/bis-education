@@ -241,7 +241,13 @@ function detectMagicType(buf: Buffer, claimedExt: string, claimedMime: string): 
         compatibleExts: new Set(['.mov', '.mp4']),
       };
     }
-    if (brand === 'm4a ' || claimedExt === '.m4a' || claimedMime === 'audio/mp4' || claimedMime === 'audio/x-m4a') {
+    if (
+      brand === 'm4a ' ||
+      claimedExt === '.m4a' ||
+      claimedMime === 'audio/mp4' ||
+      claimedMime === 'audio/x-m4a' ||
+      claimedMime === 'audio/m4a'
+    ) {
       return {
         ext: '.m4a',
         mimeType: 'audio/mp4',
@@ -259,7 +265,9 @@ function detectMagicType(buf: Buffer, claimedExt: string, claimedMime: string): 
 
   // 7. WebM / EBML (audio/webm or video/webm)
   if (hasPrefix(buf, [0x1a, 0x45, 0xdf, 0xa3])) {
-    const isAudio = claimedMime.startsWith('audio/');
+    const isAudio =
+      claimedMime.startsWith('audio/') ||
+      (claimedExt === '.webm' && !claimedMime.startsWith('video/'));
     return {
       ext: '.webm',
       mimeType: isAudio ? 'audio/webm' : 'video/webm',
