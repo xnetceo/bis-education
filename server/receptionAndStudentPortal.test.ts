@@ -4,12 +4,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  formatSafeDisplayCode,
   isReceptionOrAdminRole,
+  mapRoleLabel,
   matchesLoginPortal,
   nextRoleDisplayCode,
   resolvePortalType,
   resolveRoleRedirectPath,
 } from './supabaseFallback.ts';
+import {
+  computeRealAttendancePct,
+  computeTeacherDisciplinePct,
+  computeTeacherPayrollRow,
+  normalizeTrialInput,
+} from './receptionRoutes.ts';
+import { isCatalogAdminRole } from './catalogBooksRoutes.ts';
 import {
   buildSmsTemplate,
   buildTraccarRequest,
@@ -240,4 +249,96 @@ test('Static hygiene: zero native <select>, zero self-register/Masalan in LoginP
       `Found forbidden raw /rest/v1/ in ${relFile}`
     );
   }
+});
+
+test('Real metrics: attendancePct and teacher disciplinePct return null when unmarked (never fake 100%/92%)', () => {
+  assert.equal(computeRealAttendancePct(0, 0), null);
+  assert.equal(computeRealAttendancePct(5, 0), null);
+  assert.equal(computeRealAttendancePct(8, 10), 80);
+  assert.equal(computeRealAttendancePct(10, 10), 100);
+
+  assert.equal(computeTeacherDisciplinePct({ ratings: [], attendanceTotal: 0 }), null);
+  assert.equal(computeTeacherDisciplinePct({ ratings: [0, 0], attendanceTotal: 0 }), null);
+  assert.equal(
+    computeTeacherDisciplinePct({ ratings: [80, 90], attendancePresent: 9, attendanceTotal: 10 }),
+    87
+  );
+  assert.equal(
+    computeTeacherDisciplinePct({ ratings: [], attendancePresent: 7, attendanceTotal: 10 }),
+    70
+  );
+});
+
+test('Trial input normalization and teacher payroll math compute real values', () => {
+  const invalid = normalizeTrialInput({ studentName: 'A' });
+  assert.equal(invalid.ok, false);
+
+  const valid = normalizeTrialInput({
+    studentName: 'Jasur Karimov',
+    studentPhone: '90 123 45 67',
+    parentPhone: '998911112233',
+    trialDate: '2026-12-12',
+    trialTime: '15:30',
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.data?.studentName, 'Jasur Karimov');
+  assert.equal(valid.data?.studentPhone, '+998901234567');
+  assert.equal(valid.data?.parentPhone, '+998911112233');
+  assert.equal(valid.data?.trialTime, '15:30');
+
+  const payroll = computeTeacherPayrollRow({
+    teacherId: 't-1',
+    displayCode: '100001',
+    fullName: 'Dilnoza Karimova',
+    role: 'main_teacher',
+    sharePct: 45,
+    groups: [{ id: 'g-1', groupCode: 'ENG-101', monthlyPriceSom: 600000 }],
+    enrollments: [
+      { student_id: 's-1', group_id: 'g-1', debt_amount_som: 0, payment_status: 'paid', is_red_list: false },
+      { student_id: 's-2', group_id: 'g-1', debt_amount_som: 600000, payment_status: 'debtor', is_red_list: true },
+    ],
+    monthPayments: [
+      { student_id: 's-1', group_id: 'g-1', paid_amount_som: 600000, payment_status: 'paid' },
+      { student_id: 's-2', group_id: 'g-1', paid_amount_som: 200000, payment_status: 'refunded' },
+    ],
+  });
+  assert.equal(payroll.collectedUzs, 600000);
+  assert.equal(payroll.expectedUzs, 1200000);
+  assert.equal(payroll.debtUzs, 600000);
+  assert.equal(payroll.sharePct, 45);
+  assert.equal(payroll.salaryDueUzs, 270000);
+  assert.equal(payroll.paidCount, 1);
+  assert.equal(payroll.debtorCount, 1);
+  assert.equal(payroll.redListCount, 1);
+});
+
+test('Role labels, UUID hiding, catalog permissions, and migration 026 parity', () => {
+  assert.equal(mapRoleLabel('director'), 'Direktor');
+  assert.equal(mapRoleLabel('admin'), 'Admin');
+  assert.equal(mapRoleLabel('reception'), 'Qabulxona');
+  assert.equal(mapRoleLabel('support_teacher'), 'Support ustoz');
+  assert.equal(mapRoleLabel('main_teacher'), "O'qituvchi");
+
+  const rawUuid = 'e4fffa55-5a4f-41b2-9c3d-1234567890ab';
+  assert.equal(formatSafeDisplayCode(rawUuid, 'director', ''), 'DIR-01');
+  assert.equal(formatSafeDisplayCode(rawUuid, 'reception', ''), 'REC-01');
+  assert.equal(formatSafeDisplayCode(rawUuid, 'director', '+998901234567'), '+998901234567');
+  assert.equal(formatSafeDisplayCode('RC-100002', 'reception', ''), 'RC-100002');
+
+  assert.equal(isCatalogAdminRole({ dbRole: 'reception' }).isAdmin, true);
+  assert.equal(isCatalogAdminRole({ dbRole: 'director' }).isAdmin, true);
+  assert.equal(isCatalogAdminRole({ dbRole: 'main_teacher' }).isAdmin, false);
+
+  const supaMig = fs.readFileSync(
+    path.join(ROOT_DIR, 'supabase/migrations/20261211120001_026_reception_trials_notes_and_finance.sql'),
+    'utf8'
+  );
+  const backMig = fs.readFileSync(
+    path.join(ROOT_DIR, 'backend/migrations/026_reception_trials_notes_and_finance.sql'),
+    'utf8'
+  );
+  assert.equal(supaMig, backMig, 'Migration 026 files in supabase/ and backend/ must match identically');
+  assert.match(supaMig, /CREATE TABLE IF NOT EXISTS public\.trial_lessons/i);
+  assert.match(supaMig, /student_description/i);
+  assert.match(supaMig, /is_red_list/i);
 });

@@ -111,8 +111,26 @@ export const receptionApi = {
     });
   },
 
+  updateTeacherShare(id, sharePct) {
+    return request(`/api/reception/teachers/${encodeURIComponent(id)}/share`, {
+      method: 'PATCH',
+      body: JSON.stringify({ sharePct }),
+    });
+  },
+
   getGroups() {
     return request('/api/reception/groups');
+  },
+
+  getGroupStudents(groupId) {
+    return request(`/api/reception/groups/${encodeURIComponent(groupId)}/students`);
+  },
+
+  updateGroupCurriculum(groupId, payload) {
+    return request(`/api/reception/groups/${encodeURIComponent(groupId)}/curriculum`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
   },
 
   createGroup(payload) {
@@ -125,6 +143,58 @@ export const receptionApi = {
   updateGroup(id, payload) {
     return request(`/api/reception/groups/${encodeURIComponent(id)}`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getTrials(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.filter) qs.set('filter', params.filter);
+    if (params.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/api/reception/trials${suffix}`);
+  },
+
+  createTrial(payload) {
+    return request('/api/reception/trials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateTrial(id, payload) {
+    return request(`/api/reception/trials/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  enrollTrial(id, payload = {}) {
+    return request(`/api/reception/trials/${encodeURIComponent(id)}/enroll`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getFinance(month = '') {
+    const suffix = month ? `?month=${encodeURIComponent(month)}` : '';
+    return request(`/api/reception/finance${suffix}`);
+  },
+
+  recordPayment(payload) {
+    return request('/api/reception/finance/payments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getLibrary() {
+    return request('/api/reception/library');
+  },
+
+  assignLibraryBook(payload) {
+    return request('/api/reception/library/assign', {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },

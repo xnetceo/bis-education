@@ -33,6 +33,10 @@ const ReceptionTeachersPage = lazy(() => import('../features/reception/Reception
 const ReceptionGroupsPage = lazy(() => import('../features/reception/ReceptionGroupsPage'));
 const ReceptionTicketsSupport = lazy(() => import('../features/reception/ReceptionTicketsSupport'));
 const ReceptionSmsLogs = lazy(() => import('../features/reception/ReceptionSmsLogs'));
+const ReceptionMessagesPage = lazy(() => import('../features/reception/ReceptionMessagesPage'));
+const ReceptionTrialsPage = lazy(() => import('../features/reception/ReceptionTrialsPage'));
+const ReceptionLibraryPage = lazy(() => import('../features/reception/ReceptionLibraryPage'));
+const ReceptionFinancePage = lazy(() => import('../features/reception/ReceptionFinancePage'));
 
 // Lazy-loaded Student App
 const StudentLayout = lazy(() => import('../features/student/StudentLayout'));
@@ -181,10 +185,14 @@ function AppRoutes() {
         >
           <Route index element={<Navigate to="dashboard" replace />} />
           <Route path="dashboard" element={<ReceptionDashboard />} />
+          <Route path="messages" element={<ReceptionMessagesPage />} />
+          <Route path="trials" element={<ReceptionTrialsPage />} />
           <Route path="calls" element={<ReceptionAttendanceCalls />} />
           <Route path="students" element={<ReceptionStudentsPage />} />
           <Route path="teachers" element={<ReceptionTeachersPage />} />
           <Route path="groups" element={<ReceptionGroupsPage />} />
+          <Route path="library" element={<ReceptionLibraryPage />} />
+          <Route path="finance" element={<ReceptionFinancePage />} />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
         </Route>

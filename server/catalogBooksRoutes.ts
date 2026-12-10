@@ -83,7 +83,7 @@ export function isCatalogAdminRole(user: any): { allowed: boolean; isAdmin: bool
   const role = String(user?.dbRole || user?.role || 'teacher')
     .trim()
     .toLowerCase();
-  const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
+  const isAdmin = ['admin', 'director', 'super_admin', 'owner', 'reception'].includes(role);
   const isTeacher =
     isAdmin ||
     role === 'teacher' ||

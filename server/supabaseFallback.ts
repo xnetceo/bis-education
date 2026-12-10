@@ -158,16 +158,43 @@ export {
 
 const sessionCache = new Map<string, { profile: Record<string, any>; expiresAt: number }>();
 
-function mapRoleLabel(role: string): string {
+const RAW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function formatSafeDisplayCode(
+  displayCode: unknown,
+  dbRole: unknown,
+  phone?: unknown
+): string {
+  const candidate = strVal(displayCode);
+  if (candidate && !RAW_UUID_RE.test(candidate)) {
+    return candidate;
+  }
+  const cleanPhone = strVal(phone);
+  if (cleanPhone && !RAW_UUID_RE.test(cleanPhone)) {
+    return cleanPhone;
+  }
+  const r = strVal(dbRole).toLowerCase();
+  if (r === 'director') return 'DIR-01';
+  if (r === 'admin' || r === 'super_admin' || r === 'owner') return 'ADM-01';
+  if (r === 'reception') return 'REC-01';
+  if (r === 'support_teacher') return 'SP-01';
+  if (r === 'student') return 'S-01';
+  return 'T-01';
+}
+
+export function mapRoleLabel(role: string): string {
   switch (role.toLowerCase()) {
     case 'main_teacher':
+    case 'teacher':
       return "O'qituvchi";
     case 'support_teacher':
-      return "Yordamchi o'qituvchi";
+      return 'Support ustoz';
     case 'reception':
       return 'Qabulxona';
     case 'admin':
-      return 'Administrator';
+    case 'super_admin':
+    case 'owner':
+      return 'Admin';
     case 'director':
       return 'Direktor';
     case 'student':
@@ -254,8 +281,9 @@ export function mapUserRowToProfile(
   fallbackCode = ''
 ): Record<string, any> {
   const uid = strVal(row.user_id);
-  const code = firstNonEmpty(row.display_code, fallbackCode, uid);
   const dbRole = firstNonEmpty(row.role, 'main_teacher');
+  const rawCode = firstNonEmpty(row.display_code, fallbackCode);
+  const code = formatSafeDisplayCode(rawCode, dbRole, row.phone);
   const portalType = resolvePortalType(dbRole);
   const redirectPath = resolveRoleRedirectPath(dbRole);
   const avt = strVal(row.avatar_gcs_url);

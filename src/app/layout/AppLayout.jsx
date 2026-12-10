@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from '../../features/platform/PlatformContext';
+import { useAuth, formatRoleLabelUz, formatSafeDisplayId } from '../../features/auth/AuthContext';
 import PlatformOverlays from '../../features/platform/PlatformOverlays';
 import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
@@ -131,6 +132,7 @@ function formatCompactTeacherName(name) {
 
 export default function AppLayout() {
   const { isDark, toggleTheme } = useTheme();
+  const { user: authUser } = useAuth();
   const {
     teacher,
     groups,
@@ -1241,9 +1243,10 @@ export default function AppLayout() {
                     <span className="bis-rail-profile-name js-teacher-name">
                       {compactTeacherName}
                     </span>
-                    {teacher?.id && (
-                      <span className="bis-rail-profile-id tabular-nums">ID: {teacher.id}</span>
-                    )}
+                    <span className="bis-rail-profile-id tabular-nums">
+                      {formatRoleLabelUz(authUser?.dbRole, authUser?.role)} •{' '}
+                      {formatSafeDisplayId(teacher?.id || authUser?.id, authUser?.dbRole, teacher?.phone || authUser?.phone)}
+                    </span>
                   </span>
                 </button>
 
@@ -1562,7 +1565,8 @@ export default function AppLayout() {
                 <div className="header-teacher-meta">
                   <span className="header-teacher-name js-teacher-name">{teacher?.name}</span>
                   <span className="header-teacher-role tabular-nums">
-                    O&apos;qituvchi {teacher?.id ? `• ${teacher.id}` : ''}
+                    {formatRoleLabelUz(authUser?.dbRole, authUser?.role)} •{' '}
+                    {formatSafeDisplayId(teacher?.id || authUser?.id, authUser?.dbRole, teacher?.phone || authUser?.phone)}
                   </span>
                 </div>
               </button>

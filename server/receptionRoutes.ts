@@ -36,9 +36,321 @@ import {
   sendSms,
 } from './smsService.ts';
 import { broadcastWsEvent } from './wsHub.ts';
+import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
+import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
+
+export function computeRealAttendancePct(
+  presentOrLate: number,
+  markedTotal: number
+): number | null {
+  if (!Number.isFinite(markedTotal) || markedTotal <= 0) return null;
+  const safePresent = Math.max(0, Math.min(markedTotal, Number(presentOrLate) || 0));
+  return Math.round((safePresent / markedTotal) * 100);
+}
+
+export function computeTeacherDisciplinePct(params: {
+  ratings?: number[];
+  attendancePresent?: number;
+  attendanceTotal?: number;
+}): number | null {
+  const validRatings = (params.ratings || []).filter((n) => Number.isFinite(n) && n > 0);
+  const attTotal = Number(params.attendanceTotal) || 0;
+  const attPresent = Math.max(0, Math.min(attTotal, Number(params.attendancePresent) || 0));
+  if (validRatings.length === 0 && attTotal <= 0) return null;
+
+  const avgRating =
+    validRatings.length > 0
+      ? validRatings.reduce((sum, v) => sum + v, 0) / validRatings.length
+      : null;
+  const attPct = attTotal > 0 ? (attPresent / attTotal) * 100 : null;
+
+  if (avgRating !== null && attPct !== null) {
+    return Math.min(100, Math.round(avgRating * 0.6 + attPct * 0.4));
+  }
+  if (avgRating !== null) return Math.min(100, Math.round(avgRating));
+  return Math.min(100, Math.round(attPct as number));
+}
+
+export function computeTeacherPayrollRow(params: {
+  teacherId: string;
+  displayCode: string;
+  fullName: string;
+  role: string;
+  sharePct: number;
+  groups: Array<{ id: string; groupCode: string; monthlyPriceSom: number }>;
+  enrollments: Array<{
+    student_id: string;
+    group_id: string;
+    debt_amount_som?: number;
+    payment_status?: string;
+    is_red_list?: boolean;
+  }>;
+  monthPayments: Array<{
+    student_id: string;
+    group_id: string;
+    paid_amount_som?: number;
+    payment_status?: string;
+  }>;
+}) {
+  const groupPriceMap = new Map<string, number>();
+  for (const g of params.groups) groupPriceMap.set(g.id, Math.max(0, Number(g.monthlyPriceSom) || 0));
+
+  const studentIds = new Set<string>();
+  const paidStudentIds = new Set<string>();
+  const debtorStudentIds = new Set<string>();
+  const redListStudentIds = new Set<string>();
+
+  let expectedUzs = 0;
+  let debtUzs = 0;
+  for (const enr of params.enrollments) {
+    const sid = strVal(enr.student_id);
+    const gid = strVal(enr.group_id);
+    if (!sid) continue;
+    studentIds.add(sid);
+    expectedUzs += groupPriceMap.get(gid) || 0;
+    const d = Math.max(0, numVal(enr.debt_amount_som, 0));
+    debtUzs += d;
+    if (d > 0 || strVal(enr.payment_status).toLowerCase() === 'debtor') {
+      debtorStudentIds.add(sid);
+    } else if (strVal(enr.payment_status).toLowerCase() === 'paid') {
+      paidStudentIds.add(sid);
+    }
+    if (boolVal(enr.is_red_list, false)) {
+      redListStudentIds.add(sid);
+    }
+  }
+
+  let collectedUzs = 0;
+  for (const pay of params.monthPayments) {
+    if (strVal(pay.payment_status).toLowerCase() === 'refunded') continue;
+    const amt = Math.max(0, numVal(pay.paid_amount_som, 0));
+    collectedUzs += amt;
+    if (amt > 0 && strVal(pay.student_id)) {
+      paidStudentIds.add(strVal(pay.student_id));
+    }
+  }
+
+  const safeSharePct = Math.max(0, Math.min(100, Number.isFinite(params.sharePct) ? params.sharePct : 50));
+  const salaryDueUzs = Math.round((collectedUzs * safeSharePct) / 100);
+
+  return {
+    teacherId: params.teacherId,
+    displayCode: params.displayCode,
+    fullName: params.fullName,
+    role: params.role,
+    roleLabel: params.role === 'support_teacher' ? 'Support ustoz' : 'Asosiy ustoz',
+    groupsCount: params.groups.length,
+    studentsCount: studentIds.size,
+    paidCount: paidStudentIds.size,
+    debtorCount: debtorStudentIds.size,
+    redListCount: redListStudentIds.size,
+    expectedUzs,
+    collectedUzs,
+    debtUzs,
+    sharePct: safeSharePct,
+    salaryDueUzs,
+  };
+}
+
+export function normalizeTrialInput(raw: any): {
+  ok: boolean;
+  error?: string;
+  data?: {
+    studentName: string;
+    studentPhone: string;
+    parentName: string;
+    parentPhone: string;
+    teacherId: string | null;
+    groupId: string | null;
+    trialDate: string;
+    trialTime: string;
+    assessedLevel: string;
+    contactNote: string;
+  };
+} {
+  const body = raw && typeof raw === 'object' ? raw : {};
+  const studentName = firstNonEmpty(body.studentName, body.fullName, body.name);
+  if (studentName.length < 2) {
+    return { ok: false, error: "Sinov darsiga yoziluvchi o'quvchi ismini kiriting." };
+  }
+  const studentPhone = normalizeUzPhone(body.studentPhone || body.phone) || strVal(body.studentPhone || body.phone);
+  const parentName = strVal(body.parentName);
+  const parentPhone = normalizeUzPhone(body.parentPhone) || strVal(body.parentPhone);
+  const teacherId = nullIfEmpty(body.teacherId);
+  const groupId = nullIfEmpty(body.groupId);
+  const trialDate = firstNonEmpty(body.trialDate, getTashkentTimeMeta().tashkentDateIso);
+  const trialTime = firstNonEmpty(body.trialTime, '14:00');
+  const assessedLevel = strVal(body.assessedLevel || body.level);
+  const contactNote = strVal(body.contactNote || body.note);
+  return {
+    ok: true,
+    data: {
+      studentName,
+      studentPhone,
+      parentName,
+      parentPhone,
+      teacherId,
+      groupId,
+      trialDate,
+      trialTime,
+      assessedLevel,
+      contactNote,
+    },
+  };
+}
+
+function parseUnitNumberFromCode(code: unknown, fallback = 1): number {
+  const m = String(code || '').match(/(\d+)/);
+  if (m && Number.isFinite(Number(m[1]))) {
+    return Math.max(1, Math.min(60, Number(m[1])));
+  }
+  return fallback;
+}
+
+export interface PublicInquiryInput {
+  fullName: string;
+  centerName: string;
+  phone: string;
+  note: string;
+  honeypotTriggered: boolean;
+}
 
 export interface ReceptionRouteDeps {
   verifyBearerWithGo: (authHeader: string) => Promise<any | null>;
+  savePublicInquiry?: (record: Record<string, any>) => Promise<{ ok: boolean; error?: string }>;
+  notifyReceptionUsers?: (params: { title: string; body: string; actionUrl: string }) => Promise<void>;
+  publicInquiryRateLimiter?: ReturnType<typeof createPublicInquiryRateLimiter>;
+}
+
+const PUBLIC_INQUIRY_GROUP_TAG = 'website_inquiry';
+const NIL_UUID = '00000000-0000-0000-0000-000000000000';
+
+export function createPublicInquiryRateLimiter(maxRequests = 5, windowMs = 10 * 60 * 1000) {
+  const hits = new Map<string, number[]>();
+  return {
+    check(ip: string, now = Date.now()): { allowed: boolean; remaining: number; retryAfterSec: number } {
+      const key = strVal(ip) || 'unknown';
+      const cutoff = now - windowMs;
+      const list = (hits.get(key) || []).filter((ts) => ts > cutoff);
+      if (list.length >= maxRequests) {
+        hits.set(key, list);
+        const oldest = list[0] || now;
+        const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+        return { allowed: false, remaining: 0, retryAfterSec };
+      }
+      list.push(now);
+      hits.set(key, list);
+      // Opportunistic cleanup to keep memory bounded
+      if (hits.size > 2000) {
+        for (const [k, timestamps] of hits.entries()) {
+          const fresh = timestamps.filter((ts) => ts > cutoff);
+          if (fresh.length === 0) hits.delete(k);
+          else hits.set(k, fresh);
+        }
+      }
+      return { allowed: true, remaining: Math.max(0, maxRequests - list.length), retryAfterSec: 0 };
+    },
+    reset(): void {
+      hits.clear();
+    },
+  };
+}
+
+function cleanSingleLine(raw: unknown, maxLen: number): string {
+  return strVal(raw)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+export function validatePublicInquiryPayload(raw: any):
+  | { ok: true; data: PublicInquiryInput }
+  | { ok: false; error: string } {
+  const body = raw && typeof raw === 'object' ? raw : {};
+  const honeypot = firstNonEmpty(body.website, body.companyWebsite, body.hp, body._gotcha);
+  if (honeypot) {
+    return {
+      ok: true,
+      data: {
+        fullName: '',
+        centerName: '',
+        phone: '',
+        note: '',
+        honeypotTriggered: true,
+      },
+    };
+  }
+
+  const fullName = cleanSingleLine(firstNonEmpty(body.fullName, body.name), 120);
+  if (fullName.length < 2) {
+    return { ok: false, error: 'Iltimos, ismingizni kiriting.' };
+  }
+
+  const rawPhone = strVal(body.phone);
+  const digits = digitsOnly(rawPhone);
+  if (digits.length < 9 || digits.length > 15) {
+    return { ok: false, error: "Telefon raqamingizni to'g'ri kiriting (kamida 9 ta raqam)." };
+  }
+  const normalizedPhone = normalizeUzPhone(rawPhone) || `+${digits}`;
+
+  const centerName = cleanSingleLine(firstNonEmpty(body.centerName, body.organization), 120);
+  const note = cleanSingleLine(firstNonEmpty(body.note, body.message, body.comment), 600);
+
+  return {
+    ok: true,
+    data: {
+      fullName,
+      centerName,
+      phone: normalizedPhone,
+      note,
+      honeypotTriggered: false,
+    },
+  };
+}
+
+export function formatWebsiteInquiryReason(data: {
+  phone: string;
+  centerName?: string;
+  note?: string;
+}): string {
+  const parts = [`Telefon: ${data.phone}`];
+  if (data.centerName) parts.push(`Markaz: ${data.centerName}`);
+  if (data.note) parts.push(`Izoh: ${data.note}`);
+  return parts.join(' | ');
+}
+
+export function parseWebsiteInquiryAlertToComplaint(alert: any) {
+  const reason = strVal(alert?.reason || '');
+  const phoneMatch = reason.match(/Telefon:\s*(\+?\d[\d\s()-]{7,20})/);
+  const extractedPhone = phoneMatch ? phoneMatch[1].trim() : '';
+  const centerName = strVal(alert?.group_name || '');
+  const fullName = strVal(alert?.student_name || 'Sayt mehmoni');
+  const isResolved = boolVal(alert?.is_resolved, false);
+
+  return {
+    id: strVal(alert?.id),
+    source: 'website_inquiry',
+    studentId: '',
+    studentName: fullName,
+    studentCode: '',
+    groupId: PUBLIC_INQUIRY_GROUP_TAG,
+    groupCode: centerName && centerName !== 'Sayt murojaati' ? centerName : 'Sayt murojaati',
+    teacherId: '',
+    teacherName: 'Blue sayti',
+    parentPhone: extractedPhone,
+    parentName: fullName,
+    category: PUBLIC_INQUIRY_GROUP_TAG,
+    urgency: 'normal',
+    summary:
+      centerName && centerName !== 'Sayt murojaati'
+        ? `Saytdan murojaat: ${fullName} (${centerName})`
+        : `Saytdan murojaat: ${fullName}`,
+    details: reason,
+    status: isResolved ? 'resolved' : 'open',
+    createdAt: strVal(alert?.created_at || ''),
+    resolvedAt: strVal(alert?.resolved_at || ''),
+  };
 }
 
 const VALID_CALL_OUTCOMES = new Set([
@@ -440,6 +752,126 @@ export async function loadReceptionAttendanceCalls(dateIso?: string, filter?: st
 
 export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps): void {
   const jsonParser = express.json({ limit: '4mb' });
+  const publicInquiryParser = express.json({ limit: '32kb' });
+  const publicInquiryLimiter = deps.publicInquiryRateLimiter || createPublicInquiryRateLimiter(5, 10 * 60 * 1000);
+
+  // ============================================================================
+  // 0. POST /api/public/inquiries (Public landing lead form -> Reception queue)
+  // ============================================================================
+  app.post('/api/public/inquiries', publicInquiryParser, async (req: Request, res: Response) => {
+    try {
+      const validated = validatePublicInquiryPayload(req.body);
+      if (!validated.ok) {
+        return res.status(400).json({ ok: false, error: validated.error });
+      }
+
+      // Silent accept if honeypot field was filled by a bot
+      if (validated.data.honeypotTriggered) {
+        return res.status(200).json({
+          ok: true,
+          message: "So'rovingiz qabul qilindi. Tez orada siz bilan bog'lanamiz.",
+        });
+      }
+
+      const clientIp = strVal(req.ip || req.socket?.remoteAddress || 'unknown');
+      const limitCheck = publicInquiryLimiter.check(clientIp);
+      if (!limitCheck.allowed) {
+        res.setHeader('Retry-After', String(limitCheck.retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          error: "Juda ko'p so'rov yuborildi. Iltimos, birozdan keyin qayta urinib ko'ring.",
+        });
+      }
+
+      const { fullName, centerName, phone, note } = validated.data;
+      const inquiryId = crypto.randomUUID();
+      const today = getTashkentTimeMeta().tashkentDateIso;
+      const reasonText = formatWebsiteInquiryReason({ phone, centerName, note });
+
+      let receptionUsers: any[] = [];
+      if (!deps.savePublicInquiry || !deps.notifyReceptionUsers) {
+        const allUsers = await sbOptionalGet('users?select=user_id,role,is_active');
+        receptionUsers = allUsers.filter(
+          (u) => u.is_active !== false && isReceptionOrAdminRole(strVal(u.role))
+        );
+      }
+
+      const primaryRecipientId =
+        strVal(receptionUsers[0]?.user_id) && isUUID(strVal(receptionUsers[0]?.user_id))
+          ? strVal(receptionUsers[0].user_id)
+          : NIL_UUID;
+
+      const alertRecord = {
+        id: inquiryId,
+        teacher_id: primaryRecipientId,
+        group_id: PUBLIC_INQUIRY_GROUP_TAG,
+        group_name: centerName || 'Sayt murojaati',
+        student_id: null,
+        student_name: fullName,
+        attendance_status: 'absent',
+        reason: reasonText,
+        lesson_date: today,
+        is_resolved: false,
+      };
+
+      if (deps.savePublicInquiry) {
+        const saved = await deps.savePublicInquiry(alertRecord);
+        if (!saved.ok) {
+          return res.status(500).json({
+            ok: false,
+            error: saved.error || "So'rovni saqlashda xatolik yuz berdi. Qayta urinib ko'ring.",
+          });
+        }
+      } else {
+        const ins = await sbRest<any[]>('POST', 'reception_alerts', alertRecord, 'return=representation');
+        if (!ins.ok) {
+          const { httpStatus, message } = formatSupabaseError(
+            ins,
+            "So'rovni saqlashda xatolik yuz berdi"
+          );
+          return res.status(httpStatus).json({ ok: false, error: message });
+        }
+      }
+
+      const notifTitle = 'Saytdan yangi murojaat';
+      const notifBody = centerName
+        ? `Saytdan yangi murojaat: ${fullName} (${phone}) · ${centerName}`
+        : `Saytdan yangi murojaat: ${fullName} (${phone})`;
+
+      if (deps.notifyReceptionUsers) {
+        await deps.notifyReceptionUsers({
+          title: notifTitle,
+          body: notifBody,
+          actionUrl: '/reception/tickets',
+        });
+      } else {
+        await Promise.all(
+          receptionUsers.map((u) =>
+            notifyUserInApp({
+              userId: strVal(u.user_id),
+              groupId: null,
+              type: PUBLIC_INQUIRY_GROUP_TAG,
+              title: notifTitle,
+              body: notifBody,
+              actionUrl: '/reception/tickets',
+            })
+          )
+        );
+      }
+
+      return res.status(201).json({
+        ok: true,
+        inquiryId,
+        message: "So'rovingiz qabul qilindi. Tez orada siz bilan bog'lanamiz.",
+      });
+    } catch (err: any) {
+      console.error('[POST /api/public/inquiries]:', err?.message || err);
+      return res.status(500).json({
+        ok: false,
+        error: "So'rov yuborishda kutilmagan xatolik yuz berdi. Qayta urinib ko'ring.",
+      });
+    }
+  });
 
   // ============================================================================
   // 1. GET /api/reception/overview
@@ -461,23 +893,37 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         supportSlots,
         alerts,
         smsLogs,
+        liveSessions,
+        trials,
+        lessonRecords,
+        hwAssignments,
+        hwSubmissions,
+        parentContacts,
       ] = await Promise.all([
         loadReceptionAttendanceCalls(today, 'all'),
         sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,is_active'),
         sbOptionalGet(
-          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active'
+          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,current_unit_code'
         ),
-        sbOptionalGet(
-          'group_enrollments?select=group_id,student_id,debt_amount_som,is_xavf_flagged,is_nazorat_flagged,rolling_rating_pct'
-        ),
+        sbOptionalGet('group_enrollments?select=*'),
         sbOptionalGet('ceo_escalations?select=id,status,summary,urgency,created_at&order=created_at.desc&limit=50'),
         sbOptionalGet('support_slots?select=slot_id,status,slot_date,slot_time,student_id,support_teacher_name&order=slot_date.asc&limit=100'),
         sbOptionalGet('reception_alerts?select=id,is_resolved,lesson_date,student_name,group_name,attendance_status,reason&order=created_at.desc&limit=100'),
         sbOptionalGet('sms_delivery_logs?select=id,status,created_at&order=created_at.desc&limit=100'),
+        sbOptionalGet('live_lesson_sessions?select=id,group_id,teacher_id,status,started_at&limit=100'),
+        sbOptionalGet('trial_lessons?select=id,status,trial_date,contacted&limit=300'),
+        sbOptionalGet('lesson_student_records?select=student_id,attendance_status,lesson_score,homework_done,created_at&order=created_at.desc&limit=1200'),
+        sbOptionalGet('homework_assignments?select=id,group_id,title,due_date,created_at&order=created_at.desc&limit=120'),
+        sbOptionalGet('homework_submissions?select=id,assignment_id,student_id,status,submitted_at&limit=1200'),
+        sbOptionalGet('student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone'),
       ]);
 
       const userById = new Map<string, any>();
       for (const u of users) userById.set(strVal(u.user_id), u);
+      const groupById = new Map<string, any>();
+      for (const g of groups) groupById.set(strVal(g.group_id), g);
+      const parentByStudent = new Map<string, any>();
+      for (const p of parentContacts) parentByStudent.set(strVal(p.student_id), p);
 
       const activeStudents = users.filter(
         (u) => strVal(u.role).toLowerCase() === 'student' && u.is_active !== false
@@ -487,7 +933,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return (r === 'main_teacher' || r === 'support_teacher') && u.is_active !== false;
       });
       const activeGroups = groups.filter((g) => g.is_active !== false);
-      const liveGroups = activeGroups.filter((g) => boolVal(g.is_live_now, false));
+
+      const activeLiveSessionGroupIds = new Set<string>();
+      for (const s of liveSessions) {
+        const st = strVal(s.status).toLowerCase();
+        if (st === 'live' || st === 'active') {
+          if (strVal(s.group_id)) activeLiveSessionGroupIds.add(strVal(s.group_id));
+        }
+      }
 
       const markedTotal =
         attendanceData.counts.present +
@@ -495,8 +948,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         attendanceData.counts.excused +
         attendanceData.counts.absent;
       const presentOrLate = attendanceData.counts.present + attendanceData.counts.late;
-      const attendancePct =
-        markedTotal > 0 ? Math.round((presentOrLate / markedTotal) * 100) : 100;
+      const attendancePct = computeRealAttendancePct(presentOrLate, markedTotal);
 
       const openComplaints = escalations.filter((e) => {
         const s = strVal(e.status).toLowerCase();
@@ -508,28 +960,192 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       });
       const unresolvedAlerts = alerts.filter((a) => !boolVal(a.is_resolved, false));
 
+      // Aggregate per-student attendance & homework records for real risk & HW KPIs
+      const recordsByStudent = new Map<string, any[]>();
+      for (const rec of lessonRecords) {
+        const sid = strVal(rec.student_id);
+        if (!sid) continue;
+        const arr = recordsByStudent.get(sid) || [];
+        arr.push(rec);
+        recordsByStudent.set(sid, arr);
+      }
+
+      const recentAssignmentsByGroup = new Map<string, any[]>();
+      for (const hw of hwAssignments) {
+        const gid = strVal(hw.group_id);
+        if (!gid) continue;
+        const arr = recentAssignmentsByGroup.get(gid) || [];
+        if (arr.length < 10) arr.push(hw);
+        recentAssignmentsByGroup.set(gid, arr);
+      }
+      const submittedKeys = new Set<string>();
+      for (const sub of hwSubmissions) {
+        const st = strVal(sub.status).toLowerCase();
+        if (st !== 'rejected' && st !== 'missing') {
+          submittedKeys.add(`${strVal(sub.assignment_id)}:${strVal(sub.student_id)}`);
+        }
+      }
+
       const enrollmentCountByGroup = new Map<string, number>();
+      let excellentCount = 0;
+      let watchlistCount = 0;
       let riskStudentsCount = 0;
+      let redListCount = 0;
       let debtorsCount = 0;
+      let totalDebtUzs = 0;
+      let hwDoneCount = 0;
+      let hwNotDoneCount = 0;
+
+      const churnRiskStudents: any[] = [];
+      const homeworkMissingStudents: any[] = [];
+
       for (const enr of enrollments) {
         const gid = strVal(enr.group_id);
+        const sid = strVal(enr.student_id);
         enrollmentCountByGroup.set(gid, (enrollmentCountByGroup.get(gid) || 0) + 1);
-        if (boolVal(enr.is_xavf_flagged, false)) riskStudentsCount++;
-        if (numVal(enr.debt_amount_som, 0) > 0) debtorsCount++;
+
+        const stu = userById.get(sid);
+        if (!stu || stu.is_active === false) continue;
+        const grp = groupById.get(gid);
+        const teacher = grp ? userById.get(strVal(grp.main_teacher_id)) : null;
+        const parent = parentByStudent.get(sid) || {};
+
+        const stuRecs = recordsByStudent.get(sid) || [];
+        let consecutiveAbsences = 0;
+        let absentCount = 0;
+        let hwMissedStreak = 0;
+        const scoreHistory: number[] = [];
+
+        for (const r of stuRecs) {
+          const att = strVal(r.attendance_status).toLowerCase();
+          if (att === 'absent' || att === 'unexcused') {
+            absentCount++;
+          }
+          const sc = numVal(r.lesson_score, 0);
+          if (sc > 0) scoreHistory.push(sc);
+        }
+        for (const r of stuRecs) {
+          const att = strVal(r.attendance_status).toLowerCase();
+          if (att === 'absent' || att === 'unexcused') consecutiveAbsences++;
+          else break;
+        }
+        for (const r of stuRecs) {
+          if (r.homework_done === false) hwMissedStreak++;
+          else if (r.homework_done === true) break;
+        }
+
+        // Check formal homework assignments for this group
+        const grpHws = recentAssignmentsByGroup.get(gid) || [];
+        let studentHwDone = 0;
+        let studentHwMissing = 0;
+        for (const hw of grpHws) {
+          const key = `${strVal(hw.id)}:${sid}`;
+          if (submittedKeys.has(key)) {
+            studentHwDone++;
+            hwDoneCount++;
+          } else {
+            studentHwMissing++;
+            hwNotDoneCount++;
+          }
+        }
+        if (grpHws.length === 0 && stuRecs.length > 0) {
+          for (const r of stuRecs.slice(0, 5)) {
+            if (r.homework_done === true) {
+              studentHwDone++;
+              hwDoneCount++;
+            } else if (r.homework_done === false) {
+              studentHwMissing++;
+              hwNotDoneCount++;
+            }
+          }
+        }
+        if (studentHwMissing > 0) {
+          homeworkMissingStudents.push({
+            studentId: sid,
+            displayCode: strVal(stu.display_code || ''),
+            studentName: strVal(stu.full_name || "O'quvchi"),
+            groupId: gid,
+            groupCode: strVal(grp?.group_code || ''),
+            teacherName: strVal(teacher?.full_name || '—'),
+            missingCount: studentHwMissing,
+            doneCount: studentHwDone,
+            parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone, stu.phone),
+          });
+        }
+
+        const debt = Math.max(0, numVal(enr.debt_amount_som, 0));
+        totalDebtUzs += debt;
+        if (debt > 0) debtorsCount++;
+
+        const isRedList = boolVal(enr.is_red_list, false);
+        if (isRedList) redListCount++;
+
+        const ratingPct = numVal(enr.rolling_rating_pct, 0);
+        const riskEval = evaluateStudentRiskFlags({
+          score: ratingPct,
+          scoreHistory,
+          consecutiveAbsences,
+          absentCount,
+          homeworkMissedStreak: hwMissedStreak,
+          homeworkCompleted: studentHwMissing === 0,
+          debt: debt > 0,
+          debtAmountSom: debt,
+          paidUntilDate: strVal(enr.paid_until_date),
+          todayIso: today,
+          isManualRisk: boolVal(enr.is_xavf_flagged, false),
+          isManualWatchlist: boolVal(enr.is_nazorat_flagged, false),
+          weakTopic: strVal(enr.main_weak_topic),
+        });
+
+        if (riskEval.isWatchlist) watchlistCount++;
+        if (riskEval.isRisk || boolVal(enr.is_xavf_flagged, false)) {
+          riskStudentsCount++;
+          churnRiskStudents.push({
+            studentId: sid,
+            displayCode: strVal(stu.display_code || ''),
+            studentName: strVal(stu.full_name || "O'quvchi"),
+            groupId: gid,
+            groupCode: strVal(grp?.group_code || 'Guruhsiz'),
+            teacherName: strVal(teacher?.full_name || '—'),
+            ratingPct,
+            debtAmountUzs: debt,
+            isRedList,
+            isWatchlist: riskEval.isWatchlist,
+            xavfReasons:
+              riskEval.riskReasons.length > 0
+                ? riskEval.riskReasons
+                : ['Nazorat ostida (xavf belgisi)'],
+            parentName: firstNonEmpty(parent.father_name, parent.mother_name, 'Ota-ona'),
+            parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone, stu.phone),
+          });
+        } else if (ratingPct >= 85 && !isRedList && debt <= 0) {
+          excellentCount++;
+        }
       }
+
+      const activeTrialsCount = trials.filter((t) => {
+        const st = strVal(t.status).toLowerCase();
+        return st !== 'enrolled' && st !== 'declined';
+      }).length;
+      const uncontactedTrialsCount = trials.filter((t) => {
+        const st = strVal(t.status).toLowerCase();
+        return !boolVal(t.contacted, false) && st !== 'enrolled' && st !== 'declined';
+      }).length;
 
       const urgentCalls = attendanceData.allItems
         .filter((item) => item.status === 'absent' || item.needsCall)
-        .slice(0, 8);
+        .slice(0, 10);
 
-      const liveAndUpcomingLessons = activeGroups.slice(0, 12).map((g) => {
+      const allMappedLessons = activeGroups.map((g) => {
+        const gid = strVal(g.group_id);
         const mainT = userById.get(strVal(g.main_teacher_id));
         const suppT = userById.get(strVal(g.support_teacher_id));
-        const groupRows = attendanceData.allItems.filter((r) => r.groupId === strVal(g.group_id));
+        const groupRows = attendanceData.allItems.filter((r) => r.groupId === gid);
         const markedInGroup = groupRows.filter((r) => r.status !== 'unmarked').length;
         const absentInGroup = groupRows.filter((r) => r.status === 'absent').length;
+        const isLive = boolVal(g.is_live_now, false) || activeLiveSessionGroupIds.has(gid);
         return {
-          groupId: strVal(g.group_id),
+          groupId: gid,
           groupCode: strVal(g.group_code),
           level: strVal(g.level || g.direction || 'General'),
           teacherId: strVal(g.main_teacher_id),
@@ -539,17 +1155,33 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           startTime: firstNonEmpty(g.lesson_start_time, '09:00'),
           endTime: firstNonEmpty(g.lesson_end_time, '10:30'),
           scheduleLabel: scheduleLabelUz(strVal(g.schedule_type)),
-          isLiveNow: boolVal(g.is_live_now, false),
-          studentsCount: enrollmentCountByGroup.get(strVal(g.group_id)) || 0,
+          currentUnitCode: strVal(g.current_unit_code || ''),
+          isLiveNow: isLive,
+          studentsCount: enrollmentCountByGroup.get(gid) || 0,
           attendanceMarked: markedInGroup > 0,
           absentCount: absentInGroup,
         };
       });
 
-      liveAndUpcomingLessons.sort((a, b) => {
-        if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
-        return a.startTime.localeCompare(b.startTime);
-      });
+      const liveLessonsNow = allMappedLessons
+        .filter((l) => l.isLiveNow)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+
+      const todayScheduledLessons = allMappedLessons
+        .slice()
+        .sort((a, b) => {
+          if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
+          return a.startTime.localeCompare(b.startTime);
+        })
+        .slice(0, 16);
+
+      const hwTotal = hwDoneCount + hwNotDoneCount;
+      const homeworkStats = {
+        doneCount: hwDoneCount,
+        notDoneCount: hwNotDoneCount,
+        totalAssigned: hwTotal,
+        completionPct: hwTotal > 0 ? Math.round((hwDoneCount / hwTotal) * 100) : null,
+      };
 
       const todaySmsCount = smsLogs.filter((s) =>
         strVal(s.created_at).startsWith(today)
@@ -562,10 +1194,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         tashkentTimeStr: todayMeta.tashkentTimeStr,
         kpis: {
           attendancePct,
+          attendanceMarkedTotal: markedTotal,
           unexcusedCount: attendanceData.counts.unexcused,
           needsCallCount: attendanceData.counts.needsCall,
           excusedCount: attendanceData.counts.excused,
-          liveLessonsCount: liveGroups.length,
+          absentTodayCount: attendanceData.counts.absent + attendanceData.counts.excused,
+          liveLessonsCount: liveLessonsNow.length,
           openTicketsCount: openComplaints.length + openSupportSlots.length,
           openComplaintsCount: openComplaints.length,
           openSupportCount: openSupportSlots.length,
@@ -573,12 +1207,27 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           totalStudents: activeStudents.length,
           totalTeachers: activeTeachers.length,
           totalGroups: activeGroups.length,
+          activeGroups: activeGroups.length,
+          trialCount: activeTrialsCount,
+          uncontactedTrialsCount,
+          excellentCount,
+          watchlistCount,
           riskStudentsCount,
+          churnRiskCount: churnRiskStudents.length,
+          redListCount,
           debtorsCount,
+          totalDebtUzs,
           todaySmsCount,
         },
+        homeworkStats,
         urgentCalls,
-        liveLessons: liveAndUpcomingLessons,
+        churnRiskStudents: churnRiskStudents.slice(0, 12),
+        homeworkMissingStudents: homeworkMissingStudents
+          .sort((a, b) => b.missingCount - a.missingCount)
+          .slice(0, 12),
+        liveLessonsNow,
+        liveLessons: liveLessonsNow,
+        todayScheduledLessons,
       });
     } catch (err: any) {
       console.error('[GET /api/reception/overview]:', err?.message || err);
@@ -813,13 +1462,20 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const statusFilter = strVal(req.query.status || 'all').toLowerCase();
       const groupFilter = strVal(req.query.groupId || '');
       const q = strVal(req.query.q || '').toLowerCase();
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
 
-      const [users, groups, enrollments, parents] = await Promise.all([
-        sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,email,branch_name,is_active,created_at&order=created_at.desc'),
-        sbOptionalGet('groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,monthly_price_som,is_active'),
-        sbOptionalGet('group_enrollments?select=group_id,student_id,status_tag,rolling_rating_pct,payment_status,paid_until_date,debt_amount_som,is_xavf_flagged,is_nazorat_flagged,main_weak_topic'),
-        sbOptionalGet('student_parent_contacts?select=*'),
-      ]);
+      const [users, groups, enrollments, parents, lessonRecords, schedules, hwAssignments, hwSubmissions, payments] =
+        await Promise.all([
+          sbOptionalGet('users?select=*&order=created_at.desc'),
+          sbOptionalGet('groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,monthly_price_som,is_active'),
+          sbOptionalGet('group_enrollments?select=*'),
+          sbOptionalGet('student_parent_contacts?select=*'),
+          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance_status,lesson_score,homework_done,created_at&order=created_at.desc&limit=2000'),
+          sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id,lesson_date&limit=1000'),
+          sbOptionalGet('homework_assignments?select=id,group_id,created_at&order=created_at.desc&limit=200'),
+          sbOptionalGet('homework_submissions?select=assignment_id,student_id,status&limit=2000'),
+          sbOptionalGet('student_tuition_payments?select=student_id,paid_amount_som,paid_at,created_at,payment_status&order=paid_at.desc&limit=1000'),
+        ]);
 
       const userById = new Map<string, any>();
       for (const u of users) userById.set(strVal(u.user_id), u);
@@ -827,6 +1483,55 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       for (const g of groups) groupById.set(strVal(g.group_id), g);
       const parentByStudent = new Map<string, any>();
       for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
+
+      const scheduleById = new Map<string, any>();
+      const groupDatesMap = new Map<string, Set<string>>();
+      for (const sch of schedules) {
+        const sid = strVal(sch.schedule_id);
+        const gid = strVal(sch.group_id);
+        const dt = strVal(sch.lesson_date);
+        scheduleById.set(sid, sch);
+        if (gid && dt) {
+          const set = groupDatesMap.get(gid) || new Set<string>();
+          set.add(dt);
+          groupDatesMap.set(gid, set);
+        }
+      }
+
+      const recordsByStudent = new Map<string, any[]>();
+      for (const rec of lessonRecords) {
+        const sid = strVal(rec.student_id);
+        if (!sid) continue;
+        const arr = recordsByStudent.get(sid) || [];
+        arr.push(rec);
+        recordsByStudent.set(sid, arr);
+      }
+
+      const hwByGroup = new Map<string, any[]>();
+      for (const hw of hwAssignments) {
+        const gid = strVal(hw.group_id);
+        if (!gid) continue;
+        const arr = hwByGroup.get(gid) || [];
+        arr.push(hw);
+        hwByGroup.set(gid, arr);
+      }
+
+      const submittedSet = new Set<string>();
+      for (const sub of hwSubmissions) {
+        const st = strVal(sub.status).toLowerCase();
+        if (st !== 'rejected' && st !== 'missing') {
+          submittedSet.add(`${strVal(sub.assignment_id)}:${strVal(sub.student_id)}`);
+        }
+      }
+
+      const lastPaidByStudent = new Map<string, string>();
+      for (const pay of payments) {
+        const sid = strVal(pay.student_id);
+        if (!sid || lastPaidByStudent.has(sid)) continue;
+        if (strVal(pay.payment_status).toLowerCase() !== 'refunded') {
+          lastPaidByStudent.set(sid, firstNonEmpty(pay.paid_at, pay.created_at));
+        }
+      }
 
       const enrByStudent = new Map<string, any[]>();
       for (const e of enrollments) {
@@ -841,10 +1546,85 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const sid = strVal(u.user_id);
         const studentEnrs = enrByStudent.get(sid) || [];
         const primaryEnr = studentEnrs[0] || null;
-        const primaryGroup = primaryEnr ? groupById.get(strVal(primaryEnr.group_id)) : null;
+        const primaryGroupId = strVal(primaryEnr?.group_id || '');
+        const primaryGroup = primaryEnr ? groupById.get(primaryGroupId) : null;
         const mainTeacher = primaryGroup ? userById.get(strVal(primaryGroup.main_teacher_id)) : null;
         const parent = parentByStudent.get(sid) || {};
         const statusInfo = isStudentActiveStatus(primaryEnr);
+
+        const stuRecs = recordsByStudent.get(sid) || [];
+        let totalLessonsAttended = 0;
+        let firstAttendedAt = '';
+        let consecutiveAbsences = 0;
+        let absentCount = 0;
+        let hwMissedStreak = 0;
+        const scoreHistory: number[] = [];
+
+        for (const r of stuRecs) {
+          const att = strVal(r.attendance_status).toLowerCase();
+          if (att === 'present' || att === 'late') {
+            totalLessonsAttended++;
+            const sch = scheduleById.get(strVal(r.schedule_id));
+            const dt = firstNonEmpty(sch?.lesson_date, strVal(r.created_at).slice(0, 10));
+            if (dt && (!firstAttendedAt || dt < firstAttendedAt)) {
+              firstAttendedAt = dt;
+            }
+          } else if (att === 'absent' || att === 'unexcused') {
+            absentCount++;
+          }
+          const sc = numVal(r.lesson_score, 0);
+          if (sc > 0) scoreHistory.push(sc);
+        }
+        for (const r of stuRecs) {
+          const att = strVal(r.attendance_status).toLowerCase();
+          if (att === 'absent' || att === 'unexcused') consecutiveAbsences++;
+          else break;
+        }
+        for (const r of stuRecs) {
+          if (r.homework_done === false) hwMissedStreak++;
+          else if (r.homework_done === true) break;
+        }
+
+        const grpHws = hwByGroup.get(primaryGroupId) || [];
+        let homeworkDoneCount = 0;
+        let homeworkTotalCount = grpHws.length;
+        if (grpHws.length > 0) {
+          for (const hw of grpHws) {
+            if (submittedSet.has(`${strVal(hw.id)}:${sid}`)) homeworkDoneCount++;
+          }
+        } else {
+          const hwRecs = stuRecs.filter((r) => typeof r.homework_done === 'boolean');
+          homeworkTotalCount = hwRecs.length;
+          homeworkDoneCount = hwRecs.filter((r) => r.homework_done === true).length;
+        }
+        const homeworkPct =
+          homeworkTotalCount > 0 ? Math.round((homeworkDoneCount / homeworkTotalCount) * 100) : null;
+
+        const debt = Math.max(0, numVal(primaryEnr?.debt_amount_som, 0));
+        const ratingPct = numVal(primaryEnr?.rolling_rating_pct, 0);
+        const isRedList = boolVal(primaryEnr?.is_red_list, false);
+        const redListReason = strVal(primaryEnr?.red_list_reason || '');
+
+        const riskEval = evaluateStudentRiskFlags({
+          score: ratingPct,
+          scoreHistory,
+          consecutiveAbsences,
+          absentCount,
+          homeworkMissedStreak: hwMissedStreak,
+          homeworkCompleted: homeworkTotalCount === 0 || homeworkDoneCount >= homeworkTotalCount,
+          debt: debt > 0,
+          debtAmountSom: debt,
+          paidUntilDate: strVal(primaryEnr?.paid_until_date),
+          todayIso: todayIso,
+          isManualRisk: boolVal(primaryEnr?.is_xavf_flagged, false),
+          isManualWatchlist: boolVal(primaryEnr?.is_nazorat_flagged, false),
+          weakTopic: strVal(primaryEnr?.main_weak_topic),
+        });
+
+        const isChurnRisk = riskEval.isRisk || boolVal(primaryEnr?.is_xavf_flagged, false);
+        const isWatchlist = riskEval.isWatchlist || boolVal(primaryEnr?.is_nazorat_flagged, false);
+        const isHwMissing = homeworkTotalCount > 0 && homeworkDoneCount < homeworkTotalCount;
+        const totalGroupLessons = (groupDatesMap.get(primaryGroupId)?.size) || stuRecs.length;
 
         return {
           id: sid,
@@ -854,19 +1634,47 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           branchName: strVal(u.branch_name || 'Asosiy filial'),
           isActive: u.is_active !== false,
           createdAt: strVal(u.created_at),
-          groupId: strVal(primaryGroup?.group_id || ''),
+          joinedAt: firstNonEmpty(primaryEnr?.enrolled_at, u.created_at),
+          firstAttendedAt,
+          totalLessonsAttended,
+          totalGroupLessons,
+          description: firstNonEmpty(u.student_description, primaryEnr?.student_note),
+          groupId: primaryGroupId,
           groupCode: strVal(primaryGroup?.group_code || 'Guruhsiz'),
           groupLevel: strVal(primaryGroup?.level || primaryGroup?.direction || ''),
           teacherId: strVal(primaryGroup?.main_teacher_id || ''),
           teacherName: strVal(mainTeacher?.full_name || '—'),
           allGroupIds: studentEnrs.map((e) => strVal(e.group_id)),
-          ratingPct: numVal(primaryEnr?.rolling_rating_pct, 0),
-          debtAmountSom: numVal(primaryEnr?.debt_amount_som, 0),
-          paymentStatus: strVal(primaryEnr?.payment_status || 'paid'),
+          ratingPct,
+          homeworkDoneCount,
+          homeworkTotalCount,
+          homeworkPct,
+          isHwMissing,
+          debtAmountSom: debt,
+          debtAmountUzs: debt,
+          paymentStatus: strVal(primaryEnr?.payment_status || (debt > 0 ? 'debtor' : 'paid')),
           paidUntilDate: strVal(primaryEnr?.paid_until_date || ''),
+          lastPaidAt: lastPaidByStudent.get(sid) || '',
           weakTopic: strVal(primaryEnr?.main_weak_topic || ''),
-          statusCategory: statusInfo.category,
-          statusLabel: statusInfo.label,
+          isRedList,
+          redListReason,
+          isWatchlist,
+          isChurnRisk,
+          riskReasons: riskEval.riskReasons,
+          statusCategory: isRedList
+            ? 'red_list'
+            : isChurnRisk
+              ? 'risk'
+              : isWatchlist
+                ? 'nazorat'
+                : statusInfo.category,
+          statusLabel: isRedList
+            ? 'Red list'
+            : isChurnRisk
+              ? 'Ketish xavfi'
+              : isWatchlist
+                ? 'Nazoratda'
+                : statusInfo.label,
           parent: {
             fatherName: strVal(parent.father_name),
             fatherPhone: strVal(parent.father_phone),
@@ -880,18 +1688,23 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const counts = {
         all: items.length,
-        excellent: items.filter((i) => i.statusCategory === 'excellent').length,
-        nazorat: items.filter((i) => i.statusCategory === 'nazorat').length,
-        risk: items.filter((i) => i.statusCategory === 'risk').length,
-        debtor: items.filter((i) => i.debtAmountSom > 0 || i.statusCategory === 'debtor').length,
+        excellent: items.filter((i) => i.ratingPct >= 85 && !i.isChurnRisk && !i.isRedList && i.debtAmountSom <= 0).length,
+        nazorat: items.filter((i) => i.isWatchlist).length,
+        risk: items.filter((i) => i.isChurnRisk).length,
+        churn_risk: items.filter((i) => i.isChurnRisk).length,
+        red_list: items.filter((i) => i.isRedList).length,
+        hw_missing: items.filter((i) => i.isHwMissing).length,
+        debtor: items.filter((i) => i.debtAmountSom > 0 || i.paymentStatus === 'debtor').length,
       };
 
       const filtered = items.filter((item) => {
         if (groupFilter && !item.allGroupIds.includes(groupFilter)) return false;
-        if (statusFilter === 'excellent' && item.statusCategory !== 'excellent') return false;
-        if (statusFilter === 'nazorat' && item.statusCategory !== 'nazorat') return false;
-        if (statusFilter === 'risk' && item.statusCategory !== 'risk') return false;
-        if (statusFilter === 'debtor' && item.debtAmountSom <= 0 && item.statusCategory !== 'debtor') return false;
+        if (statusFilter === 'excellent' && !(item.ratingPct >= 85 && !item.isChurnRisk && !item.isRedList && item.debtAmountSom <= 0)) return false;
+        if (statusFilter === 'nazorat' && !item.isWatchlist) return false;
+        if ((statusFilter === 'risk' || statusFilter === 'churn_risk') && !item.isChurnRisk) return false;
+        if (statusFilter === 'red_list' && !item.isRedList) return false;
+        if (statusFilter === 'hw_missing' && !item.isHwMissing) return false;
+        if (statusFilter === 'debtor' && item.debtAmountSom <= 0 && item.paymentStatus !== 'debtor') return false;
         if (q) {
           const hay = [
             item.displayCode,
@@ -899,6 +1712,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             item.phone,
             item.groupCode,
             item.teacherName,
+            item.description,
             item.parent.fatherName,
             item.parent.fatherPhone,
             item.parent.motherName,
@@ -1112,17 +1926,72 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (body.branchName !== undefined) {
         userPatch.branch_name = strVal(body.branchName);
       }
+      if (body.description !== undefined || body.studentDescription !== undefined) {
+        userPatch.student_description = strVal(body.description ?? body.studentDescription);
+      }
 
       if (Object.keys(userPatch).length > 0) {
-        const upd = await sbRest(
+        let upd = await sbRest(
           'PATCH',
           `users?user_id=eq.${encodeURIComponent(studentId)}`,
           userPatch,
           'return=minimal'
         );
+        if (!upd.ok && userPatch.student_description !== undefined && isMissingColumnErr(upd.errText)) {
+          const { student_description: _ignored, ...restPatch } = userPatch;
+          if (Object.keys(restPatch).length > 0) {
+            upd = await sbRest(
+              'PATCH',
+              `users?user_id=eq.${encodeURIComponent(studentId)}`,
+              restPatch,
+              'return=minimal'
+            );
+          } else {
+            upd = { ok: true, status: 200, data: null, errText: '' };
+          }
+        }
         if (!upd.ok) {
           const { httpStatus, message } = formatSupabaseError(upd, "O'quvchi ma'lumotlarini yangilab bo'lmadi");
           return res.status(httpStatus).json({ ok: false, error: message });
+        }
+      }
+
+      // Update enrollment-level flags (red list, description note, watchlist/risk)
+      const enrPatch: Record<string, any> = {};
+      if (body.description !== undefined || body.studentDescription !== undefined) {
+        enrPatch.student_note = strVal(body.description ?? body.studentDescription);
+      }
+      if (body.isRedList !== undefined) {
+        enrPatch.is_red_list = Boolean(body.isRedList);
+      }
+      if (body.redListReason !== undefined) {
+        enrPatch.red_list_reason = strVal(body.redListReason);
+      }
+      if (body.isWatchlist !== undefined) {
+        enrPatch.is_nazorat_flagged = Boolean(body.isWatchlist);
+      }
+      if (body.isRisk !== undefined || body.isChurnRisk !== undefined) {
+        enrPatch.is_xavf_flagged = Boolean(body.isRisk ?? body.isChurnRisk);
+      }
+      if (Object.keys(enrPatch).length > 0) {
+        const enrUpd = await sbRest(
+          'PATCH',
+          `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}`,
+          enrPatch,
+          'return=minimal'
+        );
+        if (!enrUpd.ok && isMissingColumnErr(enrUpd.errText)) {
+          const fallbackEnrPatch: Record<string, any> = {};
+          if (enrPatch.is_nazorat_flagged !== undefined) fallbackEnrPatch.is_nazorat_flagged = enrPatch.is_nazorat_flagged;
+          if (enrPatch.is_xavf_flagged !== undefined) fallbackEnrPatch.is_xavf_flagged = enrPatch.is_xavf_flagged;
+          if (Object.keys(fallbackEnrPatch).length > 0) {
+            await sbRest(
+              'PATCH',
+              `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}`,
+              fallbackEnrPatch,
+              'return=minimal'
+            ).catch(() => {});
+          }
         }
       }
 
@@ -1372,16 +2241,39 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
-      const [users, groups, enrollments, escalations, supportSlots] = await Promise.all([
-        sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,email,branch_name,is_active,created_at&order=created_at.asc'),
-        sbOptionalGet('groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active'),
-        sbOptionalGet('group_enrollments?select=group_id,student_id,rolling_rating_pct,is_xavf_flagged,is_nazorat_flagged,debt_amount_som'),
-        sbOptionalGet('ceo_escalations?select=id,reported_by_user_id,group_id,status'),
-        sbOptionalGet('support_slots?select=slot_id,support_teacher_id,status'),
-      ]);
+      const [users, groups, enrollments, escalations, supportSlots, unitProgressRows, libraryBooks, lessonRecords, schedules] =
+        await Promise.all([
+          sbOptionalGet('users?select=*&order=created_at.asc'),
+          sbOptionalGet('groups?select=*'),
+          sbOptionalGet('group_enrollments?select=*'),
+          sbOptionalGet('ceo_escalations?select=id,reported_by_user_id,group_id,status'),
+          sbOptionalGet('support_slots?select=slot_id,support_teacher_id,status'),
+          sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
+          sbOptionalGet('library_books?select=id,group_id,title,total_units,is_center_book&limit=400'),
+          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance_status,lesson_score&limit=2000'),
+          sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id&limit=1000'),
+        ]);
 
       const userById = new Map<string, any>();
       for (const u of users) userById.set(strVal(u.user_id), u);
+
+      const scheduleGroupMap = new Map<string, string>();
+      for (const s of schedules) scheduleGroupMap.set(strVal(s.schedule_id), strVal(s.group_id));
+
+      const progressByGroupKey = new Map<string, any>();
+      for (const p of unitProgressRows) {
+        const key = strVal(p.group_id);
+        if (key && !progressByGroupKey.has(key)) progressByGroupKey.set(key, p);
+      }
+
+      const booksByGroupKey = new Map<string, any[]>();
+      for (const b of libraryBooks) {
+        const key = strVal(b.group_id);
+        if (!key) continue;
+        const arr = booksByGroupKey.get(key) || [];
+        arr.push(b);
+        booksByGroupKey.set(key, arr);
+      }
 
       const teachers = users.filter((u) => {
         const r = strVal(u.role).toLowerCase();
@@ -1402,17 +2294,13 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const studentIds = new Set<string>();
         let strongCount = 0;
         let riskCount = 0;
-        let ratingSum = 0;
-        let ratingCount = 0;
+        const ratings: number[] = [];
 
         const studentsDetail = teacherEnrollments.map((e) => {
           const sid = strVal(e.student_id);
           studentIds.add(sid);
           const rating = numVal(e.rolling_rating_pct, 0);
-          if (rating > 0) {
-            ratingSum += rating;
-            ratingCount++;
-          }
+          if (rating > 0) ratings.push(rating);
           if (boolVal(e.is_xavf_flagged, false)) riskCount++;
           else if (rating >= 75) strongCount++;
           const stu = userById.get(sid);
@@ -1427,6 +2315,20 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           };
         });
 
+        let attPresent = 0;
+        let attTotal = 0;
+        for (const rec of lessonRecords) {
+          const gid = scheduleGroupMap.get(strVal(rec.schedule_id)) || '';
+          if (!gid || !groupIdSet.has(gid)) continue;
+          const att = strVal(rec.attendance_status).toLowerCase();
+          if (att === 'present' || att === 'late') {
+            attPresent++;
+            attTotal++;
+          } else if (att === 'absent' || att === 'excused' || att === 'unexcused') {
+            attTotal++;
+          }
+        }
+
         const complaintsCount = escalations.filter(
           (e) => groupIdSet.has(strVal(e.group_id)) || strVal(e.reported_by_user_id) === tid
         ).length;
@@ -1434,8 +2336,17 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           (s) => strVal(s.support_teacher_id) === tid && strVal(s.status).toLowerCase() === 'completed'
         ).length;
 
-        const disciplinePct =
-          ratingCount > 0 ? Math.min(100, Math.round(ratingSum / ratingCount)) : teacherGroups.length > 0 ? 92 : 100;
+        const disciplinePct = computeTeacherDisciplinePct({
+          ratings,
+          attendancePresent: attPresent,
+          attendanceTotal: attTotal,
+        });
+
+        const rawShare = t.base_salary_share_pct;
+        const salarySharePct =
+          rawShare !== null && rawShare !== undefined && rawShare !== '' && Number.isFinite(Number(rawShare))
+            ? Number(rawShare)
+            : 50;
 
         return {
           id: tid,
@@ -1447,6 +2358,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           email: strVal(t.email),
           branchName: strVal(t.branch_name || 'Asosiy filial'),
           isActive: t.is_active !== false,
+          salarySharePct,
           groupsCount: teacherGroups.length,
           studentsCount: studentIds.size,
           strongStudentsCount: strongCount,
@@ -1455,16 +2367,31 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           complaintsCount,
           completedSupportCount,
           isLiveNow: teacherGroups.some((g) => boolVal(g.is_live_now, false)),
-          groups: teacherGroups.map((g) => ({
-            id: strVal(g.group_id),
-            groupCode: strVal(g.group_code),
-            level: strVal(g.level || g.direction || ''),
-            scheduleLabel: scheduleLabelUz(strVal(g.schedule_type)),
-            startTime: firstNonEmpty(g.lesson_start_time, '09:00'),
-            endTime: firstNonEmpty(g.lesson_end_time, '10:30'),
-            roomNumber: strVal(g.room_number || '—'),
-            isLiveNow: boolVal(g.is_live_now, false),
-          })),
+          groups: teacherGroups.map((g) => {
+            const gid = strVal(g.group_id);
+            const gCode = strVal(g.group_code);
+            const prog = progressByGroupKey.get(gid) || progressByGroupKey.get(gCode) || null;
+            const grpBooks = booksByGroupKey.get(gid) || booksByGroupKey.get(gCode) || [];
+            const currentBookTitle = firstNonEmpty(prog?.book_title, grpBooks[0]?.title);
+            const currentUnitCode = firstNonEmpty(
+              g.current_unit_code,
+              prog?.current_unit ? `Unit ${prog.current_unit}` : ''
+            );
+            const grpStuCount = teacherEnrollments.filter((e) => strVal(e.group_id) === gid).length;
+            return {
+              id: gid,
+              groupCode: gCode,
+              level: strVal(g.level || g.direction || ''),
+              scheduleLabel: scheduleLabelUz(strVal(g.schedule_type)),
+              startTime: firstNonEmpty(g.lesson_start_time, '09:00'),
+              endTime: firstNonEmpty(g.lesson_end_time, '10:30'),
+              roomNumber: strVal(g.room_number || '—'),
+              isLiveNow: boolVal(g.is_live_now, false),
+              studentsCount: grpStuCount,
+              currentBookTitle,
+              currentUnitCode,
+            };
+          }),
           students: studentsDetail.slice(0, 60),
         };
       });
@@ -1490,6 +2417,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const branchName = firstNonEmpty(body.branchName, actor.branch, 'Asosiy filial');
       const email = strVal(body.email).toLowerCase();
       const sendSmsFlag = body.sendSms !== false;
+      const sharePctRaw = Number(body.salarySharePct ?? body.sharePct ?? 50);
+      const salarySharePct = Number.isFinite(sharePctRaw) ? Math.max(0, Math.min(100, sharePctRaw)) : 50;
 
       if (fullName.length < 3) {
         return res.status(400).json({ ok: false, error: "Ustozning to'liq ismini kiriting." });
@@ -1512,13 +2441,18 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         phone,
         branch_name: branchName,
         password_hash: passwordHash,
+        base_salary_share_pct: salarySharePct,
         is_active: true,
         ui_theme_mode: 'light',
         ui_language: 'uz',
       };
       if (email) payload.email = email;
 
-      const ins = await sbRest<any[]>('POST', 'users', payload, 'return=representation');
+      let ins = await sbRest<any[]>('POST', 'users', payload, 'return=representation');
+      if (!ins.ok && isMissingColumnErr(ins.errText)) {
+        const { base_salary_share_pct: _ign, ...rest } = payload;
+        ins = await sbRest<any[]>('POST', 'users', rest, 'return=representation');
+      }
       if (!ins.ok) {
         const { httpStatus, message } = formatSupabaseError(ins, "Ustoz kabinetini yaratib bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
@@ -1550,6 +2484,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           role: dbRole,
           phone,
           branchName,
+          salarySharePct,
         },
         credentials: {
           displayCode,
@@ -1585,6 +2520,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
       if (body.branchName !== undefined) patch.branch_name = strVal(body.branchName);
       if (body.isActive !== undefined) patch.is_active = Boolean(body.isActive);
+      if (body.salarySharePct !== undefined || body.sharePct !== undefined) {
+        const n = Number(body.salarySharePct ?? body.sharePct);
+        if (Number.isFinite(n) && n >= 0 && n <= 100) {
+          patch.base_salary_share_pct = Math.round(n);
+        }
+      }
 
       const upd = await sbRest(
         'PATCH',
@@ -1603,36 +2544,120 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     }
   });
 
+  app.patch('/api/reception/teachers/:id/share', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const teacherId = strVal(req.params.id);
+      const rawShare = Number(req.body?.sharePct ?? req.body?.salarySharePct);
+      if (!teacherId || !Number.isFinite(rawShare) || rawShare < 0 || rawShare > 100) {
+        return res.status(400).json({ ok: false, error: "Ulush foizi 0 dan 100 gacha bo'lishi kerak." });
+      }
+
+      const upd = await sbRest(
+        'PATCH',
+        `users?user_id=eq.${encodeURIComponent(teacherId)}`,
+        { base_salary_share_pct: Math.round(rawShare) },
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Ulush foizini saqlab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+      return res.json({
+        ok: true,
+        sharePct: Math.round(rawShare),
+        message: `Ustoz ulushi ${Math.round(rawShare)}% qilib saqlandi.`,
+      });
+    } catch (err: any) {
+      console.error('[PATCH /api/reception/teachers/:id/share]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Ulush foizini yangilashda xatolik." });
+    }
+  });
+
   // ============================================================================
-  // 10. GET / POST / PATCH /api/reception/groups
+  // 10. GET / POST / PATCH /api/reception/groups + Students + Curriculum
   // ============================================================================
   app.get('/api/reception/groups', async (req: Request, res: Response) => {
     try {
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
-      const [groups, users, enrollments] = await Promise.all([
+      const [groups, users, enrollments, unitProgressRows, libraryBooks, liveSessions] = await Promise.all([
         sbOptionalGet('groups?select=*&order=created_at.desc'),
-        sbOptionalGet('users?select=user_id,full_name,display_code,role,is_active'),
-        sbOptionalGet('group_enrollments?select=group_id,student_id'),
+        sbOptionalGet('users?select=user_id,full_name,display_code,role,phone,is_active'),
+        sbOptionalGet('group_enrollments?select=*'),
+        sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
+        sbOptionalGet('library_books?select=id,group_id,title,total_units,total_lessons,is_center_book,created_at&order=created_at.desc&limit=400'),
+        sbOptionalGet('live_lesson_sessions?select=group_id,status&limit=100'),
       ]);
 
       const userById = new Map<string, any>();
       for (const u of users) userById.set(strVal(u.user_id), u);
 
-      const countByGroup = new Map<string, number>();
+      const liveSessionGroupIds = new Set<string>();
+      for (const s of liveSessions) {
+        const st = strVal(s.status).toLowerCase();
+        if (st === 'live' || st === 'active') liveSessionGroupIds.add(strVal(s.group_id));
+      }
+
+      const progressByGroupKey = new Map<string, any>();
+      for (const p of unitProgressRows) {
+        const key = strVal(p.group_id);
+        if (key && !progressByGroupKey.has(key)) progressByGroupKey.set(key, p);
+      }
+
+      const booksByGroupKey = new Map<string, any[]>();
+      for (const b of libraryBooks) {
+        const key = strVal(b.group_id);
+        if (!key) continue;
+        const arr = booksByGroupKey.get(key) || [];
+        arr.push(b);
+        booksByGroupKey.set(key, arr);
+      }
+
+      const enrsByGroup = new Map<string, any[]>();
       for (const e of enrollments) {
         const gid = strVal(e.group_id);
-        countByGroup.set(gid, (countByGroup.get(gid) || 0) + 1);
+        const arr = enrsByGroup.get(gid) || [];
+        arr.push(e);
+        enrsByGroup.set(gid, arr);
       }
 
       const items = groups.map((g) => {
         const gid = strVal(g.group_id);
+        const gCode = strVal(g.group_code);
         const mainT = userById.get(strVal(g.main_teacher_id));
         const suppT = userById.get(strVal(g.support_teacher_id));
+        const grpEnrs = enrsByGroup.get(gid) || [];
+        const prog = progressByGroupKey.get(gid) || progressByGroupKey.get(gCode) || null;
+        const assignedBooks = [
+          ...(booksByGroupKey.get(gid) || []),
+          ...(gCode && gCode !== gid ? booksByGroupKey.get(gCode) || [] : []),
+        ].map((b) => ({
+          id: strVal(b.id),
+          title: strVal(b.title),
+          totalUnits: numVal(b.total_units, 12) || 12,
+        }));
+
+        const currentBookId = firstNonEmpty(prog?.book_id, assignedBooks[0]?.id);
+        const currentBookTitle = firstNonEmpty(prog?.book_title, assignedBooks[0]?.title);
+        const currentUnitNum = prog?.current_unit
+          ? numVal(prog.current_unit, 1)
+          : parseUnitNumberFromCode(g.current_unit_code, 1);
+        const totalUnits = Math.max(1, numVal(prog?.total_units, assignedBooks[0]?.totalUnits || 12));
+        const currentUnitCode = firstNonEmpty(
+          g.current_unit_code,
+          prog?.current_unit ? `Unit ${prog.current_unit}` : ''
+        );
+        const progressPct = currentBookTitle || currentUnitCode
+          ? Math.min(100, Math.round((currentUnitNum / totalUnits) * 100))
+          : null;
+
         return {
           id: gid,
-          groupCode: strVal(g.group_code),
+          groupCode: gCode,
           direction: strVal(g.direction || 'General English'),
           level: strVal(g.level || 'Beginner'),
           mainTeacherId: strVal(g.main_teacher_id || ''),
@@ -1646,9 +2671,17 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           roomNumber: strVal(g.room_number || ''),
           monthlyPriceSom: numVal(g.monthly_price_som, 0),
           startDate: strVal(g.start_date || ''),
-          isLiveNow: boolVal(g.is_live_now, false),
+          isLiveNow: boolVal(g.is_live_now, false) || liveSessionGroupIds.has(gid),
           isActive: g.is_active !== false,
-          studentsCount: countByGroup.get(gid) || 0,
+          studentsCount: grpEnrs.length,
+          currentBookId,
+          currentBookTitle,
+          currentUnitCode,
+          currentUnitTitle: strVal(g.current_unit_title || ''),
+          currentUnitNumber: currentUnitNum,
+          totalUnits,
+          progressPct,
+          assignedBooks,
         };
       });
 
@@ -1656,6 +2689,140 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[GET /api/reception/groups]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Guruhlarni yuklashda xatolik." });
+    }
+  });
+
+  app.get('/api/reception/groups/:id/students', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      if (!groupId) return res.status(400).json({ ok: false, error: 'Guruh ID kerak.' });
+
+      const [enrollments, users, parents] = await Promise.all([
+        sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&select=*`),
+        sbOptionalGet('users?select=*'),
+        sbOptionalGet('student_parent_contacts?select=*'),
+      ]);
+
+      const userById = new Map<string, any>();
+      for (const u of users) userById.set(strVal(u.user_id), u);
+      const parentByStudent = new Map<string, any>();
+      for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
+
+      const items = enrollments.map((e) => {
+        const sid = strVal(e.student_id);
+        const stu = userById.get(sid) || {};
+        const parent = parentByStudent.get(sid) || {};
+        return {
+          id: sid,
+          displayCode: strVal(stu.display_code || sid.slice(0, 8)),
+          fullName: strVal(stu.full_name || "O'quvchi"),
+          phone: strVal(stu.phone).startsWith('no-phone:') ? '' : strVal(stu.phone),
+          parentName: firstNonEmpty(parent.father_name, parent.mother_name),
+          parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone),
+          ratingPct: numVal(e.rolling_rating_pct, 0),
+          debtAmountSom: Math.max(0, numVal(e.debt_amount_som, 0)),
+          paymentStatus: strVal(e.payment_status || 'paid'),
+          isRedList: boolVal(e.is_red_list, false),
+          isRisk: boolVal(e.is_xavf_flagged, false),
+          joinedAt: firstNonEmpty(e.enrolled_at, stu.created_at),
+          description: firstNonEmpty(stu.student_description, e.student_note),
+        };
+      });
+
+      return res.json({ ok: true, items });
+    } catch (err: any) {
+      console.error('[GET /api/reception/groups/:id/students]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Guruh o'quvchilarini yuklashda xatolik." });
+    }
+  });
+
+  app.patch('/api/reception/groups/:id/curriculum', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      if (!groupId) return res.status(400).json({ ok: false, error: 'Guruh ID kerak.' });
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const bookId = strVal(body.bookId || body.currentBookId);
+      const bookTitle = strVal(body.bookTitle || body.currentBookTitle);
+      const currentUnitCode = firstNonEmpty(
+        body.currentUnitCode,
+        body.currentUnit ? `Unit ${body.currentUnit}` : ''
+      );
+      const currentUnitNumber = body.currentUnit
+        ? Math.max(1, Math.min(60, Number(body.currentUnit) || 1))
+        : parseUnitNumberFromCode(currentUnitCode, 1);
+      const totalUnits = Math.max(1, Math.min(60, Number(body.totalUnits) || 12));
+
+      const grpRows = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=*&limit=1`);
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      if (currentUnitCode) {
+        const grpPatch: Record<string, any> = { current_unit_code: currentUnitCode };
+        if (body.currentUnitTitle !== undefined) {
+          grpPatch.current_unit_title = strVal(body.currentUnitTitle);
+        }
+        const upd = await sbRest('PATCH', `groups?group_id=eq.${encodeURIComponent(groupId)}`, grpPatch, 'return=minimal');
+        if (!upd.ok && isMissingColumnErr(upd.errText)) {
+          await sbRest(
+            'PATCH',
+            `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+            { current_unit_code: currentUnitCode },
+            'return=minimal'
+          ).catch(() => {});
+        }
+      }
+
+      const teacherId = firstNonEmpty(grp.main_teacher_id, actor.uuid);
+      const existingProg = await sbOptionalGet(
+        `group_unit_progress?group_id=eq.${encodeURIComponent(groupId)}&select=id&limit=1`
+      );
+      const progPayload = {
+        teacher_id: teacherId,
+        group_id: groupId,
+        book_id: bookId,
+        book_title: bookTitle,
+        current_unit: currentUnitNumber,
+        total_units: totalUnits,
+        updated_at: new Date().toISOString(),
+      };
+      if (existingProg.length > 0) {
+        await sbRest(
+          'PATCH',
+          `group_unit_progress?id=eq.${encodeURIComponent(strVal(existingProg[0].id))}`,
+          progPayload,
+          'return=minimal'
+        );
+      } else {
+        await sbRest(
+          'POST',
+          'group_unit_progress',
+          { id: crypto.randomUUID(), ...progPayload, completed_units: [], extra_units: [] },
+          'return=minimal'
+        );
+      }
+
+      return res.json({
+        ok: true,
+        curriculum: {
+          groupId,
+          bookId,
+          bookTitle,
+          currentUnitCode: currentUnitCode || `Unit ${currentUnitNumber}`,
+          currentUnitNumber,
+          totalUnits,
+        },
+        message: "Guruh kitobi va joriy unit yangilandi.",
+      });
+    } catch (err: any) {
+      console.error('[PATCH /api/reception/groups/:id/curriculum]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Guruh o'quv dasturini yangilashda xatolik." });
     }
   });
 
@@ -1769,8 +2936,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
-      const [escalations, supportSlots, users, groups, parents] = await Promise.all([
+      const [escalations, websiteAlerts, supportSlots, users, groups, parents] = await Promise.all([
         sbOptionalGet('ceo_escalations?select=*&order=created_at.desc&limit=120'),
+        sbOptionalGet(
+          `reception_alerts?group_id=eq.${PUBLIC_INQUIRY_GROUP_TAG}&select=*&order=created_at.desc&limit=100`
+        ),
         sbOptionalGet('support_slots?select=*&order=slot_date.desc,slot_time.asc&limit=150'),
         sbOptionalGet('users?select=user_id,display_code,full_name,role,phone'),
         sbOptionalGet('groups?select=group_id,group_code'),
@@ -1784,14 +2954,15 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const parentByStudent = new Map<string, any>();
       for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
 
-      const complaints = escalations.map((e) => {
+      const escalationComplaints = escalations.map((e) => {
         const sid = strVal(e.student_id);
         const student = userById.get(sid);
         const reporter = userById.get(strVal(e.reported_by_user_id));
         const grp = groupById.get(strVal(e.group_id));
         const parent = parentByStudent.get(sid) || {};
         return {
-          id: strVal(e.id),
+          id: strVal(e.id || e.escalation_id),
+          source: 'escalation',
           studentId: sid,
           studentName: strVal(student?.full_name || 'Umumiy murojaat'),
           studentCode: strVal(student?.display_code || ''),
@@ -1810,6 +2981,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           resolvedAt: strVal(e.resolved_at),
         };
       });
+
+      const inquiryComplaints = websiteAlerts.map((alert) => parseWebsiteInquiryAlertToComplaint(alert));
+
+      const complaints = [...inquiryComplaints, ...escalationComplaints].sort((a, b) =>
+        strVal(b.createdAt).localeCompare(strVal(a.createdAt))
+      );
 
       const slots = supportSlots.map((s) => {
         const sid = strVal(s.student_id);
@@ -1862,14 +3039,28 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch.details = strVal(body.resolutionNote);
       }
 
-      const upd = await sbRest(
+      const upd = await sbRest<any[]>(
         'PATCH',
         `ceo_escalations?id=eq.${encodeURIComponent(id)}`,
         patch,
-        'return=minimal'
+        'return=representation'
       );
-      if (!upd.ok) {
-        return res.status(500).json({ ok: false, error: "Shikoyat holatini yangilab bo'lmadi." });
+
+      const updatedEscalation = upd.ok && Array.isArray(upd.data) && upd.data.length > 0;
+      if (!updatedEscalation) {
+        const isResolved = safeStatus === 'resolved' || safeStatus === 'dismissed';
+        const alertUpd = await sbRest<any[]>(
+          'PATCH',
+          `reception_alerts?id=eq.${encodeURIComponent(id)}&group_id=eq.${PUBLIC_INQUIRY_GROUP_TAG}`,
+          {
+            is_resolved: isResolved,
+            resolved_at: isResolved ? new Date().toISOString() : null,
+          },
+          'return=representation'
+        );
+        if (!alertUpd.ok && !upd.ok) {
+          return res.status(500).json({ ok: false, error: "Shikoyat holatini yangilab bo'lmadi." });
+        }
       }
       return res.json({ ok: true, message: 'Murojaat holati yangilandi.' });
     } catch (err: any) {
@@ -2112,6 +3303,832 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[POST /api/reception/sms/:id/retry]:', err?.message || err);
       return res.status(500).json({ ok: false, error: 'SMS qayta yuborishda xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // 13. TRIAL LESSONS PIPELINE (GET / POST / PATCH / ENROLL)
+  // ============================================================================
+  app.get('/api/reception/trials', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const filter = strVal(req.query.filter || 'all').toLowerCase();
+      const q = strVal(req.query.q || '').toLowerCase();
+
+      const [trials, users, groups] = await Promise.all([
+        sbOptionalGet('trial_lessons?select=*&order=trial_date.desc,created_at.desc&limit=400'),
+        sbOptionalGet('users?select=user_id,full_name,display_code,role,phone'),
+        sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,lesson_end_time,room_number,main_teacher_id'),
+      ]);
+
+      const userById = new Map<string, any>();
+      for (const u of users) userById.set(strVal(u.user_id), u);
+      const groupById = new Map<string, any>();
+      for (const g of groups) groupById.set(strVal(g.group_id), g);
+
+      const items = trials.map((t) => {
+        const teacher = userById.get(strVal(t.teacher_id));
+        const grp = groupById.get(strVal(t.group_id));
+        const studentUser = userById.get(strVal(t.student_user_id));
+        return {
+          id: strVal(t.id),
+          studentName: strVal(t.student_name),
+          studentPhone: strVal(t.student_phone),
+          parentName: strVal(t.parent_name),
+          parentPhone: strVal(t.parent_phone),
+          studentUserId: strVal(t.student_user_id || ''),
+          studentDisplayCode: strVal(studentUser?.display_code || ''),
+          teacherId: strVal(t.teacher_id || ''),
+          teacherName: strVal(teacher?.full_name || 'Belgilanmagan'),
+          groupId: strVal(t.group_id || ''),
+          groupCode: strVal(grp?.group_code || ''),
+          groupLevel: strVal(grp?.level || ''),
+          trialDate: strVal(t.trial_date),
+          trialTime: firstNonEmpty(t.trial_time, '14:00'),
+          attendedTrial: t.attended_trial === null || t.attended_trial === undefined ? null : Boolean(t.attended_trial),
+          testScore: t.test_score === null || t.test_score === undefined ? null : Number(t.test_score),
+          assessedLevel: strVal(t.assessed_level),
+          teacherFeedback: strVal(t.teacher_feedback),
+          attendedNextLesson:
+            t.attended_next_lesson === null || t.attended_next_lesson === undefined
+              ? null
+              : Boolean(t.attended_next_lesson),
+          contacted: boolVal(t.contacted, false),
+          contactedAt: strVal(t.contacted_at),
+          contactNote: strVal(t.contact_note),
+          status: firstNonEmpty(t.status, 'scheduled'),
+          createdAt: strVal(t.created_at),
+        };
+      });
+
+      const counts = {
+        all: items.length,
+        scheduled: items.filter((i) => i.status === 'scheduled').length,
+        attended: items.filter((i) => i.status === 'attended' || i.attendedTrial === true).length,
+        absent: items.filter((i) => i.status === 'absent' || i.attendedTrial === false).length,
+        not_contacted: items.filter((i) => !i.contacted && i.status !== 'enrolled' && i.status !== 'declined').length,
+        enrolled: items.filter((i) => i.status === 'enrolled').length,
+        declined: items.filter((i) => i.status === 'declined').length,
+      };
+
+      const filtered = items.filter((item) => {
+        if (filter === 'scheduled' && item.status !== 'scheduled') return false;
+        if (filter === 'attended' && !(item.status === 'attended' || item.attendedTrial === true)) return false;
+        if (filter === 'absent' && !(item.status === 'absent' || item.attendedTrial === false)) return false;
+        if (filter === 'not_contacted' && (item.contacted || item.status === 'enrolled' || item.status === 'declined')) return false;
+        if (filter === 'enrolled' && item.status !== 'enrolled') return false;
+        if (filter === 'declined' && item.status !== 'declined') return false;
+        if (q) {
+          const hay = [
+            item.studentName,
+            item.studentPhone,
+            item.parentName,
+            item.parentPhone,
+            item.teacherName,
+            item.groupCode,
+            item.assessedLevel,
+            item.contactNote,
+          ]
+            .join(' ')
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      return res.json({ ok: true, counts, items: filtered });
+    } catch (err: any) {
+      console.error('[GET /api/reception/trials]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Sinov darslarini yuklashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/trials', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const parsed = normalizeTrialInput(req.body);
+      if (!parsed.ok || !parsed.data) {
+        return res.status(400).json({ ok: false, error: parsed.error || "Ma'lumotlar to'liq emas." });
+      }
+      const d = parsed.data;
+      const trialId = crypto.randomUUID();
+      const payload = {
+        id: trialId,
+        student_name: d.studentName,
+        student_phone: d.studentPhone,
+        parent_name: d.parentName,
+        parent_phone: d.parentPhone,
+        teacher_id: d.teacherId,
+        group_id: d.groupId,
+        trial_date: d.trialDate,
+        trial_time: d.trialTime,
+        assessed_level: d.assessedLevel,
+        contact_note: d.contactNote,
+        contacted: false,
+        status: 'scheduled',
+        created_by: nullIfEmpty(actor.uuid),
+      };
+
+      const ins = await sbRest<any[]>('POST', 'trial_lessons', payload, 'return=representation');
+      if (!ins.ok) {
+        const { httpStatus, message } = formatSupabaseError(ins, "Sinov darsini yaratib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      if (d.teacherId) {
+        await notifyUserInApp({
+          userId: d.teacherId,
+          groupId: d.groupId,
+          type: 'trial_scheduled',
+          title: `Yangi sinov darsi: ${d.studentName}`,
+          body: `${d.trialDate} · ${d.trialTime} ga sinov darsi belgilandi.`,
+          actionUrl: '/app/home',
+        });
+      }
+
+      return res.json({
+        ok: true,
+        trial: ins.data?.[0] || payload,
+        message: `${d.studentName} sinov darsiga yozildi (${d.trialDate} ${d.trialTime}).`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/trials]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Sinov darsini yaratishda xatolik." });
+    }
+  });
+
+  app.patch('/api/reception/trials/:id', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const trialId = strVal(req.params.id);
+      if (!trialId) return res.status(400).json({ ok: false, error: 'Sinov darsi ID kerak.' });
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+
+      if (body.studentName !== undefined) patch.student_name = strVal(body.studentName);
+      if (body.studentPhone !== undefined) patch.student_phone = normalizeUzPhone(body.studentPhone) || strVal(body.studentPhone);
+      if (body.parentName !== undefined) patch.parent_name = strVal(body.parentName);
+      if (body.parentPhone !== undefined) patch.parent_phone = normalizeUzPhone(body.parentPhone) || strVal(body.parentPhone);
+      if (body.teacherId !== undefined) patch.teacher_id = nullIfEmpty(body.teacherId);
+      if (body.groupId !== undefined) patch.group_id = nullIfEmpty(body.groupId);
+      if (body.trialDate !== undefined) patch.trial_date = strVal(body.trialDate);
+      if (body.trialTime !== undefined) patch.trial_time = strVal(body.trialTime);
+      if (body.attendedTrial !== undefined) {
+        patch.attended_trial = body.attendedTrial === null ? null : Boolean(body.attendedTrial);
+        if (body.status === undefined) {
+          patch.status = body.attendedTrial === true ? 'attended' : body.attendedTrial === false ? 'absent' : 'scheduled';
+        }
+      }
+      if (body.testScore !== undefined) {
+        if (body.testScore === null || body.testScore === '') {
+          patch.test_score = null;
+        } else {
+          const s = Number(body.testScore);
+          if (Number.isFinite(s)) patch.test_score = Math.max(0, Math.min(100, Math.round(s)));
+        }
+      }
+      if (body.assessedLevel !== undefined) patch.assessed_level = strVal(body.assessedLevel);
+      if (body.teacherFeedback !== undefined) patch.teacher_feedback = strVal(body.teacherFeedback);
+      if (body.attendedNextLesson !== undefined) {
+        patch.attended_next_lesson = body.attendedNextLesson === null ? null : Boolean(body.attendedNextLesson);
+      }
+      if (body.contacted !== undefined) {
+        patch.contacted = Boolean(body.contacted);
+        if (patch.contacted) patch.contacted_at = new Date().toISOString();
+      }
+      if (body.contactNote !== undefined) patch.contact_note = strVal(body.contactNote);
+      if (body.status !== undefined) {
+        const st = strVal(body.status).toLowerCase();
+        if (['scheduled', 'attended', 'absent', 'follow_up', 'enrolled', 'declined'].includes(st)) {
+          patch.status = st;
+        }
+      }
+
+      const upd = await sbRest(
+        'PATCH',
+        `trial_lessons?id=eq.${encodeURIComponent(trialId)}`,
+        patch,
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Sinov darsini yangilab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+      return res.json({ ok: true, message: "Sinov darsi ma'lumotlari yangilandi." });
+    } catch (err: any) {
+      console.error('[PATCH /api/reception/trials/:id]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Sinov darsini yangilashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/trials/:id/enroll', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const trialId = strVal(req.params.id);
+      const trialRows = await sbOptionalGet(`trial_lessons?id=eq.${encodeURIComponent(trialId)}&select=*&limit=1`);
+      const trial = trialRows[0];
+      if (!trial) return res.status(404).json({ ok: false, error: 'Sinov darsi topilmadi.' });
+      if (strVal(trial.status) === 'enrolled' && strVal(trial.student_user_id)) {
+        return res.status(400).json({ ok: false, error: "Bu o'quvchi allaqachon doimiy o'quvchi qilingan." });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const fullName = firstNonEmpty(body.fullName, trial.student_name);
+      const studentPhone = normalizeUzPhone(body.studentPhone || trial.student_phone) || strVal(trial.student_phone);
+      const parentName = firstNonEmpty(body.parentName, trial.parent_name);
+      const parentPhone = normalizeUzPhone(body.parentPhone || trial.parent_phone) || strVal(trial.parent_phone);
+      const groupId = firstNonEmpty(body.groupId, trial.group_id);
+      const sendSmsFlag = body.sendSms !== false;
+      const description = firstNonEmpty(body.description, trial.teacher_feedback, trial.contact_note);
+
+      const studentCode = await nextCodeForRole('student');
+      const plainPassword = generateStrongTempPassword('Blue');
+      const passwordHash = await hashPasswordBcrypt(plainPassword);
+      const studentId = crypto.randomUUID();
+      const dbPhone = studentPhone || `no-phone:${studentCode}`;
+
+      const userPayload: Record<string, any> = {
+        user_id: studentId,
+        display_code: studentCode,
+        full_name: fullName,
+        role: 'student',
+        phone: dbPhone,
+        branch_name: firstNonEmpty(actor.branch, 'Asosiy filial'),
+        password_hash: passwordHash,
+        student_description: description,
+        is_active: true,
+        ui_theme_mode: 'light',
+        ui_language: 'uz',
+      };
+
+      let userIns = await sbRest<any[]>('POST', 'users', userPayload, 'return=representation');
+      if (!userIns.ok && isMissingColumnErr(userIns.errText)) {
+        const { student_description: _ign, ...rest } = userPayload;
+        userIns = await sbRest<any[]>('POST', 'users', rest, 'return=representation');
+      }
+      if (!userIns.ok) {
+        const { httpStatus, message } = formatSupabaseError(userIns, "Doimiy o'quvchi yaratib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      if (parentName || parentPhone) {
+        await sbRest(
+          'POST',
+          'student_parent_contacts',
+          {
+            student_id: studentId,
+            father_name: parentName || null,
+            father_phone: parentPhone || null,
+            primary_parent_relation: 'father',
+          },
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      let groupCode = '';
+      if (groupId && isUUID(groupId)) {
+        const grpRows = await sbOptionalGet(
+          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,main_teacher_id&limit=1`
+        );
+        const grp = grpRows[0];
+        if (grp) {
+          groupCode = strVal(grp.group_code);
+          const enrPayload: Record<string, any> = {
+            group_id: groupId,
+            student_id: studentId,
+            status_tag: 'active',
+            rolling_rating_pct: Number.isFinite(Number(trial.test_score)) ? Number(trial.test_score) : 80,
+            payment_status: 'paid',
+            debt_amount_som: 0,
+            is_xavf_flagged: false,
+            is_nazorat_flagged: false,
+            enrolled_at: new Date().toISOString(),
+            student_note: description,
+          };
+          const enrIns = await sbRest('POST', 'group_enrollments', enrPayload, 'return=minimal');
+          if (!enrIns.ok && isMissingColumnErr(enrIns.errText)) {
+            const { enrolled_at: _e, student_note: _n, ...minimalEnr } = enrPayload;
+            await sbRest('POST', 'group_enrollments', minimalEnr, 'return=minimal').catch(() => {});
+          }
+          if (grp.main_teacher_id) {
+            await notifyUserInApp({
+              userId: strVal(grp.main_teacher_id),
+              groupId,
+              type: 'student_enrolled',
+              title: `Sinovdan o'tdi: ${fullName}`,
+              body: `${groupCode} guruhiga doimiy o'quvchi sifatida qo'shildi (${studentCode}).`,
+              actionUrl: '/app/students',
+            });
+          }
+        }
+      }
+
+      await sbRest(
+        'PATCH',
+        `trial_lessons?id=eq.${encodeURIComponent(trialId)}`,
+        {
+          status: 'enrolled',
+          student_user_id: studentId,
+          attended_trial: trial.attended_trial === null ? true : trial.attended_trial,
+          contacted: true,
+          contacted_at: trial.contacted_at || new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        'return=minimal'
+      );
+
+      const smsTargets = new Set<string>();
+      if (sendSmsFlag) {
+        if (studentPhone) smsTargets.add(studentPhone);
+        if (parentPhone) smsTargets.add(parentPhone);
+      }
+      const smsDeliveries: any[] = [];
+      for (const phone of smsTargets) {
+        const smsText = buildSmsTemplate('student_credentials', {
+          fullName,
+          displayCode: studentCode,
+          password: plainPassword,
+          groupCode,
+        });
+        const smsRes = await sendSms({
+          phone,
+          message: smsText,
+          recipientUserId: studentId,
+          smsType: 'credentials',
+          sentByUserId: strVal(actor.uuid),
+        });
+        smsDeliveries.push(smsRes);
+      }
+
+      return res.json({
+        ok: true,
+        student: {
+          id: studentId,
+          displayCode: studentCode,
+          fullName,
+          groupId,
+          groupCode,
+        },
+        credentials: {
+          displayCode: studentCode,
+          password: plainPassword,
+          loginPath: '/login/student',
+        },
+        smsDeliveries,
+        message: `${fullName} doimiy o'quvchi qilib ro'yxatga olindi (${studentCode}).`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/trials/:id/enroll]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "O'quvchini rasmiylashtirishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // 14. FINANCE & TEACHER PAYROLL (GET /api/reception/finance, POST /payments)
+  // ============================================================================
+  app.get('/api/reception/finance', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const rawMonth = strVal(req.query.month || defaultMonth);
+      const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+
+      const [users, groups, enrollments, payments, parents] = await Promise.all([
+        sbOptionalGet('users?select=*'),
+        sbOptionalGet('groups?select=*'),
+        sbOptionalGet('group_enrollments?select=*'),
+        sbOptionalGet('student_tuition_payments?select=*&order=paid_at.desc&limit=1500'),
+        sbOptionalGet('student_parent_contacts?select=*'),
+      ]);
+
+      const userById = new Map<string, any>();
+      for (const u of users) userById.set(strVal(u.user_id), u);
+      const groupById = new Map<string, any>();
+      for (const g of groups) groupById.set(strVal(g.group_id), g);
+      const parentByStudent = new Map<string, any>();
+      for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
+
+      const monthPayments = payments.filter((p) => {
+        if (strVal(p.payment_status).toLowerCase() === 'refunded') return false;
+        const bm = strVal(p.billing_month);
+        const pa = firstNonEmpty(p.paid_at, p.created_at);
+        return bm === month || pa.startsWith(month);
+      });
+
+      const collectedTotalUzs = monthPayments.reduce(
+        (sum, p) => sum + Math.max(0, numVal(p.paid_amount_som, 0)),
+        0
+      );
+
+      let expectedTotalUzs = 0;
+      let totalDebtUzs = 0;
+
+      const paidByStudentMonth = new Map<string, number>();
+      const lastPaidByStudent = new Map<string, string>();
+      for (const p of monthPayments) {
+        const sid = strVal(p.student_id);
+        paidByStudentMonth.set(sid, (paidByStudentMonth.get(sid) || 0) + Math.max(0, numVal(p.paid_amount_som, 0)));
+        if (!lastPaidByStudent.has(sid)) {
+          lastPaidByStudent.set(sid, firstNonEmpty(p.paid_at, p.created_at));
+        }
+      }
+
+      const paidStudents: any[] = [];
+      const debtorStudents: any[] = [];
+      const redListStudents: any[] = [];
+
+      for (const enr of enrollments) {
+        const sid = strVal(enr.student_id);
+        const gid = strVal(enr.group_id);
+        const stu = userById.get(sid);
+        if (!stu || stu.is_active === false) continue;
+        const grp = groupById.get(gid);
+        const teacher = grp ? userById.get(strVal(grp.main_teacher_id)) : null;
+        const parent = parentByStudent.get(sid) || {};
+        const monthlyPrice = Math.max(0, numVal(grp?.monthly_price_som, 0));
+        const debt = Math.max(0, numVal(enr.debt_amount_som, 0));
+        const paidInMonth = paidByStudentMonth.get(sid) || 0;
+        const isRedList = boolVal(enr.is_red_list, false);
+
+        expectedTotalUzs += monthlyPrice;
+        totalDebtUzs += debt;
+
+        const row = {
+          studentId: sid,
+          displayCode: strVal(stu.display_code || ''),
+          fullName: strVal(stu.full_name || "O'quvchi"),
+          phone: strVal(stu.phone).startsWith('no-phone:') ? '' : strVal(stu.phone),
+          parentName: firstNonEmpty(parent.father_name, parent.mother_name),
+          parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone),
+          groupId: gid,
+          groupCode: strVal(grp?.group_code || 'Guruhsiz'),
+          teacherId: strVal(grp?.main_teacher_id || ''),
+          teacherName: strVal(teacher?.full_name || '—'),
+          monthlyPriceUzs: monthlyPrice,
+          paidThisMonthUzs: paidInMonth,
+          debtAmountUzs: debt,
+          paymentStatus: strVal(enr.payment_status || (debt > 0 ? 'debtor' : 'paid')),
+          paidUntilDate: strVal(enr.paid_until_date || ''),
+          lastPaidAt: lastPaidByStudent.get(sid) || '',
+          isRedList,
+          redListReason: strVal(enr.red_list_reason || ''),
+        };
+
+        if (isRedList) redListStudents.push(row);
+        if (debt > 0 || row.paymentStatus === 'debtor') debtorStudents.push(row);
+        else if (paidInMonth > 0 || row.paymentStatus === 'paid') paidStudents.push(row);
+      }
+
+      const teachers = users.filter((u) => {
+        const r = strVal(u.role).toLowerCase();
+        return (r === 'main_teacher' || r === 'support_teacher') && u.is_active !== false;
+      });
+
+      const teacherPayroll = teachers.map((t) => {
+        const tid = strVal(t.user_id);
+        const tGroups = groups
+          .filter((g) => g.is_active !== false && strVal(g.main_teacher_id) === tid)
+          .map((g) => ({
+            id: strVal(g.group_id),
+            groupCode: strVal(g.group_code),
+            monthlyPriceSom: numVal(g.monthly_price_som, 0),
+          }));
+        const gIds = new Set(tGroups.map((g) => g.id));
+        const tEnrs = enrollments.filter((e) => gIds.has(strVal(e.group_id)));
+        const tPayments = monthPayments.filter(
+          (p) => strVal(p.teacher_id) === tid || gIds.has(strVal(p.group_id))
+        );
+        const rawShare = t.base_salary_share_pct;
+        const sharePct =
+          rawShare !== null && rawShare !== undefined && rawShare !== '' && Number.isFinite(Number(rawShare))
+            ? Number(rawShare)
+            : 50;
+
+        return computeTeacherPayrollRow({
+          teacherId: tid,
+          displayCode: strVal(t.display_code || ''),
+          fullName: strVal(t.full_name || "O'qituvchi"),
+          role: strVal(t.role).toLowerCase(),
+          sharePct,
+          groups: tGroups,
+          enrollments: tEnrs,
+          monthPayments: tPayments,
+        });
+      });
+
+      const totalTeacherPayrollUzs = teacherPayroll.reduce((s, r) => s + r.salaryDueUzs, 0);
+
+      const recentPayments = monthPayments.slice(0, 60).map((p) => {
+        const stu = userById.get(strVal(p.student_id));
+        const grp = groupById.get(strVal(p.group_id));
+        return {
+          id: strVal(p.payment_id || p.id),
+          studentId: strVal(p.student_id),
+          studentName: strVal(stu?.full_name || "O'quvchi"),
+          displayCode: strVal(stu?.display_code || ''),
+          groupCode: strVal(grp?.group_code || ''),
+          amountUzs: Math.max(0, numVal(p.paid_amount_som, 0)),
+          method: firstNonEmpty(p.payment_method, 'cash'),
+          billingMonth: firstNonEmpty(p.billing_month, month),
+          note: strVal(p.receipt_note),
+          paidAt: firstNonEmpty(p.paid_at, p.created_at),
+        };
+      });
+
+      return res.json({
+        ok: true,
+        month,
+        summary: {
+          collectedTotalUzs,
+          expectedTotalUzs,
+          totalDebtUzs,
+          totalTeacherPayrollUzs,
+          paidCount: paidStudents.length,
+          debtorCount: debtorStudents.length,
+          redListCount: redListStudents.length,
+        },
+        teacherPayroll,
+        paidStudents,
+        debtorStudents,
+        redListStudents,
+        recentPayments,
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/finance]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Moliya ma'lumotlarini yuklashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/finance/payments', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const studentId = strVal(body.studentId);
+      const amountUzs = Math.round(Number(body.amountUzs ?? body.amount ?? 0));
+      const method = firstNonEmpty(body.method, 'cash');
+      const billingMonth = firstNonEmpty(body.billingMonth, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
+      const note = strVal(body.note);
+
+      if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchini tanlang." });
+      if (!Number.isFinite(amountUzs) || amountUzs <= 0) {
+        return res.status(400).json({ ok: false, error: "To'lov summasini to'g'ri kiriting." });
+      }
+
+      const enrs = await sbOptionalGet(
+        `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*&limit=5`
+      );
+      const targetEnr =
+        enrs.find((e) => strVal(e.group_id) === strVal(body.groupId)) || enrs[0] || null;
+      const groupId = firstNonEmpty(body.groupId, targetEnr?.group_id);
+      let teacherId = '';
+      let expectedAmount = amountUzs;
+      if (groupId) {
+        const grpRows = await sbOptionalGet(
+          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,main_teacher_id,monthly_price_som&limit=1`
+        );
+        if (grpRows[0]) {
+          teacherId = strVal(grpRows[0].main_teacher_id);
+          expectedAmount = Math.max(amountUzs, numVal(grpRows[0].monthly_price_som, amountUzs));
+        }
+      }
+
+      const paymentId = crypto.randomUUID();
+      const payPayload: Record<string, any> = {
+        payment_id: paymentId,
+        student_id: studentId,
+        group_id: nullIfEmpty(groupId),
+        teacher_id: nullIfEmpty(teacherId),
+        paid_amount_som: amountUzs,
+        expected_amount_som: expectedAmount,
+        payment_method: method,
+        payment_status: 'paid',
+        billing_month: billingMonth,
+        receipt_note: note,
+        paid_at: new Date().toISOString(),
+      };
+
+      const ins = await sbRest('POST', 'student_tuition_payments', payPayload, 'return=representation');
+      if (!ins.ok) {
+        const { httpStatus, message } = formatSupabaseError(ins, "To'lovni saqlab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      if (targetEnr) {
+        const prevDebt = Math.max(0, numVal(targetEnr.debt_amount_som, 0));
+        const nextDebt = Math.max(0, prevDebt - amountUzs);
+        const nextPaidUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        await sbRest(
+          'PATCH',
+          `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&group_id=eq.${encodeURIComponent(strVal(targetEnr.group_id))}`,
+          {
+            debt_amount_som: nextDebt,
+            payment_status: nextDebt > 0 ? 'debtor' : 'paid',
+            paid_until_date: nextPaidUntil,
+          },
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      return res.json({
+        ok: true,
+        paymentId,
+        message: `${amountUzs.toLocaleString('uz-UZ')} so'm to'lov qabul qilindi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/finance/payments]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "To'lovni qayd etishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // 15. CENTER LIBRARY (GET /api/reception/library, POST /library/assign)
+  // ============================================================================
+  app.get('/api/reception/library', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const [libraryBooks, groups, unitProgressRows] = await Promise.all([
+        sbOptionalGet('library_books?select=*&order=created_at.desc&limit=400'),
+        sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,current_unit_code,is_active'),
+        sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
+      ]);
+
+      const groupById = new Map<string, any>();
+      const groupByCode = new Map<string, any>();
+      for (const g of groups) {
+        groupById.set(strVal(g.group_id), g);
+        groupByCode.set(strVal(g.group_code), g);
+      }
+
+      const assignedGroupsByTitle = new Map<string, Array<{ groupId: string; groupCode: string; currentUnit: string }>>();
+      for (const p of unitProgressRows) {
+        const bt = strVal(p.book_title).toLowerCase();
+        const bid = strVal(p.book_id);
+        const grp = groupById.get(strVal(p.group_id)) || groupByCode.get(strVal(p.group_id));
+        if (!grp) continue;
+        const entry = {
+          groupId: strVal(grp.group_id),
+          groupCode: strVal(grp.group_code),
+          currentUnit: p.current_unit ? `Unit ${p.current_unit}` : strVal(grp.current_unit_code || 'Unit 1'),
+        };
+        if (bt) {
+          const list = assignedGroupsByTitle.get(bt) || [];
+          if (!list.some((x) => x.groupId === entry.groupId)) list.push(entry);
+          assignedGroupsByTitle.set(bt, list);
+        }
+        if (bid) {
+          const list = assignedGroupsByTitle.get(bid) || [];
+          if (!list.some((x) => x.groupId === entry.groupId)) list.push(entry);
+          assignedGroupsByTitle.set(bid, list);
+        }
+      }
+
+      const uploadedItems = libraryBooks.map((b) => {
+        const gid = strVal(b.group_id);
+        const grp = groupById.get(gid) || groupByCode.get(gid);
+        const assigned = [
+          ...(assignedGroupsByTitle.get(strVal(b.id)) || []),
+          ...(assignedGroupsByTitle.get(strVal(b.title).toLowerCase()) || []),
+        ];
+        if (grp && !assigned.some((x) => x.groupId === strVal(grp.group_id))) {
+          assigned.push({
+            groupId: strVal(grp.group_id),
+            groupCode: strVal(grp.group_code),
+            currentUnit: strVal(grp.current_unit_code || 'Unit 1'),
+          });
+        }
+        const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
+        return {
+          id: strVal(b.id),
+          source: 'uploaded',
+          title: strVal(b.title),
+          level: strVal(b.level || 'Markaz kitobi'),
+          totalUnits: numVal(b.total_units, 12) || 12,
+          filePath: strVal(b.file_path),
+          isCenterBook: boolVal(b.is_center_book, false),
+          createdAt: strVal(b.created_at),
+          assignedGroups: uniqueAssigned,
+        };
+      });
+
+      const catalogItems = (CATALOG_BOOKS || []).map((cb: any) => {
+        const assigned = [
+          ...(assignedGroupsByTitle.get(strVal(cb.id)) || []),
+          ...(assignedGroupsByTitle.get(strVal(cb.title).toLowerCase()) || []),
+        ];
+        const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
+        return {
+          id: strVal(cb.id),
+          source: 'catalog',
+          title: strVal(cb.title),
+          level: strVal(cb.level || cb.category || 'Katalog'),
+          totalUnits: Array.isArray(cb.units) && cb.units.length > 0 ? cb.units.length : 12,
+          filePath: strVal(cb.fileName || ''),
+          isCenterBook: true,
+          createdAt: '',
+          assignedGroups: uniqueAssigned,
+        };
+      });
+
+      return res.json({
+        ok: true,
+        uploadedBooks: uploadedItems,
+        catalogBooks: catalogItems,
+        items: [...uploadedItems, ...catalogItems],
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/library]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Markaz kutubxonasini yuklashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/library/assign', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const bookId = strVal(body.bookId);
+      const bookTitle = strVal(body.bookTitle);
+      const groupId = strVal(body.groupId);
+      const startingUnit = Math.max(1, Math.min(60, Number(body.startingUnit || 1) || 1));
+      const totalUnits = Math.max(1, Math.min(60, Number(body.totalUnits || 12) || 12));
+
+      if (!groupId || (!bookId && !bookTitle)) {
+        return res.status(400).json({ ok: false, error: 'Kitob va guruh tanlanishi shart.' });
+      }
+
+      const grpRows = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=*&limit=1`);
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      const catalogMatch = (CATALOG_BOOKS || []).find(
+        (cb: any) => strVal(cb.id) === bookId || strVal(cb.title).toLowerCase() === bookTitle.toLowerCase()
+      );
+      const resolvedTitle = firstNonEmpty(bookTitle, catalogMatch?.title, 'Darslik');
+      const resolvedUnits =
+        Array.isArray(catalogMatch?.units) && catalogMatch.units.length > 0
+          ? catalogMatch.units.length
+          : totalUnits;
+      const teacherId = firstNonEmpty(grp.main_teacher_id, actor.uuid);
+
+      // Update groups.current_unit_code + group_unit_progress
+      await sbRest(
+        'PATCH',
+        `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+        { current_unit_code: `Unit ${startingUnit}` },
+        'return=minimal'
+      ).catch(() => {});
+
+      const existingProg = await sbOptionalGet(
+        `group_unit_progress?group_id=eq.${encodeURIComponent(groupId)}&select=id&limit=1`
+      );
+      const progPayload = {
+        teacher_id: teacherId,
+        group_id: groupId,
+        book_id: bookId || resolvedTitle,
+        book_title: resolvedTitle,
+        current_unit: startingUnit,
+        total_units: resolvedUnits,
+        updated_at: new Date().toISOString(),
+      };
+      if (existingProg.length > 0) {
+        await sbRest(
+          'PATCH',
+          `group_unit_progress?id=eq.${encodeURIComponent(strVal(existingProg[0].id))}`,
+          progPayload,
+          'return=minimal'
+        );
+      } else {
+        await sbRest(
+          'POST',
+          'group_unit_progress',
+          { id: crypto.randomUUID(), ...progPayload, completed_units: [], extra_units: [] },
+          'return=minimal'
+        );
+      }
+
+      return res.json({
+        ok: true,
+        message: `"${resolvedTitle}" kitobi ${strVal(grp.group_code)} guruhiga biriktirildi (Unit ${startingUnit}).`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/library/assign]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Kitobni guruhga biriktirishda xatolik." });
     }
   });
 }

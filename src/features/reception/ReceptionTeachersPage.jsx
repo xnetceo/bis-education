@@ -12,9 +12,10 @@ import {
   X,
   Loader2,
   ChevronRight,
+  Edit3,
+  BookOpen,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
-import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
 
@@ -24,7 +25,6 @@ const ROLE_OPTIONS = [
 ];
 
 export default function ReceptionTeachersPage() {
-  const { isDark } = useTheme();
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
 
@@ -39,17 +39,25 @@ export default function ReceptionTeachersPage() {
     phone: '',
     role: 'main_teacher',
     branchName: 'Asosiy filial',
+    salarySharePct: '50',
     sendSms: true,
   });
   const [creating, setCreating] = useState(false);
   const [createdResult, setCreatedResult] = useState(null);
   const [copied, setCopied] = useState(false);
 
+  // Edit modal
+  const [editTarget, setEditTarget] = useState(null);
+  const [editForm, setEditForm] = useState({});
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const loadTeachers = useCallback(async () => {
     setLoading(true);
     try {
       const res = await receptionApi.getTeachers();
-      setTeachers(Array.isArray(res.items) ? res.items : []);
+      const items = Array.isArray(res.items) ? res.items : [];
+      setTeachers(items);
+      setSelectedTeacher((prev) => (prev ? items.find((t) => t.id === prev.id) || prev : prev));
     } catch (err) {
       toast.error(err?.message || "Ustozlarni yuklab bo'lmadi.");
     } finally {
@@ -69,22 +77,46 @@ export default function ReceptionTeachersPage() {
     }
     setCreating(true);
     try {
-      const res = await receptionApi.createTeacher(form);
+      const res = await receptionApi.createTeacher({
+        ...form,
+        salarySharePct: Number(form.salarySharePct) || 50,
+      });
       setCreatedResult(res);
-      toast.success(res.message || "Ustoz kabineti yaratildi", { force: true });
+      toast.success(res.message || 'Ustoz kabineti yaratildi', { force: true });
       setForm({
         fullName: '',
         phone: '',
         role: 'main_teacher',
         branchName: 'Asosiy filial',
+        salarySharePct: '50',
         sendSms: true,
       });
       await loadTeachers();
       outlet.triggerRefresh?.();
     } catch (err) {
-      toast.error(err?.message || "Ustoz yaratishda xatolik.");
+      toast.error(err?.message || 'Ustoz yaratishda xatolik.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setSavingEdit(true);
+    try {
+      await receptionApi.updateTeacher(editTarget.id, {
+        ...editForm,
+        salarySharePct: Number(editForm.salarySharePct),
+      });
+      toast.success("Ustoz ma'lumotlari yangilandi", { force: true });
+      setEditTarget(null);
+      await loadTeachers();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || 'Yangilashda xatolik.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -110,32 +142,32 @@ export default function ReceptionTeachersPage() {
     }
   };
 
-  const cardClass = isDark
-    ? 'bg-[#0E1525] border-white/[0.08] text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900';
-  const muted = isDark ? 'text-slate-400' : 'text-slate-600';
-  const subBg = isDark ? 'bg-[#060A14] border-white/[0.08]' : 'bg-slate-50 border-slate-200';
-  const inputCls = isDark
-    ? 'bg-[#060A14] border-white/[0.1] text-white placeholder:text-slate-400'
-    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-500';
+  const cardStyle = {
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
+  const subStyle = {
+    background: 'var(--bg-secondary)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
 
   return (
-    <div className="space-y-5" data-testid="reception-teachers-page">
-      {/* Header */}
+    <div className="space-y-5 pb-8" data-testid="reception-teachers-page">
+      {/* Header Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">Ustozlar</h1>
-          <p className={`text-sm mt-0.5 ${muted}`}>
-            Asosiy va Support ustozlar kabinetlari, guruhlar va faollik nazorati
-          </p>
-        </div>
+        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          Asosiy va Support ustozlar kabinetlari, oylik ulush, guruh kitoblari va real faollik
+        </p>
         <button
           type="button"
           onClick={() => {
             setCreatedResult(null);
             setCreateOpen(true);
           }}
-          className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
+          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
+          style={{ background: 'var(--accent-primary)' }}
         >
           <Plus size={15} strokeWidth={2.2} />
           <span>Yangi o&apos;qituvchi kabineti</span>
@@ -144,83 +176,126 @@ export default function ReceptionTeachersPage() {
 
       {/* Teachers Grid */}
       {loading ? (
-        <div className={`rounded-2xl border p-10 text-center text-sm ${cardClass} ${muted}`}>
+        <div className="rounded-2xl p-10 text-center text-sm" style={{ ...cardStyle, color: 'var(--text-secondary)' }}>
           Yuklanmoqda...
         </div>
       ) : teachers.length === 0 ? (
-        <div className={`rounded-2xl border p-10 text-center ${cardClass}`}>
-          <GraduationCap size={26} className={`mx-auto mb-2 ${muted}`} />
+        <div className="rounded-2xl p-10 text-center" style={cardStyle}>
+          <GraduationCap size={26} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
           <div className="text-sm font-semibold">Ustozlar topilmadi</div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {teachers.map((t) => (
-            <div
-              key={t.id}
-              onClick={() => setSelectedTeacher(t)}
-              className={`rounded-2xl border p-5 cursor-pointer transition-colors hover:border-blue-500/45 flex flex-col justify-between gap-4 ${cardClass}`}
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-[15px] font-semibold truncate">{t.fullName}</h2>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                          t.role === 'support_teacher'
-                            ? 'bg-sky-500/15 text-sky-500'
-                            : 'bg-blue-500/15 text-blue-500'
-                        }`}
+          {teachers.map((t) => {
+            const hasDiscipline = t.disciplinePct !== null && t.disciplinePct !== undefined;
+            return (
+              <div
+                key={t.id}
+                onClick={() => setSelectedTeacher(t)}
+                className="rounded-2xl p-5 cursor-pointer transition-colors flex flex-col justify-between gap-4"
+                style={cardStyle}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-[15px] font-semibold truncate">{t.fullName}</h2>
+                        <span
+                          className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent-primary)',
+                          }}
+                        >
+                          {t.roleLabel}
+                        </span>
+                      </div>
+                      <div className="text-xs mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        ID: {t.displayCode} · {t.phone || 'Raqamsiz'} · Ulush: {t.salarySharePct ?? 50}%
+                      </div>
+                    </div>
+                    <ChevronRight size={16} style={{ color: 'var(--text-tertiary)' }} />
+                  </div>
+
+                  {/* Metrics (ZERO fabricated 92% or 100%) */}
+                  <div className="mt-4 grid grid-cols-3 gap-2">
+                    <div className="rounded-xl p-2.5" style={subStyle}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        Guruhlar
+                      </div>
+                      <div className="text-base font-bold tabular-nums mt-0.5">{t.groupsCount}</div>
+                    </div>
+                    <div className="rounded-xl p-2.5" style={subStyle}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        O&apos;quvchilar
+                      </div>
+                      <div className="text-base font-bold tabular-nums mt-0.5">{t.studentsCount}</div>
+                    </div>
+                    <div className="rounded-xl p-2.5" style={subStyle}>
+                      <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        Intizom
+                      </div>
+                      <div
+                        className="text-base font-bold tabular-nums mt-0.5"
+                        style={{ color: hasDiscipline ? 'var(--success)' : 'var(--text-tertiary)' }}
+                        title={hasDiscipline ? 'Real reyting va davomat asosida' : "Hali ma'lumot yo'q"}
                       >
-                        {t.roleLabel}
-                      </span>
-                    </div>
-                    <div className={`text-xs mt-1 tabular-nums ${muted}`}>
-                      ID: {t.displayCode} · {t.phone || 'Raqamsiz'}
+                        {hasDiscipline ? `${t.disciplinePct}%` : '—'}
+                      </div>
                     </div>
                   </div>
-                  <ChevronRight size={16} className={muted} />
                 </div>
 
-                {/* Metrics */}
-                <div className="mt-4 grid grid-cols-3 gap-2">
-                  <div className={`rounded-xl border p-2.5 ${subBg}`}>
-                    <div className={`text-[11px] ${muted}`}>Guruhlar</div>
-                    <div className="text-base font-bold tabular-nums mt-0.5">{t.groupsCount}</div>
-                  </div>
-                  <div className={`rounded-xl border p-2.5 ${subBg}`}>
-                    <div className={`text-[11px] ${muted}`}>O&apos;quvchilar</div>
-                    <div className="text-base font-bold tabular-nums mt-0.5">{t.studentsCount}</div>
-                  </div>
-                  <div className={`rounded-xl border p-2.5 ${subBg}`}>
-                    <div className={`text-[11px] ${muted}`}>Intizom</div>
-                    <div className="text-base font-bold tabular-nums mt-0.5 text-emerald-500">
-                      {t.disciplinePct}%
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.06] text-xs">
-                <div className="flex items-center gap-3 tabular-nums">
-                  <span className="text-emerald-500 font-medium">Yaxshi: {t.strongStudentsCount}</span>
-                  <span className="text-rose-500 font-medium">Xavf: {t.riskStudentsCount}</span>
-                  <span className={muted}>Shikoyat: {t.complaintsCount}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleResendPassword(t);
-                  }}
-                  className="text-blue-500 hover:underline font-medium inline-flex items-center gap-1"
+                <div
+                  className="flex items-center justify-between gap-2 pt-3 text-xs"
+                  style={{ borderTop: '1px solid var(--border-primary)' }}
                 >
-                  <KeyRound size={12} />
-                  <span>Parol SMS</span>
-                </button>
+                  <div className="flex items-center gap-3 tabular-nums">
+                    <span className="font-medium" style={{ color: 'var(--success)' }}>
+                      Yaxshi: {t.strongStudentsCount}
+                    </span>
+                    <span className="font-medium" style={{ color: 'var(--danger)' }}>
+                      Xavf: {t.riskStudentsCount}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditTarget(t);
+                        setEditForm({
+                          fullName: t.fullName,
+                          phone: t.phone,
+                          role: t.role,
+                          branchName: t.branchName,
+                          salarySharePct: String(t.salarySharePct ?? 50),
+                          isActive: t.isActive,
+                        });
+                      }}
+                      className="font-medium inline-flex items-center gap-1"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      <Edit3 size={12} />
+                      <span>Tahrir</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleResendPassword(t);
+                      }}
+                      className="font-medium inline-flex items-center gap-1"
+                      style={{ color: 'var(--accent-primary)' }}
+                    >
+                      <KeyRound size={12} />
+                      <span>Parol</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -232,17 +307,22 @@ export default function ReceptionTeachersPage() {
             if (e.target === e.currentTarget) setSelectedTeacher(null);
           }}
         >
-          <aside className={`w-full max-w-md h-full border-l p-5 overflow-y-auto ${cardClass}`}>
-            <div className="flex items-start justify-between gap-3 pb-4 border-b border-white/[0.08]">
+          <aside className="w-full max-w-md h-full p-5 overflow-y-auto" style={cardStyle}>
+            <div
+              className="flex items-start justify-between gap-3 pb-4"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
               <div>
                 <h2 className="text-lg font-bold">{selectedTeacher.fullName}</h2>
-                <p className={`text-xs mt-0.5 ${muted}`}>
-                  {selectedTeacher.roleLabel} · ID: {selectedTeacher.displayCode}
+                <p className="text-xs mt-0.5 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  {selectedTeacher.roleLabel} · ID: {selectedTeacher.displayCode} · Ulush:{' '}
+                  {selectedTeacher.salarySharePct ?? 50}%
                 </p>
                 {selectedTeacher.phone && (
                   <a
                     href={`tel:${selectedTeacher.phone}`}
-                    className="inline-flex items-center gap-1 text-xs text-blue-500 mt-1.5"
+                    className="inline-flex items-center gap-1 text-xs mt-1.5"
+                    style={{ color: 'var(--accent-primary)' }}
                   >
                     <Phone size={12} />
                     <span>{selectedTeacher.phone}</span>
@@ -259,37 +339,51 @@ export default function ReceptionTeachersPage() {
               </button>
             </div>
 
-            {/* Groups */}
+            {/* Groups with Current Book & Unit */}
             <div className="mt-5">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider mb-2.5">
-                <Layers size={14} className="text-blue-500" />
+                <Layers size={14} style={{ color: 'var(--accent-primary)' }} />
                 <span>Biriktirilgan guruhlar ({selectedTeacher.groups?.length || 0})</span>
               </div>
               {selectedTeacher.groups?.length ? (
                 <div className="space-y-2">
                   {selectedTeacher.groups.map((g) => (
-                    <div key={g.id} className={`rounded-xl border p-3 ${subBg}`}>
+                    <div key={g.id} className="rounded-xl p-3" style={subStyle}>
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold">{g.groupCode}</span>
-                        <span className={`text-xs tabular-nums ${muted}`}>
-                          {g.startTime}–{g.endTime}
+                        <span className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          {g.startTime}–{g.endTime} · {g.studentsCount ?? 0} talaba
                         </span>
                       </div>
-                      <div className={`text-xs mt-1 ${muted}`}>
+                      <div className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
                         {g.level} · {g.scheduleLabel} · Xona {g.roomNumber}
                       </div>
+                      {(g.currentBookTitle || g.currentUnitCode) && (
+                        <div
+                          className="text-xs mt-1.5 inline-flex items-center gap-1.5 font-medium"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          <BookOpen size={12} />
+                          <span>
+                            {g.currentBookTitle || 'Darslik'}
+                            {g.currentUnitCode ? ` · ${g.currentUnitCode}` : ''}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className={`text-xs ${muted}`}>Guruhlar biriktirilmagan.</p>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Guruhlar biriktirilmagan.
+                </p>
               )}
             </div>
 
             {/* Students */}
             <div className="mt-6">
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider mb-2.5">
-                <Users size={14} className="text-blue-500" />
+                <Users size={14} style={{ color: 'var(--accent-primary)' }} />
                 <span>O&apos;quvchilar ({selectedTeacher.students?.length || 0})</span>
               </div>
               {selectedTeacher.students?.length ? (
@@ -297,27 +391,121 @@ export default function ReceptionTeachersPage() {
                   {selectedTeacher.students.map((s) => (
                     <div
                       key={`${s.id}_${s.groupCode}`}
-                      className={`rounded-xl border px-3 py-2 flex items-center justify-between text-xs ${subBg}`}
+                      className="rounded-xl px-3 py-2 flex items-center justify-between text-xs"
+                      style={subStyle}
                     >
                       <div>
                         <span className="font-semibold">{s.fullName}</span>{' '}
-                        <span className={muted}>({s.groupCode})</span>
+                        <span style={{ color: 'var(--text-secondary)' }}>({s.groupCode})</span>
                       </div>
                       <span
-                        className={`font-semibold tabular-nums ${
-                          s.isRisk ? 'text-rose-500' : 'text-emerald-500'
-                        }`}
+                        className="font-semibold tabular-nums"
+                        style={{ color: s.isRisk ? 'var(--danger)' : 'var(--success)' }}
                       >
-                        {s.ratingPct}%
+                        {s.ratingPct > 0 ? `${s.ratingPct}%` : '—'}
                       </span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p className={`text-xs ${muted}`}>O&apos;quvchilar hali yo&apos;q.</p>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  O&apos;quvchilar hali yo&apos;q.
+                </p>
               )}
             </div>
           </aside>
+        </div>
+      )}
+
+      {/* Edit Teacher Modal (including Share %) */}
+      {editTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditTarget(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl p-5" style={cardStyle}>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-semibold">Ustozni tahrirlash</h2>
+              <button type="button" onClick={() => setEditTarget(null)} aria-label="Yopish">
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEdit} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">To&apos;liq ism</label>
+                <input
+                  type="text"
+                  required
+                  value={editForm.fullName || ''}
+                  onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
+                  className="w-full h-10 px-3 rounded-xl text-sm"
+                  style={subStyle}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Telefon</label>
+                  <input
+                    type="tel"
+                    value={editForm.phone || ''}
+                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={subStyle}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Ulush foizi (%)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={editForm.salarySharePct ?? '50'}
+                    onChange={(e) => setEditForm({ ...editForm, salarySharePct: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                    style={subStyle}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Rol</label>
+                <Select
+                  value={editForm.role || 'main_teacher'}
+                  onChange={(v) => setEditForm({ ...editForm, role: v })}
+                  options={ROLE_OPTIONS}
+                  fullWidth
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editForm.isActive)}
+                  onChange={(e) => setEditForm({ ...editForm, isActive: e.target.checked })}
+                />
+                <span>Faol ustoz</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditTarget(null)}
+                  className="h-9 px-4 rounded-xl text-xs font-medium"
+                  style={subStyle}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {savingEdit && <Loader2 size={14} className="animate-spin" />}
+                  <span>Saqlash</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 
@@ -329,7 +517,7 @@ export default function ReceptionTeachersPage() {
             if (e.target === e.currentTarget) setCreateOpen(false);
           }}
         >
-          <div className={`w-full max-w-md rounded-2xl border p-5 ${cardClass}`}>
+          <div className="w-full max-w-md rounded-2xl p-5" style={cardStyle}>
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-semibold">
                 {createdResult ? "Kirish ma'lumotlari tayyor" : "Yangi o'qituvchi kabineti"}
@@ -341,19 +529,19 @@ export default function ReceptionTeachersPage() {
 
             {createdResult ? (
               <div className="space-y-4">
-                <div className={`rounded-xl border p-4 space-y-2 ${subBg}`}>
+                <div className="rounded-xl p-4 space-y-2" style={subStyle}>
                   <div className="flex justify-between text-sm">
-                    <span className={muted}>Ustoz:</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>Ustoz:</span>
                     <span className="font-semibold">{createdResult.teacher?.fullName}</span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className={muted}>ID raqami:</span>
-                    <span className="font-mono font-bold text-blue-500">
+                    <span style={{ color: 'var(--text-secondary)' }}>ID raqami:</span>
+                    <span className="font-mono font-bold" style={{ color: 'var(--accent-primary)' }}>
                       {createdResult.credentials?.displayCode}
                     </span>
                   </div>
                   <div className="flex justify-between text-sm">
-                    <span className={muted}>Parol:</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>Parol:</span>
                     <span className="font-mono font-bold">{createdResult.credentials?.password}</span>
                   </div>
                 </div>
@@ -361,17 +549,17 @@ export default function ReceptionTeachersPage() {
                   <button
                     type="button"
                     onClick={() => copyCreds(createdResult.credentials)}
-                    className={`h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-                      isDark ? 'border-white/[0.1] text-slate-200' : 'border-slate-200 text-slate-700'
-                    }`}
+                    className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                    style={subStyle}
                   >
-                    {copied ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                    {copied ? <Check size={13} style={{ color: 'var(--success)' }} /> : <Copy size={13} />}
                     <span>{copied ? 'Nusxalandi' : 'Nusxalash'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setCreateOpen(false)}
-                    className="h-9 px-5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold"
+                    className="h-9 px-5 rounded-xl text-white text-xs font-semibold"
+                    style={{ background: 'var(--accent-primary)' }}
                   >
                     Tayyor
                   </button>
@@ -387,19 +575,35 @@ export default function ReceptionTeachersPage() {
                     value={form.fullName}
                     onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                     placeholder="Ism Familiya"
-                    className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={subStyle}
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Telefon raqami *</label>
-                  <input
-                    type="tel"
-                    required
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder="+998 90 123 45 67"
-                    className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
-                  />
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Telefon raqami *</label>
+                    <input
+                      type="tel"
+                      required
+                      value={form.phone}
+                      onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                      placeholder="+998 90 123 45 67"
+                      className="w-full h-10 px-3 rounded-xl text-sm"
+                      style={subStyle}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Ulush foizi (%)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={form.salarySharePct}
+                      onChange={(e) => setForm({ ...form, salarySharePct: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                      style={subStyle}
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Rol</label>
@@ -416,10 +620,11 @@ export default function ReceptionTeachersPage() {
                     type="text"
                     value={form.branchName}
                     onChange={(e) => setForm({ ...form, branchName: e.target.value })}
-                    className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={subStyle}
                   />
                 </div>
-                <label className="flex items-center gap-2 text-xs pt-1">
+                <label className="flex items-center gap-2 text-xs pt-1 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.sendSms}
@@ -431,16 +636,16 @@ export default function ReceptionTeachersPage() {
                   <button
                     type="button"
                     onClick={() => setCreateOpen(false)}
-                    className={`h-9 px-4 rounded-xl border text-xs font-medium ${
-                      isDark ? 'border-white/[0.1] text-slate-300' : 'border-slate-200 text-slate-700'
-                    }`}
+                    className="h-9 px-4 rounded-xl text-xs font-medium"
+                    style={subStyle}
                   >
                     Bekor qilish
                   </button>
                   <button
                     type="submit"
                     disabled={creating}
-                    className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    style={{ background: 'var(--accent-primary)' }}
                   >
                     {creating && <Loader2 size={14} className="animate-spin" />}
                     <span>Yaratish</span>

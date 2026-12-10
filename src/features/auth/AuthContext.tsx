@@ -29,6 +29,43 @@ export interface AuthUser {
   uiLanguage?: string;
 }
 
+const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuidLike(value: unknown): boolean {
+  return UUID_LIKE_RE.test(String(value || '').trim());
+}
+
+export function formatRoleLabelUz(dbRole?: string | null, fallbackRole?: string | null): string {
+  const r = String(dbRole || fallbackRole || '').trim().toLowerCase();
+  if (r === 'director' || r === 'direktor') return 'Direktor';
+  if (r === 'admin' || r === 'administrator' || r === 'super_admin' || r === 'owner') return 'Admin';
+  if (r === 'reception' || r === 'qabulxona') return 'Qabulxona';
+  if (r === 'support_teacher' || r.includes('support') || r.includes('yordamchi')) {
+    return 'Support ustoz';
+  }
+  if (r === 'student' || r === "o'quvchi" || r === 'oquvchi') return "O'quvchi";
+  if (r === 'parent' || r === 'ota-ona') return 'Ota-ona';
+  return "O'qituvchi";
+}
+
+export function formatSafeDisplayId(
+  rawId?: string | null,
+  dbRole?: string | null,
+  phone?: string | null
+): string {
+  const candidate = String(rawId || '').trim();
+  if (candidate && !isUuidLike(candidate)) return candidate;
+  const cleanPhone = String(phone || '').trim();
+  if (cleanPhone && !isUuidLike(cleanPhone)) return cleanPhone;
+  const r = String(dbRole || '').trim().toLowerCase();
+  if (r === 'director') return 'DIR-01';
+  if (r === 'admin' || r === 'super_admin' || r === 'owner') return 'ADM-01';
+  if (r === 'reception') return 'REC-01';
+  if (r === 'support_teacher') return 'SP-01';
+  if (r === 'student') return 'S-01';
+  return 'T-01';
+}
+
 export function getDefaultHomeRoute(user: Partial<AuthUser> | null | undefined): string {
   if (!user) return '/login';
   const explicit = String(user.redirectPath || '').trim();
@@ -94,33 +131,38 @@ export function detectClientAppMode(): 'web_desktop' | 'web_mobile' {
 }
 
 function normalizeAuthUser(raw: any): AuthUser {
-  const id = String(raw?.id || raw?.display_code || '').trim();
+  const rawId = String(raw?.id || raw?.display_code || '').trim();
   const uuid = String(raw?.uuid || raw?.user_id || '').trim();
   const dbRole = String(raw?.dbRole || raw?.db_role || raw?.rawRole || '').trim().toLowerCase();
   const roleStr = String(raw?.role || "O'qituvchi");
+  const roleLow = roleStr.toLowerCase();
   const inferredDbRole =
     dbRole ||
-    (roleStr.toLowerCase() === 'student' || roleStr.toLowerCase().includes("o'quvchi")
+    (roleLow === 'student' || roleLow.includes("o'quvchi")
       ? 'student'
-      : roleStr.toLowerCase() === 'reception'
+      : roleLow === 'reception' || roleLow === 'qabulxona'
         ? 'reception'
-        : roleStr.toLowerCase() === 'admin' || roleStr.toLowerCase() === 'director'
-          ? roleStr.toLowerCase()
-          : roleStr.toLowerCase().includes('support') || roleStr.toLowerCase().includes('yordamchi')
-            ? 'support_teacher'
-            : 'main_teacher');
+        : roleLow === 'director' || roleLow === 'direktor'
+          ? 'director'
+          : roleLow === 'admin' || roleLow === 'administrator' || roleLow === 'super_admin' || roleLow === 'owner'
+            ? 'admin'
+            : roleLow.includes('support') || roleLow.includes('yordamchi')
+              ? 'support_teacher'
+              : 'main_teacher');
+  const safeId = formatSafeDisplayId(rawId, inferredDbRole, raw?.phone);
+  const displayRole = formatRoleLabelUz(inferredDbRole, roleStr);
   const portalType: 'student' | 'staff' =
     raw?.portalType === 'student' || inferredDbRole === 'student' ? 'student' : 'staff';
   const redirectPath =
     String(raw?.redirectPath || '').trim() ||
-    getDefaultHomeRoute({ dbRole: inferredDbRole, role: roleStr });
+    getDefaultHomeRoute({ dbRole: inferredDbRole, role: displayRole });
 
   return {
-    id,
+    id: safeId,
     uuid,
-    name: String(raw?.name || raw?.full_name || "O'qituvchi"),
+    name: String(raw?.name || raw?.full_name || displayRole),
     phone: String(raw?.phone || ''),
-    role: roleStr,
+    role: displayRole,
     dbRole: inferredDbRole,
     portalType,
     redirectPath,

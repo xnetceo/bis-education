@@ -900,6 +900,37 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         ADD COLUMN IF NOT EXISTS mastery_after_pct INT,
         ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
         ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
+      `CREATE TABLE IF NOT EXISTS public.trial_lessons (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_name TEXT NOT NULL,
+        student_phone TEXT DEFAULT '',
+        parent_name TEXT DEFAULT '',
+        parent_phone TEXT DEFAULT '',
+        student_user_id UUID,
+        teacher_id UUID,
+        group_id UUID,
+        trial_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        trial_time VARCHAR(20) NOT NULL DEFAULT '14:00',
+        attended_trial BOOLEAN DEFAULT NULL,
+        test_score INT,
+        assessed_level VARCHAR(60) DEFAULT '',
+        teacher_feedback TEXT DEFAULT '',
+        attended_next_lesson BOOLEAN DEFAULT NULL,
+        contacted BOOLEAN NOT NULL DEFAULT FALSE,
+        contacted_at TIMESTAMPTZ,
+        contact_note TEXT DEFAULT '',
+        status VARCHAR(32) NOT NULL DEFAULT 'scheduled',
+        created_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS student_description TEXT DEFAULT ''`,
+      `ALTER TABLE public.group_enrollments
+        ADD COLUMN IF NOT EXISTS enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        ADD COLUMN IF NOT EXISTS is_red_list BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS red_list_reason TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS student_note TEXT DEFAULT ''`,
     ];
     for (const stmt of statements) {
       try {

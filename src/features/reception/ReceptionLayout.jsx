@@ -1,467 +1,850 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
+  MessageSquare,
   PhoneCall,
+  CalendarCheck,
   Users,
-  GraduationCap,
   Layers,
+  GraduationCap,
+  BookOpen,
+  Wallet,
   Headphones,
   MessageSquareText,
   Sparkles,
+  Search,
+  Plus,
   Sun,
   Moon,
   LogOut,
-  Search,
-  Plus,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Menu,
-  X,
+  ChevronLeft,
+  ChevronRight,
   ArrowUpRight,
+  MoreHorizontal,
+  X,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
-import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
+import {
+  useAuth,
+  formatRoleLabelUz,
+  formatSafeDisplayId,
+} from '../auth/AuthContext';
+import { usePlatform } from '../platform/PlatformContext';
 import receptionApi from '../../services/receptionApi';
 import ReceptionAiPanel from './ReceptionAiPanel';
 
+const NAV_GROUPS = [
+  {
+    section: 'ASOSIY',
+    items: [
+      { to: '/reception/dashboard', label: 'Boshqaruv', icon: LayoutDashboard },
+      { to: '/reception/messages', label: 'Xabarlar', icon: MessageSquare, badgeKey: 'messages' },
+      { to: '/reception/calls', label: "Qo'ng'iroqlar", icon: PhoneCall, badgeKey: 'calls' },
+      { to: '/reception/trials', label: 'Sinov darslari', icon: CalendarCheck, badgeKey: 'trials' },
+    ],
+  },
+  {
+    section: "O'QUV JARAYONI",
+    items: [
+      { to: '/reception/students', label: "O'quvchilar", icon: Users },
+      { to: '/reception/groups', label: 'Guruhlar', icon: Layers },
+      { to: '/reception/teachers', label: 'Ustozlar', icon: GraduationCap },
+      { to: '/reception/library', label: 'Kutubxona', icon: BookOpen },
+    ],
+  },
+  {
+    section: 'MOLIYA VA NAZORAT',
+    items: [
+      { to: '/reception/finance', label: 'Moliya va Oylik', icon: Wallet },
+      { to: '/reception/tickets', label: 'Shikoyat & Support', icon: Headphones },
+      { to: '/reception/sms', label: 'SMS & Kirish', icon: MessageSquareText },
+    ],
+  },
+];
+
+const SCREEN_TITLES = {
+  '/reception/dashboard': 'Boshqaruv markazi',
+  '/reception/messages': 'Xabarlar',
+  '/reception/calls': "Qo'ng'iroq navbati",
+  '/reception/trials': 'Sinov darslari',
+  '/reception/students': "O'quvchilar",
+  '/reception/groups': 'Guruhlar',
+  '/reception/teachers': 'Ustozlar',
+  '/reception/library': 'Markaz kutubxonasi',
+  '/reception/finance': 'Moliya va Oylik',
+  '/reception/tickets': 'Shikoyat va Support',
+  '/reception/sms': 'SMS va Kirish',
+};
+
+function getInitials(name, fallback = 'B') {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return fallback;
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
+
+function compactName(name) {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Qabulxona';
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[1][0]?.toUpperCase() || ''}.`;
+}
+
 export default function ReceptionLayout() {
-  const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const { user, logout } = useAuth();
+  const platform = usePlatform();
   const navigate = useNavigate();
   const location = useLocation();
+  const railRef = useRef(null);
 
-  const [collapsed, setCollapsed] = useState(false);
+  const [railExpanded, setRailExpanded] = useState(() => {
+    try {
+      const saved = localStorage.getItem('blue_reception_rail_expanded');
+      if (saved === '0') return false;
+      return true;
+    } catch {
+      return true;
+    }
+  });
   const [aiOpen, setAiOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [globalSearch, setGlobalSearch] = useState('');
-  const [badges, setBadges] = useState({ unexcused: 0, tickets: 0 });
+  const [unexcusedCount, setUnexcusedCount] = useState(0);
+  const [uncontactedTrialsCount, setUncontactedTrialsCount] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
 
+  const isChatRoute = location.pathname === '/reception/messages';
+  const dbRole = String(user?.dbRole || '').toLowerCase();
+  const canOpenTeacherPanel = ['director', 'admin', 'super_admin', 'owner'].includes(dbRole);
+  const roleLabel = formatRoleLabelUz(user?.dbRole, user?.role);
+  const safeDisplayId = formatSafeDisplayId(user?.id, user?.dbRole, user?.phone);
+  const initials = getInitials(user?.name, 'B');
+
+  const unreadMessagesCount = useMemo(() => {
+    const meta = platform?.chatMeta || {};
+    return Object.values(meta).reduce((sum, m) => sum + (Number(m?.unreadCount) || 0), 0);
+  }, [platform?.chatMeta]);
+
+  const triggerRefresh = useCallback(() => {
+    setRefreshTick((t) => t + 1);
+  }, []);
+
+  const toggleRail = useCallback(() => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('blue_reception_rail_expanded', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Match AppLayout.jsx full-bleed chat mode behavior
+  useEffect(() => {
+    document.body.classList.toggle('in-chat-mode', isChatRoute);
+    return () => {
+      document.body.classList.remove('in-chat-mode');
+    };
+  }, [isChatRoute]);
+
+  // Keep badges fresh
   const loadBadges = useCallback(async () => {
     try {
-      const data = await receptionApi.getOverview();
-      if (data?.kpis) {
-        setBadges({
-          unexcused: Number(data.kpis.unexcusedCount || 0),
-          tickets: Number(data.kpis.openTicketsCount || 0),
-        });
-      }
+      const res = await receptionApi.getOverview();
+      setUnexcusedCount(Number(res?.kpis?.unexcusedCount || 0));
+      setUncontactedTrialsCount(Number(res?.kpis?.uncontactedTrialsCount || 0));
     } catch {
-      // keep existing badge values
+      // ignore background poll errors
     }
   }, []);
 
   useEffect(() => {
     loadBadges();
-  }, [loadBadges, refreshTick, location.pathname]);
+    const timer = setInterval(loadBadges, 60000);
+    return () => clearInterval(timer);
+  }, [loadBadges, refreshTick]);
 
-  const dbRole = String(user?.dbRole || user?.role || '').toLowerCase();
-  const canSwitchToTeacherPanel = ['admin', 'director', 'super_admin', 'owner'].includes(dbRole);
+  // ⌘K / Ctrl+K shortcut & Escape close
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setCmdOpen(false);
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
-  const navSections = [
-    {
-      heading: 'ASOSIY',
-      items: [
-        { to: '/reception/dashboard', label: 'Boshqaruv', icon: LayoutDashboard },
-        {
-          to: '/reception/calls',
-          label: "Qo'ng'iroq navbati",
-          icon: PhoneCall,
-          badge: badges.unexcused,
-          badgeTone: 'danger',
-        },
-      ],
+  // Click empty space inside sidebar toggles rail just like AppLayout.jsx
+  const handleSidebarEmptySpaceClick = useCallback(
+    (e) => {
+      if (e.target.closest('button, a, input, [role="button"]')) return;
+      toggleRail();
     },
-    {
-      heading: 'BOSHQARUV',
-      items: [
-        { to: '/reception/students', label: "O'quvchilar", icon: Users },
-        { to: '/reception/teachers', label: 'Ustozlar', icon: GraduationCap },
-        { to: '/reception/groups', label: 'Guruhlar', icon: Layers },
-        {
-          to: '/reception/tickets',
-          label: 'Shikoyat & Support',
-          icon: Headphones,
-          badge: badges.tickets,
-          badgeTone: 'amber',
-        },
-      ],
-    },
-    {
-      heading: 'TIZIM',
-      items: [{ to: '/reception/sms', label: 'SMS jurnali', icon: MessageSquareText }],
-    },
-  ];
+    [toggleRail]
+  );
 
-  const handleGlobalSearchSubmit = (e) => {
-    e.preventDefault();
-    const q = globalSearch.trim();
-    if (!q) return;
-    navigate(`/reception/students?q=${encodeURIComponent(q)}`);
-  };
+  // Clicking outside expanded rail on narrower desktops collapses it cleanly if <= 1180px
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (!railExpanded || window.innerWidth > 1180) return;
+      if (railRef.current && !railRef.current.contains(e.target)) {
+        setRailExpanded(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [railExpanded]);
 
   const handleLogout = async () => {
     await logout();
     navigate('/login', { replace: true });
   };
 
-  const canvasBg = isDark ? 'bg-[#060A14] text-slate-100' : 'bg-[#F8FAFC] text-slate-900';
-  const surfaceBg = isDark
-    ? 'bg-[#0E1525] border-white/[0.08]'
-    : 'bg-white border-slate-200';
-  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+  const pageTitle = SCREEN_TITLES[location.pathname] || 'Boshqaruv markazi';
+
+  const allNavItems = useMemo(
+    () => NAV_GROUPS.flatMap((g) => g.items.map((item) => ({ ...item, section: g.section }))),
+    []
+  );
+
+  const filteredCmdItems = useMemo(() => {
+    const q = cmdQuery.trim().toLowerCase();
+    const quickActions = [
+      { to: '/reception/students?new=1', label: "+ Yangi o'quvchi qo'shish", section: 'TEZKOR', icon: Plus },
+      { to: '/reception/trials?new=1', label: '+ Yangi sinov darsi belgilash', section: 'TEZKOR', icon: CalendarCheck },
+      { to: '/reception/finance?pay=1', label: "+ To'lov qabul qilish", section: 'TEZKOR', icon: Wallet },
+    ];
+    const pool = [...allNavItems, ...quickActions];
+    if (!q) return pool;
+    return pool.filter((item) => item.label.toLowerCase().includes(q) || item.section.toLowerCase().includes(q));
+  }, [allNavItems, cmdQuery]);
+
+  const getBadgeCount = (badgeKey) => {
+    if (badgeKey === 'messages') return unreadMessagesCount;
+    if (badgeKey === 'calls') return unexcusedCount;
+    if (badgeKey === 'trials') return uncontactedTrialsCount;
+    return 0;
+  };
 
   return (
-    <div className={`min-h-screen flex ${canvasBg}`} data-testid="reception-layout">
-      {/* Desktop collapsible sidebar */}
+    <div className="app-shell" data-testid="reception-layout">
+      {/* Desktop Rail Sidebar — 1:1 with AppLayout.jsx */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 border-r transition-[width] duration-200 sticky top-0 h-screen ${surfaceBg} ${
-          collapsed ? 'w-[64px]' : 'w-[248px]'
-        }`}
+        ref={railRef}
+        className={`bis-rail-sidebar ${railExpanded ? 'is-expanded' : ''}`}
+        id="desktopSidebar"
+        onClick={handleSidebarEmptySpaceClick}
+        aria-label="Qabulxona navigatsiyasi"
       >
-        {/* Brand Header */}
-        <div
-          className={`h-16 px-3.5 border-b flex items-center justify-between gap-2 ${
-            isDark ? 'border-white/[0.08]' : 'border-slate-200'
-          }`}
+        <button
+          type="button"
+          className="bis-rail-edge-toggle"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleRail();
+          }}
+          aria-label={railExpanded ? "Panelni yig'ish" : 'Panelni yoyish'}
+          title={railExpanded ? "Panelni yig'ish" : 'Panelni yoyish'}
         >
-          <Link to="/reception/dashboard" className="inline-flex items-center gap-2 min-w-0">
-            <BlueLogo size={28} textSize={19} showText={!collapsed} tone={isDark ? 'light' : 'dark'} />
-            {!collapsed && (
-              <span
-                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
-                  isDark
-                    ? 'bg-blue-500/12 border-blue-500/25 text-blue-300'
-                    : 'bg-blue-50 border-blue-200 text-blue-700'
-                }`}
-              >
-                Reception
-              </span>
-            )}
-          </Link>
+          {railExpanded ? (
+            <ChevronLeft size={13} strokeWidth={2} />
+          ) : (
+            <ChevronRight size={13} strokeWidth={2} />
+          )}
+        </button>
+
+        {/* Brand Header — 1:1 with AppLayout.jsx */}
+        <div className="bis-rail-header">
           <button
             type="button"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? 'Yon panelni kengaytirish' : "Yon panelni yig'ish"}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              isDark ? 'text-slate-400 hover:bg-white/[0.06] hover:text-white' : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900'
-            }`}
+            className="bis-rail-brand"
+            onClick={() => navigate('/reception/dashboard')}
+            title="Blue Qabulxona"
           >
-            {collapsed ? <PanelLeftOpen size={15} strokeWidth={1.7} /> : <PanelLeftClose size={15} strokeWidth={1.7} />}
+            <span className="bis-rail-brand-mark">
+              <BlueLogo size={26} showText={false} />
+            </span>
+            {railExpanded && (
+              <span className="bis-rail-brand-copy">
+                <span className="bis-rail-brand-title">Blue</span>
+                <span className="bis-rail-brand-sub">{roleLabel}</span>
+              </span>
+            )}
           </button>
         </div>
 
-        {/* Navigation Sections */}
-        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5" aria-label="Reception navigatsiya">
-          {navSections.map((section) => (
-            <div key={section.heading}>
-              {!collapsed && (
-                <div className={`px-2.5 mb-1.5 text-[10.5px] font-semibold tracking-wider ${mutedText}`}>
-                  {section.heading}
+        {/* Scrollable Rail Nav */}
+        <div className="bis-rail-viewport">
+          <div className="bis-rail-track">
+            <div className="bis-rail-pane">
+              <div className="bis-rail-scroll">
+                {/* Blue AI Button */}
+                <div className="bis-rail-agent-slot">
+                  <button
+                    type="button"
+                    className={`bis-rail-agent-btn ${aiOpen ? 'is-active' : ''}`}
+                    onClick={() => setAiOpen(true)}
+                    title="Blue AI Yordamchi"
+                    data-testid="reception-ai-trigger"
+                  >
+                    <span className="bis-rail-agent-icon">
+                      <Sparkles size={16} strokeWidth={1.65} />
+                    </span>
+                    <span className="bis-rail-agent-label">Blue AI</span>
+                  </button>
                 </div>
-              )}
-              <div className="space-y-0.5">
-                {section.items.map((item) => {
-                  const Icon = item.icon;
-                  return (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      title={collapsed ? item.label : undefined}
-                      className={({ isActive }) =>
-                        `flex items-center justify-between gap-2.5 px-2.5 h-10 rounded-xl text-[13.5px] font-medium transition-colors ${
-                          isActive
-                            ? isDark
-                              ? 'bg-blue-600/18 text-blue-300'
-                              : 'bg-blue-50 text-blue-700'
-                            : isDark
-                              ? 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
-                              : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                        }`
-                      }
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon size={18} strokeWidth={1.65} className="shrink-0" />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
-                      </span>
-                      {!collapsed && item.badge > 0 && (
-                        <span
-                          className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums shrink-0 ${
-                            item.badgeTone === 'danger'
-                              ? isDark
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : 'bg-rose-100 text-rose-700'
-                              : isDark
-                                ? 'bg-amber-500/20 text-amber-300'
-                                : 'bg-amber-100 text-amber-700'
-                          }`}
-                        >
-                          {item.badge}
+
+                {NAV_GROUPS.map((group, gIdx) => (
+                  <React.Fragment key={group.section}>
+                    {gIdx > 0 && <div className="bis-rail-divider" />}
+                    <div className="bis-rail-section-label">{group.section}</div>
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = location.pathname === item.to;
+                      const badge = getBadgeCount(item.badgeKey);
+                      return (
+                        <div className="bis-rail-item-wrap" key={item.to}>
+                          <button
+                            type="button"
+                            onClick={() => navigate(item.to)}
+                            className={`bis-rail-item ${active ? 'is-active' : ''}`}
+                            title={item.label}
+                            data-testid={`reception-nav-${item.to.split('/').pop()}`}
+                          >
+                            <span className="bis-rail-item-icon">
+                              <Icon size={17} strokeWidth={1.65} />
+                              {!railExpanded && badge > 0 && (
+                                <span
+                                  className="absolute -top-1 -right-1 w-2 h-2 rounded-full"
+                                  style={{
+                                    background:
+                                      item.badgeKey === 'calls' ? 'var(--danger)' : 'var(--accent-primary)',
+                                  }}
+                                />
+                              )}
+                            </span>
+                            <span className="bis-rail-item-label">{item.label}</span>
+                            {railExpanded && badge > 0 && (
+                              <span
+                                className="ml-auto px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums"
+                                style={{
+                                  background:
+                                    item.badgeKey === 'calls'
+                                      ? 'var(--danger-soft)'
+                                      : 'var(--accent-soft)',
+                                  color:
+                                    item.badgeKey === 'calls'
+                                      ? 'var(--danger)'
+                                      : 'var(--accent-primary)',
+                                }}
+                              >
+                                {badge}
+                              </span>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+
+                {canOpenTeacherPanel && (
+                  <>
+                    <div className="bis-rail-divider" />
+                    <div className="bis-rail-item-wrap">
+                      <button
+                        type="button"
+                        onClick={() => navigate('/app/home')}
+                        className="bis-rail-item"
+                        title="Ustoz paneliga o'tish"
+                      >
+                        <span className="bis-rail-item-icon">
+                          <ArrowUpRight size={17} strokeWidth={1.65} />
                         </span>
-                      )}
-                    </NavLink>
-                  );
-                })}
+                        <span className="bis-rail-item-label">Ustoz paneli</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
-          ))}
-        </nav>
+          </div>
+        </div>
 
-        {/* Bottom Switch + Profile */}
-        <div
-          className={`p-3 border-t space-y-2 ${
-            isDark ? 'border-white/[0.08]' : 'border-slate-200'
-          }`}
-        >
-          {canSwitchToTeacherPanel && !collapsed && (
-            <Link
-              to="/app/home"
-              className={`w-full h-9 px-3 rounded-xl border text-xs font-medium flex items-center justify-between transition-colors ${
-                isDark
-                  ? 'border-white/[0.09] text-slate-200 hover:bg-white/[0.05]'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              <span>Ustoz paneli</span>
-              <ArrowUpRight size={14} strokeWidth={1.8} />
-            </Link>
-          )}
-          <div className="flex items-center justify-between gap-2 px-1">
-            {!collapsed && (
-              <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{user?.name || 'Reception'}</div>
-                <div className={`text-[11px] truncate ${mutedText}`}>{user?.id || 'Staff'}</div>
+        {/* Footer — Profile + Theme + Logout (1:1 with AppLayout.jsx) */}
+        <div className="bis-rail-footer">
+          <div className="bis-rail-footer-inner">
+            {railExpanded ? (
+              <>
+                <button
+                  type="button"
+                  className="bis-rail-profile-trigger"
+                  onClick={() => navigate('/reception/dashboard')}
+                  title={`${user?.name || roleLabel} (${safeDisplayId})`}
+                >
+                  <span className="bis-rail-avatar-wrap">
+                    {user?.avatar ? (
+                      <img
+                        src={user.avatar}
+                        alt={user.name || roleLabel}
+                        className="bis-rail-avatar-img"
+                      />
+                    ) : (
+                      <span className="bis-rail-avatar-initials">{initials}</span>
+                    )}
+                    <span className="bis-rail-online-dot" aria-hidden="true" />
+                  </span>
+                  <span className="bis-rail-profile-meta">
+                    <span className="bis-rail-profile-name">{compactName(user?.name)}</span>
+                    <span className="bis-rail-profile-id tabular-nums">
+                      {roleLabel} • {safeDisplayId}
+                    </span>
+                  </span>
+                </button>
+
+                <div className="bis-rail-footer-actions">
+                  <button
+                    type="button"
+                    className="bis-rail-footer-icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleTheme();
+                    }}
+                    aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+                    title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+                  >
+                    {isDark ? <Sun size={15} strokeWidth={1.65} /> : <Moon size={15} strokeWidth={1.65} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="bis-rail-footer-icon-btn is-danger"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleLogout();
+                    }}
+                    aria-label="Chiqish"
+                    title="Chiqish"
+                  >
+                    <LogOut size={15} strokeWidth={1.65} />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="bis-rail-item-wrap">
+                <button
+                  type="button"
+                  className="bis-rail-avatar-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleRail();
+                  }}
+                  title={`${user?.name || roleLabel} • ${roleLabel}`}
+                  aria-label="Profil"
+                >
+                  <span className="bis-rail-avatar-wrap">
+                    {user?.avatar ? (
+                      <img
+                        src={user.avatar}
+                        alt={user.name || roleLabel}
+                        className="bis-rail-avatar-img"
+                      />
+                    ) : (
+                      <span className="bis-rail-avatar-initials">{initials}</span>
+                    )}
+                    <span className="bis-rail-online-dot" aria-hidden="true" />
+                  </span>
+                </button>
               </div>
             )}
-            <button
-              type="button"
-              onClick={handleLogout}
-              title="Chiqish"
-              aria-label="Chiqish"
-              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                isDark ? 'text-slate-400 hover:bg-rose-500/15 hover:text-rose-300' : 'text-slate-500 hover:bg-rose-50 hover:text-rose-600'
-              }`}
-            >
-              <LogOut size={16} strokeWidth={1.7} />
-            </button>
           </div>
         </div>
       </aside>
 
-      {/* Main workspace */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top bar */}
-        <header
-          className={`sticky top-0 z-30 h-16 border-b px-4 lg:px-6 flex items-center justify-between gap-3 ${surfaceBg}`}
-        >
-          <div className="flex items-center gap-3 min-w-0 flex-1">
-            <Link to="/reception/dashboard" className="lg:hidden inline-flex items-center gap-2 shrink-0">
-              <BlueLogo size={26} textSize={18} tone={isDark ? 'light' : 'dark'} />
-            </Link>
-
-            <form
-              onSubmit={handleGlobalSearchSubmit}
-              className="hidden sm:flex items-center relative max-w-md w-full"
-            >
-              <Search
-                size={15}
-                strokeWidth={1.75}
-                className={`absolute left-3 pointer-events-none ${mutedText}`}
-              />
-              <input
-                type="text"
-                value={globalSearch}
-                onChange={(e) => setGlobalSearch(e.target.value)}
-                placeholder="O'quvchi, telefon yoki ID qidirish..."
-                className={`w-full h-9 pl-9 pr-3 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
-                  isDark
-                    ? 'bg-[#060A14] border-white/[0.09] text-white placeholder:text-slate-400'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-500'
-                }`}
-              />
-            </form>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+      {/* Main Workspace */}
+      <div className="workspace-wrap">
+        {/* Top Header — 1:1 with AppLayout.jsx */}
+        <header className="top-header">
+          <div className="header-left-context min-w-0">
             <button
               type="button"
-              id="btnReceptionNewStudent"
-              onClick={() => navigate('/reception/students?new=1')}
-              className="h-9 px-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="header-mobile-brand"
+              onClick={() => navigate('/reception/dashboard')}
+              aria-label="Blue — Boshqaruv"
             >
-              <Plus size={15} strokeWidth={2.2} />
-              <span className="hidden sm:inline">Yangi o&apos;quvchi</span>
-              <span className="sm:hidden">Yangi</span>
+              <BlueLogo size={24} showText={false} />
+            </button>
+            <span className="header-section-breadcrumb truncate text-[15px] sm:text-[16px]">
+              {pageTitle}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCmdOpen(true)}
+              className="hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-lg text-xs transition-colors ml-2 shrink-0"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-secondary)',
+              }}
+              title="Tezkor qidiruv (Ctrl+K)"
+            >
+              <Search size={13} strokeWidth={1.7} />
+              <span>Qidirish...</span>
+              <kbd
+                className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono"
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-tertiary)',
+                }}
+              >
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+
+          <div className="header-actions shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('/reception/trials?new=1')}
+              className="hidden lg:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium transition-colors"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <Plus size={14} strokeWidth={1.85} />
+              <span>Sinov darsi</span>
             </button>
 
             <button
               type="button"
-              id="btnReceptionOpenAi"
-              onClick={() => setAiOpen(true)}
-              className={`h-9 px-3 rounded-xl border text-xs sm:text-[13px] font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                isDark
-                  ? 'bg-blue-500/12 border-blue-500/30 text-blue-300 hover:bg-blue-500/20'
-                  : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
-              }`}
+              onClick={() => navigate('/reception/students?new=1')}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold text-white transition-colors"
+              style={{ background: 'var(--accent-primary)' }}
             >
-              <Sparkles size={15} strokeWidth={1.75} />
-              <span>Blue AI</span>
+              <Plus size={14} strokeWidth={2} />
+              <span className="hidden sm:inline">Yangi o&apos;quvchi</span>
+              <span className="sm:hidden">Qo&apos;shish</span>
             </button>
 
             <button
               type="button"
               onClick={toggleTheme}
-              aria-label="Kun va Tun rejimi"
-              className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
-                isDark
-                  ? 'border-white/[0.09] text-slate-200 hover:bg-white/[0.06]'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              className="theme-switch-pill hidden sm:inline-flex"
+              id="btnReceptionThemeToggle"
+              title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+              aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
             >
-              {isDark ? <Sun size={16} strokeWidth={1.7} /> : <Moon size={16} strokeWidth={1.7} />}
+              {isDark ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
+              <span>{isDark ? 'Kun' : 'Tun'}</span>
             </button>
 
             <button
               type="button"
-              onClick={handleLogout}
-              aria-label="Chiqish"
-              className={`lg:hidden w-9 h-9 rounded-xl border flex items-center justify-center transition-colors ${
-                isDark
-                  ? 'border-white/[0.09] text-slate-300 hover:bg-white/[0.06]'
-                  : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              onClick={() => navigate('/reception/messages')}
+              className="header-icon-btn relative"
+              title="Xabarlar"
+              aria-label="Xabarlar"
             >
-              <LogOut size={16} strokeWidth={1.7} />
+              <MessageSquare size={16} strokeWidth={1.65} />
+              {unreadMessagesCount > 0 && (
+                <span
+                  className="absolute top-1 right-1 w-2 h-2 rounded-full"
+                  style={{ background: 'var(--accent-primary)' }}
+                />
+              )}
+            </button>
+
+            {/* Profile chip — 1:1 with AppLayout.jsx, zero UUID, accurate Uzbek role */}
+            <button
+              type="button"
+              className="header-teacher-chip hidden md:inline-flex"
+              onClick={() => navigate('/reception/dashboard')}
+              title={`${user?.name || roleLabel} • ${safeDisplayId}`}
+            >
+              {user?.avatar ? (
+                <img
+                  src={user.avatar}
+                  alt={user.name || roleLabel}
+                  width="30"
+                  height="30"
+                />
+              ) : (
+                <span className="header-teacher-initials">{initials}</span>
+              )}
+              <div className="header-teacher-meta">
+                <span className="header-teacher-name">{user?.name || roleLabel}</span>
+                <span className="header-teacher-role tabular-nums">
+                  {roleLabel} • {safeDisplayId}
+                </span>
+              </div>
             </button>
           </div>
         </header>
 
-        {/* Page Content */}
-        <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 lg:px-6 py-5 pb-24 lg:pb-8 overflow-x-hidden">
-          <Outlet
-            context={{
-              openAi: () => setAiOpen(true),
-              refreshTick,
-              triggerRefresh: () => setRefreshTick((t) => t + 1),
-            }}
-          />
+        {/* Main Content Area */}
+        <main className={`main-stage ${isChatRoute ? 'p-0' : ''}`}>
+          <div className={isChatRoute ? 'h-full w-full' : 'max-w-[1440px] mx-auto w-full'}>
+            <Outlet
+              context={{
+                refreshTick,
+                triggerRefresh,
+                openAi: () => setAiOpen(true),
+              }}
+            />
+          </div>
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (5 clean, non-truncated buttons) */}
-      <nav
-        aria-label="Mobil navigatsiya"
-        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t grid grid-cols-5 px-1 ${surfaceBg}`}
-      >
+      {/* Mobile Bottom Navigation (390px — 1:1 with AppLayout.jsx mob-nav-btn, zero truncation) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobil navigatsiya">
         {[
-          { to: '/reception/dashboard', label: 'Asosiy', icon: LayoutDashboard },
-          { to: '/reception/calls', label: "Qo'ng'iroq", icon: PhoneCall, badge: badges.unexcused },
-          { to: '/reception/students', label: "O'quvchi", icon: Users },
-          { to: '/reception/teachers', label: 'Ustoz', icon: GraduationCap },
-        ].map((tab) => {
-          const Icon = tab.icon;
+          { to: '/reception/dashboard', label: 'Boshqaruv', icon: LayoutDashboard },
+          { to: '/reception/messages', label: 'Chat', icon: MessageSquare, badge: unreadMessagesCount },
+          { to: '/reception/trials', label: 'Sinovlar', icon: CalendarCheck, badge: uncontactedTrialsCount },
+          { to: '/reception/students', label: 'Talabalar', icon: Users },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = location.pathname === item.to;
           return (
-            <NavLink
-              key={tab.to}
-              to={tab.to}
-              className={({ isActive }) =>
-                `relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  isActive
-                    ? 'text-blue-500'
-                    : isDark
-                      ? 'text-slate-400'
-                      : 'text-slate-600'
-                }`
-              }
+            <button
+              key={item.to}
+              type="button"
+              onClick={() => navigate(item.to)}
+              className={`mob-nav-btn ${active ? 'active' : ''}`}
+              aria-current={active ? 'page' : undefined}
             >
-              <span className="relative">
-                <Icon size={19} strokeWidth={1.75} />
-                {tab.badge > 0 && (
-                  <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                    {tab.badge > 99 ? '99+' : tab.badge}
+              <span className="relative inline-flex items-center justify-center">
+                <Icon size={20} strokeWidth={1.75} />
+                {item.badge > 0 && (
+                  <span
+                    className="absolute -top-1 -right-2 min-w-[15px] h-[15px] px-1 rounded-full text-[9.5px] font-bold text-white inline-flex items-center justify-center tabular-nums"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    {item.badge > 9 ? '9+' : item.badge}
                   </span>
                 )}
               </span>
-              <span className="leading-none whitespace-nowrap">{tab.label}</span>
-            </NavLink>
+              <span>{item.label}</span>
+            </button>
           );
         })}
-
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
-            isDark ? 'text-slate-400' : 'text-slate-600'
-          }`}
+          className={`mob-nav-btn ${mobileMenuOpen ? 'active' : ''}`}
         >
-          <Menu size={19} strokeWidth={1.75} />
-          <span className="leading-none whitespace-nowrap">Menyu</span>
+          <span className="relative inline-flex items-center justify-center">
+            <MoreHorizontal size={20} strokeWidth={1.75} />
+          </span>
+          <span>Menyu</span>
         </button>
       </nav>
 
-      {/* Mobile "Menyu" Drawer */}
+      {/* Mobile Full Menu Sheet */}
       {mobileMenuOpen && (
         <div
-          className="lg:hidden fixed inset-0 z-50 bg-black/50 flex items-end"
+          className="fixed inset-0 z-50 bg-black/50 flex items-end md:hidden"
           onClick={(e) => {
             if (e.target === e.currentTarget) setMobileMenuOpen(false);
           }}
         >
-          <div className={`w-full rounded-t-2xl border-t p-5 space-y-2 ${surfaceBg}`}>
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-semibold">Qo&apos;shimcha bo&apos;limlar</span>
+          <div
+            className="w-full rounded-t-2xl p-5 max-h-[82vh] overflow-y-auto space-y-4"
+            style={{
+              background: 'var(--bg-card)',
+              borderTop: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="text-sm font-semibold">{user?.name || roleLabel}</div>
+                <div className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  {roleLabel} • {safeDisplayId}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 className="w-8 h-8 rounded-lg flex items-center justify-center"
                 aria-label="Yopish"
               >
-                <X size={18} />
+                <X size={17} />
               </button>
             </div>
-            {[
-              { to: '/reception/groups', label: 'Guruhlar', icon: Layers },
-              { to: '/reception/tickets', label: 'Shikoyat & Support', icon: Headphones },
-              { to: '/reception/sms', label: 'SMS jurnali', icon: MessageSquareText },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className={`flex items-center gap-3 px-3.5 h-11 rounded-xl text-sm font-medium ${
-                    isDark ? 'hover:bg-white/[0.06]' : 'hover:bg-slate-100'
-                  }`}
+
+            {NAV_GROUPS.map((group) => (
+              <div key={group.section} className="space-y-1.5">
+                <div
+                  className="text-[11px] font-semibold uppercase tracking-wider px-1"
+                  style={{ color: 'var(--text-tertiary)' }}
                 >
-                  <Icon size={18} strokeWidth={1.7} />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-            {canSwitchToTeacherPanel && (
-              <Link
-                to="/app/home"
-                onClick={() => setMobileMenuOpen(false)}
-                className={`flex items-center justify-between px-3.5 h-11 rounded-xl text-sm font-medium border ${
-                  isDark ? 'border-white/[0.08]' : 'border-slate-200'
-                }`}
+                  {group.section}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = location.pathname === item.to;
+                    return (
+                      <button
+                        key={item.to}
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          navigate(item.to);
+                        }}
+                        className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-left"
+                        style={{
+                          background: active ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                          color: active ? 'var(--accent-primary)' : 'var(--text-primary)',
+                          border: '1px solid var(--border-primary)',
+                        }}
+                      >
+                        <Icon size={15} strokeWidth={1.7} />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            <div className="flex items-center gap-2 pt-2">
+              {canOpenTeacherPanel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    navigate('/app/home');
+                  }}
+                  className="flex-1 h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <ArrowUpRight size={14} />
+                  <span>Ustoz paneli</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex-1 h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                style={{
+                  background: 'var(--danger-soft)',
+                  color: 'var(--danger)',
+                }}
               >
-                <span>Ustoz paneliga o&apos;tish</span>
-                <ArrowUpRight size={16} />
-              </Link>
-            )}
+                <LogOut size={14} />
+                <span>Chiqish</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Slide-over Blue Reception AI Panel */}
+      {/* Command Palette (⌘K) */}
+      {cmdOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-start justify-center pt-20 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCmdOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="flex items-center gap-2.5 px-4 py-3"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <Search size={15} style={{ color: 'var(--text-tertiary)' }} />
+              <input
+                type="text"
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Bo'lim yoki tezkor amalni qidiring..."
+                className="flex-1 bg-transparent text-sm outline-none"
+                style={{ color: 'var(--text-primary)' }}
+              />
+              <button
+                type="button"
+                onClick={() => setCmdOpen(false)}
+                className="p-1 rounded-md"
+                style={{ color: 'var(--text-tertiary)' }}
+                aria-label="Yopish"
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+              {filteredCmdItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={`${item.section}-${item.to}`}
+                    type="button"
+                    onClick={() => {
+                      setCmdOpen(false);
+                      setCmdQuery('');
+                      navigate(item.to);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-left text-xs font-medium transition-colors"
+                    style={{ color: 'var(--text-primary)' }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = 'var(--bg-hover)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = 'transparent';
+                    }}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon size={15} strokeWidth={1.65} style={{ color: 'var(--text-secondary)' }} />
+                      <span>{item.label}</span>
+                    </span>
+                    <span className="text-[10px] uppercase" style={{ color: 'var(--text-tertiary)' }}>
+                      {item.section}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blue Reception AI Drawer */}
       <ReceptionAiPanel
         open={aiOpen}
         onClose={() => setAiOpen(false)}
-        onDataChanged={() => setRefreshTick((t) => t + 1)}
+        onActionCompleted={triggerRefresh}
       />
     </div>
   );

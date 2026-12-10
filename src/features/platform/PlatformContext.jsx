@@ -131,7 +131,7 @@ export function PlatformProvider({ children }) {
   const navigate = useNavigate();
   const { user, isAuthenticated, accessToken, updateProfile, logout } = useAuth();
   const normalizedAuthRole = String(user?.dbRole || user?.role || '').trim().toLowerCase();
-  const isTeacherWorkspaceRole = !['student', 'reception'].includes(normalizedAuthRole);
+  const isTeacherWorkspaceRole = normalizedAuthRole !== 'student';
   const { privacyMode, togglePrivacy } = usePrivacy();
   const { toast } = useToast();
   const { isDark, setTheme } = useTheme();
@@ -1754,7 +1754,9 @@ export function PlatformProvider({ children }) {
         ...prev,
         [chatId]: { ...(prev[chatId] || { lastMessageTime: Date.now() }), unreadCount: 0 },
       }));
-      navigate('/app/messages');
+      const isInReception =
+        typeof window !== 'undefined' && window.location.pathname.startsWith('/reception');
+      navigate(isInReception ? '/reception/messages' : '/app/messages');
     },
     [navigate, rawGroups, staffUsers]
   );

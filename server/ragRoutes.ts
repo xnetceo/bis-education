@@ -3457,7 +3457,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(404).json({ ok: false, error: 'Manba kitob topilmadi' });
       return;
     }
+    const attachRole = String((user as any)?.dbRole || (user as any)?.role || '').trim().toLowerCase();
+    const isCenterStaff = ['reception', 'admin', 'director', 'super_admin', 'owner'].includes(attachRole);
     if (
+      !isCenterStaff &&
       sourceBook.is_center_book !== true &&
       sourceBook.teacher_id &&
       String(sourceBook.teacher_id) !== teacherId
