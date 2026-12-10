@@ -840,6 +840,66 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         body TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.parent_call_logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL,
+        group_id UUID,
+        alert_id UUID,
+        called_by UUID,
+        parent_name TEXT DEFAULT '',
+        parent_phone TEXT DEFAULT '',
+        outcome VARCHAR(32) NOT NULL DEFAULT 'resolved',
+        note TEXT DEFAULT '',
+        lesson_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.student_group_transfers (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL,
+        from_group_id UUID,
+        to_group_id UUID,
+        transferred_by UUID,
+        reason TEXT DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.sms_delivery_logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        recipient_user_id UUID,
+        phone TEXT NOT NULL,
+        sms_type VARCHAR(40) NOT NULL DEFAULT 'credentials',
+        message_preview TEXT NOT NULL DEFAULT '',
+        provider VARCHAR(32) NOT NULL DEFAULT 'traccar',
+        status VARCHAR(32) NOT NULL DEFAULT 'queued',
+        provider_response TEXT DEFAULT '',
+        created_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.support_slots (
+        slot_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        support_teacher_id UUID,
+        support_teacher_name VARCHAR(160) NOT NULL DEFAULT 'Support ustoz',
+        slot_date DATE NOT NULL DEFAULT CURRENT_DATE,
+        slot_time VARCHAR(20) NOT NULL DEFAULT '15:00',
+        room_number VARCHAR(60) NOT NULL DEFAULT 'Support xona',
+        student_id UUID,
+        group_id UUID,
+        weak_topic TEXT DEFAULT '',
+        status VARCHAR(30) NOT NULL DEFAULT 'available',
+        main_teacher_id UUID,
+        booked_by_user_id UUID,
+        outcome_notes TEXT DEFAULT '',
+        mastery_after_pct INT,
+        completed_at TIMESTAMPTZ,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.support_slots
+        ADD COLUMN IF NOT EXISTS main_teacher_id UUID,
+        ADD COLUMN IF NOT EXISTS booked_by_user_id UUID,
+        ADD COLUMN IF NOT EXISTS outcome_notes TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS mastery_after_pct INT,
+        ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
     ];
     for (const stmt of statements) {
       try {

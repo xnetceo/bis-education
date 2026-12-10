@@ -9,6 +9,9 @@ export interface AuthUser {
   name: string;
   phone: string;
   role: string;
+  dbRole?: string;
+  portalType?: 'student' | 'staff';
+  redirectPath?: string;
   email: string;
   avatar?: string;
   avatarUrl?: string;
@@ -26,6 +29,30 @@ export interface AuthUser {
   uiLanguage?: string;
 }
 
+export function getDefaultHomeRoute(user: Partial<AuthUser> | null | undefined): string {
+  if (!user) return '/login';
+  const explicit = String(user.redirectPath || '').trim();
+  if (explicit && explicit.startsWith('/')) return explicit;
+
+  const dbRole = String(user.dbRole || user.role || '').trim().toLowerCase();
+  if (dbRole === 'student' || dbRole === "o'quvchi" || dbRole === 'oquvchi') {
+    return '/student/home';
+  }
+  if (
+    dbRole === 'reception' ||
+    dbRole === 'admin' ||
+    dbRole === 'director' ||
+    dbRole === 'super_admin' ||
+    dbRole === 'owner'
+  ) {
+    return '/reception/dashboard';
+  }
+  if (dbRole === 'support_teacher' || dbRole.includes('support') || dbRole.includes('yordamchi')) {
+    return '/app/support';
+  }
+  return '/app/home';
+}
+
 interface AuthContextType {
   user: AuthUser | null;
   token: string | null;
@@ -33,9 +60,11 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (
-    identifierOrCreds: string | { identifier: string; password: string; role?: string },
+    identifierOrCreds:
+      | string
+      | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' },
     passwordArg?: string
-  ) => Promise<{ ok: boolean; error?: string; user?: AuthUser }>;
+  ) => Promise<{ ok: boolean; error?: string; user?: AuthUser; redirectPath?: string }>;
   register: (payload: {
     fullName: string;
     phone: string;
@@ -67,13 +96,34 @@ export function detectClientAppMode(): 'web_desktop' | 'web_mobile' {
 function normalizeAuthUser(raw: any): AuthUser {
   const id = String(raw?.id || raw?.display_code || '').trim();
   const uuid = String(raw?.uuid || raw?.user_id || '').trim();
+  const dbRole = String(raw?.dbRole || raw?.db_role || raw?.rawRole || '').trim().toLowerCase();
+  const roleStr = String(raw?.role || "O'qituvchi");
+  const inferredDbRole =
+    dbRole ||
+    (roleStr.toLowerCase() === 'student' || roleStr.toLowerCase().includes("o'quvchi")
+      ? 'student'
+      : roleStr.toLowerCase() === 'reception'
+        ? 'reception'
+        : roleStr.toLowerCase() === 'admin' || roleStr.toLowerCase() === 'director'
+          ? roleStr.toLowerCase()
+          : roleStr.toLowerCase().includes('support') || roleStr.toLowerCase().includes('yordamchi')
+            ? 'support_teacher'
+            : 'main_teacher');
+  const portalType: 'student' | 'staff' =
+    raw?.portalType === 'student' || inferredDbRole === 'student' ? 'student' : 'staff';
+  const redirectPath =
+    String(raw?.redirectPath || '').trim() ||
+    getDefaultHomeRoute({ dbRole: inferredDbRole, role: roleStr });
 
   return {
     id,
     uuid,
     name: String(raw?.name || raw?.full_name || "O'qituvchi"),
     phone: String(raw?.phone || ''),
-    role: String(raw?.role || "O'qituvchi"),
+    role: roleStr,
+    dbRole: inferredDbRole,
+    portalType,
+    redirectPath,
     email: String(raw?.email || ''),
     avatar: String(raw?.avatarUrl || raw?.avatar || raw?.avatar_gcs_url || ''),
     avatarUrl: String(raw?.avatarUrl || raw?.avatar || raw?.avatar_gcs_url || ''),
@@ -312,9 +362,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (
-      identifierOrCreds: string | { identifier: string; password: string; role?: string },
+      identifierOrCreds:
+        | string
+        | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' },
       passwordArg?: string
-    ): Promise<{ ok: boolean; error?: string; user?: AuthUser }> => {
+    ): Promise<{ ok: boolean; error?: string; user?: AuthUser; redirectPath?: string }> => {
       const isObjectCall =
         typeof identifierOrCreds === 'object' && identifierOrCreds !== null;
       const rawIdentifier = isObjectCall
@@ -323,6 +375,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const rawPassword = isObjectCall
         ? identifierOrCreds.password
         : passwordArg || '';
+      const portal: 'student' | 'staff' =
+        isObjectCall && identifierOrCreds.portal === 'student' ? 'student' : 'staff';
 
       const cleanId = String(rawIdentifier || '').trim();
       if (!cleanId) {
@@ -349,6 +403,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           body: JSON.stringify({
             identifier: cleanId,
             password: rawPassword,
+            portal,
             appMode,
           }),
         });
@@ -367,7 +422,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const accessToken = data.accessToken;
       const refreshToken = data.refreshToken || '';
-      const authUser = normalizeAuthUser(data.user);
+      const authUser = normalizeAuthUser({
+        ...data.user,
+        redirectPath: data.redirectPath || data.user?.redirectPath,
+      });
+      const redirectPath = data.redirectPath || authUser.redirectPath || getDefaultHomeRoute(authUser);
       const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
       if (rtJwt) {
         socketService.setRealtimeAuthToken(rtJwt);
@@ -381,7 +440,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setToken(accessToken);
       setUser(authUser);
 
-      return { ok: true, user: authUser };
+      return { ok: true, user: authUser, redirectPath };
     },
     []
   );

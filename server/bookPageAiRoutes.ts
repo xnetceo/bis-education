@@ -38,7 +38,7 @@ import {
   sanitizeBookIdSegment,
   type PdfRenderRouteDeps,
 } from './pdfRenderService.ts';
-import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
+import { hasServerDatabaseWriteAccess, sbRest } from './supabaseFallbackHelpers.ts';
 
 export type BookPageAiMode = 'explain' | 'quiz' | 'warmup_5min' | 'vocab_list' | 'chat';
 export type BookPageAiDifficulty = 'easy' | 'medium' | 'hard';
@@ -352,15 +352,14 @@ async function cacheOcrPageInSupabase(params: {
   pageNum: number;
   text: string;
 }): Promise<void> {
-  if (!params.cfg.url || !params.cfg.serviceKey || !UUID_RE.test(params.bookId)) return;
+  const canWriteDb =
+    hasServerDatabaseWriteAccess() || Boolean(params.cfg.url && params.cfg.serviceKey);
+  if (!canWriteDb || !UUID_RE.test(params.bookId)) return;
   try {
-    await fetch(`${params.cfg.url}/rest/v1/library_chunks`, {
-      method: 'POST',
-      headers: buildSupabaseAuthHeaders(params.cfg.serviceKey, {
-        'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
-      }),
-      body: JSON.stringify([
+    await sbRest(
+      'POST',
+      'library_chunks',
+      [
         {
           id: crypto.randomUUID(),
           book_id: params.bookId,
@@ -370,9 +369,9 @@ async function cacheOcrPageInSupabase(params: {
           content: params.text.slice(0, 6000),
           metadata: { source: 'vision_ocr_page_ai', cached_at: new Date().toISOString() },
         },
-      ]),
-      signal: AbortSignal.timeout(8000),
-    });
+      ],
+      'return=minimal'
+    );
   } catch {
     // non-fatal; local OCR cache still persists it
   }
@@ -404,29 +403,24 @@ export async function resolveBookPagesContext(params: {
     { text: string; source: 'db' | 'pdf_text' | 'ocr' | 'client_hint' }
   >();
 
-  // 1) Supabase library_chunks for exact page range
-  if (cfg.url && cfg.serviceKey && safeBookId) {
+  // 1) Database library_chunks (Supabase REST or direct PostgreSQL) for exact page range
+  const canReadDb = hasServerDatabaseWriteAccess() || Boolean(cfg.url && cfg.serviceKey);
+  if (canReadDb && safeBookId) {
     try {
-      const url = `${cfg.url}/rest/v1/library_chunks?book_id=eq.${encodeURIComponent(
+      const endpoint = `library_chunks?book_id=eq.${encodeURIComponent(
         safeBookId
       )}&page_number=gte.${safeStart}&page_number=lte.${safeEnd}&select=page_number,content&order=page_number.asc&limit=20`;
-      const resp = await fetch(url, {
-        headers: buildSupabaseAuthHeaders(cfg.serviceKey, { Accept: 'application/json' }),
-        signal: AbortSignal.timeout(8000),
-      });
-      if (resp.ok) {
-        const rows: any = await resp.json().catch(() => []);
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            const p = Math.max(1, Number(row?.page_number) || safeStart);
-            const content = String(row?.content || '').trim();
-            if (!content) continue;
-            const prev = pageMap.get(p);
-            pageMap.set(p, {
-              text: prev ? `${prev.text}\n${content}` : content,
-              source: 'db',
-            });
-          }
+      const res = await sbRest<any[]>('GET', endpoint);
+      if (res.ok && Array.isArray(res.data)) {
+        for (const row of res.data) {
+          const p = Math.max(1, Number(row?.page_number) || safeStart);
+          const content = String(row?.content || '').trim();
+          if (!content) continue;
+          const prev = pageMap.get(p);
+          pageMap.set(p, {
+            text: prev ? `${prev.text}\n${content}` : content,
+            source: 'db',
+          });
         }
       }
     } catch {

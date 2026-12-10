@@ -1325,9 +1325,7 @@ body:not(.theme-dark) .status-card:hover {
 /* ==========================================================================
    "QIMMAT AKADEMIK" TELEGRAM-ERGONOMIK MULOQOT MUHITI (TONGI / YUMSHOQ TUNGI / MAXSUS RANG)
    ========================================================================== */
-.hidden {
-  display: none !important;
-}
+/* .hidden is provided by Tailwind utilities so responsive classes like hidden lg:flex work cleanly */
 
 body.in-chat-mode .top-header {
   display: none !important;

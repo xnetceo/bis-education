@@ -170,7 +170,7 @@ export default function CabinetScreen() {
     ? notifications.filter((n) => !n.read).length
     : 0;
 
-  const initials = String(teacher.name || 'BIS')
+  const initials = String(teacher.name || 'Blue')
     .trim()
     .split(/\s+/)
     .slice(0, 2)
@@ -629,13 +629,13 @@ export default function CabinetScreen() {
             </div>
           </div>
 
-          {/* Right: Monthly Earnings Summary + BIS PAYROLL Card + Group Share Breakdown */}
+          {/* Right: Monthly Earnings Summary + BLUE PAYROLL Card + Group Share Breakdown */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div className="premium-bank-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
                 <div>
                   <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: '0.1em', color: 'rgba(255,255,255,0.78)' }}>
-                    BIS ENGLISH SCHOOL • O&apos;QITUVCHI
+                    BLUE • O&apos;QITUVCHI
                   </div>
                   <div style={{ fontSize: 13.5, fontWeight: 700, color: '#FFFFFF', marginTop: 4 }}>
                     Joriy oylik hisoblangan ulush • {formatSharePct()}
@@ -662,7 +662,7 @@ export default function CabinetScreen() {
             <div className="premium-bank-card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: 196 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: '0.12em', color: 'rgba(255,255,255,0.85)' }}>
-                  BIS PAYROLL • {cardNetworkLabel}
+                  BLUE PAYROLL • {cardNetworkLabel}
                 </span>
                 <svg viewBox="0 0 36 26" width="40" height="28" fill="none">
                   <rect x="1" y="1" width="34" height="24" rx="5" fill="rgba(255,255,255,0.2)" stroke="rgba(255,255,255,0.5)" strokeWidth="1.4" />
@@ -1122,7 +1122,7 @@ export default function CabinetScreen() {
               <MapPin size={19} strokeWidth={2.2} color="#FFFFFF" />
             </span>
             <span className="mob-prof-row-label">Filial</span>
-            <span className="mob-prof-row-value">{teacher.branch || 'BIS English'}</span>
+            <span className="mob-prof-row-value">{teacher.branch || 'Blue'}</span>
             <ChevronRight size={19} strokeWidth={2.1} className="mob-prof-chevron" />
           </button>
 
@@ -1554,7 +1554,7 @@ export default function CabinetScreen() {
                 <div className="mob-sheet-info-box">
                   <div className="mob-sheet-info-row">
                     <span>Filial</span>
-                    <strong>{teacher.branch || 'BIS English'}</strong>
+                    <strong>{teacher.branch || 'Blue'}</strong>
                   </div>
                   <div className="mob-sheet-info-row">
                     <span>Biriktirilgan xona</span>
@@ -1636,7 +1636,7 @@ export default function CabinetScreen() {
               <div className="mob-sheet-body">
                 <div className="premium-bank-card" style={{ padding: 18 }}>
                   <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.85 }}>
-                    BIS PAYROLL • {cardNetworkLabel}
+                    BLUE PAYROLL • {cardNetworkLabel}
                   </div>
                   <div
                     style={{

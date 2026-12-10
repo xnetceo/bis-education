@@ -1,0 +1,29 @@
+# Dependencies & build outputs
+node_modules
+dist
+.vite
+*.tsbuildinfo
+
+# Version control & editor/agent artifacts
+.git
+.gitignore
+.aistudio
+.playwright-cli
+.claude
+.agents
+
+# Archives & native build targets
+*.zip
+*.tar.gz
+backend/bin
+src-tauri/target
+android/app/build
+ios/App/build
+
+# Local secrets & logs
+.env
+.env.local
+.env.selfhost
+.env.*.local
+*.log
+npm-debug.log*

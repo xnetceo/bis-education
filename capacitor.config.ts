@@ -13,7 +13,7 @@ const config: CapacitorConfig = {
   plugins: {
     SplashScreen: {
       launchShowDuration: 1200,
-      backgroundColor: '#0A0E1A',
+      backgroundColor: '#060A14',
       showSpinner: false,
     },
     Keyboard: {

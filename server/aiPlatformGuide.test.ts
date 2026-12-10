@@ -7,7 +7,8 @@ import { buildLearnedRuleFromFeedback } from './teacherMemory.ts';
 test('selectPlatformGuideForMode returns compact summary for casual_short and full manual for standard/agent', () => {
   const shortGuide = selectPlatformGuideForMode('casual_short');
   assert.ok(shortGuide.includes('Blue Education'));
-  assert.ok(shortGuide.includes('50%'));
+  assert.ok(shortGuide.includes('Qabulxona belgilaydigan ustoz ulushi'));
+  assert.equal(shortGuide.includes('50%'), false);
   assert.ok(shortGuide.length < BLUE_PLATFORM_GUIDE_COMPACT_UZ.length);
 
   const fullGuide = selectPlatformGuideForMode('action_executor');

@@ -47,6 +47,10 @@ import {
 } from './server/aiEngineBridge.ts';
 import { registerFastPathRoutes } from './server/fastPathHandlers.ts';
 import { registerRagAndHomeworkRoutes } from './server/ragRoutes.ts';
+import { registerReceptionRoutes } from './server/receptionRoutes.ts';
+import { registerReceptionAiRoutes } from './server/receptionAiRoutes.ts';
+import { registerStudentPortalRoutes } from './server/studentPortalRoutes.ts';
+import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
   isPublicAvatarFileName,
   signLocalUploadUrl,
@@ -2056,16 +2060,22 @@ async function startServer() {
     ensureSupabaseBucket,
   });
 
+  // Register Reception Portal, Blue Reception AI Copilot, Student Portal, and Support Teacher routes
+  registerReceptionRoutes(app, { verifyBearerWithGo });
+  registerReceptionAiRoutes(app, { verifyBearerWithGo });
+  registerStudentPortalRoutes(app, { verifyBearerWithGo });
+  registerSupportTeacherRoutes(app, { verifyBearerWithGo });
+
   // Register ultra-fast Supabase REST hot-path handlers BEFORE Go proxy
   registerFastPathRoutes(app, {
     resolveSupabaseConfig: resolveSupabaseStorageConfig,
     verifyBearerWithGo,
   });
 
-  // Always handle Auth JWT bridge (display_code <-> auth_uid) and 100% R2 avatar uploads
+  // Always handle Auth JWT bridge (display_code <-> auth_uid), RBAC register guard, and 100% R2 avatar uploads
   // directly in Node so Supabase Auth JWT + R2 storage work identically with or without Go :4080
   app.post(
-    ['/api/auth/login', '/api/auth/change-password', '/api/storage/avatar'],
+    ['/api/auth/login', '/api/auth/register', '/api/auth/change-password', '/api/storage/avatar'],
     express.json({ limit: '12mb' }),
     async (req, res, next) => {
       try {

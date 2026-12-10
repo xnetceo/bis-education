@@ -1,0 +1,44 @@
+# Blue Education — Caddy 2 Reverse Proxy (Automatic Let's Encrypt HTTPS + HTTP/2/3 + WebSocket)
+# Set DOMAIN in .env.selfhost (e.g. app.blue-edu.uz). Defaults to localhost for local testing.
+
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Allow PDF textbook & media uploads up to 100 MB
+	request_body {
+		max_size 100MB
+	}
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Real-time WebSocket endpoint (/api/ws) — transparent upgrade & long-lived proxy
+	@websocket {
+		path /api/ws*
+	}
+	handle @websocket {
+		reverse_proxy app:3000 {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	# Main application & REST API proxy
+	handle {
+		reverse_proxy app:3000 {
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 120s
+				write_timeout 120s
+			}
+		}
+	}
+}

@@ -1,38 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
   ArrowRight,
-  Check,
-  Copy,
   Eye,
   EyeOff,
   Loader2,
   X,
 } from 'lucide-react';
-import { useAuth } from './AuthContext';
+import { useAuth, getDefaultHomeRoute } from './AuthContext';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 
-export default function LoginPage() {
-  const { login, register, isAuthenticated } = useAuth();
+export default function LoginPage({ portal = 'staff' }) {
+  const normalizedPortal = portal === 'student' ? 'student' : 'staff';
+  const { login, isAuthenticated, user } = useAuth();
   const { lang, setLang, languages, t } = useI18n();
   const navigate = useNavigate();
 
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
-  // Registration form fields
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [role, setRole] = useState('main_teacher');
-  const [branch, setBranch] = useState('Asosiy filial');
-  const [regPassword, setRegPassword] = useState('');
-  const [showRegPassword, setShowRegPassword] = useState(false);
-  const [registeredInfo, setRegisteredInfo] = useState(null);
-  const [copiedId, setCopiedId] = useState(false);
-
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -41,10 +29,10 @@ export default function LoginPage() {
   const langMenuRef = useRef(null);
 
   useEffect(() => {
-    if (isAuthenticated && !registeredInfo) {
-      navigate('/app/home', { replace: true });
+    if (isAuthenticated && user) {
+      navigate(getDefaultHomeRoute(user), { replace: true });
     }
-  }, [isAuthenticated, registeredInfo, navigate]);
+  }, [isAuthenticated, user, navigate]);
 
   useEffect(() => {
     const handleOutsideClick = (event) => {
@@ -66,12 +54,6 @@ export default function LoginPage() {
     };
   }, []);
 
-  const switchMode = (nextMode) => {
-    setMode(nextMode);
-    setError('');
-    setRegisteredInfo(null);
-  };
-
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     const cleanId = identifier.trim();
@@ -86,68 +68,29 @@ export default function LoginPage() {
       const result = await login({
         identifier: cleanId,
         password,
-        role: 'staff',
+        portal: normalizedPortal,
       });
       if (result?.ok) {
-        navigate('/app/home', { replace: true });
+        const dest = result.redirectPath || getDefaultHomeRoute(result.user);
+        navigate(dest, { replace: true });
       } else {
-        setError(t(result?.error || "ID raqami yoki parol noto'g'ri."));
+        setError(t(result?.error || "ID raqami yoki parol noto'g'ri. Qayta urinib ko'ring."));
       }
     } catch (err) {
-      setError(t(err?.message || 'Tizimga kirishda xatolik yuz berdi.'));
+      setError(t(err?.message || "ID raqami yoki parol noto'g'ri. Qayta urinib ko'ring."));
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleRegisterSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const result = await register({
-        fullName: fullName.trim(),
-        phone: phone.trim(),
-        password: regPassword,
-        role,
-        branch: branch.trim() || 'Asosiy filial',
-      });
-      if (result?.ok) {
-        const assignedId = result.assignedId || result.user?.id || '';
-        if (assignedId) {
-          setRegisteredInfo({
-            assignedId,
-            fullName: result.user?.name || fullName.trim(),
-          });
-        } else {
-          navigate('/app/home', { replace: true });
-        }
-      }
-    } catch (err) {
-      setError(t(err?.message || "Ro'yxatdan o'tib bo'lmadi. Qayta urinib ko'ring."));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCopyAssignedId = async () => {
-    if (!registeredInfo?.assignedId) return;
-    try {
-      if (navigator?.clipboard?.writeText) {
-        await navigator.clipboard.writeText(registeredInfo.assignedId);
-      }
-      setCopiedId(true);
-      setTimeout(() => setCopiedId(false), 2000);
-    } catch {
-      // ignore clipboard errors
     }
   };
 
   const currentLangOption =
     languages.find((item) => item.id === lang) || languages[0];
 
+  const portalChipLabel =
+    normalizedPortal === 'student' ? "O'quvchi kirishi" : "O'qituvchi kirishi";
+
   return (
-    <div className="v3-login-shell" data-testid="login-page">
+    <div className="v3-login-shell" data-testid="login-page" data-portal={normalizedPortal}>
       <div className="v3-login-glow" aria-hidden="true" />
 
       <main className="v3-login-main">
@@ -161,321 +104,112 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <section
-          className="v3-login-card"
-          aria-label={mode === 'login' ? 'Hisobga kirish' : "Ro'yxatdan o'tish"}
-        >
-          {registeredInfo ? (
-            <div>
-              <h2 className="v3-login-card-title">Hisob muvaffaqiyatli yaratildi</h2>
-              <p className="v3-login-card-desc">
-                Sizga biriktirilgan ID raqami:
-              </p>
+        <section className="v3-login-card" aria-label="Hisobga kirish">
+          <div className="flex items-center justify-between gap-3 mb-5">
+            <Link
+              to="/login"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300 hover:text-white transition-colors"
+            >
+              <ArrowLeft size={14} strokeWidth={1.8} />
+              <span>Orqaga</span>
+            </Link>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-white/[0.06] border border-white/[0.1] text-[11px] font-semibold text-slate-200">
+              {portalChipLabel}
+            </span>
+          </div>
 
-              <div className="v3-login-id-box">
-                <span className="v3-login-id-value" data-no-translate="true">
-                  {registeredInfo.assignedId}
-                </span>
-                <button
-                  type="button"
-                  className="v3-login-copy-btn"
-                  onClick={handleCopyAssignedId}
-                >
-                  {copiedId ? (
-                    <>
-                      <Check size={14} strokeWidth={2.2} />
-                      <span>Nusxalandi</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy size={14} strokeWidth={2} />
-                      <span>Nusxalash</span>
-                    </>
-                  )}
-                </button>
+          <h2 className="v3-login-card-title">Hisobga kirish</h2>
+          <p className="v3-login-card-desc">
+            ID raqami va parolingizni kiriting
+          </p>
+
+          <form onSubmit={handleLoginSubmit} noValidate>
+            <div className="v3-login-field">
+              <label htmlFor="teacherIdInput" className="v3-login-label">
+                ID raqami
+              </label>
+              <div className="v3-login-input-wrap">
+                <input
+                  id="teacherIdInput"
+                  name="identifier"
+                  type="text"
+                  autoComplete="username"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="ID raqami"
+                  className="v3-login-input"
+                  disabled={loading}
+                />
               </div>
-
-              <p className="v3-login-card-help" style={{ marginTop: 0, marginBottom: 20 }}>
-                Ushbu ID raqamini saqlab qo&apos;ying — keyingi kirishlarda kerak bo&apos;ladi.
-              </p>
-
-              <button
-                type="button"
-                className="v3-login-submit"
-                onClick={() => navigate('/app/home', { replace: true })}
-              >
-                <span>Kabinetga kirish</span>
-                <ArrowRight size={16} strokeWidth={2.2} />
-              </button>
             </div>
-          ) : mode === 'login' ? (
-            <>
-              <h2 className="v3-login-card-title">Hisobga kirish</h2>
-              <p className="v3-login-card-desc">
-                ID raqami va parolingizni kiriting
-              </p>
 
-              <form onSubmit={handleLoginSubmit} noValidate>
-                <div className="v3-login-field">
-                  <label htmlFor="teacherIdInput" className="v3-login-label">
-                    ID raqami
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="teacherIdInput"
-                      name="teacherId"
-                      type="text"
-                      autoComplete="username"
-                      value={identifier}
-                      onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="ID raqami"
-                      className="v3-login-input"
-                      disabled={loading}
-                    />
-                  </div>
-                </div>
-
-                <div className="v3-login-field">
-                  <label htmlFor="teacherPasswordInput" className="v3-login-label">
-                    Parol
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="teacherPasswordInput"
-                      name="password"
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Parol"
-                      className="v3-login-input has-eye"
-                      disabled={loading}
-                    />
-                    <button
-                      type="button"
-                      className="v3-login-eye"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? 'Parolni yashirish' : "Parolni ko'rsatish"}
-                      tabIndex={-1}
-                    >
-                      {showPassword ? (
-                        <EyeOff size={17} strokeWidth={1.75} />
-                      ) : (
-                        <Eye size={17} strokeWidth={1.75} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {error && (
-                  <div role="alert" className="v3-login-error">
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  id="btnSubmitLogin"
+            <div className="v3-login-field">
+              <label htmlFor="teacherPasswordInput" className="v3-login-label">
+                Parol
+              </label>
+              <div className="v3-login-input-wrap">
+                <input
+                  id="teacherPasswordInput"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Parol"
+                  className="v3-login-input has-eye"
                   disabled={loading}
-                  className="v3-login-submit"
+                />
+                <button
+                  type="button"
+                  className="v3-login-eye"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Parolni yashirish' : "Parolni ko'rsatish"}
+                  tabIndex={-1}
                 >
-                  {loading ? (
-                    <>
-                      <Loader2 size={16} strokeWidth={2} className="animate-spin" />
-                      <span>Tekshirilmoqda...</span>
-                    </>
+                  {showPassword ? (
+                    <EyeOff size={17} strokeWidth={1.75} />
                   ) : (
-                    <>
-                      <span>Kirish</span>
-                      <ArrowRight size={16} strokeWidth={2.2} />
-                    </>
+                    <Eye size={17} strokeWidth={1.75} />
                   )}
                 </button>
-              </form>
-
-              <p className="v3-login-card-help">
-                <button
-                  type="button"
-                  onClick={() => setHelpOpen(true)}
-                  className="bg-transparent border-0 p-0 text-inherit cursor-pointer hover:text-slate-200 transition-colors"
-                >
-                  Kirishda muammo bormi? Administratorga murojaat qiling
-                </button>
-              </p>
-
-              <div className="v3-login-switch-row">
-                <span>Hisobingiz yo&apos;qmi?</span>
-                <button
-                  type="button"
-                  id="btnSwitchToRegister"
-                  className="v3-login-switch-btn"
-                  onClick={() => switchMode('register')}
-                >
-                  Ro&apos;yxatdan o&apos;tish
-                </button>
               </div>
-            </>
-          ) : (
-            <>
-              <h2 className="v3-login-card-title">Ro&apos;yxatdan o&apos;tish</h2>
-              <p className="v3-login-card-desc">
-                Yangi o&apos;qituvchi hisobini yarating
-              </p>
+            </div>
 
-              <form onSubmit={handleRegisterSubmit} noValidate>
-                <div className="v3-login-field">
-                  <label htmlFor="registerFullNameInput" className="v3-login-label">
-                    To&apos;liq ism-familiya
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="registerFullNameInput"
-                      name="fullName"
-                      type="text"
-                      autoComplete="name"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="To'liq ism-familiya"
-                      className="v3-login-input"
-                      disabled={loading}
-                    />
-                  </div>
-                </div>
-
-                <div className="v3-login-field">
-                  <label htmlFor="registerPhoneInput" className="v3-login-label">
-                    Telefon raqami
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="registerPhoneInput"
-                      name="phone"
-                      type="tel"
-                      autoComplete="tel"
-                      value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
-                      placeholder="+998 90 123 45 67"
-                      className="v3-login-input"
-                      disabled={loading}
-                    />
-                  </div>
-                </div>
-
-                <div className="v3-login-field">
-                  <span className="v3-login-label">Lavozim</span>
-                  <div className="v3-login-role-grid" role="radiogroup" aria-label="Lavozim">
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={role === 'main_teacher'}
-                      className={`v3-login-role-btn ${role === 'main_teacher' ? 'is-active' : ''}`}
-                      onClick={() => setRole('main_teacher')}
-                      disabled={loading}
-                    >
-                      Asosiy o&apos;qituvchi
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={role === 'support_teacher'}
-                      className={`v3-login-role-btn ${role === 'support_teacher' ? 'is-active' : ''}`}
-                      onClick={() => setRole('support_teacher')}
-                      disabled={loading}
-                    >
-                      Yordamchi o&apos;qituvchi
-                    </button>
-                  </div>
-                </div>
-
-                <div className="v3-login-field">
-                  <label htmlFor="registerBranchInput" className="v3-login-label">
-                    Filial
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="registerBranchInput"
-                      name="branch"
-                      type="text"
-                      value={branch}
-                      onChange={(e) => setBranch(e.target.value)}
-                      placeholder="Asosiy filial"
-                      className="v3-login-input"
-                      disabled={loading}
-                    />
-                  </div>
-                </div>
-
-                <div className="v3-login-field">
-                  <label htmlFor="registerPasswordInput" className="v3-login-label">
-                    Parol
-                  </label>
-                  <div className="v3-login-input-wrap">
-                    <input
-                      id="registerPasswordInput"
-                      name="registerPassword"
-                      type={showRegPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder="Parol"
-                      className="v3-login-input has-eye"
-                      disabled={loading}
-                    />
-                    <button
-                      type="button"
-                      className="v3-login-eye"
-                      onClick={() => setShowRegPassword((prev) => !prev)}
-                      aria-label={showRegPassword ? 'Parolni yashirish' : "Parolni ko'rsatish"}
-                      tabIndex={-1}
-                    >
-                      {showRegPassword ? (
-                        <EyeOff size={17} strokeWidth={1.75} />
-                      ) : (
-                        <Eye size={17} strokeWidth={1.75} />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {error && (
-                  <div role="alert" className="v3-login-error">
-                    {error}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  id="btnSubmitRegister"
-                  disabled={loading}
-                  className="v3-login-submit"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 size={16} strokeWidth={2} className="animate-spin" />
-                      <span>Hisob yaratilmoqda...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Ro&apos;yxatdan o&apos;tish</span>
-                      <ArrowRight size={16} strokeWidth={2.2} />
-                    </>
-                  )}
-                </button>
-              </form>
-
-              <div className="v3-login-switch-row">
-                <span>Hisobingiz bormi?</span>
-                <button
-                  type="button"
-                  id="btnSwitchToLogin"
-                  className="v3-login-switch-btn"
-                  onClick={() => switchMode('login')}
-                >
-                  Kirish
-                </button>
+            {error && (
+              <div role="alert" className="v3-login-error">
+                {error}
               </div>
-            </>
-          )}
+            )}
+
+            <button
+              type="submit"
+              id="btnSubmitLogin"
+              disabled={loading}
+              className="v3-login-submit"
+            >
+              {loading ? (
+                <>
+                  <Loader2 size={16} strokeWidth={2} className="animate-spin" />
+                  <span>Tekshirilmoqda...</span>
+                </>
+              ) : (
+                <>
+                  <span>Kirish</span>
+                  <ArrowRight size={16} strokeWidth={2.2} />
+                </>
+              )}
+            </button>
+          </form>
+
+          <p className="v3-login-card-help">
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              className="bg-transparent border-0 p-0 text-inherit cursor-pointer hover:text-slate-200 transition-colors"
+            >
+              Kirishda muammo bormi? Reception bo&apos;limiga murojaat qiling
+            </button>
+          </p>
         </section>
       </main>
 
@@ -560,23 +294,16 @@ export default function LoginPage() {
             </div>
 
             <div className="v3-login-help-item">
-              <h3>ID raqamini qayerdan olaman?</h3>
+              <h3>ID raqami va parolni qayerdan olaman?</h3>
               <p>
-                ID raqamingiz o&apos;quv markazi administratori tomonidan beriladi yoki ro&apos;yxatdan o&apos;tganingizda avtomatik yaratiladi.
+                Barcha o&apos;quvchi va xodim hisoblari faqat markaz Reception bo&apos;limi tomonidan yaratiladi va SMS orqali yuboriladi.
               </p>
             </div>
 
             <div className="v3-login-help-item">
               <h3>Parolni unutdingizmi?</h3>
               <p>
-                Parolni tiklash uchun markaz administratori bilan bog&apos;laning — u bir necha soniyada yangi parol belgilab beradi.
-              </p>
-            </div>
-
-            <div className="v3-login-help-item">
-              <h3>Yangi xodimlar uchun</h3>
-              <p>
-                Agar hali hisobingiz bo&apos;lmasa, &quot;Ro&apos;yxatdan o&apos;tish&quot; tugmasi orqali 1 daqiqada yangi hisob ochishingiz mumkin.
+                Reception xodimiga murojaat qiling — ular bir necha soniyada yangi parol yaratib, telefon raqamingizga SMS yuborishadi.
               </p>
             </div>
 

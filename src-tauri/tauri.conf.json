@@ -19,7 +19,8 @@
         "minHeight": 640,
         "resizable": true,
         "fullscreen": false,
-        "center": true
+        "center": true,
+        "backgroundColor": "#060A14"
       }
     ],
     "security": {

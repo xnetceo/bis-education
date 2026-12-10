@@ -1,0 +1,202 @@
+/**
+ * Blue Reception AI Copilot Route (`POST /api/reception/ai/chat`)
+ *
+ * Features:
+ * - Strict Reception / Admin / Director RBAC
+ * - 12-message conversation history window
+ * - Fast greeting path & security boundary guardrails
+ * - Real 6-tool NVIDIA NIM loop (`runNvidiaToolLoop`)
+ * - Deterministic real-database fallback when LLM API key is absent so the
+ *   dispatcher panel is always immediately useful and grounded in live data.
+ */
+
+import express, { type Express, type Request, type Response } from 'express';
+import { firstNonEmpty, getTashkentTimeMeta, strVal } from './supabaseFallbackHelpers.ts';
+import { isReceptionOrAdminRole } from './supabaseFallback.ts';
+import { getNvidiaApiKey, runNvidiaToolLoop, sanitizeUzbekAiReply } from './nvidiaClient.ts';
+import {
+  buildParentCallScriptUz,
+  detectReceptionSecurityRefusal,
+  executeReceptionTool,
+  getReceptionAiToolDefinitions,
+  type ReceptionToolExecutionContext,
+} from './receptionAiTools.ts';
+
+export interface ReceptionAiRouteDeps {
+  verifyBearerWithGo: (authHeader: string) => Promise<any | null>;
+}
+
+const FAST_GREETING_RE =
+  /^\s*(salom|assalomu?\s*alaykum|hayrli\s*(tong|kun|kech)|hello|hi|привет)[!?. ]*$/i;
+
+function buildReceptionSystemPrompt(actorName: string): string {
+  const now = getTashkentTimeMeta();
+  return [
+    "Siz Blue Reception AI — o'quv markazi Reception bo'limining tezkor dispetcher yordamchisisiz.",
+    `Bugungi sana (Toshkent): ${now.tashkentDateIso}, soat: ${now.tashkentTimeStr}, xodim: ${actorName}.`,
+    '',
+    'QAT\'IY QOIDALAR:',
+    "1. Faqat toza, ravon, qisqa o'zbek tilida (lotin alifbosida) javob bering. Robotik kirish so'zlar va emojilarsiz.",
+    "2. Har doim aniq ma'lumot berish uchun mavjud vositalarni (tools) chaqiring — hech qachon raqam yoki ism to'qimang.",
+    "3. XAVFSIZLIK: Hech qachon ochiq parol bermang, o'quvchini butunlay o'chirmang va moliyaviy yozuvlarni o'zgartirmang.",
+    "4. SMS yuborish yoki Supportga yozish so'ralganda `propose_reception_action` chaqirib tasdiqlash kartasi yarating.",
+    "5. Ota-onaga qo'ng'iroq yoki SMS skripti so'ralganda samimiy, qisqa, tayyor matn taqdim eting.",
+  ].join('\n');
+}
+
+async function runDeterministicReceptionFallback(
+  prompt: string,
+  ctx: ReceptionToolExecutionContext
+): Promise<string> {
+  const low = prompt.toLowerCase();
+
+  if (/(sms|skript|matn|qo['’`]?ng['’`]?iroq\s*matn|xabar\s*yoz)/.test(low)) {
+    const absInfo = await executeReceptionTool('list_unexcused_absences_with_parents', {}, ctx);
+    const firstCard = ctx.studentCards[0];
+    const scripts = buildParentCallScriptUz({
+      studentName: firstCard?.studentName,
+      groupCode: firstCard?.groupCode,
+      parentName: firstCard?.parentName,
+    });
+    if (firstCard && firstCard.parentPhone) {
+      await executeReceptionTool(
+        'propose_reception_action',
+        {
+          action_type: 'send_sms',
+          student_query: firstCard.studentName,
+          phone: firstCard.parentPhone,
+          message: scripts.smsScript,
+        },
+        ctx
+      );
+    }
+    return [
+      "Ota-onaga qo'ng'iroq skripti:",
+      `"${scripts.callScript}"`,
+      '',
+      'Tayyor SMS matni:',
+      `"${scripts.smsScript}"`,
+      '',
+      firstCard ? absInfo.split('\n')[0] : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  if (/(besabab|kelmagan|davomat|qo['’`]?ng['’`]?iroq)/.test(low)) {
+    return await executeReceptionTool('list_unexcused_absences_with_parents', {}, ctx);
+  }
+
+  if (/(xavf|ketib|qarzdor|ustoz|faollik)/.test(low)) {
+    return await executeReceptionTool('audit_teachers_and_risk_students', {}, ctx);
+  }
+
+  if (/(support|shikoyat|murojaat)/.test(low)) {
+    return await executeReceptionTool('list_support_and_complaints', {}, ctx);
+  }
+
+  return await executeReceptionTool('get_reception_live_brief', {}, ctx);
+}
+
+export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDeps): void {
+  const jsonParser = express.json({ limit: '2mb' });
+
+  app.post('/api/reception/ai/chat', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const user = await deps.verifyBearerWithGo(authHeader);
+      if (!user) {
+        return res.status(401).json({ ok: false, error: "Sessiya muddati tugagan." });
+      }
+      const role = firstNonEmpty(user.dbRole, user.role);
+      if (!isReceptionOrAdminRole(role)) {
+        return res.status(403).json({
+          ok: false,
+          error: "Blue Reception AI faqat Reception va rahbariyat uchun ochiq.",
+        });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const message = strVal(body.message || body.prompt);
+      if (!message) {
+        return res.status(400).json({ ok: false, error: 'Savol yoki buyruq kiriting.' });
+      }
+
+      // 1) Security guardrail check
+      const securityRefusal = detectReceptionSecurityRefusal(message);
+      if (securityRefusal) {
+        return res.json({
+          ok: true,
+          reply: securityRefusal,
+          studentCards: [],
+          actionCard: null,
+          toolsUsed: [],
+        });
+      }
+
+      // 2) Instant greeting fast path
+      if (FAST_GREETING_RE.test(message)) {
+        return res.json({
+          ok: true,
+          reply:
+            "Assalomu alaykum! Bugungi besabab kelmaganlar, ota-onaga qo'ng'iroq skriptlari, ketib qolish xavfidagi o'quvchilar yoki Support navbati bo'yicha yordam berishga tayyorman. Nimadan boshlaymiz?",
+          studentCards: [],
+          actionCard: null,
+          toolsUsed: [],
+        });
+      }
+
+      const ctx: ReceptionToolExecutionContext = {
+        actorId: strVal(user.uuid),
+        actorName: firstNonEmpty(user.name, 'Reception'),
+        studentCards: [],
+        actionCard: null,
+        toolsUsed: [],
+      };
+
+      const rawHistory = Array.isArray(body.history) ? body.history.slice(-12) : [];
+      const historyMessages = rawHistory
+        .map((m: any) => ({
+          role: (strVal(m?.role) === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: strVal(m?.content || m?.text),
+        }))
+        .filter((m: any) => m.content);
+
+      let reply = '';
+      if (getNvidiaApiKey()) {
+        const result = await runNvidiaToolLoop({
+          task: 'chat',
+          messages: [
+            { role: 'system', content: buildReceptionSystemPrompt(ctx.actorName) },
+            ...historyMessages,
+            { role: 'user', content: message },
+          ],
+          tools: getReceptionAiToolDefinitions(),
+          maxRounds: 3,
+          maxTokens: 900,
+          temperature: 0.2,
+          onExecuteTool: async (tc) => executeReceptionTool(tc.name, tc.arguments || {}, ctx),
+        });
+        reply = sanitizeUzbekAiReply(result.reply);
+      }
+
+      if (!reply) {
+        reply = await runDeterministicReceptionFallback(message, ctx);
+      }
+
+      return res.json({
+        ok: true,
+        reply,
+        studentCards: ctx.studentCards.slice(0, 8),
+        actionCard: ctx.actionCard,
+        toolsUsed: ctx.toolsUsed,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/ai/chat]:', err?.message || err);
+      return res.status(500).json({
+        ok: false,
+        error: "Blue Reception AI bilan bog'lanishda xatolik yuz berdi.",
+      });
+    }
+  });
+}

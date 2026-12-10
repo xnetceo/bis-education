@@ -32,9 +32,33 @@ export default defineConfig({
     rollupOptions: {
       input: path.resolve(__dirname, 'index.html'),
       output: {
-        manualChunks: {
-          vendor: ['react', 'react-dom', 'lucide-react', 'socket.io-client', '@supabase/supabase-js'],
-          ui: ['emoji-picker-react'],
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/pdfjs-dist/')) return 'pdf-engine';
+          if (
+            id.includes('/react-markdown/') ||
+            id.includes('/remark-gfm/') ||
+            id.includes('/remark-') ||
+            id.includes('/rehype-') ||
+            id.includes('/micromark') ||
+            id.includes('/mdast-') ||
+            id.includes('/hast-') ||
+            id.includes('/unist-') ||
+            id.includes('/unified/')
+          ) {
+            return 'markdown';
+          }
+          if (id.includes('/emoji-picker-react/')) return 'ui';
+          if (
+            id.includes('/react/') ||
+            id.includes('/react-dom/') ||
+            id.includes('/lucide-react/') ||
+            id.includes('/socket.io-client/') ||
+            id.includes('/@supabase/supabase-js/')
+          ) {
+            return 'vendor';
+          }
+          return undefined;
         },
       },
     },

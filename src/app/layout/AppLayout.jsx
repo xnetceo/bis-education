@@ -43,6 +43,7 @@ import {
   Sparkles,
   MoreHorizontal,
   Settings,
+  Headphones,
 } from 'lucide-react';
 import { getDebtorStudents } from '../../features/finance/financeUtils';
 
@@ -65,6 +66,7 @@ const SCREEN_TITLES_MAP = {
   '/app/my-lessons': 'Darslarim',
   '/app/lessons': 'Kutubxona',
   '/app/homework': 'Uyga vazifalar',
+  '/app/support': 'Support xonasi',
   '/app/timetable': 'Dars jadvali',
   '/app/messages': 'Xabarlar',
   '/app/ranking': 'Reyting',
@@ -83,6 +85,7 @@ const QUICK_SEARCH_ROUTES = [
   { id: 'my-lessons', label: 'Darslarim', path: '/app/my-lessons', icon: BookMarked },
   { id: 'lessons', label: 'Kutubxona', path: '/app/lessons', icon: BookOpen },
   { id: 'homework', label: 'Uyga vazifalar', path: '/app/homework', icon: ClipboardList },
+  { id: 'support', label: 'Support xonasi', path: '/app/support', icon: Headphones },
   { id: 'timetable', label: 'Dars jadvali', path: '/app/timetable', icon: Calendar },
   { id: 'messages', label: 'Xabarlar', path: '/app/messages', icon: MessageSquare },
   { id: 'ranking', label: 'Reyting', path: '/app/ranking', icon: Trophy },
@@ -972,6 +975,12 @@ export default function AppLayout() {
                         label: 'Uyga vazifalar',
                         icon: ClipboardList,
                         path: '/app/homework',
+                      },
+                      {
+                        id: 'support',
+                        label: 'Support xonasi',
+                        icon: Headphones,
+                        path: '/app/support',
                       },
                       {
                         id: 'timetable',

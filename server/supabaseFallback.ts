@@ -179,6 +179,49 @@ function mapRoleLabel(role: string): string {
   }
 }
 
+export type PortalType = 'student' | 'main_teacher' | 'support_teacher' | 'reception' | 'admin';
+
+export function isReceptionOrAdminRole(role: unknown): boolean {
+  const r = strVal(role).toLowerCase();
+  return ['reception', 'admin', 'director', 'super_admin', 'owner'].includes(r);
+}
+
+export function resolvePortalType(role: unknown): PortalType {
+  const r = strVal(role).toLowerCase();
+  if (r === 'student') return 'student';
+  if (r === 'reception') return 'reception';
+  if (['admin', 'director', 'super_admin', 'owner'].includes(r)) return 'admin';
+  if (r === 'support_teacher') return 'support_teacher';
+  return 'main_teacher';
+}
+
+export function resolveRoleRedirectPath(role: unknown): string {
+  const r = strVal(role).toLowerCase();
+  if (r === 'student') return '/student/home';
+  if (r === 'reception' || ['admin', 'director', 'super_admin', 'owner'].includes(r)) {
+    return '/reception/dashboard';
+  }
+  if (r === 'support_teacher') return '/app/support';
+  return '/app/home';
+}
+
+export function matchesLoginPortal(dbRole: unknown, portal: 'student' | 'staff'): boolean {
+  const r = strVal(dbRole).toLowerCase();
+  if (portal === 'student') {
+    return r === 'student';
+  }
+  return [
+    'main_teacher',
+    'support_teacher',
+    'teacher',
+    'reception',
+    'admin',
+    'director',
+    'super_admin',
+    'owner',
+  ].includes(r);
+}
+
 export function isStudentDisplayCode(code: string): boolean {
   const up = strVal(code).toUpperCase();
   return up.startsWith('S-') || up.startsWith('STU-');
@@ -200,7 +243,7 @@ export function nextRoleDisplayCode(role: string, existingCodes: string[], roleC
             : String(year);
 
   for (let i = Math.max(1, roleCount + 1); i < roleCount + 5000; i++) {
-    const candidate = r === 'student' ? `S-${1000 + i}` : `${prefix}${String(i).padStart(2, '0')}`;
+    const candidate = r === 'student' ? `S-${100000 + i}` : `${prefix}${String(i).padStart(2, '0')}`;
     if (!used.has(candidate.toUpperCase())) return candidate;
   }
   return `${prefix}${Date.now().toString().slice(-4)}`;
@@ -213,6 +256,8 @@ export function mapUserRowToProfile(
   const uid = strVal(row.user_id);
   const code = firstNonEmpty(row.display_code, fallbackCode, uid);
   const dbRole = firstNonEmpty(row.role, 'main_teacher');
+  const portalType = resolvePortalType(dbRole);
+  const redirectPath = resolveRoleRedirectPath(dbRole);
   const avt = strVal(row.avatar_gcs_url);
   const cardNum = strVal(row.payout_card_number);
   const tg = strVal(row.telegram_handle);
@@ -223,6 +268,8 @@ export function mapUserRowToProfile(
     name: firstNonEmpty(row.full_name, "O'qituvchi"),
     role: mapRoleLabel(dbRole),
     dbRole,
+    portalType,
+    redirectPath,
     phone: strVal(row.phone),
     email: strVal(row.email),
     branch: firstNonEmpty(row.branch_name, 'Asosiy filial'),
@@ -1434,7 +1481,12 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       groupId: firstNonEmpty(groupByUUID.get(strVal(mp.group_id))?.id, mp.group_id),
       groupUuid: strVal(mp.group_id),
       billingMonth: strVal(mp.billing_month),
-      appliedSharePct: numVal(mp.applied_share_pct, 50),
+      appliedSharePct:
+        mp.applied_share_pct !== null &&
+        mp.applied_share_pct !== undefined &&
+        mp.applied_share_pct !== ''
+          ? numVal(mp.applied_share_pct, 0)
+          : null,
       grossCollected: numVal(mp.gross_collected_som, 0),
       refunded: numVal(mp.refunded_som, 0),
       paymentsCount: numVal(mp.payments_count, 0),
@@ -1634,11 +1686,17 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     0
   );
   const monthlyCollectedSom = Math.max(ledgerGrossSom, payoutGrossSom, enrollmentPaidSom);
-  const sharePct = Number(teacherProfile.sharePct || 50) || 50;
+  const sharePct =
+    teacherProfile.sharePct !== null &&
+    teacherProfile.sharePct !== undefined &&
+    Number.isFinite(Number(teacherProfile.sharePct))
+      ? Number(teacherProfile.sharePct)
+      : null;
+  const effectiveShareRate = sharePct !== null ? sharePct / 100 : 0;
   const teacherMonthlySalarySom =
     payoutTeacherSom > 0 && payoutGrossSom >= monthlyCollectedSom
       ? payoutTeacherSom
-      : Math.round(monthlyCollectedSom * (sharePct / 100));
+      : Math.round(monthlyCollectedSom * effectiveShareRate);
 
   const financeSummary = {
     billingMonth: currentMonthKey,
@@ -1647,7 +1705,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     teacherSalarySom: teacherMonthlySalarySom,
     teacherSharePct: sharePct,
     totalDebtSom,
-    expectedDebtShareSom: Math.round(totalDebtSom * (sharePct / 100)),
+    expectedDebtShareSom: Math.round(totalDebtSom * effectiveShareRate),
     debtorsCount: enrollmentDebtStudents.length,
     paidStudentsCount: activeNonArchivedStudents.filter((s) => s.paid && !s.isTrial).length,
     paymentsCount: currentMonthPayments.length,
@@ -1782,17 +1840,13 @@ async function handleLoginDirect(req: Request, res: Response) {
   const body = parseJsonBody(req);
   const identifier = strVal(body.identifier || body.login || body.phone || body.email);
   const password = strVal(body.password);
+  const rawPortal = strVal(body.portal || body.portalType).toLowerCase();
+  const portal: PortalType = rawPortal === 'student' ? 'student' : 'staff';
   if (!identifier) {
     return res.status(400).json({ ok: false, error: 'Foydalanuvchi ID raqamini kiriting' });
   }
   if (!password) {
     return res.status(400).json({ ok: false, error: 'Parolni kiriting' });
-  }
-  if (isStudentDisplayCode(identifier)) {
-    return res.status(400).json({
-      ok: false,
-      error: "Bu o'quvchi ID raqami. Ustozlar paneliga faqat o'qituvchi ID raqami bilan kiriladi.",
-    });
   }
 
   if (!hasServerDatabaseWriteAccess()) {
@@ -1828,17 +1882,20 @@ async function handleLoginDirect(req: Request, res: Response) {
   for (const u of usersRes.data) {
     if (u.is_active === false) continue;
     const role = strVal(u.role).toLowerCase();
-    if (role === 'student' || role === 'parent') continue;
     const rawDisplay = strVal(u.display_code);
     let autoCode = '';
     if (role === 'main_teacher') {
       mainTeacherIdx++;
       autoCode = `2026${String(mainTeacherIdx).padStart(2, '0')}`;
     }
+    // Zero-enumeration portal filter: student portal only authenticates students,
+    // staff portal only authenticates staff (teachers, support, reception, admin, director).
+    if (!matchesLoginPortal(role, portal)) continue;
+
     const effectiveCode = rawDisplay || autoCode;
     const uPhoneDigits = digitsOnly(u.phone);
     const matchCode = Boolean(effectiveCode && effectiveCode.toLowerCase() === cleanIdLower);
-    const matchLegacyTCode = Boolean(!rawDisplay && autoCode && cleanIdLower === `t${mainTeacherIdx}`);
+    const matchLegacyTCode = Boolean(portal === 'staff' && !rawDisplay && autoCode && cleanIdLower === `t${mainTeacherIdx}`);
     const matchEmail = Boolean(strVal(u.email) && strVal(u.email).toLowerCase() === cleanIdLower);
     const matchUuid = strVal(u.user_id).toLowerCase() === cleanIdLower;
     const matchAuthUid = Boolean(strVal(u.auth_uid) && strVal(u.auth_uid).toLowerCase() === cleanIdLower);
@@ -1971,6 +2028,7 @@ async function handleLoginDirect(req: Request, res: Response) {
     accessToken,
     refreshToken,
     expiresAt,
+    redirectPath: profile.redirectPath,
     authUid: authBridge?.authUid || strVal(matched.auth_uid) || undefined,
     supabaseAccessToken: authBridge?.supabaseAccessToken || undefined,
     supabaseRefreshToken: authBridge?.supabaseRefreshToken || undefined,
@@ -1981,6 +2039,16 @@ async function handleLoginDirect(req: Request, res: Response) {
 }
 
 async function handleRegisterDirect(req: Request, res: Response) {
+  // Public self-registration is disabled. Only authenticated Reception/Admin/Director
+  // accounts can provision new accounts via the platform.
+  const actor = await verifyBearerDirectSupabase(extractBearer(req));
+  if (!actor || !isReceptionOrAdminRole(actor.dbRole || actor.role)) {
+    return res.status(403).json({
+      ok: false,
+      error: "Yangi hisoblar faqat Reception bo'limida ochiladi",
+    });
+  }
+
   const body = parseJsonBody(req);
   const fullName = firstNonEmpty(body.fullName, body.name);
   const rawPhone = strVal(body.phone);
@@ -2160,6 +2228,7 @@ async function handleRefreshDirect(req: Request, res: Response) {
     accessToken: newAccessToken,
     refreshToken: rawRefresh,
     expiresAt: newExpiresAt,
+    redirectPath: profile.redirectPath,
     ...(realtimeJwt ? { realtimeJwt } : {}),
     user: profile,
     ...getTashkentTimeMeta(),
@@ -2278,6 +2347,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     res.json({
       ok: true,
       user,
+      redirectPath: user.redirectPath || resolveRoleRedirectPath(user.dbRole || user.role),
       ...(realtimeJwt ? { realtimeJwt } : {}),
       ...getTashkentTimeMeta(),
     });

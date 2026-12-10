@@ -9,10 +9,11 @@
 import crypto from 'node:crypto';
 import { getCatalogBookBySlug } from '../shared/catalogBooksData.ts';
 import {
-  buildSupabaseAuthHeaders,
   getTashkentTimeMeta,
+  hasServerDatabaseWriteAccess,
   isMissingColumnErr,
   isUUID,
+  sbRest,
   strVal,
 } from './supabaseFallbackHelpers.ts';
 
@@ -55,6 +56,10 @@ export interface AutoHomeworkResult {
   questionsCount: number;
 }
 
+function canAccessDatabase(cfg: { url: string; serviceKey: string }): boolean {
+  return hasServerDatabaseWriteAccess() || Boolean(cfg.url && cfg.serviceKey);
+}
+
 async function sbReq(
   cfg: { url: string; serviceKey: string },
   method: string,
@@ -62,31 +67,16 @@ async function sbReq(
   body?: unknown,
   prefer?: string
 ): Promise<{ ok: boolean; status: number; data: any; errText: string }> {
-  if (!cfg.url || !cfg.serviceKey) {
-    return { ok: false, status: 503, data: null, errText: 'Supabase not configured' };
+  if (!canAccessDatabase(cfg)) {
+    return { ok: false, status: 503, data: null, errText: 'Database not configured' };
   }
-  const headers: Record<string, string> = {
-    ...buildSupabaseAuthHeaders(cfg.serviceKey),
+  const res = await sbRest(method, relPath.replace(/^\/+/, ''), body, prefer);
+  return {
+    ok: res.ok,
+    status: res.status,
+    data: res.data,
+    errText: res.ok ? '' : res.errorText || '',
   };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (prefer) headers.Prefer = prefer;
-  try {
-    const resp = await fetch(`${cfg.url}/rest/v1/${relPath.replace(/^\/+/, '')}`, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const text = await resp.text();
-    let data: any = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = text;
-    }
-    return { ok: resp.ok, status: resp.status, data, errText: resp.ok ? '' : text };
-  } catch (err: any) {
-    return { ok: false, status: 0, data: null, errText: String(err?.message || err) };
-  }
 }
 
 function buildAutoQuestions(params: AutoHomeworkParams): Array<Record<string, any>> {
@@ -187,10 +177,12 @@ export async function ensureAutoHomeworkForGroupUnit(
     return { ok: false, created: false, reused: false, assignedStudentCount: 0, questionsCount: 0 };
   }
 
+  const dbReady = canAccessDatabase(cfg);
+
   // Resolve group UUID & active student enrollments
   let resolvedGroupUuid = strVal(params.groupUuid);
   let resolvedGroupCode = groupId;
-  if (!isUUID(resolvedGroupUuid) && cfg.url && cfg.serviceKey) {
+  if (!isUUID(resolvedGroupUuid) && dbReady) {
     const grpFilter = isUUID(groupId)
       ? `group_id=eq.${encodeURIComponent(groupId)}`
       : `group_code=ilike.${encodeURIComponent(groupId)}`;
@@ -202,7 +194,7 @@ export async function ensureAutoHomeworkForGroupUnit(
   }
 
   let assignedStudentIds: string[] = [];
-  if (isUUID(resolvedGroupUuid) && cfg.url && cfg.serviceKey) {
+  if (isUUID(resolvedGroupUuid) && dbReady) {
     const enrRes = await sbReq(
       cfg,
       'GET',
@@ -234,7 +226,7 @@ export async function ensureAutoHomeworkForGroupUnit(
     }
   }
 
-  if (!resolvedKit && params.bookId && cfg.url && cfg.serviceKey) {
+  if (!resolvedKit && params.bookId && dbReady) {
     const kitRes = await sbReq(
       cfg,
       'GET',
@@ -263,7 +255,7 @@ export async function ensureAutoHomeworkForGroupUnit(
     unitTitle && !unitTitle.toLowerCase().startsWith(`unit ${unitNumber}`) ? `: ${unitTitle}` : ''
   }`;
 
-  if (!cfg.url || !cfg.serviceKey) {
+  if (!dbReady) {
     return {
       ok: true,
       created: false,

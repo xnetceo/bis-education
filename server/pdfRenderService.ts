@@ -32,7 +32,11 @@ import {
   getR2Config,
   isR2Configured,
 } from './r2Storage.ts';
-import { buildSupabaseAuthHeaders } from './supabaseFallbackHelpers.ts';
+import {
+  buildSupabaseAuthHeaders,
+  hasServerDatabaseWriteAccess,
+  sbRest,
+} from './supabaseFallbackHelpers.ts';
 import { readLocalJsonStore } from './localStoreGuard.ts';
 
 const execFileAsync = promisify(execFile);
@@ -435,16 +439,10 @@ async function sbRestGet(
   cfg: { url: string; serviceKey: string },
   endpoint: string
 ): Promise<any[]> {
-  if (!cfg.url || !cfg.serviceKey) return [];
+  if (!hasServerDatabaseWriteAccess() && (!cfg.url || !cfg.serviceKey)) return [];
   try {
-    const resp = await fetch(`${cfg.url}/rest/v1/${endpoint}`, {
-      method: 'GET',
-      headers: buildSupabaseAuthHeaders(cfg.serviceKey, { Accept: 'application/json' }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!resp.ok) return [];
-    const data = await resp.json().catch(() => null);
-    return Array.isArray(data) ? data : [];
+    const res = await sbRest<any[]>('GET', endpoint.replace(/^\/+/, ''));
+    return res.ok && Array.isArray(res.data) ? res.data : [];
   } catch {
     return [];
   }

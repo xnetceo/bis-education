@@ -742,7 +742,7 @@ export default function MessengerScreen() {
         type: isTeacherOrAdmin ? 'staff' : 'direct',
         folder: isTeacherOrAdmin ? 'staff' : 'direct',
         title: targetName,
-        sub: msgOrMember.role || "BIS O'quv markazi a'zosi",
+        sub: msgOrMember.role || "Blue o'quv markazi a'zosi",
         avatar: msgOrMember.avatar || '',
         phone: msgOrMember.phone || '',
         telegram: `@${targetName.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 15)}`,

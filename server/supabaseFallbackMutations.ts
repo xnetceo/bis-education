@@ -47,7 +47,7 @@ export interface FallbackRouteContext {
 }
 
 function isCenterWideRole(role: string): boolean {
-  return ['admin', 'director', 'reception'].includes(strVal(role).toLowerCase());
+  return ['admin', 'director', 'reception', 'super_admin', 'owner'].includes(strVal(role).toLowerCase());
 }
 
 /**
@@ -958,8 +958,15 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     return true;
   }
 
-  // 11. POST /api/students (Create student)
+  // 11. POST /api/students (Create student — Reception/Admin/Director only)
   if (method === 'POST' && pathname === '/api/students') {
+    if (!isCenterWideRole(userRole)) {
+      res.status(403).json({
+        ok: false,
+        error: "Yangi o'quvchi qo'shish faqat Reception bo'limida amalga oshiriladi",
+      });
+      return true;
+    }
     const fullName = strVal(body.name || body.fullName);
     if (!fullName) {
       res.status(400).json({ ok: false, error: "O'quvchi ismini kiriting" });

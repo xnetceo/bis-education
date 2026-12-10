@@ -9,6 +9,7 @@
     "build": "vite build",
     "lint": "vite build",
     "test": "tsx --test src/features/finance/financeUtils.test.ts src/features/ai/aiRouterUtils.test.ts src/services/chatMediaCache.test.ts src/features/lessons/libraryUtils.test.ts",
+    "test:all": "tsx --test $(find server src -name '*.test.ts' | sort)",
     "preview": "vite preview",
     "mobile:sync": "vite build && npx cap sync",
     "mobile:android": "vite build && npx cap sync android && npx cap open android",

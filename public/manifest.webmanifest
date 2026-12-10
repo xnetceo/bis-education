@@ -1,0 +1,46 @@
+{
+  "id": "/",
+  "name": "Blue",
+  "short_name": "Blue",
+  "description": "Zamonaviy o'quv markazlari, o'qituvchilar va o'quvchilar platformasi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#060A14",
+  "theme_color": "#060A14",
+  "lang": "uz",
+  "icons": [
+    {
+      "src": "/blue-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "O'quvchi kirishi",
+      "short_name": "O'quvchi",
+      "url": "/login/student",
+      "icons": [
+        {
+          "src": "/blue-logo.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "O'qituvchi kirishi",
+      "short_name": "O'qituvchi",
+      "url": "/login/staff",
+      "icons": [
+        {
+          "src": "/blue-logo.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    }
+  ]
+}

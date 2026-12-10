@@ -15,7 +15,7 @@ export const BLUE_PLATFORM_GUIDE_COMPACT_UZ = [
   '- Dars jadvali (/app/schedule): Haftalik va oylik dars kunlari, xona, vaqt va rejalashtirilgan Unitlar.',
   '- Kutubxona (/app/library): Markaz katalogi va shaxsiy PDF/audio darsliklar, ularni istalgan guruhga 1 bosishda biriktirish.',
   '- O‘quvchilar (/app/students): Ustozning barcha o‘quvchilari ro‘yxati (avto barchasi ko‘rinadi), telefon raqamlar, qolgan darslar soni, natijalar va shaxsiy profil oynasi.',
-  '- Moliya (/app/finance): Oylik tushum, qarzdorlar nazorati va ustoz ulushi (standart 50%, agar Qabulxona boshqa foiz belgilamagan bo‘lsa). Qarzdor o‘quvchi Qabulxonaga eslatma bilan yuborilishi mumkin.',
+  '- Moliya (/app/finance): Oylik tushum, qarzdorlar nazorati va ustoz ulushi (Qabulxona tomonidan ustoz yoki guruh bo‘yicha belgilanadigan foiz). Qarzdor o‘quvchi Qabulxonaga eslatma bilan yuborilishi mumkin.',
   '- Reyting (/app/ranking): O‘quvchilar va guruhlar o‘zlashtirish reytingi.',
   '- Xabarlar (/app/messages): Guruh chatlari, o‘quvchilar va ota-onalar bilan shaxsiy chatlar (real vaqtda barcha qurilmalarda sinxron).',
   '- Kabinet (/app/cabinet): Ustoz profili, parol/sozlamalar va interfeys mavzusi (Kun/Tun).',
@@ -37,7 +37,7 @@ export function selectPlatformGuideForMode(adaptiveMode: string): string {
   // Keep casual short greetings ultra-fast with a 2-line identity anchor;
   // inject the full platform & etiquette manual on every substantive or agent query.
   if (adaptiveMode === 'casual_short') {
-    return '<BLUE_PLATFORM_SUMMARY>Blue Education (BIS English School): Darslarim, Jurnal, Uyga vazifalar, Dars jadvali, Kutubxona, O‘quvchilar, Moliya (50% standart ustoz ulushi), Reyting, Xabarlar, Kabinet.</BLUE_PLATFORM_SUMMARY>';
+    return '<BLUE_PLATFORM_SUMMARY>Blue Education (BIS English School): Darslarim, Jurnal, Uyga vazifalar, Dars jadvali, Kutubxona, O‘quvchilar, Moliya (Qabulxona belgilaydigan ustoz ulushi), Reyting, Xabarlar, Kabinet.</BLUE_PLATFORM_SUMMARY>';
   }
   return BLUE_PLATFORM_GUIDE_COMPACT_UZ;
 }

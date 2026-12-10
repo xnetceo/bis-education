@@ -413,9 +413,9 @@ test('HTTP Range streaming returns Accept-Ranges: bytes & 206 Partial Content an
   }
 });
 
-test('pdfSessionCache enforces 250 MB LRU eviction policy and serves intact Uint8Array copies from RAM L1', () => {
+test('pdfSessionCache enforces 2 GB persistent cap, LRU eviction policy, and serves intact Uint8Array copies from RAM L1', () => {
   const MB = 1024 * 1024;
-  assert.equal(MAX_PERSISTENT_PDF_CACHE_BYTES, 250 * MB);
+  assert.equal(MAX_PERSISTENT_PDF_CACHE_BYTES, 2 * 1024 * MB);
 
   const entries = [
     { key: 'book-oldest', sizeBytes: 80 * MB, lastAccessedAt: 1000 },

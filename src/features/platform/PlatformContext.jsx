@@ -85,7 +85,7 @@ const EMPTY_TEACHER_SHELL = {
   title: '',
   telegram: '',
   bio: '',
-  sharePct: 50,
+  sharePct: null,
   cardNumber: '',
   notificationsEnabled: false,
   notifyBeforeMinutes: 10,
@@ -130,6 +130,8 @@ function buildChatMetaFromMessages(chatMap = {}) {
 export function PlatformProvider({ children }) {
   const navigate = useNavigate();
   const { user, isAuthenticated, accessToken, updateProfile, logout } = useAuth();
+  const normalizedAuthRole = String(user?.dbRole || user?.role || '').trim().toLowerCase();
+  const isTeacherWorkspaceRole = !['student', 'reception'].includes(normalizedAuthRole);
   const { privacyMode, togglePrivacy } = usePrivacy();
   const { toast } = useToast();
   const { isDark, setTheme } = useTheme();
@@ -743,7 +745,7 @@ export function PlatformProvider({ children }) {
   );
 
   const refreshPlatformState = useCallback(async () => {
-    if (!isAuthenticated || !accessToken) return;
+    if (!isAuthenticated || !accessToken || !isTeacherWorkspaceRole) return;
     try {
       const res = await teacherFetch('/api/platform/state');
       if (res.ok) {
@@ -774,7 +776,7 @@ export function PlatformProvider({ children }) {
       );
       setPlatformLoadError(msg);
     }
-  }, [isAuthenticated, accessToken, teacherFetch, applyBackendState]);
+  }, [isAuthenticated, accessToken, isTeacherWorkspaceRole, teacherFetch, applyBackendState]);
 
   const scheduleSilentSync = useCallback(() => {
     if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
@@ -785,7 +787,7 @@ export function PlatformProvider({ children }) {
 
   // Hydrate full teacher-scoped state when authenticated; clear on logout
   useEffect(() => {
-    if (!isAuthenticated || !accessToken) {
+    if (!isAuthenticated || !accessToken || !isTeacherWorkspaceRole) {
       setStudents([]);
       setRawGroups([]);
       setStaffUsers([]);
@@ -859,7 +861,7 @@ export function PlatformProvider({ children }) {
     return () => {
       mounted = false;
     };
-  }, [isAuthenticated, accessToken, teacherFetch, applyBackendState, showToast]);
+  }, [isAuthenticated, accessToken, isTeacherWorkspaceRole, teacherFetch, applyBackendState, showToast]);
 
   // Fresh refs for dual real-time normalizers (avoids stale closures on supabase_realtime events)
   const rawGroupsRef = useRef(rawGroups);
@@ -2032,7 +2034,7 @@ export function PlatformProvider({ children }) {
 
   // Sync canonical active live lesson session from backend on login/boot so timer survives app restarts
   useEffect(() => {
-    if (!isAuthenticated || !accessToken) return undefined;
+    if (!isAuthenticated || !accessToken || !isTeacherWorkspaceRole) return undefined;
     let active = true;
     const hydrateLiveSession = async () => {
       try {
@@ -2061,7 +2063,7 @@ export function PlatformProvider({ children }) {
       active = false;
       window.removeEventListener('bis:live-lesson-changed', onSync);
     };
-  }, [isAuthenticated, accessToken, persistActiveLiveSession, rawGroups.length]);
+  }, [isAuthenticated, accessToken, isTeacherWorkspaceRole, persistActiveLiveSession, rawGroups.length]);
 
   const toggleGroupLiveMode = useCallback(
     async (groupId, opts = {}) => {
