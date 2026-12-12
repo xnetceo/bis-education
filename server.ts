@@ -50,6 +50,9 @@ import { registerRagAndHomeworkRoutes } from './server/ragRoutes.ts';
 import { registerReceptionRoutes } from './server/receptionRoutes.ts';
 import { registerReceptionAiRoutes } from './server/receptionAiRoutes.ts';
 import { registerStudentPortalRoutes } from './server/studentPortalRoutes.ts';
+import { registerStudentAiRoutes } from './server/studentAiRoutes.ts';
+import { registerStudentLearningRoutes } from './server/studentLearningRoutes.ts';
+import { registerStudentEconomyRoutes } from './server/studentEconomyRoutes.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
   isPublicAvatarFileName,
@@ -2064,6 +2067,9 @@ async function startServer() {
   registerReceptionRoutes(app, { verifyBearerWithGo });
   registerReceptionAiRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
+  registerStudentAiRoutes(app, { verifyBearerWithGo });
+  registerStudentLearningRoutes(app, { verifyBearerWithGo });
+  registerStudentEconomyRoutes(app, { verifyBearerWithGo });
   registerSupportTeacherRoutes(app, { verifyBearerWithGo });
 
   // Register ultra-fast Supabase REST hot-path handlers BEFORE Go proxy

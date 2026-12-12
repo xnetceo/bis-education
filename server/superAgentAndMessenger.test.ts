@@ -17,8 +17,11 @@ import {
 import {
   canEditMessageClient,
   computeNextUserReaction,
+  extractExistingReactionRows,
+  isDuplicateReactionWriteError,
   isMessageHiddenForUser,
   resolveMessageDeletePermission,
+  runSerializedByKey,
 } from './chatPermissions.ts';
 import { buildWebSocketUrl } from '../src/shared/utils/apiBase.ts';
 
@@ -343,6 +346,52 @@ test('computeNextUserReaction enforces strict 1 person = 1 sticker per message',
   assert.deepEqual(removed.toDeleteIds, ['r2']);
   assert.equal(removed.toInsertEmoji, null);
   assert.equal(removed.added, false);
+});
+
+test('extractExistingReactionRows and isDuplicateReactionWriteError handle PK variants and 23505 conflicts', () => {
+  const rows = extractExistingReactionRows([
+    { reaction_id: 'rx-1', reaction_value: '❤️' },
+    { id: 'rx-2', emoji: '👍' },
+    { reaction_value: '' },
+  ]);
+  assert.deepEqual(rows, [
+    { id: 'rx-1', emoji: '❤️' },
+    { id: 'rx-2', emoji: '👍' },
+  ]);
+
+  assert.equal(
+    isDuplicateReactionWriteError(
+      409,
+      '{"code":"23505","message":"duplicate key value violates unique constraint \\"uq_reaction_direct\\""}'
+    ),
+    true
+  );
+  assert.equal(
+    isDuplicateReactionWriteError(
+      500,
+      'duplicate key value violates unique constraint "uq_reaction_group"'
+    ),
+    true
+  );
+  assert.equal(isDuplicateReactionWriteError(500, 'connection timeout'), false);
+});
+
+test('runSerializedByKey serializes concurrent reaction mutations on the same user+message key', async () => {
+  const events: string[] = [];
+  const p1 = runSerializedByKey('u1:m1', async () => {
+    events.push('start-1');
+    await new Promise((r) => setTimeout(r, 25));
+    events.push('end-1');
+    return 1;
+  });
+  const p2 = runSerializedByKey('u1:m1', async () => {
+    events.push('start-2');
+    events.push('end-2');
+    return 2;
+  });
+  const results = await Promise.all([p1, p2]);
+  assert.deepEqual(results, [1, 2]);
+  assert.deepEqual(events, ['start-1', 'end-1', 'start-2', 'end-2']);
 });
 
 test('isMessageHiddenForUser respects is_deleted and deleted_for_user_ids', () => {

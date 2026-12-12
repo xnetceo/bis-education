@@ -43,7 +43,7 @@ function normalizeStudentAttStatus(raw: unknown): 'present' | 'late' | 'excused'
   return 'absent';
 }
 
-async function resolveStudentActor(
+export async function resolveStudentActor(
   req: Request,
   res: Response,
   verifyBearerWithGo: (authHeader: string) => Promise<any | null>
@@ -73,7 +73,7 @@ async function resolveStudentActor(
   return null;
 }
 
-async function loadStudentCoreContext(studentId: string) {
+export async function loadStudentCoreContext(studentId: string) {
   const [userRows, enrollments, allGroups, allUsers] = await Promise.all([
     sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=*&limit=1`),
     sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*`),
@@ -111,6 +111,8 @@ async function loadStudentCoreContext(studentId: string) {
         mainTeacherName: strVal(mainT?.full_name || 'Belgilanmagan'),
         supportTeacherId: strVal(grp.support_teacher_id),
         supportTeacherName: strVal(suppT?.full_name || 'Belgilanmagan'),
+        isRedList: boolVal(enr.is_red_list, false),
+        redListReason: strVal(enr.red_list_reason),
       };
     })
     .filter(Boolean) as any[];

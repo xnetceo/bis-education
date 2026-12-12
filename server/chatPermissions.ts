@@ -171,3 +171,65 @@ export function isMessageHiddenForUser(
     : [];
   return hiddenList.some((id) => String(id || '').trim().toLowerCase() === uid);
 }
+
+/**
+ * Safely extracts existing reaction rows regardless of whether the primary key
+ * column is `reaction_id` or `id`, and whether the value column is `reaction_value` or `emoji`.
+ */
+export function extractExistingReactionRows(rows: unknown): ExistingUserReactionRow[] {
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((row: any) => ({
+      id: String(row?.reaction_id || row?.id || '').trim(),
+      emoji: String(row?.reaction_value || row?.emoji || '').trim(),
+    }))
+    .filter((r) => Boolean(r.emoji));
+}
+
+/**
+ * Detects Postgres unique-constraint 23505 / HTTP 409 conflicts on message_reactions
+ * (`uq_reaction_direct` / `uq_reaction_group`) so concurrent inserts can recover idempotently.
+ */
+export function isDuplicateReactionWriteError(
+  status: number,
+  errorText: string
+): boolean {
+  const raw = String(errorText || '').toLowerCase();
+  if (status === 409) return true;
+  return (
+    raw.includes('23505') ||
+    raw.includes('duplicate key') ||
+    raw.includes('uq_reaction_direct') ||
+    raw.includes('uq_reaction_group')
+  );
+}
+
+const serializedKeyQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Serializes async tasks sharing the same key (e.g., `${userId}:${messageId}`)
+ * so rapid double-taps or concurrent reaction toggles cannot race on read-delete-insert.
+ */
+export async function runSerializedByKey<T>(
+  key: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const prev = serializedKeyQueues.get(key) || Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.catch(() => undefined).then(() => gate);
+  serializedKeyQueues.set(key, chained);
+
+  await prev.catch(() => undefined);
+  try {
+    return await task();
+  } finally {
+    release();
+    if (serializedKeyQueues.get(key) === chained) {
+      serializedKeyQueues.delete(key);
+    }
+  }
+}
+
