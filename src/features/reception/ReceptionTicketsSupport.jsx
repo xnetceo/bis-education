@@ -8,20 +8,27 @@ import {
   CheckCircle2,
   X,
   Loader2,
+  Users,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
-import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import { stripRoleParentheses } from '../../shared/utils/validation';
+
+function currentMonthIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
 
 export default function ReceptionTicketsSupport() {
-  const { isDark } = useTheme();
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
 
-  const [tab, setTab] = useState('complaints'); // 'complaints' | 'support'
+  const [tab, setTab] = useState('monthly_support'); // 'monthly_support' | 'support' | 'complaints'
+  const [month, setMonth] = useState(currentMonthIso());
   const [complaints, setComplaints] = useState([]);
   const [slots, setSlots] = useState([]);
+  const [monthlySupportStudents, setMonthlySupportStudents] = useState([]);
   const [students, setStudents] = useState([]);
   const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -43,12 +50,15 @@ export default function ReceptionTicketsSupport() {
     setLoading(true);
     try {
       const [csRes, stuRes, teaRes] = await Promise.all([
-        receptionApi.getComplaintsAndSupport(),
+        receptionApi.getComplaintsAndSupport(month),
         receptionApi.getStudents({ status: 'all' }),
         receptionApi.getTeachers(),
       ]);
       setComplaints(Array.isArray(csRes.complaints) ? csRes.complaints : []);
       setSlots(Array.isArray(csRes.supportSlots) ? csRes.supportSlots : []);
+      setMonthlySupportStudents(
+        Array.isArray(csRes.monthlySupportStudents) ? csRes.monthlySupportStudents : []
+      );
       setStudents(Array.isArray(stuRes.items) ? stuRes.items : []);
       setTeachers(Array.isArray(teaRes.items) ? teaRes.items : []);
     } catch (err) {
@@ -56,7 +66,7 @@ export default function ReceptionTicketsSupport() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [month, toast]);
 
   useEffect(() => {
     loadData();
@@ -102,108 +112,184 @@ export default function ReceptionTicketsSupport() {
     }
   };
 
-  const cardClass = isDark
-    ? 'bg-[#0E1525] border-white/[0.08] text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900';
-  const muted = isDark ? 'text-slate-400' : 'text-slate-600';
-  const subBg = isDark ? 'bg-[#060A14] border-white/[0.08]' : 'bg-slate-50 border-slate-200';
-  const inputCls = isDark
-    ? 'bg-[#060A14] border-white/[0.1] text-white placeholder:text-slate-400'
-    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-500';
+  const cardStyle = {
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
+  const inputStyle = {
+    background: 'var(--bg-secondary)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
 
   const studentOptions = students.map((s) => ({
     value: s.id,
-    label: `${s.fullName} (${s.groupCode})`,
+    label: `${stripRoleParentheses(s.fullName)} (${s.groupCode})`,
   }));
 
   const supportTeacherOptions = teachers.map((t) => ({
     value: t.id,
-    label: `${t.fullName} (${t.roleLabel})`,
+    label: `${stripRoleParentheses(t.fullName)} · ${t.displayCode}`,
   }));
 
   return (
-    <div className="space-y-5" data-testid="reception-tickets-support">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">
-            Shikoyat &amp; Support
-          </h1>
-          <p className={`text-sm mt-0.5 ${muted}`}>
-            Ustozlardan tushgan murojaatlar va Support Teacher qo&apos;shimcha dars yozuvlari
-          </p>
+    <div className="space-y-5 pb-8" data-testid="reception-tickets-support">
+      {/* Header Bar (no duplicate H1) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: 'monthly_support', label: `1 oylik support (${monthlySupportStudents.length})` },
+            { id: 'support', label: `Yozuvlar (${slots.length})` },
+            { id: 'complaints', label: `Shikoyatlar (${complaints.length})` },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className="h-9 px-3.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              style={{
+                background: tab === item.id ? 'var(--accent-primary)' : 'var(--bg-card)',
+                border:
+                  tab === item.id
+                    ? '1px solid var(--accent-primary)'
+                    : '1px solid var(--border-primary)',
+                color: tab === item.id ? '#FFFFFF' : 'var(--text-primary)',
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
-        <button
-          type="button"
-          onClick={() => setBookOpen(true)}
-          className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
-        >
-          <Plus size={15} strokeWidth={2.2} />
-          <span>Supportga yozish</span>
-        </button>
-      </div>
 
-      {/* 2 Tabs */}
-      <div className="flex items-center gap-2">
-        {[
-          { id: 'complaints', label: `Ustoz shikoyatlari (${complaints.length})` },
-          { id: 'support', label: `Support yozuvlari (${slots.length})` },
-        ].map((item) => (
+        <div className="flex items-center gap-2">
+          <input
+            type="month"
+            value={month}
+            onChange={(e) => setMonth(e.target.value || currentMonthIso())}
+            className="h-9 px-3 rounded-xl text-xs font-semibold tabular-nums outline-none"
+            style={cardStyle}
+            aria-label="Oy tanlash"
+          />
           <button
-            key={item.id}
             type="button"
-            onClick={() => setTab(item.id)}
-            className={`h-9 px-4 rounded-xl border text-xs font-semibold transition-colors ${
-              tab === item.id
-                ? 'bg-[#2563EB] border-[#2563EB] text-white'
-                : isDark
-                  ? 'bg-[#0E1525] border-white/[0.08] text-slate-300'
-                  : 'bg-white border-slate-200 text-slate-700'
-            }`}
+            onClick={() => setBookOpen(true)}
+            className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            style={{ background: 'var(--accent-primary)' }}
           >
-            {item.label}
+            <Plus size={15} strokeWidth={2.2} />
+            <span>Supportga yozish</span>
           </button>
-        ))}
+        </div>
       </div>
 
       {loading ? (
-        <div className={`rounded-2xl border p-10 text-center text-sm ${cardClass} ${muted}`}>
+        <div className="rounded-2xl p-10 text-center text-sm" style={{ ...cardStyle, color: 'var(--text-secondary)' }}>
           Yuklanmoqda...
+        </div>
+      ) : tab === 'monthly_support' ? (
+        <div className="rounded-2xl overflow-hidden" style={cardStyle} data-testid="monthly-support-list">
+          {monthlySupportStudents.length === 0 ? (
+            <div className="p-10 text-center">
+              <Users size={24} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
+              <div className="text-sm font-semibold">
+                {month} oyida supportga yozilgan o&apos;quvchilar yo&apos;q
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[760px]">
+                <thead>
+                  <tr
+                    className="text-[11px] font-semibold uppercase tracking-wider"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      borderBottom: '1px solid var(--border-primary)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    <th className="py-3 px-4">O&apos;quvchi</th>
+                    <th className="py-3 px-4">Guruh</th>
+                    <th className="py-3 px-4">Yozilishlar</th>
+                    <th className="py-3 px-4">Yakunlangan</th>
+                    <th className="py-3 px-4">Mavzular</th>
+                    <th className="py-3 px-4 text-right">Oxirgi sana</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {monthlySupportStudents.map((st) => (
+                    <tr
+                      key={st.studentId || st.studentName}
+                      style={{ borderBottom: '1px solid var(--border-primary)' }}
+                    >
+                      <td className="py-3.5 px-4 text-sm font-semibold">
+                        {stripRoleParentheses(st.studentName)}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {st.groupCode || '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-bold tabular-nums">
+                        {st.bookingsCount} marta
+                      </td>
+                      <td className="py-3.5 px-4 text-xs tabular-nums" style={{ color: 'var(--accent-primary)' }}>
+                        {st.completedCount} ta
+                      </td>
+                      <td className="py-3.5 px-4 text-xs max-w-[260px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {(st.topics || []).join(', ') || '—'}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs text-right tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        {st.lastSlotDate || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : tab === 'complaints' ? (
         <div className="space-y-3">
           {complaints.length === 0 ? (
-            <div className={`rounded-2xl border p-10 text-center ${cardClass}`}>
-              <CheckCircle2 size={26} className="mx-auto text-emerald-500 mb-2" />
+            <div className="rounded-2xl p-10 text-center" style={cardStyle}>
+              <CheckCircle2 size={24} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
               <div className="text-sm font-semibold">Ochiq shikoyatlar yo&apos;q</div>
             </div>
           ) : (
             complaints.map((c) => (
               <div
                 key={c.id}
-                className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 ${cardClass}`}
+                className="rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4"
+                style={cardStyle}
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <AlertTriangle size={15} className="text-amber-500 shrink-0" />
+                    <AlertTriangle size={14} style={{ color: 'var(--warning)' }} />
                     <span className="text-sm font-semibold">{c.summary}</span>
                     <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                      className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                      style={
                         c.status === 'resolved'
-                          ? 'bg-emerald-500/15 text-emerald-500'
-                          : 'bg-amber-500/15 text-amber-500'
-                      }`}
+                          ? { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }
+                          : { background: 'var(--warning-soft)', color: 'var(--warning)' }
+                      }
                     >
                       {c.status === 'resolved' ? 'Yopilgan' : 'Ochiq'}
                     </span>
                   </div>
-                  <div className={`text-xs ${muted}`}>
-                    O&apos;quvchi: <strong>{c.studentName}</strong> ({c.groupCode}) · Ustoz: {c.teacherName}
+                  <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <strong>{stripRoleParentheses(c.studentName)}</strong> ({c.groupCode}) · Ustoz:{' '}
+                    {stripRoleParentheses(c.teacherName)}
                   </div>
-                  {c.details && <p className={`text-xs leading-relaxed ${muted}`}>{c.details}</p>}
+                  {c.details && (
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {c.details}
+                    </p>
+                  )}
                   {c.parentPhone && (
                     <a
                       href={`tel:${c.parentPhone}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-500 pt-1"
+                      className="inline-flex items-center gap-1 text-xs font-medium pt-1 tabular-nums"
+                      style={{ color: 'var(--accent-primary)' }}
                     >
                       <Phone size={12} />
                       <span>
@@ -218,16 +304,16 @@ export default function ReceptionTicketsSupport() {
                     <button
                       type="button"
                       onClick={() => handleUpdateComplaint(c.id, 'in_review')}
-                      className={`h-8 px-3 rounded-lg border text-xs font-medium ${
-                        isDark ? 'border-white/[0.1] text-slate-200' : 'border-slate-200 text-slate-700'
-                      }`}
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
+                      style={inputStyle}
                     >
                       Ko&apos;rilmoqda
                     </button>
                     <button
                       type="button"
                       onClick={() => handleUpdateComplaint(c.id, 'resolved')}
-                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                      className="h-8 px-3 rounded-lg text-white text-xs font-semibold cursor-pointer"
+                      style={{ background: 'var(--accent-primary)' }}
                     >
                       Yopish
                     </button>
@@ -238,33 +324,35 @@ export default function ReceptionTicketsSupport() {
           )}
         </div>
       ) : (
-        <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
+        <div className="rounded-2xl overflow-hidden" style={cardStyle}>
           {slots.length === 0 ? (
             <div className="p-10 text-center">
-              <Headphones size={26} className={`mx-auto mb-2 ${muted}`} />
+              <Headphones size={24} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
               <div className="text-sm font-semibold">Support yozuvlari hali yo&apos;q</div>
             </div>
           ) : (
-            <div className="divide-y divide-white/[0.06]">
+            <div>
               {slots.map((s) => (
                 <div
                   key={s.id}
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  style={{ borderBottom: '1px solid var(--border-primary)' }}
                 >
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold">{s.studentName}</span>
-                      <span className={`px-2 py-0.5 rounded-md text-[11px] font-medium ${subBg}`}>
+                      <span className="text-sm font-semibold">{stripRoleParentheses(s.studentName)}</span>
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-medium" style={inputStyle}>
                         {s.groupCode}
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                        className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                        style={
                           s.status === 'completed'
-                            ? 'bg-emerald-500/15 text-emerald-500'
+                            ? { background: 'var(--accent-soft)', color: 'var(--accent-primary)' }
                             : s.status === 'no_show'
-                              ? 'bg-rose-500/15 text-rose-500'
-                              : 'bg-blue-500/15 text-blue-500'
-                        }`}
+                              ? { background: 'var(--danger-soft)', color: 'var(--danger)' }
+                              : { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }
+                        }
                       >
                         {s.status === 'completed'
                           ? 'Yakunlangan'
@@ -273,13 +361,13 @@ export default function ReceptionTicketsSupport() {
                             : 'Rejalashtirilgan'}
                       </span>
                     </div>
-                    <div className={`text-xs mt-1 ${muted}`}>
-                      Support ustoz: {s.supportTeacherName} · {s.slotDate} {s.slotTime} · {s.roomNumber}
+                    <div className="text-xs mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      {stripRoleParentheses(s.supportTeacherName)} · {s.slotDate} {s.slotTime} · {s.roomNumber}
                     </div>
                     {s.weakTopic && <div className="text-xs mt-1">Mavzu: {s.weakTopic}</div>}
                   </div>
-                  {s.masteryAfterPct !== null && (
-                    <div className="text-xs font-semibold text-emerald-500 tabular-nums shrink-0">
+                  {s.masteryAfterPct !== null && s.masteryAfterPct !== undefined && (
+                    <div className="text-xs font-semibold tabular-nums shrink-0" style={{ color: 'var(--accent-primary)' }}>
                       O&apos;zlashtirish: {s.masteryAfterPct}%
                     </div>
                   )}
@@ -293,12 +381,12 @@ export default function ReceptionTicketsSupport() {
       {/* Book Support Modal */}
       {bookOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setBookOpen(false);
           }}
         >
-          <div className={`w-full max-w-md rounded-2xl border p-5 ${cardClass}`}>
+          <div className="w-full max-w-md rounded-2xl p-5" style={cardStyle}>
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-semibold">Support darsiga yozish</h2>
               <button type="button" onClick={() => setBookOpen(false)} aria-label="Yopish">
@@ -335,7 +423,8 @@ export default function ReceptionTicketsSupport() {
                     type="date"
                     value={slotForm.slotDate}
                     onChange={(e) => setSlotForm({ ...slotForm, slotDate: e.target.value })}
-                    className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={inputStyle}
                   />
                 </div>
                 <div>
@@ -344,7 +433,8 @@ export default function ReceptionTicketsSupport() {
                     type="time"
                     value={slotForm.slotTime}
                     onChange={(e) => setSlotForm({ ...slotForm, slotTime: e.target.value })}
-                    className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={inputStyle}
                   />
                 </div>
               </div>
@@ -354,7 +444,8 @@ export default function ReceptionTicketsSupport() {
                   type="text"
                   value={slotForm.roomNumber}
                   onChange={(e) => setSlotForm({ ...slotForm, roomNumber: e.target.value })}
-                  className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                  className="w-full h-10 px-3 rounded-xl text-sm"
+                  style={inputStyle}
                 />
               </div>
               <div>
@@ -364,31 +455,32 @@ export default function ReceptionTicketsSupport() {
                   value={slotForm.weakTopic}
                   onChange={(e) => setSlotForm({ ...slotForm, weakTopic: e.target.value })}
                   placeholder="Masalan: Present Perfect zamoni"
-                  className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+                  className="w-full h-10 px-3 rounded-xl text-sm"
+                  style={inputStyle}
                 />
               </div>
-              <label className="flex items-center gap-2 text-xs">
+              <label className="flex items-center gap-2 text-xs cursor-pointer">
                 <input
                   type="checkbox"
                   checked={slotForm.sendSms}
                   onChange={(e) => setSlotForm({ ...slotForm, sendSms: e.target.checked })}
                 />
-                <span>O&apos;quvchiga SMS eslatma yuborish</span>
+                <span>SMS eslatma yuborish</span>
               </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setBookOpen(false)}
-                  className={`h-9 px-4 rounded-xl border text-xs font-medium ${
-                    isDark ? 'border-white/[0.1] text-slate-300' : 'border-slate-200 text-slate-700'
-                  }`}
+                  className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                  style={inputStyle}
                 >
                   Bekor qilish
                 </button>
                 <button
                   type="submit"
                   disabled={booking}
-                  className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
                 >
                   {booking && <Loader2 size={14} className="animate-spin" />}
                   <span>Yozish</span>

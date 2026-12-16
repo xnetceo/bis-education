@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import {
   Users,
@@ -8,7 +8,6 @@ import {
   ShieldAlert,
   PhoneCall,
   Wallet,
-  ClipboardCheck,
   Radio,
   ArrowRight,
   Phone,
@@ -21,6 +20,7 @@ import {
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import { stripRoleParentheses } from '../../shared/utils/validation';
 
 const OUTCOME_OPTIONS = [
   { value: 'excused', label: 'Sababli qilish' },
@@ -35,6 +35,7 @@ export default function ReceptionDashboard() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const outlet = useOutletContext() || {};
+  const liveSectionRef = useRef(null);
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -89,16 +90,19 @@ export default function ReceptionDashboard() {
       await loadData();
       outlet.triggerRefresh?.();
     } catch (err) {
-      toast.error(err?.message || "Saqlashda xatolik yuz berdi.");
+      toast.error(err?.message || 'Saqlashda xatolik yuz berdi.');
     } finally {
       setSavingCall(false);
     }
   };
 
   const kpis = data?.kpis || {};
-  const hw = data?.homeworkStats || {};
   const urgentCalls = Array.isArray(data?.urgentCalls) ? data.urgentCalls.slice(0, 6) : [];
-  const churnRiskStudents = Array.isArray(data?.churnRiskStudents) ? data.churnRiskStudents : [];
+  const redListStudents = Array.isArray(data?.redListStudents)
+    ? data.redListStudents
+    : Array.isArray(data?.churnRiskStudents)
+      ? data.churnRiskStudents.filter((s) => s.isRedList || s.isHwMissing)
+      : [];
   const liveLessonsNow = Array.isArray(data?.liveLessonsNow) ? data.liveLessonsNow : [];
   const todayScheduledLessons = Array.isArray(data?.todayScheduledLessons)
     ? data.todayScheduledLessons
@@ -110,96 +114,95 @@ export default function ReceptionDashboard() {
       : `${kpis.attendancePct}%`;
   const attendanceSub =
     kpis.attendancePct === null || kpis.attendancePct === undefined
-      ? 'Bugun hali belgilanmagan'
+      ? 'Bugun belgilanmagan'
       : `${kpis.unexcusedCount ?? 0} besabab · ${kpis.excusedCount ?? 0} sababli`;
-
-  const hwDisplay =
-    hw.completionPct === null || hw.completionPct === undefined ? '—' : `${hw.completionPct}%`;
-  const hwSub =
-    hw.totalAssigned > 0
-      ? `${hw.doneCount ?? 0} bajargan · ${hw.notDoneCount ?? 0} bajarmagan`
-      : "Vazifa ma'lumoti yo'q";
 
   const kpiCards = [
     {
       label: "Jami o'quvchilar",
       value: String(kpis.totalStudents ?? 0),
-      sub: `${kpis.totalGroups ?? 0} faol guruh · ${kpis.totalTeachers ?? 0} ustoz`,
+      sub: `${kpis.totalGroups ?? 0} guruh · ${kpis.totalTeachers ?? 0} ustoz`,
       icon: Users,
-      accent: '#2563EB',
-      softBg: 'rgba(37, 99, 235, 0.10)',
-      to: '/reception/students',
+      tone: 'accent',
+      onClick: () => navigate('/reception/students'),
     },
     {
-      label: 'Sinov darsidagilar',
+      label: 'Jonli darslar',
+      value: String(liveLessonsNow.length),
+      sub:
+        liveLessonsNow.length > 0
+          ? liveLessonsNow
+              .slice(0, 2)
+              .map((l) => l.groupCode)
+              .join(', ')
+          : "Hozir jonli dars yo'q",
+      icon: Radio,
+      tone: liveLessonsNow.length > 0 ? 'success' : 'neutral',
+      onClick: () => liveSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    },
+    {
+      label: 'Sinov darslari',
       value: String(kpis.trialCount ?? 0),
       sub:
         (kpis.uncontactedTrialsCount || 0) > 0
-          ? `${kpis.uncontactedTrialsCount} tasi bilan bog'lanilmagan`
-          : 'Barcha sinovlar nazoratda',
+          ? `${kpis.uncontactedTrialsCount} tasi kutilmoqda`
+          : 'Barchasi nazoratda',
       icon: CalendarCheck,
-      accent: '#0284C7',
-      softBg: 'rgba(2, 132, 199, 0.10)',
-      to: '/reception/trials',
-    },
-    {
-      label: "A'lochilar",
-      value: String(kpis.excellentCount ?? 0),
-      sub: '85%+ reyting va qarzsiz',
-      icon: Award,
-      accent: '#059669',
-      softBg: 'rgba(5, 150, 105, 0.10)',
-      to: '/reception/students?status=excellent',
-    },
-    {
-      label: 'Nazorat & Ketish xavfi',
-      value: String(kpis.churnRiskCount ?? kpis.riskStudentsCount ?? 0),
-      sub: `${kpis.watchlistCount ?? 0} nazoratda`,
-      icon: AlertTriangle,
-      accent: '#D97706',
-      softBg: 'rgba(217, 119, 6, 0.10)',
-      to: '/reception/students?status=churn_risk',
-    },
-    {
-      label: 'Red list',
-      value: String(kpis.redListCount ?? 0),
-      sub: 'Alohida ogohlantirishdagi talabalar',
-      icon: ShieldAlert,
-      accent: '#DC2626',
-      softBg: 'rgba(220, 38, 38, 0.10)',
-      to: '/reception/students?status=red_list',
+      tone: 'accent',
+      onClick: () => navigate('/reception/trials'),
     },
     {
       label: 'Bugungi davomat',
       value: attendanceDisplay,
       sub: attendanceSub,
       icon: PhoneCall,
-      accent: '#DC2626',
-      softBg: 'rgba(220, 38, 38, 0.10)',
-      to: '/reception/calls',
+      tone: (kpis.unexcusedCount || 0) > 0 ? 'danger' : 'neutral',
+      onClick: () => navigate('/reception/calls'),
+    },
+    {
+      label: 'Red List',
+      value: String(kpis.redListCount ?? redListStudents.length ?? 0),
+      sub: "Vazifa bajarmagan va qizil ro'yxat",
+      icon: ShieldAlert,
+      tone: (kpis.redListCount ?? redListStudents.length ?? 0) > 0 ? 'danger' : 'neutral',
+      onClick: () => navigate('/reception/students?status=red_list'),
+    },
+    {
+      label: 'Ketish xavfi',
+      value: String(kpis.churnRiskCount ?? kpis.riskStudentsCount ?? 0),
+      sub: `${kpis.watchlistCount ?? 0} nazoratda`,
+      icon: AlertTriangle,
+      tone: (kpis.churnRiskCount ?? 0) > 0 ? 'warning' : 'neutral',
+      onClick: () => navigate('/reception/students?status=churn_risk'),
     },
     {
       label: 'Qarzdorlar',
       value: String(kpis.debtorsCount ?? 0),
       sub:
         (kpis.totalDebtUzs || 0) > 0
-          ? `${Number(kpis.totalDebtUzs).toLocaleString('uz-UZ')} so'm qarz`
+          ? `${Number(kpis.totalDebtUzs).toLocaleString('uz-UZ')} so'm`
           : "Qarzdorlik yo'q",
       icon: Wallet,
-      accent: '#EA580C',
-      softBg: 'rgba(234, 88, 12, 0.10)',
-      to: '/reception/finance',
+      tone: (kpis.debtorsCount || 0) > 0 ? 'warning' : 'neutral',
+      onClick: () => navigate('/reception/finance'),
     },
     {
-      label: 'Uyga vazifa',
-      value: hwDisplay,
-      sub: hwSub,
-      icon: ClipboardCheck,
-      accent: '#7C3AED',
-      softBg: 'rgba(124, 58, 237, 0.10)',
-      to: '/reception/students?status=hw_missing',
+      label: "A'lochilar",
+      value: String(kpis.excellentCount ?? 0),
+      sub: '85%+ reyting',
+      icon: Award,
+      tone: 'accent',
+      onClick: () => navigate('/reception/students?status=excellent'),
     },
   ];
+
+  const getToneStyle = (tone) => {
+    if (tone === 'danger') return { background: 'var(--danger-soft)', color: 'var(--danger)' };
+    if (tone === 'warning') return { background: 'var(--warning-soft)', color: 'var(--warning)' };
+    if (tone === 'success') return { background: 'var(--success-soft)', color: 'var(--success)' };
+    if (tone === 'accent') return { background: 'var(--accent-soft)', color: 'var(--accent-primary)' };
+    return { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' };
+  };
 
   const cardStyle = {
     background: 'var(--bg-card)',
@@ -213,27 +216,25 @@ export default function ReceptionDashboard() {
 
   return (
     <div className="space-y-6 pb-8" data-testid="reception-dashboard">
-      {/* Sub-header Bar */}
+      {/* Compact Date Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            {data?.weekdayUz
-              ? `${data.weekdayUz}, ${data.date} · Tashkent ${data.tashkentTimeStr || ''}`
-              : 'Bugungi real markaz holati'}
-          </p>
-        </div>
+        <p className="text-xs font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+          {data?.weekdayUz
+            ? `${data.weekdayUz}, ${data.date} · ${data.tashkentTimeStr || ''}`
+            : 'Bugungi holat'}
+        </p>
         <button
           type="button"
           onClick={loadData}
           disabled={loading}
-          className="h-9 px-3.5 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 self-start sm:self-auto transition-colors"
+          className="h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 self-start sm:self-auto transition-colors"
           style={{
             background: 'var(--bg-card)',
             border: '1px solid var(--border-primary)',
             color: 'var(--text-primary)',
           }}
         >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
           <span>Yangilash</span>
         </button>
       </div>
@@ -251,16 +252,17 @@ export default function ReceptionDashboard() {
         </div>
       )}
 
-      {/* 8 Teacher-style Clickable KPI Cards */}
+      {/* 8 Matte KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
+          const iconTone = getToneStyle(kpi.tone);
           return (
             <button
               key={kpi.label}
               type="button"
-              onClick={() => navigate(kpi.to)}
-              className="rounded-2xl p-4 text-left transition-colors group"
+              onClick={kpi.onClick}
+              className="rounded-2xl p-4 text-left transition-colors"
               style={cardStyle}
             >
               <div className="flex items-center justify-between gap-2">
@@ -269,9 +271,9 @@ export default function ReceptionDashboard() {
                 </span>
                 <span
                   className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                  style={{ background: kpi.softBg, color: kpi.accent }}
+                  style={iconTone}
                 >
-                  <Icon size={16} strokeWidth={1.65} />
+                  <Icon size={15} strokeWidth={1.7} />
                 </span>
               </div>
               <div className="mt-3 text-2xl sm:text-[26px] font-bold tabular-nums tracking-[-0.02em]">
@@ -285,17 +287,134 @@ export default function ReceptionDashboard() {
         })}
       </div>
 
-      {/* 3 Operational Blocks */}
+      {/* Prominent Live Lessons Now + Today's Schedule */}
+      <section
+        ref={liveSectionRef}
+        className="rounded-2xl p-5 space-y-4"
+        style={cardStyle}
+        data-testid="reception-live-lessons"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Radio
+              size={15}
+              style={{ color: liveLessonsNow.length > 0 ? 'var(--accent-primary)' : 'var(--text-tertiary)' }}
+            />
+            <h2 className="text-[15px] font-semibold">
+              {liveLessonsNow.length > 0
+                ? `Hozirgi jonli darslar (${liveLessonsNow.length})`
+                : "Hozir jonli dars yo'q (0)"}
+            </h2>
+          </div>
+          <Link
+            to="/reception/groups"
+            className="text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+            style={{ color: 'var(--accent-primary)' }}
+          >
+            <span>Barcha guruhlar</span>
+            <ArrowRight size={14} />
+          </Link>
+        </div>
+
+        {liveLessonsNow.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {liveLessonsNow.map((lesson) => (
+              <button
+                key={`live-${lesson.groupId}`}
+                type="button"
+                onClick={() => navigate(`/reception/groups?group=${encodeURIComponent(lesson.groupId)}`)}
+                className="rounded-xl p-3.5 text-left flex items-center justify-between gap-3 transition-colors"
+                style={{
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-primary)',
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold">{lesson.groupCode}</span>
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
+                      style={{ background: 'var(--accent-primary)', color: '#fff' }}
+                    >
+                      Jonli
+                    </span>
+                  </div>
+                  <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {stripRoleParentheses(lesson.teacherName)} · Xona {lesson.roomNumber || '—'} · {lesson.startTime}–{lesson.endTime}
+                  </div>
+                </div>
+                <div className="text-right shrink-0 text-xs font-semibold tabular-nums">
+                  {lesson.studentsCount} talaba
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div>
+          <div
+            className="text-[11px] font-semibold uppercase tracking-wider mb-2.5 flex items-center gap-1.5"
+            style={{ color: 'var(--text-tertiary)' }}
+          >
+            <Clock size={12} />
+            <span>Bugungi jadval ({todayScheduledLessons.length})</span>
+          </div>
+          {todayScheduledLessons.length === 0 ? (
+            <div className="rounded-xl p-5 text-center text-xs" style={{ ...subRowStyle, color: 'var(--text-secondary)' }}>
+              Bugungi jadvalda guruhlar topilmadi.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+              {todayScheduledLessons.slice(0, 8).map((lesson) => (
+                <button
+                  key={lesson.groupId}
+                  type="button"
+                  onClick={() => navigate(`/reception/groups?group=${encodeURIComponent(lesson.groupId)}`)}
+                  className="rounded-xl p-3 text-left transition-colors"
+                  style={subRowStyle}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold truncate">{lesson.groupCode}</span>
+                    <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      {lesson.startTime}–{lesson.endTime}
+                    </span>
+                  </div>
+                  <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {stripRoleParentheses(lesson.teacherName)}
+                    {lesson.roomNumber && lesson.roomNumber !== '—' ? ` · Xona ${lesson.roomNumber}` : ''}
+                  </div>
+                  <div className="flex items-center justify-between mt-2 text-[11px]">
+                    <span className="tabular-nums font-medium">{lesson.studentsCount} talaba</span>
+                    <span
+                      style={{
+                        color:
+                          lesson.absentCount > 0
+                            ? 'var(--danger)'
+                            : lesson.attendanceMarked
+                              ? 'var(--accent-primary)'
+                              : 'var(--text-tertiary)',
+                      }}
+                    >
+                      {lesson.absentCount > 0
+                        ? `${lesson.absentCount} besabab`
+                        : lesson.attendanceMarked
+                          ? 'Davomat bor'
+                          : 'Kutilmoqda'}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 2 Operational Columns: Urgent Calls + Unified Red List */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* (1) Urgent Parent Calls Queue */}
+        {/* (1) Urgent Parent Calls */}
         <section className="lg:col-span-6 rounded-2xl p-5 flex flex-col" style={cardStyle}>
           <div className="flex items-center justify-between gap-3 mb-4">
-            <div>
-              <h2 className="text-[15px] font-semibold">Tezkor qo&apos;ng&apos;iroq navbati</h2>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                Bugun besabab kelmagan o&apos;quvchilar va ota-ona raqamlari
-              </p>
-            </div>
+            <h2 className="text-[15px] font-semibold">Qo&apos;ng&apos;iroq navbati</h2>
             <Link
               to="/reception/calls"
               className="text-xs font-semibold inline-flex items-center gap-1 shrink-0"
@@ -312,11 +431,8 @@ export default function ReceptionDashboard() {
             </div>
           ) : urgentCalls.length === 0 ? (
             <div className="rounded-xl p-7 text-center" style={subRowStyle}>
-              <CheckCircle2 size={22} className="mx-auto mb-2" style={{ color: 'var(--success)' }} />
+              <CheckCircle2 size={20} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
               <div className="text-sm font-semibold">Bugun besabab kelmaganlar yo&apos;q</div>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                Ustozlar davomat belgilashi bilan qo&apos;ng&apos;iroq navbati avtomatik shu yerda chiqadi.
-              </p>
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -328,7 +444,7 @@ export default function ReceptionDashboard() {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold truncate">{item.studentName}</span>
+                      <span className="text-sm font-semibold truncate">{stripRoleParentheses(item.studentName)}</span>
                       <span
                         className="px-2 py-0.5 rounded-md text-[11px] font-medium"
                         style={{
@@ -341,9 +457,9 @@ export default function ReceptionDashboard() {
                       </span>
                     </div>
                     <div className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                      Ota-ona: {item.parent?.primaryName || '—'} ·{' '}
+                      {item.parent?.primaryName || 'Ota-ona'} ·{' '}
                       <span className="tabular-nums font-medium">
-                        {item.parent?.primaryPhone || 'Raqam kiritilmagan'}
+                        {item.parent?.primaryPhone || 'Raqam yo\'q'}
                       </span>
                     </div>
                   </div>
@@ -380,17 +496,17 @@ export default function ReceptionDashboard() {
           )}
         </section>
 
-        {/* (2) Churn Risk & Watchlist */}
+        {/* (2) Unified Red List (includes homework non-submitters & manual Red List) */}
         <section className="lg:col-span-6 rounded-2xl p-5 flex flex-col" style={cardStyle}>
           <div className="flex items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-[15px] font-semibold">Ketish xavfi va Nazoratdagi o&apos;quvchilar</h2>
+              <h2 className="text-[15px] font-semibold">Red List</h2>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                Real baho, ketma-ket dars qoldirish va qarzdorlik bo&apos;yicha aniqlandi
+                Uyga vazifa bajarmagan va alohida nazoratdagi o&apos;quvchilar
               </p>
             </div>
             <Link
-              to="/reception/students?status=churn_risk"
+              to="/reception/students?status=red_list"
               className="text-xs font-semibold inline-flex items-center gap-1 shrink-0"
               style={{ color: 'var(--accent-primary)' }}
             >
@@ -403,17 +519,14 @@ export default function ReceptionDashboard() {
             <div className="py-10 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
               Yuklanmoqda...
             </div>
-          ) : churnRiskStudents.length === 0 ? (
+          ) : redListStudents.length === 0 ? (
             <div className="rounded-xl p-7 text-center" style={subRowStyle}>
-              <CheckCircle2 size={22} className="mx-auto mb-2" style={{ color: 'var(--success)' }} />
-              <div className="text-sm font-semibold">Ketish xavfidagi o&apos;quvchi aniqlanmadi</div>
-              <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                Barcha faol o&apos;quvchilarning davomat, vazifa va reyting ko&apos;rsatkichlari barqaror.
-              </p>
+              <CheckCircle2 size={20} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
+              <div className="text-sm font-semibold">Red List bo&apos;sh</div>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {churnRiskStudents.slice(0, 6).map((st) => (
+              {redListStudents.slice(0, 6).map((st) => (
                 <div
                   key={`${st.studentId}-${st.groupId}`}
                   className="rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
@@ -421,7 +534,9 @@ export default function ReceptionDashboard() {
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold truncate">{st.studentName || st.fullName}</span>
+                      <span className="text-sm font-semibold truncate">
+                        {stripRoleParentheses(st.studentName || st.fullName)}
+                      </span>
                       <span
                         className="px-2 py-0.5 rounded-md text-[11px] font-medium"
                         style={{
@@ -432,20 +547,14 @@ export default function ReceptionDashboard() {
                       >
                         {st.groupCode}
                       </span>
-                      {st.isRedList && (
-                        <span
-                          className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
-                          style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
-                        >
-                          Red list
-                        </span>
-                      )}
                     </div>
                     <div className="text-xs mt-1" style={{ color: 'var(--danger)' }}>
-                      {(st.xavfReasons || st.riskReasons || []).slice(0, 2).join(' · ')}
+                      {st.redListReason ||
+                        (st.xavfReasons || st.riskReasons || []).slice(0, 2).join(' · ') ||
+                        'Uyga vazifa bajarilmagan'}
                     </div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                      Ustoz: {st.teacherName || '—'} · Ota-ona: {st.parentPhone || '—'}
+                      Ustoz: {stripRoleParentheses(st.teacherName) || '—'} · {st.parentPhone || '—'}
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -469,133 +578,12 @@ export default function ReceptionDashboard() {
             </div>
           )}
         </section>
-
-        {/* (3) Live Lessons Now + Today's Schedule (Strictly Separated!) */}
-        <section className="lg:col-span-12 rounded-2xl p-5 space-y-4" style={cardStyle}>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h2 className="text-[15px] font-semibold flex items-center gap-2">
-                <Radio
-                  size={15}
-                  style={{ color: liveLessonsNow.length > 0 ? 'var(--success)' : 'var(--text-tertiary)' }}
-                />
-                <span>
-                  {liveLessonsNow.length > 0
-                    ? `Hozir jonli ketayotgan darslar (${liveLessonsNow.length})`
-                    : "Hozir jonli dars yo'q (0)"}
-                </span>
-              </h2>
-              <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                Faqat ustoz tomonidan real boshlangan jonli sessiyalar yuqorida ko&apos;rsatiladi
-              </p>
-            </div>
-            <Link
-              to="/reception/groups"
-              className="text-xs font-semibold inline-flex items-center gap-1 shrink-0"
-              style={{ color: 'var(--accent-primary)' }}
-            >
-              <span>Barcha guruhlar</span>
-              <ArrowRight size={14} />
-            </Link>
-          </div>
-
-          {liveLessonsNow.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {liveLessonsNow.map((lesson) => (
-                <div
-                  key={`live-${lesson.groupId}`}
-                  className="rounded-xl p-3.5 flex items-center justify-between gap-3"
-                  style={{
-                    background: 'var(--success-soft)',
-                    border: '1px solid var(--success)',
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold">{lesson.groupCode}</span>
-                      <span
-                        className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase"
-                        style={{ background: 'var(--success)', color: '#fff' }}
-                      >
-                        Jonli
-                      </span>
-                    </div>
-                    <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
-                      {lesson.teacherName} · Xona {lesson.roomNumber} · {lesson.startTime}–{lesson.endTime}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0 text-xs font-semibold tabular-nums">
-                    {lesson.studentsCount} talaba
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Today's Scheduled Groups */}
-          <div>
-            <div
-              className="text-[11px] font-semibold uppercase tracking-wider mb-2.5 flex items-center gap-1.5"
-              style={{ color: 'var(--text-tertiary)' }}
-            >
-              <Clock size={13} />
-              <span>Rejadagi guruhlar jadvali ({todayScheduledLessons.length})</span>
-            </div>
-            {todayScheduledLessons.length === 0 ? (
-              <div className="rounded-xl p-6 text-center text-xs" style={{ ...subRowStyle, color: 'var(--text-secondary)' }}>
-                Hozircha faol guruhlar jadvali mavjud emas.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
-                {todayScheduledLessons.slice(0, 8).map((lesson) => (
-                  <button
-                    key={lesson.groupId}
-                    type="button"
-                    onClick={() => navigate(`/reception/groups?group=${encodeURIComponent(lesson.groupId)}`)}
-                    className="rounded-xl p-3 text-left transition-colors"
-                    style={subRowStyle}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold truncate">{lesson.groupCode}</span>
-                      <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {lesson.startTime}–{lesson.endTime}
-                      </span>
-                    </div>
-                    <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
-                      {lesson.teacherName}
-                      {lesson.roomNumber && lesson.roomNumber !== '—' ? ` · Xona ${lesson.roomNumber}` : ''}
-                    </div>
-                    <div className="flex items-center justify-between mt-2 text-[11px]">
-                      <span className="tabular-nums font-medium">{lesson.studentsCount} o&apos;quvchi</span>
-                      <span
-                        style={{
-                          color:
-                            lesson.absentCount > 0
-                              ? 'var(--danger)'
-                              : lesson.attendanceMarked
-                                ? 'var(--success)'
-                                : 'var(--text-tertiary)',
-                        }}
-                      >
-                        {lesson.absentCount > 0
-                          ? `${lesson.absentCount} besabab`
-                          : lesson.attendanceMarked
-                            ? 'Davomat bor'
-                            : 'Kutilmoqda'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
       </div>
 
       {/* Quick Call Outcome Modal */}
       {callTarget && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setCallTarget(null);
           }}
@@ -605,7 +593,7 @@ export default function ReceptionDashboard() {
               <div>
                 <h3 className="text-base font-semibold">Qo&apos;ng&apos;iroq natijasini qayd etish</h3>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {callTarget.studentName} ({callTarget.groupCode})
+                  {stripRoleParentheses(callTarget.studentName)} ({callTarget.groupCode})
                 </p>
               </div>
               <button
@@ -656,7 +644,7 @@ export default function ReceptionDashboard() {
                   checked={sendSms}
                   onChange={(e) => setSendSms(e.target.checked)}
                 />
-                <span>Ota-ona raqamiga SMS xabarnoma ham yuborish</span>
+                <span>Ota-ona raqamiga SMS xabarnoma yuborish</span>
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-2">

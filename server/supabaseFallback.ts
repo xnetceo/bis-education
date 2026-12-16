@@ -16,6 +16,7 @@ import {
 } from './r2Storage.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
+import { stripRoleParentheses } from '../src/shared/utils/validation.js';
 import {
   PLAN_META_PREFIX,
   UUID_RE,
@@ -293,7 +294,7 @@ export function mapUserRowToProfile(
     id: code,
     uuid: uid,
     authUid: strVal(row.auth_uid),
-    name: firstNonEmpty(row.full_name, "O'qituvchi"),
+    name: stripRoleParentheses(firstNonEmpty(row.full_name, "O'qituvchi")) || "O'qituvchi",
     role: mapRoleLabel(dbRole),
     dbRole,
     portalType,
@@ -635,10 +636,20 @@ export async function verifyBearerDirectSupabase(
     const userId = strVal(sess.user_id);
     if (!userId) return null;
 
+    const nowMs = Date.now();
+    const slidingTtlMs = 90 * 24 * 60 * 60 * 1000;
+    const currentExpMs = expStr ? Date.parse(expStr) : NaN;
+    const sessionTouchPatch: Record<string, any> = {
+      last_active_at: new Date(nowMs).toISOString(),
+    };
+    if (Number.isNaN(currentExpMs) || currentExpMs - nowMs < 60 * 24 * 60 * 60 * 1000) {
+      sessionTouchPatch.expires_at = new Date(nowMs + slidingTtlMs).toISOString();
+    }
+
     sbRest(
       'PATCH',
       `auth_sessions_and_ip_logs?session_id=eq.${encodeURIComponent(strVal(sess.session_id))}`,
-      { last_active_at: new Date().toISOString() },
+      sessionTouchPatch,
       'return=minimal'
     ).catch(() => {});
 
@@ -1970,7 +1981,7 @@ async function handleLoginDirect(req: Request, res: Response) {
   const accessToken = randomHexToken('bis_at_', 24);
   const refreshToken = randomHexToken('bis_rt_', 32);
   const nowIso = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
   const meta = extractClientMeta(req);
 
   const sessRes = await sbRest(
@@ -2165,7 +2176,7 @@ async function handleRegisterDirect(req: Request, res: Response) {
   const accessToken = randomHexToken('bis_at_', 24);
   const refreshToken = randomHexToken('bis_rt_', 32);
   const nowIso = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
   const meta = extractClientMeta(req);
   await sbRest(
     'POST',
@@ -2222,7 +2233,7 @@ async function handleRefreshDirect(req: Request, res: Response) {
 
   const newAccessToken = randomHexToken('bis_at_', 24);
   const nowIso = new Date().toISOString();
-  const newExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const newExpiresAt = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
   const meta = extractClientMeta(req);
 
   await sbRest(

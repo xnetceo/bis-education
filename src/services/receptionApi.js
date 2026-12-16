@@ -147,6 +147,12 @@ export const receptionApi = {
     });
   },
 
+  deleteGroup(id) {
+    return request(`/api/reception/groups/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
   getTrials(params = {}) {
     const qs = new URLSearchParams();
     if (params.filter) qs.set('filter', params.filter);
@@ -188,6 +194,32 @@ export const receptionApi = {
     });
   },
 
+  recordTeacherPayout(payload) {
+    return request('/api/reception/finance/teacher-payout', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getCoins(month = '') {
+    const suffix = month ? `?month=${encodeURIComponent(month)}` : '';
+    return request(`/api/reception/coins${suffix}`);
+  },
+
+  updateCoinBudget(payload) {
+    return request('/api/reception/coins/budget', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  awardCoins(payload) {
+    return request('/api/reception/coins/award', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   getLibrary() {
     return request('/api/reception/library');
   },
@@ -199,8 +231,22 @@ export const receptionApi = {
     });
   },
 
-  getComplaintsAndSupport() {
-    return request('/api/reception/complaints-and-support');
+  updateLibraryBook(id, payload) {
+    return request(`/api/reception/library/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteLibraryBook(id) {
+    return request(`/api/reception/library/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getComplaintsAndSupport(month = '') {
+    const suffix = month ? `?month=${encodeURIComponent(month)}` : '';
+    return request(`/api/reception/complaints-and-support${suffix}`);
   },
 
   updateComplaint(id, payload) {
@@ -253,6 +299,91 @@ export const receptionApi = {
     return request(endpoint, {
       method: method || 'POST',
       body: JSON.stringify(payload || {}),
+    });
+  },
+
+  getSchedule(date = '') {
+    const suffix = date ? `?date=${encodeURIComponent(date)}` : '';
+    return request(`/api/reception/schedule${suffix}`);
+  },
+
+  getChannels() {
+    return request('/api/reception/channels');
+  },
+
+  createChannel(payload) {
+    return request('/api/reception/channels', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateChannel(id, payload) {
+    return request(`/api/reception/channels/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteChannel(id) {
+    return request(`/api/reception/channels/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  testChannel(id) {
+    return request(`/api/reception/channels/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  },
+
+  getLeads(params = {}) {
+    const qs = new URLSearchParams();
+    if (params.source && params.source !== 'all') qs.set('source', params.source);
+    if (params.stage && params.stage !== 'all') qs.set('stage', params.stage);
+    if (params.q) qs.set('q', params.q);
+    if (params.branch) qs.set('branch', params.branch);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/api/reception/leads${suffix}`);
+  },
+
+  createLead(payload) {
+    return request('/api/reception/leads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getLeadDetail(id) {
+    return request(`/api/reception/leads/${encodeURIComponent(id)}`);
+  },
+
+  logLeadCall(id, payload) {
+    return request(`/api/reception/leads/${encodeURIComponent(id)}/calls`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateLead(id, payload) {
+    return request(`/api/reception/leads/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  bookLeadTrial(id, payload) {
+    return request(`/api/reception/leads/${encodeURIComponent(id)}/book-trial`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  convertLeadToStudent(id, payload = {}) {
+    return request(`/api/reception/leads/${encodeURIComponent(id)}/convert-student`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };

@@ -1,0 +1,672 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Instagram,
+  Send,
+  Globe,
+  Copy,
+  Check,
+  Trash2,
+  FlaskConical,
+  Loader2,
+  Plus,
+} from 'lucide-react';
+import receptionApi from '../../services/receptionApi';
+import Select from '../../shared/components/ui/Select';
+import { useToast } from '../../shared/hooks/useToast';
+
+const IG_TYPE_OPTIONS = [
+  { value: 'instagram_ads', label: 'Instagram Target (Lead Ads)' },
+  { value: 'instagram_dm', label: 'Instagram Direct' },
+];
+
+function formatLastEvent(iso) {
+  if (!iso) return "Hali hodisa yo'q";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Hali hodisa yo'q";
+  return d.toLocaleString('uz-UZ', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export default function ReceptionChannelsPage() {
+  const { toast } = useToast();
+  const [loading, setLoading] = useState(true);
+  const [branchName, setBranchName] = useState('Asosiy filial');
+  const [metaWebhookUrl, setMetaWebhookUrl] = useState('');
+  const [channels, setChannels] = useState([]);
+  const [copiedKey, setCopiedKey] = useState('');
+  const [testingId, setTestingId] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+
+  // Instagram form
+  const [igForm, setIgForm] = useState({
+    channelType: 'instagram_ads',
+    displayName: '',
+    externalPageId: '',
+    accessToken: '',
+  });
+  const [savingIg, setSavingIg] = useState(false);
+
+  // Telegram bot form
+  const [tgForm, setTgForm] = useState({
+    displayName: '',
+    accessToken: '',
+  });
+  const [savingTg, setSavingTg] = useState(false);
+
+  // Website form
+  const [webName, setWebName] = useState('');
+  const [savingWeb, setSavingWeb] = useState(false);
+
+  const loadChannels = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await receptionApi.getChannels();
+      setBranchName(res?.branchName || 'Asosiy filial');
+      setMetaWebhookUrl(res?.metaWebhookUrl || '');
+      setChannels(Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      toast.error(err?.message || "Kanallarni yuklab bo'lmadi");
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => {
+    loadChannels();
+  }, [loadChannels]);
+
+  const copyText = async (text, key) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(''), 1600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleConnectInstagram = async (e) => {
+    e.preventDefault();
+    if (!igForm.externalPageId.trim()) {
+      toast.error('Facebook / Instagram Page ID kiriting');
+      return;
+    }
+    setSavingIg(true);
+    try {
+      const res = await receptionApi.createChannel({
+        channelType: igForm.channelType,
+        displayName: igForm.displayName.trim(),
+        externalPageId: igForm.externalPageId.trim(),
+        accessToken: igForm.accessToken.trim(),
+      });
+      toast.success(res?.message || 'Instagram sahifasi ulandi', { force: true });
+      setIgForm({
+        channelType: 'instagram_ads',
+        displayName: '',
+        externalPageId: '',
+        accessToken: '',
+      });
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Instagram kanalini ulab bo'lmadi");
+    } finally {
+      setSavingIg(false);
+    }
+  };
+
+  const handleConnectTelegram = async (e) => {
+    e.preventDefault();
+    if (!tgForm.accessToken.trim()) {
+      toast.error('Telegram Bot tokenini kiriting');
+      return;
+    }
+    setSavingTg(true);
+    try {
+      const res = await receptionApi.createChannel({
+        channelType: 'telegram_bot',
+        displayName: tgForm.displayName.trim(),
+        accessToken: tgForm.accessToken.trim(),
+      });
+      toast.success(res?.message || 'Telegram bot ulandi', { force: true });
+      setTgForm({ displayName: '', accessToken: '' });
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Telegram botni ulab bo'lmadi");
+    } finally {
+      setSavingTg(false);
+    }
+  };
+
+  const handleCreateWebsite = async (e) => {
+    e.preventDefault();
+    setSavingWeb(true);
+    try {
+      const res = await receptionApi.createChannel({
+        channelType: 'website',
+        displayName: webName.trim() || 'Sayt formasi',
+      });
+      toast.success(res?.message || 'Sayt ulanishi yaratildi', { force: true });
+      setWebName('');
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Sayt kanalini yaratib bo'lmadi");
+    } finally {
+      setSavingWeb(false);
+    }
+  };
+
+  const handleTest = async (id) => {
+    setTestingId(id);
+    try {
+      const res = await receptionApi.testChannel(id);
+      toast.success(res?.message || "Sinov lidi yaratildi", { force: true });
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Sinov lidini yuborib bo'lmadi");
+    } finally {
+      setTestingId('');
+    }
+  };
+
+  const handleDelete = async (id) => {
+    setDeletingId(id);
+    try {
+      await receptionApi.deleteChannel(id);
+      toast.success("Kanal o'chirildi");
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Kanalni o'chirib bo'lmadi");
+    } finally {
+      setDeletingId('');
+    }
+  };
+
+  const igChannels = channels.filter(
+    (c) => c.channelType === 'instagram_ads' || c.channelType === 'instagram_dm'
+  );
+  const tgChannels = channels.filter((c) => c.channelType === 'telegram_bot');
+  const webChannels = channels.filter((c) => c.channelType === 'website');
+
+  return (
+    <div className="space-y-4 max-w-4xl" data-testid="reception-channels-page">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
+            Murojaat kanallari · {branchName}
+          </h1>
+          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+            Har bir filial o&apos;z Instagram sahifasi, Telegram boti va sayt formasini shu yerda mustaqil ulaydi.
+          </p>
+        </div>
+      </div>
+
+      {loading ? (
+        <div
+          className="rounded-2xl p-10 flex items-center justify-center gap-2 text-xs"
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-primary)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <Loader2 size={15} className="animate-spin" />
+          <span>Kanallar yuklanmoqda...</span>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {/* Card 1: Instagram (Target & Direct) */}
+          <section
+            className="rounded-2xl p-5 space-y-4"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+            }}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <Instagram size={17} strokeWidth={1.65} />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Instagram (Target &amp; Direct)
+                  </h2>
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Meta Webhook manzilini sahifangizga ulang va Page ID + Access Tokenni kiriting.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {metaWebhookUrl && (
+              <div
+                className="rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                }}
+              >
+                <div className="min-w-0">
+                  <span className="block text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                    Yagona Meta Webhook URL
+                  </span>
+                  <code className="block truncate text-xs" style={{ color: 'var(--text-primary)' }}>
+                    {metaWebhookUrl}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => copyText(metaWebhookUrl, 'meta-url')}
+                  className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 shrink-0"
+                  style={{
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {copiedKey === 'meta-url' ? (
+                    <>
+                      <Check size={13} style={{ color: 'var(--success)' }} />
+                      <span>Nusxalandi</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={13} />
+                      <span>Nusxalash</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+
+            {igChannels.length > 0 && (
+              <div className="space-y-2">
+                {igChannels.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-xl px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                    }}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+                        <span>{ch.displayName}</span>
+                        <span
+                          className="w-1.5 h-1.5 rounded-full"
+                          style={{ background: ch.isActive ? 'var(--success)' : 'var(--text-tertiary)' }}
+                        />
+                      </div>
+                      <div className="text-[11px] tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        <span>Page ID: {ch.externalPageId}</span>
+                        {ch.maskedToken && <span>Token: {ch.maskedToken}</span>}
+                        <span>Oxirgi hodisa: {formatLastEvent(ch.lastEventAt)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={testingId === ch.id}
+                        onClick={() => handleTest(ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {testingId === ch.id ? <Loader2 size={12.5} className="animate-spin" /> : <FlaskConical size={12.5} />}
+                        <span>Sinab ko&apos;rish</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === ch.id}
+                        onClick={() => handleDelete(ch.id)}
+                        className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--danger)',
+                        }}
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 size={13.5} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleConnectInstagram} className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <Select
+                value={igForm.channelType}
+                onChange={(val) => setIgForm((p) => ({ ...p, channelType: val }))}
+                options={IG_TYPE_OPTIONS}
+                size="sm"
+              />
+              <input
+                type="text"
+                value={igForm.displayName}
+                onChange={(e) => setIgForm((p) => ({ ...p, displayName: e.target.value }))}
+                placeholder="Sahifa nomi (masalan: Blue Chilonzor)"
+                className="h-9 px-3 rounded-lg text-xs outline-none"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <input
+                type="text"
+                value={igForm.externalPageId}
+                onChange={(e) => setIgForm((p) => ({ ...p, externalPageId: e.target.value }))}
+                placeholder="Facebook / Instagram Page ID"
+                className="h-9 px-3 rounded-lg text-xs outline-none tabular-nums"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  value={igForm.accessToken}
+                  onChange={(e) => setIgForm((p) => ({ ...p, accessToken: e.target.value }))}
+                  placeholder="Page Access Token"
+                  className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={savingIg}
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white shrink-0 disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {savingIg ? 'Ulanmoqda...' : 'Ulash'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* Card 2: Telegram Bot */}
+          <section
+            className="rounded-2xl p-5 space-y-4"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Send size={16} strokeWidth={1.65} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Telegram Bot
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  @BotFather tokenini kiriting — webhook avtomatik sozlanadi va barcha yozganlar Lidlar bo&apos;limiga tushadi.
+                </p>
+              </div>
+            </div>
+
+            {tgChannels.length > 0 && (
+              <div className="space-y-2">
+                {tgChannels.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-xl px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                    }}
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {ch.displayName}
+                      </div>
+                      <div className="text-[11px] tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        {ch.maskedToken && <span>Token: {ch.maskedToken}</span>}
+                        <span>Oxirgi hodisa: {formatLastEvent(ch.lastEventAt)}</span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => copyText(ch.webhookUrl, ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {copiedKey === ch.id ? <Check size={12.5} style={{ color: 'var(--success)' }} /> : <Copy size={12.5} />}
+                        <span>URL</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingId === ch.id}
+                        onClick={() => handleTest(ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {testingId === ch.id ? <Loader2 size={12.5} className="animate-spin" /> : <FlaskConical size={12.5} />}
+                        <span>Sinab ko&apos;rish</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === ch.id}
+                        onClick={() => handleDelete(ch.id)}
+                        className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--danger)',
+                        }}
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 size={13.5} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleConnectTelegram} className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <input
+                type="text"
+                value={tgForm.displayName}
+                onChange={(e) => setTgForm((p) => ({ ...p, displayName: e.target.value }))}
+                placeholder="Bot nomi (ixtiyoriy)"
+                className="h-9 px-3 rounded-lg text-xs outline-none"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <div className="sm:col-span-2 flex items-center gap-2">
+                <input
+                  type="password"
+                  value={tgForm.accessToken}
+                  onChange={(e) => setTgForm((p) => ({ ...p, accessToken: e.target.value }))}
+                  placeholder="@BotFather tokeni (123456:ABC...)"
+                  className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={savingTg}
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white shrink-0 disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {savingTg ? 'Tekshirilmoqda...' : 'Ulash'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* Card 3: Website / External Form */}
+          <section
+            className="rounded-2xl p-5 space-y-4"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Globe size={16} strokeWidth={1.65} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Sayt / Tashqi forma
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Tilda, Landing yoki shaxsiy saytingiz formasidan POST JSON yuborish uchun manzil yarating.
+                </p>
+              </div>
+            </div>
+
+            {webChannels.length > 0 && (
+              <div className="space-y-2">
+                {webChannels.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-xl px-3.5 py-3 flex flex-wrap items-center justify-between gap-3"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                    }}
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {ch.displayName}
+                      </div>
+                      <code className="block truncate text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                        {ch.webhookUrl}
+                      </code>
+                      <div className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>
+                        Oxirgi hodisa: {formatLastEvent(ch.lastEventAt)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => copyText(ch.webhookUrl, ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {copiedKey === ch.id ? <Check size={12.5} style={{ color: 'var(--success)' }} /> : <Copy size={12.5} />}
+                        <span>Nusxalash</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingId === ch.id}
+                        onClick={() => handleTest(ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {testingId === ch.id ? <Loader2 size={12.5} className="animate-spin" /> : <FlaskConical size={12.5} />}
+                        <span>Sinab ko&apos;rish</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === ch.id}
+                        onClick={() => handleDelete(ch.id)}
+                        className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--danger)',
+                        }}
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 size={13.5} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateWebsite} className="flex items-center gap-2 pt-1">
+              <input
+                type="text"
+                value={webName}
+                onChange={(e) => setWebName(e.target.value)}
+                placeholder="Forma nomi (masalan: Asosiy sayt formasi)"
+                className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={savingWeb}
+                className="h-9 px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0 disabled:opacity-60"
+                style={{ background: 'var(--accent-primary)' }}
+              >
+                <Plus size={14} />
+                <span>{savingWeb ? 'Yaratilmoqda...' : 'URL yaratish'}</span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}

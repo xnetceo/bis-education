@@ -51,8 +51,8 @@ import {
   Clock,
 } from 'lucide-react';
 import {
-  pickNearestLessonGroup,
-  resolveInitialScheduleTab,
+  resolveNearestLessonFocus,
+  matchesLiveSessionGroup,
   filterGroupsByScheduleTab,
 } from './homeScheduleUtils';
 
@@ -169,35 +169,73 @@ export default function HomeScreen() {
     showToast,
     activeLiveSession,
     formattedLiveCountdown,
+    serverTimeMeta,
+    getSyncedNow,
   } = usePlatform();
 
   const [homeBentoSched, setHomeBentoSched] = useState('today');
   const [monthOffset, setMonthOffset] = useState(0);
+  const [clockTick, setClockTick] = useState(0);
   const [groupBooksList, setGroupBooksList] = useState([]);
   const [unitKitsByBookId, setUnitKitsByBookId] = useState({});
   const [bookPopoverOpen, setBookPopoverOpen] = useState(false);
   const [bookPopoverPos, setBookPopoverPos] = useState(null);
   const bookPopoverRef = useRef(null);
   const bookPopoverMenuRef = useRef(null);
-  const autoPickedInitialRef = useRef(false);
+  const userManuallySelectedRef = useRef(false);
 
-  // On initial mount/load, auto-focus the nearest upcoming (or live) lesson and its schedule tab
+  // Keep synced clock fresh every 60s and whenever the teacher returns to the app tab/window
   useEffect(() => {
-    if (autoPickedInitialRef.current || groups.length === 0) return;
-    autoPickedInitialRef.current = true;
-    const now = new Date();
-    const initialTab = resolveInitialScheduleTab(groups, now);
-    setHomeBentoSched(initialTab);
-    const nearest = pickNearestLessonGroup(groups, now);
-    if (nearest?.id) {
-      setActiveGroupId(nearest.id);
+    const bump = () => setClockTick((t) => t + 1);
+    const intervalId = setInterval(bump, 60_000);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        bump();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
     }
-  }, [groups, setActiveGroupId]);
+    return () => {
+      clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, []);
+
+  const syncedNow = useMemo(
+    () => (typeof getSyncedNow === 'function' ? getSyncedNow() : new Date()),
+    // Re-evaluate when serverTimeMeta synchronizes or clockTick advances
+    [getSyncedNow, serverTimeMeta?.serverTimeMs, clockTick]
+  );
+
+  const nearestFocus = useMemo(
+    () => resolveNearestLessonFocus(groups, syncedNow, activeLiveSession),
+    [groups, syncedNow, activeLiveSession]
+  );
+
+  // Automatically open the currently LIVE or nearest upcoming lesson (and its schedule tab)
+  // until the teacher manually clicks a different tab or group card.
+  useEffect(() => {
+    if (userManuallySelectedRef.current || groups.length === 0) return;
+    if (nearestFocus.recommendedTab) {
+      setHomeBentoSched(nearestFocus.recommendedTab);
+    }
+    if (nearestFocus.group?.id) {
+      setActiveGroupId(nearestFocus.group.id);
+    }
+  }, [
+    groups.length,
+    nearestFocus.group?.id,
+    nearestFocus.recommendedTab,
+    setActiveGroupId,
+  ]);
 
   // Strictly chronological by lesson start time so new & live groups always appear in exact time order
   const filteredGroups = useMemo(
-    () => filterGroupsByScheduleTab(groups, homeBentoSched, new Date()),
-    [groups, homeBentoSched]
+    () => filterGroupsByScheduleTab(groups, homeBentoSched, syncedNow, activeLiveSession),
+    [groups, homeBentoSched, syncedNow, activeLiveSession]
   );
 
   const homeGroupId = filteredGroups.some((g) => g.id === activeGroupId)
@@ -206,13 +244,7 @@ export default function HomeScreen() {
 
   const currGroup = groups.find((g) => g.id === homeGroupId) || groups[0] || null;
   const displayUnitTitle = currGroup?.unitCode || 'Unit 1';
-  const isActiveLiveForGroup =
-    activeLiveSession?.status === 'live' &&
-    Boolean(currGroup) &&
-    (activeLiveSession.groupId === currGroup.id ||
-      String(activeLiveSession.groupName || '').toLowerCase() ===
-        String(currGroup.name || '').toLowerCase());
-  const isLessonLive = Boolean(currGroup?.isLive) || isActiveLiveForGroup;
+  const isLessonLive = matchesLiveSessionGroup(currGroup, activeLiveSession);
   const lessonEligibility = evaluateLessonStartEligibility(currGroup);
   const attendanceEligibility = evaluateAttendanceEligibility(currGroup);
 
@@ -617,7 +649,10 @@ export default function HomeScreen() {
                       role="tab"
                       aria-selected={isActive}
                       data-testid={`home-sched-filter-${tab.id}`}
-                      onClick={() => setHomeBentoSched(tab.id)}
+                      onClick={() => {
+                        userManuallySelectedRef.current = true;
+                        setHomeBentoSched(tab.id);
+                      }}
                       className={`h-9 sm:h-11 px-3.5 sm:px-6 rounded-full text-[12px] sm:text-[14px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                         isActive
                           ? 'bg-[#4F46E5] text-white shadow-[0_4px_14px_rgba(79,70,229,0.35)]'
@@ -644,9 +679,17 @@ export default function HomeScreen() {
                 <div className="flex items-stretch w-full gap-1.5 sm:gap-2">
                   {filteredGroups.map((g) => {
                     const isSelected = g.id === currGroup?.id;
-                    const gLive =
-                      Boolean(g.isLive) ||
-                      (activeLiveSession?.status === 'live' && activeLiveSession?.groupId === g.id);
+                    const gLive = matchesLiveSessionGroup(g, activeLiveSession);
+                    const isNearestTarget = nearestFocus.group?.id === g.id;
+                    const focusMicroTag = gLive
+                      ? 'Jonli'
+                      : isNearestTarget && nearestFocus.reason === 'in_progress'
+                        ? 'Hozir'
+                        : isNearestTarget &&
+                            (nearestFocus.reason === 'upcoming_today' ||
+                              nearestFocus.reason === 'upcoming_next')
+                          ? 'Eng yaqin'
+                          : '';
                     const count = filteredGroups.length;
                     const isDense = count >= 5;
                     const isCompact = count >= 7;
@@ -655,7 +698,12 @@ export default function HomeScreen() {
                         key={g.id}
                         type="button"
                         data-testid={`home-group-card-${g.id}`}
-                        onClick={() => setActiveGroupId(g.id)}
+                        data-selected={isSelected ? 'true' : 'false'}
+                        data-nearest={isNearestTarget ? 'true' : 'false'}
+                        onClick={() => {
+                          userManuallySelectedRef.current = true;
+                          setActiveGroupId(g.id);
+                        }}
                         className={`flex-1 flex items-center justify-center rounded-xl border transition-all cursor-pointer ${
                           isCompact
                             ? 'min-w-[132px] gap-2 px-2.5 py-2.5'
@@ -664,7 +712,7 @@ export default function HomeScreen() {
                               : 'min-w-[175px] gap-2.5 px-4 sm:px-6 py-3 sm:py-3.5'
                         } ${
                           isSelected
-                            ? 'bg-white text-slate-900 border-slate-200/80 shadow-[0_4px_16px_rgba(15,23,42,0.08)] dark:bg-[#5B52F6] dark:text-white dark:border-indigo-400/30 dark:shadow-[0_6px_20px_rgba(91,82,246,0.35)]'
+                            ? 'bg-white text-slate-900 border-slate-200/80 shadow-[0_4px_16px_rgba(15,23,42,0.08)] dark:bg-[#5B52F6] dark:text-white dark:border-indigo-400/30'
                             : 'bg-transparent border-transparent text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/[0.05]'
                         }`}
                       >
@@ -696,9 +744,25 @@ export default function HomeScreen() {
                             </span>
                             {gLive && (
                               <span
-                                className="h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-emerald-400/30 shrink-0"
+                                className="h-2 w-2 rounded-full bg-emerald-500 shrink-0"
                                 title="Dars jonli ketmoqda"
                               />
+                            )}
+                            {focusMicroTag && (
+                              <span
+                                data-testid={`home-group-badge-${g.id}`}
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                                  gLive
+                                    ? isSelected
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:bg-white/20 dark:text-emerald-100'
+                                      : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : isSelected
+                                      ? 'bg-indigo-50 text-indigo-700 dark:bg-white/15 dark:text-indigo-100'
+                                      : 'bg-slate-200/80 text-slate-700 dark:bg-white/10 dark:text-slate-200'
+                                }`}
+                              >
+                                {focusMicroTag}
+                              </span>
                             )}
                           </div>
                           <div

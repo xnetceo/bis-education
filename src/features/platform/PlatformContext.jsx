@@ -399,6 +399,12 @@ export function PlatformProvider({ children }) {
   const notifsInitializedRef = useRef(false);
   const bannerTimerRef = useRef(null);
   const serverTimeOffsetMsRef = useRef(0);
+  const activeLiveSessionRef = useRef(activeLiveSession);
+  activeLiveSessionRef.current = activeLiveSession;
+  const getSyncedNow = useCallback(
+    () => new Date(Date.now() + serverTimeOffsetMsRef.current),
+    []
+  );
   const autoStartInFlightRef = useRef(new Set());
   const autoStartFailedNotifiedRef = useRef(new Set());
   const autoFinishedLiveIdsRef = useRef(new Set());
@@ -492,6 +498,20 @@ export function PlatformProvider({ children }) {
       const stateObj = rawPayload?.state || rawPayload;
       if (!stateObj || typeof stateObj !== 'object') return;
 
+      if (stateObj.serverTimeMs) {
+        const parsedMs = Number(stateObj.serverTimeMs);
+        if (Number.isFinite(parsedMs) && parsedMs > 0) {
+          serverTimeOffsetMsRef.current = parsedMs - Date.now();
+        }
+        setServerTimeMeta({
+          serverTimeMs: stateObj.serverTimeMs,
+          tashkentDateIso: stateObj.tashkentDateIso,
+          tashkentTimeStr: stateObj.tashkentTimeStr,
+          weekdayUz: stateObj.weekdayUz,
+        });
+      }
+      const syncedNowForPick = new Date(Date.now() + serverTimeOffsetMsRef.current);
+
       if (Array.isArray(stateObj.students)) {
         setStudents(stateObj.students);
       }
@@ -500,12 +520,20 @@ export function PlatformProvider({ children }) {
         if (stateObj.groups.length > 0) {
           setActiveGroupId((prev) => {
             if (prev && stateObj.groups.some((g) => g.id === prev)) return prev;
-            const nearest = pickNearestLessonGroup(stateObj.groups, new Date());
+            const nearest = pickNearestLessonGroup(
+              stateObj.groups,
+              syncedNowForPick,
+              activeLiveSessionRef.current
+            );
             return nearest ? nearest.id : stateObj.groups[0].id;
           });
           setActiveChatId((prev) => {
             if (prev) return prev;
-            const nearest = pickNearestLessonGroup(stateObj.groups, new Date());
+            const nearest = pickNearestLessonGroup(
+              stateObj.groups,
+              syncedNowForPick,
+              activeLiveSessionRef.current
+            );
             return nearest ? nearest.id : stateObj.groups[0].id;
           });
         }
@@ -545,18 +573,6 @@ export function PlatformProvider({ children }) {
       }
       if (stateObj.calendarColsByMonth) {
         setCalendarColsByMonth(stateObj.calendarColsByMonth);
-      }
-      if (stateObj.serverTimeMs) {
-        const parsedMs = Number(stateObj.serverTimeMs);
-        if (Number.isFinite(parsedMs) && parsedMs > 0) {
-          serverTimeOffsetMsRef.current = parsedMs - Date.now();
-        }
-        setServerTimeMeta({
-          serverTimeMs: stateObj.serverTimeMs,
-          tashkentDateIso: stateObj.tashkentDateIso,
-          tashkentTimeStr: stateObj.tashkentTimeStr,
-          weekdayUz: stateObj.weekdayUz,
-        });
       }
       if (Array.isArray(stateObj.receptionGateAlerts)) {
         setReceptionGateAlerts(stateObj.receptionGateAlerts);
@@ -925,6 +941,10 @@ export function PlatformProvider({ children }) {
         if (evt.payload?.liveSession?.endsAt) {
           persistActiveLiveSession(evt.payload.liveSession);
         }
+        const autoGroupCode = evt.payload?.groupName || evt.payload?.liveSession?.groupName || evt.payload?.groupId;
+        if (autoGroupCode) {
+          setActiveGroupId(String(autoGroupCode));
+        }
         scheduleSilentSync();
         return;
       }
@@ -945,7 +965,11 @@ export function PlatformProvider({ children }) {
         return;
       }
 
-      if (evt.type === 'lesson:live_changed') {
+      if (
+        evt.type === 'lesson:live_changed' ||
+        evt.type === 'library:updated' ||
+        evt.type === 'reception:data_changed'
+      ) {
         scheduleSilentSync();
         return;
       }
@@ -2386,6 +2410,7 @@ export function PlatformProvider({ children }) {
               status: 'live',
             });
           }
+          setActiveGroupId(gid);
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('bis:live-lesson-changed'));
           }
@@ -4609,6 +4634,7 @@ export function PlatformProvider({ children }) {
     monthlyPayouts,
     calendarColsByMonth,
     serverTimeMeta,
+    getSyncedNow,
     isPlatformLoading,
     refreshPlatformState,
     activeGroupId,

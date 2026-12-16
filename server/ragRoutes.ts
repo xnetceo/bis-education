@@ -1268,9 +1268,15 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const teacherId = resolveTeacherUuid(user).replace(/[^a-zA-Z0-9_-]/g, '');
     const loginId = String(user?.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const role = String(user.dbRole || user.role || 'teacher').toLowerCase();
-    const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
-    const isSharedCenterBook = check.bucket === 'library-books' && check.ownerPrefix === 'center';
-    const isChatShared = check.bucket === 'chat-media' || check.bucket === 'bis-chat-media';
+    const isAdmin = ['admin', 'director', 'super_admin', 'owner', 'reception', 'manager'].includes(role);
+    const isSharedCenterBook =
+      (check.bucket === 'library-books' || check.bucket === 'course-books' || check.bucket === 'catalog-books' || check.bucket === 'bis-library');
+    const isChatShared =
+      check.bucket === 'chat-media' ||
+      check.bucket === 'bis-chat-media' ||
+      check.bucket === 'bis-avatars' ||
+      check.bucket === 'avatars' ||
+      check.bucket === 'homework-uploads';
     const isOwner = check.ownerPrefix === teacherId || (Boolean(loginId) && check.ownerPrefix === loginId);
 
     if (!isAdmin && !isSharedCenterBook && !isChatShared && !isOwner) {
@@ -1436,13 +1442,18 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const teacherId = resolveTeacherUuid(user).replace(/[^a-zA-Z0-9_-]/g, '');
     const loginId = String(user?.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const role = String(user.dbRole || user.role || 'teacher').toLowerCase();
-    const isAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(role);
+    const isAdmin = ['admin', 'director', 'super_admin', 'owner', 'reception', 'manager'].includes(role);
     const isLibraryBucket =
       check.bucket === 'library-books' ||
       check.bucket === 'course-books' ||
       check.bucket === 'catalog-books' ||
       check.bucket === 'bis-library';
-    const isChatShared = check.bucket === 'chat-media' || check.bucket === 'bis-chat-media';
+    const isChatShared =
+      check.bucket === 'chat-media' ||
+      check.bucket === 'bis-chat-media' ||
+      check.bucket === 'bis-avatars' ||
+      check.bucket === 'avatars' ||
+      check.bucket === 'homework-uploads';
     const isOwner = check.ownerPrefix === teacherId || (Boolean(loginId) && check.ownerPrefix === loginId);
 
     if (!isAdmin && !isLibraryBucket && !isChatShared && !isOwner) {

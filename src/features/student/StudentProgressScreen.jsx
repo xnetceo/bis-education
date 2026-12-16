@@ -59,8 +59,16 @@ export default function StudentProgressScreen() {
           <div className="grid grid-cols-3 gap-3">
             <div className={`rounded-2xl border p-4 ${cardClass}`}>
               <CheckCircle2 size={18} className="text-emerald-500" />
-              <div className="mt-2 text-2xl font-bold tabular-nums">{summary.attendancePct ?? 100}%</div>
-              <div className={`text-xs ${muted}`}>Umumiy davomat</div>
+              <div className="mt-2 text-2xl font-bold tabular-nums">
+                {summary.attendancePct !== null && summary.attendancePct !== undefined
+                  ? `${summary.attendancePct}%`
+                  : '—'}
+              </div>
+              <div className={`text-xs ${muted}`}>
+                {summary.attendancePct !== null && summary.attendancePct !== undefined
+                  ? 'Umumiy davomat'
+                  : 'Belgilanmagan'}
+              </div>
             </div>
             <div className={`rounded-2xl border p-4 ${cardClass}`}>
               <Coins size={18} className="text-amber-500" />

@@ -925,12 +925,111 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
       `ALTER TABLE public.users
-        ADD COLUMN IF NOT EXISTS student_description TEXT DEFAULT ''`,
+        ADD COLUMN IF NOT EXISTS student_description TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS base_salary_share_pct INT DEFAULT 50,
+        ADD COLUMN IF NOT EXISTS payout_card_number VARCHAR(64) DEFAULT ''`,
       `ALTER TABLE public.group_enrollments
         ADD COLUMN IF NOT EXISTS enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         ADD COLUMN IF NOT EXISTS is_red_list BOOLEAN NOT NULL DEFAULT FALSE,
         ADD COLUMN IF NOT EXISTS red_list_reason TEXT DEFAULT '',
         ADD COLUMN IF NOT EXISTS student_note TEXT DEFAULT ''`,
+      `ALTER TABLE public.groups
+        ADD COLUMN IF NOT EXISTS max_students INT NOT NULL DEFAULT 15`,
+      `ALTER TABLE public.library_books
+        ADD COLUMN IF NOT EXISTS book_category VARCHAR(32) NOT NULL DEFAULT 'coursebook'`,
+      `CREATE TABLE IF NOT EXISTS public.center_coin_budgets (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        budget_month VARCHAR(7) NOT NULL UNIQUE,
+        total_coins INT NOT NULL DEFAULT 1000,
+        updated_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_coin_allocations (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        budget_month VARCHAR(7) NOT NULL,
+        teacher_id UUID NOT NULL,
+        allocated_coins INT NOT NULL DEFAULT 0,
+        is_manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE(budget_month, teacher_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.student_coin_ledger (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL,
+        teacher_id UUID,
+        group_id UUID,
+        budget_month VARCHAR(7) NOT NULL,
+        delta_coins INT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_payout_transfers (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        teacher_id UUID NOT NULL,
+        billing_month VARCHAR(7) NOT NULL,
+        amount_uzs BIGINT NOT NULL,
+        payout_card_number VARCHAR(64) NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        paid_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.groups
+        ADD COLUMN IF NOT EXISTS max_capacity INT DEFAULT 14`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS branch_name TEXT NOT NULL DEFAULT 'Asosiy filial'`,
+      `CREATE TABLE IF NOT EXISTS public.lead_channels (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        branch_name TEXT NOT NULL DEFAULT 'Asosiy filial',
+        channel_type VARCHAR(32) NOT NULL,
+        display_name TEXT NOT NULL DEFAULT '',
+        external_page_id TEXT DEFAULT '',
+        access_token TEXT DEFAULT '',
+        webhook_key TEXT NOT NULL UNIQUE,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        last_event_at TIMESTAMPTZ,
+        created_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.leads (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        branch_name TEXT NOT NULL DEFAULT 'Asosiy filial',
+        channel_id UUID,
+        full_name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        phone_normalized TEXT NOT NULL DEFAULT '',
+        username TEXT DEFAULT '',
+        external_user_id TEXT DEFAULT '',
+        external_lead_id TEXT DEFAULT '',
+        source VARCHAR(32) NOT NULL DEFAULT 'phone',
+        source_detail TEXT DEFAULT '',
+        interested_course TEXT DEFAULT '',
+        preferred_time TEXT DEFAULT '',
+        stage VARCHAR(32) NOT NULL DEFAULT 'new',
+        assigned_to UUID,
+        trial_lesson_id UUID,
+        converted_student_id UUID,
+        last_answer TEXT DEFAULT '',
+        last_outcome VARCHAR(32) DEFAULT '',
+        next_call_at TIMESTAMPTZ,
+        call_count INT NOT NULL DEFAULT 0,
+        first_called_at TIMESTAMPTZ,
+        last_called_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.lead_call_logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        lead_id UUID NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
+        actor_user_id UUID,
+        actor_name TEXT DEFAULT '',
+        entry_type VARCHAR(24) NOT NULL DEFAULT 'call',
+        outcome VARCHAR(32) DEFAULT '',
+        answer_text TEXT NOT NULL DEFAULT '',
+        next_call_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
     ];
     for (const stmt of statements) {
       try {

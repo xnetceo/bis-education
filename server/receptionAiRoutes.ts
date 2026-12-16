@@ -39,8 +39,9 @@ function buildReceptionSystemPrompt(actorName: string): string {
     "1. Faqat toza, ravon, qisqa o'zbek tilida (lotin alifbosida) javob bering. Robotik kirish so'zlar va emojilarsiz.",
     "2. Har doim aniq ma'lumot berish uchun mavjud vositalarni (tools) chaqiring — hech qachon raqam yoki ism to'qimang.",
     "3. XAVFSIZLIK: Hech qachon ochiq parol bermang, o'quvchini butunlay o'chirmang va moliyaviy yozuvlarni o'zgartirmang.",
-    "4. SMS yuborish yoki Supportga yozish so'ralganda `propose_reception_action` chaqirib tasdiqlash kartasi yarating.",
-    "5. Ota-onaga qo'ng'iroq yoki SMS skripti so'ralganda samimiy, qisqa, tayyor matn taqdim eting.",
+    "4. SMS yuborish, Supportga yozish, lid javobini saqlash yoki lidni sinov darsiga yozish so'ralganda mos tasdiqlash kartasi yarating (`propose_reception_action` yoki `log_lead_call_or_propose_trial`).",
+    "5. Lidlar bo'yicha `list_unanswered_leads`, bo'sh o'rinli mos guruh uchun `match_lead_to_group_and_room`, bugungi darslar va xonalar bandligi uchun `get_today_schedule_and_rooms` vositalaridan foydalaning.",
+    "6. Davomat belgilanmagan darsda xonada o'tirganlar sonini taxmin qilmang — aniq \"Davomat kutilmoqda\" deb yozing.",
   ].join('\n');
 }
 
@@ -81,6 +82,18 @@ async function runDeterministicReceptionFallback(
     ]
       .filter(Boolean)
       .join('\n');
+  }
+
+  if (/(mos\s*guruh|qaysi\s*guruh|bo['’`]?sh\s*guruh)/.test(low)) {
+    return await executeReceptionTool('match_lead_to_group_and_room', {}, ctx);
+  }
+
+  if (/(lid|instagram|telegram|qayta\s*qo['’`]?ng['’`]?iroq|javob\s*berilmagan|javobsiz)/.test(low)) {
+    return await executeReceptionTool('list_unanswered_leads', {}, ctx);
+  }
+
+  if (/(xona|bo['’`]?sh\s*o['’`]?rin|bugungi\s*dars|jadval|nechta\s*odam)/.test(low)) {
+    return await executeReceptionTool('get_today_schedule_and_rooms', {}, ctx);
   }
 
   if (/(besabab|kelmagan|davomat|qo['’`]?ng['’`]?iroq)/.test(low)) {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useSearchParams, useOutletContext } from 'react-router-dom';
+import { useSearchParams, useOutletContext, useNavigate } from 'react-router-dom';
 import {
   Plus,
   Search,
@@ -12,24 +12,31 @@ import {
   Loader2,
   Users,
   ShieldAlert,
+  CalendarCheck,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import {
+  stripRoleParentheses,
+  formatUzPhoneInput,
+  isValidStrictUzPhone,
+  normalizeStrictUzPhone,
+  validatePasswordStandard,
+} from '../../shared/utils/validation';
 
 const STATUS_TABS = [
   { id: 'all', label: 'Barchasi' },
   { id: 'excellent', label: "A'lochilar" },
   { id: 'nazorat', label: 'Nazorat' },
   { id: 'churn_risk', label: 'Ketish xavfi' },
-  { id: 'red_list', label: 'Red list' },
-  { id: 'hw_missing', label: 'Vazifa qarz' },
+  { id: 'red_list', label: 'Red List' },
   { id: 'debtor', label: 'Qarzdorlar' },
 ];
 
 const BADGE_STYLES = {
-  excellent: { background: 'var(--success-soft)', color: 'var(--success)' },
-  good: { background: 'var(--accent-soft)', color: 'var(--accent-primary)' },
+  excellent: { background: 'var(--accent-soft)', color: 'var(--accent-primary)' },
+  good: { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' },
   nazorat: { background: 'var(--warning-soft)', color: 'var(--warning)' },
   risk: { background: 'var(--danger-soft)', color: 'var(--danger)' },
   red_list: { background: 'var(--danger-soft)', color: 'var(--danger)' },
@@ -46,32 +53,48 @@ function fmtShortDate(iso) {
   return s;
 }
 
+function getTodayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+const EMPTY_CREATE_FORM = {
+  fullName: '',
+  phone: '+998 ',
+  fatherName: '',
+  fatherPhone: '',
+  motherName: '',
+  motherPhone: '',
+  parentTelegram: '',
+  groupId: '',
+  teacherId: '',
+  trialDate: getTodayIso(),
+  trialTime: '14:00',
+  customPassword: '',
+  sendSms: true,
+};
+
 export default function ReceptionStudentsPage() {
   const { toast } = useToast();
+  const navigate = useNavigate();
   const outlet = useOutletContext() || {};
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'all');
+  const [statusFilter, setStatusFilter] = useState(
+    searchParams.get('status') === 'hw_missing' ? 'red_list' : searchParams.get('status') || 'all'
+  );
   const [groupFilter, setGroupFilter] = useState(searchParams.get('groupId') || '');
   const [query, setQuery] = useState(searchParams.get('q') || '');
   const [students, setStudents] = useState([]);
   const [counts, setCounts] = useState({});
   const [groups, setGroups] = useState([]);
+  const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  // Create modal
+  // Create modal — supports Trial Lesson (default!) OR Direct Enrollment
   const [createOpen, setCreateOpen] = useState(searchParams.get('new') === '1');
-  const [form, setForm] = useState({
-    fullName: '',
-    phone: '',
-    fatherName: '',
-    fatherPhone: '',
-    motherName: '',
-    motherPhone: '',
-    parentTelegram: '',
-    groupId: '',
-    sendSms: true,
-  });
+  const [createMode, setCreateMode] = useState('trial'); // 'trial' | 'direct'
+  const [form, setForm] = useState(EMPTY_CREATE_FORM);
+  const [createErrors, setCreateErrors] = useState({});
   const [creating, setCreating] = useState(false);
   const [createdResult, setCreatedResult] = useState(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
@@ -79,6 +102,7 @@ export default function ReceptionStudentsPage() {
   // Edit modal
   const [editTarget, setEditTarget] = useState(null);
   const [editForm, setEditForm] = useState({});
+  const [editErrors, setEditErrors] = useState({});
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Transfer modal
@@ -93,13 +117,17 @@ export default function ReceptionStudentsPage() {
   useEffect(() => {
     if (searchParams.get('new') === '1') {
       setCreateOpen(true);
+      setCreateMode('trial');
+      setCreateErrors({});
+      setCreatedResult(null);
       const next = new URLSearchParams(searchParams);
       next.delete('new');
       setSearchParams(next, { replace: true });
     }
     const stParam = searchParams.get('status');
-    if (stParam && stParam !== statusFilter) {
-      setStatusFilter(stParam);
+    if (stParam) {
+      const normalized = stParam === 'hw_missing' ? 'red_list' : stParam;
+      if (normalized !== statusFilter) setStatusFilter(normalized);
     }
     const qParam = searchParams.get('q');
     if (qParam !== null && qParam !== query) {
@@ -110,17 +138,19 @@ export default function ReceptionStudentsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [stuRes, grpRes] = await Promise.all([
+      const [stuRes, grpRes, teaRes] = await Promise.all([
         receptionApi.getStudents({
           status: statusFilter,
           groupId: groupFilter || undefined,
           q: query.trim() || undefined,
         }),
         receptionApi.getGroups(),
+        receptionApi.getTeachers().catch(() => ({ items: [] })),
       ]);
       setStudents(Array.isArray(stuRes.items) ? stuRes.items : []);
       setCounts(stuRes.counts || {});
       setGroups(Array.isArray(grpRes.items) ? grpRes.items : []);
+      setTeachers(Array.isArray(teaRes.items) ? teaRes.items : []);
     } catch (err) {
       toast.error(err?.message || "O'quvchilarni yuklab bo'lmadi.");
     } finally {
@@ -133,31 +163,102 @@ export default function ReceptionStudentsPage() {
     return () => clearTimeout(timer);
   }, [loadData, outlet.refreshTick]);
 
+  const validatePhoneField = (val, required = false) => {
+    const raw = String(val || '').trim();
+    if (!raw || raw === '+998') {
+      return required ? 'Telefon raqamini kiriting (+998 va 9 ta raqam).' : '';
+    }
+    if (!isValidStrictUzPhone(raw)) {
+      return "Telefon +998 bilan boshlanib, jami 9 ta raqamdan iborat bo'lishi kerak.";
+    }
+    return '';
+  };
+
   const handleCreateStudent = async (e) => {
     e.preventDefault();
-    if (!form.fullName.trim()) {
-      toast.error("O'quvchining to'liq ismini kiriting.");
+    const errs = {};
+    if (!form.fullName.trim() || form.fullName.trim().length < 2) {
+      errs.fullName = "To'liq ism-familiyani kiriting.";
+    }
+
+    if (createMode === 'trial') {
+      const spErr = validatePhoneField(form.phone, false);
+      const ppErr = validatePhoneField(form.fatherPhone, false);
+      if (spErr) errs.phone = spErr;
+      if (ppErr) errs.fatherPhone = ppErr;
+      if (!isValidStrictUzPhone(form.phone) && !isValidStrictUzPhone(form.fatherPhone)) {
+        errs.phone = "O'quvchi yoki ota-ona telefonini to'liq (+998 + 9 raqam) kiriting.";
+      }
+      if (Object.keys(errs).length > 0) {
+        setCreateErrors(errs);
+        return;
+      }
+      setCreateErrors({});
+      setCreating(true);
+      try {
+        await receptionApi.createTrial({
+          studentName: form.fullName.trim(),
+          studentPhone: isValidStrictUzPhone(form.phone) ? normalizeStrictUzPhone(form.phone) : '',
+          parentName: form.fatherName.trim(),
+          parentPhone: isValidStrictUzPhone(form.fatherPhone) ? normalizeStrictUzPhone(form.fatherPhone) : '',
+          groupId: form.groupId || undefined,
+          teacherId: form.teacherId || undefined,
+          trialDate: form.trialDate || getTodayIso(),
+          trialTime: form.trialTime || '14:00',
+        });
+        toast.success("Yangi o'quvchi sinov darsiga yozildi", { force: true });
+        setForm(EMPTY_CREATE_FORM);
+        setCreateOpen(false);
+        outlet.triggerRefresh?.();
+        navigate('/reception/trials');
+      } catch (err) {
+        if (err?.field) {
+          setCreateErrors({ [err.field]: err.message });
+        }
+        toast.error(err?.message || "Sinov darsiga yozishda xatolik.");
+      } finally {
+        setCreating(false);
+      }
       return;
     }
+
+    // Direct enrollment validation
+    const pErr = validatePhoneField(form.phone, false);
+    const fErr = validatePhoneField(form.fatherPhone, false);
+    const mErr = validatePhoneField(form.motherPhone, false);
+    if (pErr) errs.phone = pErr;
+    if (fErr) errs.fatherPhone = fErr;
+    if (mErr) errs.motherPhone = mErr;
+    if (form.customPassword.trim()) {
+      const pwCheck = validatePasswordStandard(form.customPassword.trim());
+      if (!pwCheck.valid) errs.customPassword = pwCheck.error;
+    }
+    if (Object.keys(errs).length > 0) {
+      setCreateErrors(errs);
+      return;
+    }
+    setCreateErrors({});
     setCreating(true);
     try {
-      const res = await receptionApi.createStudent(form);
+      const res = await receptionApi.createStudent({
+        fullName: form.fullName.trim(),
+        phone: isValidStrictUzPhone(form.phone) ? normalizeStrictUzPhone(form.phone) : '',
+        fatherName: form.fatherName.trim(),
+        fatherPhone: isValidStrictUzPhone(form.fatherPhone) ? normalizeStrictUzPhone(form.fatherPhone) : '',
+        motherName: form.motherName.trim(),
+        motherPhone: isValidStrictUzPhone(form.motherPhone) ? normalizeStrictUzPhone(form.motherPhone) : '',
+        parentTelegram: form.parentTelegram.trim(),
+        groupId: form.groupId || '',
+        password: form.customPassword.trim() || undefined,
+        sendSms: form.sendSms,
+      });
       setCreatedResult(res);
       toast.success(res.message || "O'quvchi yaratildi", { force: true });
-      setForm({
-        fullName: '',
-        phone: '',
-        fatherName: '',
-        fatherPhone: '',
-        motherName: '',
-        motherPhone: '',
-        parentTelegram: '',
-        groupId: '',
-        sendSms: true,
-      });
+      setForm(EMPTY_CREATE_FORM);
       await loadData();
       outlet.triggerRefresh?.();
     } catch (err) {
+      if (err?.field) setCreateErrors({ [err.field]: err.message });
       toast.error(err?.message || "O'quvchi yaratishda xatolik.");
     } finally {
       setCreating(false);
@@ -167,14 +268,40 @@ export default function ReceptionStudentsPage() {
   const handleSaveEdit = async (e) => {
     e.preventDefault();
     if (!editTarget) return;
+    const errs = {};
+    if (!String(editForm.fullName || '').trim() || String(editForm.fullName || '').trim().length < 2) {
+      errs.fullName = "To'liq ismni kiriting.";
+    }
+    const pErr = validatePhoneField(editForm.phone, false);
+    const fErr = validatePhoneField(editForm.fatherPhone, false);
+    const mErr = validatePhoneField(editForm.motherPhone, false);
+    if (pErr) errs.phone = pErr;
+    if (fErr) errs.fatherPhone = fErr;
+    if (mErr) errs.motherPhone = mErr;
+    if (Object.keys(errs).length > 0) {
+      setEditErrors(errs);
+      return;
+    }
+    setEditErrors({});
     setSavingEdit(true);
     try {
-      await receptionApi.updateStudent(editTarget.id, editForm);
+      await receptionApi.updateStudent(editTarget.id, {
+        ...editForm,
+        fullName: String(editForm.fullName || '').trim(),
+        phone: isValidStrictUzPhone(editForm.phone) ? normalizeStrictUzPhone(editForm.phone) : '',
+        fatherPhone: isValidStrictUzPhone(editForm.fatherPhone)
+          ? normalizeStrictUzPhone(editForm.fatherPhone)
+          : '',
+        motherPhone: isValidStrictUzPhone(editForm.motherPhone)
+          ? normalizeStrictUzPhone(editForm.motherPhone)
+          : '',
+      });
       toast.success("O'quvchi ma'lumotlari yangilandi", { force: true });
       setEditTarget(null);
       await loadData();
       outlet.triggerRefresh?.();
     } catch (err) {
+      if (err?.field) setEditErrors({ [err.field]: err.message });
       toast.error(err?.message || 'Yangilashda xatolik.');
     } finally {
       setSavingEdit(false);
@@ -207,10 +334,10 @@ export default function ReceptionStudentsPage() {
   const handleResendCredentials = async (stu) => {
     try {
       const res = await receptionApi.resendCredentials(stu.id);
-      setResetResult({ studentName: stu.fullName, ...res });
-      toast.success(res.message || 'Yangi parol yuborildi', { force: true });
+      setResetResult({ studentName: stripRoleParentheses(stu.fullName), ...res });
+      toast.success(res.message || 'Yangi parol yaratildi', { force: true });
     } catch (err) {
-      toast.error(err?.message || 'Parol yuborishda xatolik.');
+      toast.error(err?.message || 'Parol tiklashda xatolik.');
     }
   };
 
@@ -231,11 +358,11 @@ export default function ReceptionStudentsPage() {
     border: '1px solid var(--border-primary)',
     color: 'var(--text-primary)',
   };
-  const inputStyle = {
+  const inputStyle = (hasError = false) => ({
     background: 'var(--bg-secondary)',
-    border: '1px solid var(--border-primary)',
+    border: hasError ? '1px solid var(--danger)' : '1px solid var(--border-primary)',
     color: 'var(--text-primary)',
-  };
+  });
 
   const groupOptions = [
     { value: '', label: 'Barcha guruhlar' },
@@ -244,31 +371,23 @@ export default function ReceptionStudentsPage() {
 
   const groupSelectOptions = [
     { value: '', label: 'Guruhsiz (keyin biriktirish)' },
-    ...groups.map((g) => ({ value: g.id, label: `${g.groupCode} · ${g.mainTeacherName}` })),
+    ...groups.map((g) => ({
+      value: g.id,
+      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+    })),
+  ];
+
+  const teacherSelectOptions = [
+    { value: '', label: 'Ustoz tanlanmagan' },
+    ...teachers.map((t) => ({
+      value: t.id,
+      label: `${stripRoleParentheses(t.fullName)} · ${t.displayCode}`,
+    })),
   ];
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-students-page">
-      {/* Header Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-          O&apos;quvchilar ro&apos;yxati, darsga kirishi, uyga vazifa, tavsif va Red list nazorati
-        </p>
-        <button
-          type="button"
-          onClick={() => {
-            setCreatedResult(null);
-            setCreateOpen(true);
-          }}
-          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
-          style={{ background: 'var(--accent-primary)' }}
-        >
-          <Plus size={15} strokeWidth={2.2} />
-          <span>Yangi o&apos;quvchi</span>
-        </button>
-      </div>
-
-      {/* 7 Filter Tabs + Group Select + Search */}
+      {/* Filter Bar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
           {STATUS_TABS.map((tab) => {
@@ -322,11 +441,25 @@ export default function ReceptionStudentsPage() {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Ism, ID, telefon, tavsif..."
-              className="h-9 pl-9 pr-3 rounded-xl text-xs w-full sm:w-56"
-              style={inputStyle}
+              placeholder="Ism, ID, telefon..."
+              className="h-9 pl-9 pr-3 rounded-xl text-xs w-full sm:w-52"
+              style={inputStyle(false)}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatedResult(null);
+              setCreateErrors({});
+              setCreateMode('trial');
+              setCreateOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+            style={{ background: 'var(--accent-primary)' }}
+          >
+            <Plus size={14} strokeWidth={2.2} />
+            <span>Yangi o&apos;quvchi</span>
+          </button>
         </div>
       </div>
 
@@ -340,13 +473,10 @@ export default function ReceptionStudentsPage() {
           <div className="p-10 text-center">
             <Users size={24} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
             <div className="text-sm font-semibold">O&apos;quvchilar topilmadi</div>
-            <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-              Yangi o&apos;quvchi qo&apos;shing yoki qidiruv filtrini o&apos;zgartiring.
-            </p>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[1040px]">
+            <table className="w-full text-left border-collapse min-w-[980px]">
               <thead>
                 <tr
                   className="text-[11px] font-semibold uppercase tracking-wider"
@@ -356,11 +486,11 @@ export default function ReceptionStudentsPage() {
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <th className="py-3 px-4">ID / Ism &amp; Tavsif</th>
+                  <th className="py-3 px-4">O&apos;quvchi</th>
                   <th className="py-3 px-4">Guruh / Ustoz</th>
-                  <th className="py-3 px-4">Qo&apos;shilgan / Darslar</th>
-                  <th className="py-3 px-4">Uyga vazifa</th>
-                  <th className="py-3 px-4">Aloqa (Ota-ona)</th>
+                  <th className="py-3 px-4">Qo&apos;shilgan</th>
+                  <th className="py-3 px-4">Vazifa</th>
+                  <th className="py-3 px-4">Ota-ona</th>
                   <th className="py-3 px-4">Holat</th>
                   <th className="py-3 px-4 text-right">Amallar</th>
                 </tr>
@@ -368,16 +498,18 @@ export default function ReceptionStudentsPage() {
               <tbody>
                 {students.map((stu) => {
                   const badgeStyle = BADGE_STYLES[stu.statusCategory] || BADGE_STYLES.good;
+                  const cleanStuName = stripRoleParentheses(stu.fullName);
                   return (
-                    <tr
-                      key={stu.id}
-                      style={{ borderBottom: '1px solid var(--border-primary)' }}
-                    >
+                    <tr key={stu.id} style={{ borderBottom: '1px solid var(--border-primary)' }}>
                       <td className="py-3.5 px-4 max-w-[260px]">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-sm font-semibold truncate">{stu.fullName}</span>
+                          <span className="text-sm font-semibold truncate">{cleanStuName}</span>
                           {stu.isRedList && (
-                            <ShieldAlert size={13} style={{ color: 'var(--danger)' }} title={stu.redListReason || 'Red list'} />
+                            <ShieldAlert
+                              size={13}
+                              style={{ color: 'var(--danger)' }}
+                              title={stu.redListReason || 'Red List'}
+                            />
                           )}
                         </div>
                         <div className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
@@ -396,15 +528,13 @@ export default function ReceptionStudentsPage() {
                       <td className="py-3.5 px-4">
                         <div className="text-sm font-medium">{stu.groupCode}</div>
                         <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {stu.teacherName}
+                          {stripRoleParentheses(stu.teacherName)}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
                         <div className="font-medium">{fmtShortDate(stu.joinedAt)}</div>
                         <div style={{ color: 'var(--text-secondary)' }}>
-                          {stu.totalLessonsAttended > 0
-                            ? `${stu.totalLessonsAttended} dars qatnashgan`
-                            : 'Hali dars belgilanmagan'}
+                          {stu.totalLessonsAttended > 0 ? `${stu.totalLessonsAttended} dars` : '—'}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
@@ -416,8 +546,8 @@ export default function ReceptionStudentsPage() {
                               className="font-semibold"
                               style={{
                                 color:
-                                  stu.homeworkPct >= 80
-                                    ? 'var(--success)'
+                                  stu.homeworkPct >= 75
+                                    ? 'var(--text-primary)'
                                     : stu.homeworkPct >= 50
                                       ? 'var(--warning)'
                                       : 'var(--danger)',
@@ -426,7 +556,7 @@ export default function ReceptionStudentsPage() {
                               {stu.homeworkPct}%
                             </span>
                             <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                              {stu.homeworkDoneCount}/{stu.homeworkTotalCount} vazifa
+                              {stu.homeworkDoneCount}/{stu.homeworkTotalCount}
                             </div>
                           </div>
                         )}
@@ -449,68 +579,64 @@ export default function ReceptionStudentsPage() {
                             {stu.debtAmountSom.toLocaleString('uz-UZ')} so&apos;m
                           </div>
                         )}
-                        {Array.isArray(stu.riskReasons) && stu.riskReasons.length > 0 && (
-                          <div
-                            className="text-[10px] mt-0.5 max-w-[170px] truncate"
-                            style={{ color: 'var(--text-tertiary)' }}
-                            title={stu.riskReasons.join(', ')}
-                          >
-                            {stu.riskReasons[0]}
-                          </div>
-                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            title="Tahrirlash va tavsif"
+                            title="Ism va ma'lumotlarni tahrirlash"
+                            aria-label={`${cleanStuName} ma'lumotlarini tahrirlash`}
                             onClick={() => {
+                              setEditErrors({});
                               setEditTarget(stu);
                               setEditForm({
-                                fullName: stu.fullName,
-                                phone: stu.phone,
+                                fullName: cleanStuName,
+                                phone: stu.phone ? formatUzPhoneInput(stu.phone) : '',
                                 fatherName: stu.parent?.fatherName || '',
-                                fatherPhone: stu.parent?.fatherPhone || '',
+                                fatherPhone: stu.parent?.fatherPhone
+                                  ? formatUzPhoneInput(stu.parent.fatherPhone)
+                                  : '',
                                 motherName: stu.parent?.motherName || '',
-                                motherPhone: stu.parent?.motherPhone || '',
+                                motherPhone: stu.parent?.motherPhone
+                                  ? formatUzPhoneInput(stu.parent.motherPhone)
+                                  : '',
                                 description: stu.description || '',
                                 isRedList: Boolean(stu.isRedList),
                                 redListReason: stu.redListReason || '',
                                 isActive: stu.isActive,
                               });
                             }}
-                            className="h-8 px-2.5 rounded-lg text-xs inline-flex items-center gap-1"
-                            style={inputStyle}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                            style={inputStyle(false)}
                           >
-                            <Edit3 size={13} />
-                            <span>Tahrir</span>
+                            <Edit3 size={14} strokeWidth={1.75} />
                           </button>
                           <button
                             type="button"
-                            title="Guruhga o'tkazish"
+                            title="Boshqa guruhga ko'chirish"
+                            aria-label={`${cleanStuName} guruhini o'zgartirish`}
                             onClick={() => {
                               setTransferTarget(stu);
                               setToGroupId('');
                               setTransferReason('');
                             }}
-                            className="h-8 px-2.5 rounded-lg text-xs inline-flex items-center gap-1"
-                            style={inputStyle}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+                            style={inputStyle(false)}
                           >
-                            <ArrowRightLeft size={13} />
-                            <span>O&apos;tkazish</span>
+                            <ArrowRightLeft size={14} strokeWidth={1.75} />
                           </button>
                           <button
                             type="button"
-                            title="Parolni SMS yuborish"
+                            title="Unutilgan parolni tiklash"
+                            aria-label={`${cleanStuName} parolini tiklash`}
                             onClick={() => handleResendCredentials(stu)}
-                            className="h-8 px-2.5 rounded-lg text-xs inline-flex items-center gap-1"
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                             style={{
                               background: 'var(--accent-soft)',
                               color: 'var(--accent-primary)',
                             }}
                           >
-                            <KeyRound size={13} />
-                            <span>Parol</span>
+                            <KeyRound size={14} strokeWidth={1.75} />
                           </button>
                         </div>
                       </td>
@@ -523,10 +649,10 @@ export default function ReceptionStudentsPage() {
         )}
       </div>
 
-      {/* Create Student Modal */}
+      {/* Create Student / Trial Modal */}
       {createOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4 overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) setCreateOpen(false);
           }}
@@ -548,19 +674,19 @@ export default function ReceptionStudentsPage() {
 
             {createdResult ? (
               <div className="space-y-4">
-                <div className="rounded-xl p-4 space-y-2" style={inputStyle}>
+                <div className="rounded-xl p-4 space-y-2" style={inputStyle(false)}>
                   <div className="flex items-center justify-between text-sm">
                     <span style={{ color: 'var(--text-secondary)' }}>O&apos;quvchi:</span>
                     <span className="font-semibold">{createdResult.student?.fullName}</span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    <span style={{ color: 'var(--text-secondary)' }}>ID raqami:</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>ID:</span>
                     <span className="font-mono font-bold" style={{ color: 'var(--accent-primary)' }}>
                       {createdResult.credentials?.displayCode}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-sm">
-                    <span style={{ color: 'var(--text-secondary)' }}>Vaqtinchalik parol:</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>Parol:</span>
                     <span className="font-mono font-bold">{createdResult.credentials?.password}</span>
                   </div>
                 </div>
@@ -569,10 +695,10 @@ export default function ReceptionStudentsPage() {
                     type="button"
                     onClick={() => copyCredentials(createdResult.credentials)}
                     className="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-                    style={inputStyle}
+                    style={inputStyle(false)}
                   >
                     {copiedCreds ? <Check size={14} style={{ color: 'var(--success)' }} /> : <Copy size={14} />}
-                    <span>{copiedCreds ? 'Nusxalandi' : 'ID va Parolni nusxalash'}</span>
+                    <span>{copiedCreds ? 'Nusxalandi' : 'Nusxalash'}</span>
                   </button>
                   <button
                     type="button"
@@ -585,119 +711,253 @@ export default function ReceptionStudentsPage() {
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleCreateStudent} className="space-y-3.5">
+              <form onSubmit={handleCreateStudent} className="space-y-3.5" noValidate>
+                {/* Mode Switch: Sinov darsiga (default) vs Doimiy */}
+                <div
+                  className="grid grid-cols-2 p-1 rounded-xl gap-1"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateMode('trial');
+                      setCreateErrors({});
+                    }}
+                    className="h-8 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    style={{
+                      background: createMode === 'trial' ? 'var(--accent-primary)' : 'transparent',
+                      color: createMode === 'trial' ? '#fff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <CalendarCheck size={13} />
+                    <span>Sinov darsiga yozish</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateMode('direct');
+                      setCreateErrors({});
+                    }}
+                    className="h-8 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    style={{
+                      background: createMode === 'direct' ? 'var(--accent-primary)' : 'transparent',
+                      color: createMode === 'direct' ? '#fff' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <Users size={13} />
+                    <span>Doimiy o&apos;quvchi</span>
+                  </button>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium mb-1">To&apos;liq ism-familiya *</label>
                     <input
                       type="text"
-                      required
                       value={form.fullName}
-                      onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, fullName: e.target.value });
+                        if (createErrors.fullName) setCreateErrors({ ...createErrors, fullName: '' });
+                      }}
                       placeholder="Ism Familiya"
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
+                      className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                      style={inputStyle(Boolean(createErrors.fullName))}
                     />
+                    {createErrors.fullName && (
+                      <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                        {createErrors.fullName}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-medium mb-1">O&apos;quvchi telefoni</label>
                     <input
                       type="tel"
                       value={form.phone}
-                      onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, phone: formatUzPhoneInput(e.target.value) });
+                        if (createErrors.phone) setCreateErrors({ ...createErrors, phone: '' });
+                      }}
                       placeholder="+998 90 123 45 67"
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
+                      className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                      style={inputStyle(Boolean(createErrors.phone))}
                     />
+                    {createErrors.phone && (
+                      <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                        {createErrors.phone}
+                      </p>
+                    )}
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium mb-1">Otasining ismi</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {createMode === 'trial' ? 'Ota-ona ismi' : 'Otasining ismi'}
+                    </label>
                     <input
                       type="text"
                       value={form.fatherName}
                       onChange={(e) => setForm({ ...form, fatherName: e.target.value })}
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
+                      className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                      style={inputStyle(false)}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium mb-1">Otasining telefoni</label>
+                    <label className="block text-xs font-medium mb-1">
+                      {createMode === 'trial' ? 'Ota-ona telefoni' : 'Otasining telefoni'}
+                    </label>
                     <input
                       type="tel"
                       value={form.fatherPhone}
-                      onChange={(e) => setForm({ ...form, fatherPhone: e.target.value })}
-                      placeholder="+998 90 ..."
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
+                      onChange={(e) => {
+                        setForm({ ...form, fatherPhone: formatUzPhoneInput(e.target.value) });
+                        if (createErrors.fatherPhone) setCreateErrors({ ...createErrors, fatherPhone: '' });
+                      }}
+                      placeholder="+998 90 123 45 67"
+                      className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                      style={inputStyle(Boolean(createErrors.fatherPhone))}
                     />
+                    {createErrors.fatherPhone && (
+                      <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                        {createErrors.fatherPhone}
+                      </p>
+                    )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Onasining ismi</label>
-                    <input
-                      type="text"
-                      value={form.motherName}
-                      onChange={(e) => setForm({ ...form, motherName: e.target.value })}
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Onasining telefoni</label>
-                    <input
-                      type="tel"
-                      value={form.motherPhone}
-                      onChange={(e) => setForm({ ...form, motherPhone: e.target.value })}
-                      placeholder="+998 90 ..."
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
-                    />
-                  </div>
-                </div>
+                {createMode === 'trial' ? (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Guruh (ixtiyoriy)</label>
+                        <Select
+                          value={form.groupId}
+                          onChange={(v) => setForm({ ...form, groupId: v })}
+                          options={groupSelectOptions}
+                          fullWidth
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Ustoz (ixtiyoriy)</label>
+                        <Select
+                          value={form.teacherId}
+                          onChange={(v) => setForm({ ...form, teacherId: v })}
+                          options={teacherSelectOptions}
+                          fullWidth
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Sinov sanasi</label>
+                        <input
+                          type="date"
+                          value={form.trialDate}
+                          onChange={(e) => setForm({ ...form, trialDate: e.target.value })}
+                          className="w-full h-10 px-3 rounded-xl text-sm"
+                          style={inputStyle(false)}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Vaqti</label>
+                        <input
+                          type="time"
+                          value={form.trialTime}
+                          onChange={(e) => setForm({ ...form, trialTime: e.target.value })}
+                          className="w-full h-10 px-3 rounded-xl text-sm"
+                          style={inputStyle(false)}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Onasining ismi</label>
+                        <input
+                          type="text"
+                          value={form.motherName}
+                          onChange={(e) => setForm({ ...form, motherName: e.target.value })}
+                          className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                          style={inputStyle(false)}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Onasining telefoni</label>
+                        <input
+                          type="tel"
+                          value={form.motherPhone}
+                          onChange={(e) => {
+                            setForm({ ...form, motherPhone: formatUzPhoneInput(e.target.value) });
+                            if (createErrors.motherPhone) setCreateErrors({ ...createErrors, motherPhone: '' });
+                          }}
+                          placeholder="+998 90 123 45 67"
+                          className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                          style={inputStyle(Boolean(createErrors.motherPhone))}
+                        />
+                        {createErrors.motherPhone && (
+                          <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                            {createErrors.motherPhone}
+                          </p>
+                        )}
+                      </div>
+                    </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Guruh</label>
-                    <Select
-                      value={form.groupId}
-                      onChange={(v) => setForm({ ...form, groupId: v })}
-                      options={groupSelectOptions}
-                      fullWidth
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Ota-ona Telegram</label>
-                    <input
-                      type="text"
-                      value={form.parentTelegram}
-                      onChange={(e) => setForm({ ...form, parentTelegram: e.target.value })}
-                      placeholder="@username"
-                      className="w-full h-10 px-3 rounded-xl text-sm"
-                      style={inputStyle}
-                    />
-                  </div>
-                </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Guruh</label>
+                        <Select
+                          value={form.groupId}
+                          onChange={(v) => setForm({ ...form, groupId: v })}
+                          options={groupSelectOptions}
+                          fullWidth
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium mb-1">Maxsus parol (ixtiyoriy)</label>
+                        <input
+                          type="text"
+                          value={form.customPassword}
+                          onChange={(e) => {
+                            setForm({ ...form, customPassword: e.target.value });
+                            if (createErrors.customPassword) {
+                              setCreateErrors({ ...createErrors, customPassword: '' });
+                            }
+                          }}
+                          placeholder="Avto yaratiladi (8+ belgi)"
+                          className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                          style={inputStyle(Boolean(createErrors.customPassword))}
+                        />
+                        {createErrors.customPassword && (
+                          <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                            {createErrors.customPassword}
+                          </p>
+                        )}
+                      </div>
+                    </div>
 
-                <label className="flex items-center gap-2.5 text-xs cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={form.sendSms}
-                    onChange={(e) => setForm({ ...form, sendSms: e.target.checked })}
-                  />
-                  <span>Yaratilgan ID va parolni avtomatik SMS orqali yuborish</span>
-                </label>
+                    <label className="flex items-center gap-2.5 text-xs cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={form.sendSms}
+                        onChange={(e) => setForm({ ...form, sendSms: e.target.checked })}
+                      />
+                      <span>ID va parolni SMS orqali yuborish</span>
+                    </label>
+                  </>
+                )}
 
                 <div className="flex items-center justify-end gap-2 pt-2">
                   <button
                     type="button"
                     onClick={() => setCreateOpen(false)}
                     className="h-9 px-4 rounded-xl text-xs font-medium"
-                    style={inputStyle}
+                    style={inputStyle(false)}
                   >
                     Bekor qilish
                   </button>
@@ -708,7 +968,7 @@ export default function ReceptionStudentsPage() {
                     style={{ background: 'var(--accent-primary)' }}
                   >
                     {creating && <Loader2 size={14} className="animate-spin" />}
-                    <span>Yaratish</span>
+                    <span>{createMode === 'trial' ? 'Sinovga yozish' : 'Yaratish'}</span>
                   </button>
                 </div>
               </form>
@@ -717,10 +977,10 @@ export default function ReceptionStudentsPage() {
         </div>
       )}
 
-      {/* Edit Student + Description + Red List Modal */}
+      {/* Edit Student Modal */}
       {editTarget && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4 overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) setEditTarget(null);
           }}
@@ -737,27 +997,44 @@ export default function ReceptionStudentsPage() {
                 <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleSaveEdit} className="space-y-3">
+            <form onSubmit={handleSaveEdit} className="space-y-3" noValidate>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium mb-1">To&apos;liq ism</label>
+                  <label className="block text-xs font-medium mb-1">To&apos;liq ism *</label>
                   <input
                     type="text"
                     value={editForm.fullName || ''}
-                    onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
-                    className="w-full h-10 px-3 rounded-xl text-sm"
-                    style={inputStyle}
+                    onChange={(e) => {
+                      setEditForm({ ...editForm, fullName: e.target.value });
+                      if (editErrors.fullName) setEditErrors({ ...editErrors, fullName: '' });
+                    }}
+                    className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                    style={inputStyle(Boolean(editErrors.fullName))}
                   />
+                  {editErrors.fullName && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {editErrors.fullName}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">O&apos;quvchi telefoni</label>
                   <input
                     type="tel"
                     value={editForm.phone || ''}
-                    onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
-                    className="w-full h-10 px-3 rounded-xl text-sm"
-                    style={inputStyle}
+                    onChange={(e) => {
+                      setEditForm({ ...editForm, phone: formatUzPhoneInput(e.target.value) });
+                      if (editErrors.phone) setEditErrors({ ...editErrors, phone: '' });
+                    }}
+                    placeholder="+998 90 123 45 67"
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                    style={inputStyle(Boolean(editErrors.phone))}
                   />
+                  {editErrors.phone && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {editErrors.phone}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -767,53 +1044,69 @@ export default function ReceptionStudentsPage() {
                   <input
                     type="tel"
                     value={editForm.fatherPhone || ''}
-                    onChange={(e) => setEditForm({ ...editForm, fatherPhone: e.target.value })}
-                    className="w-full h-10 px-3 rounded-xl text-sm"
-                    style={inputStyle}
+                    onChange={(e) => {
+                      setEditForm({ ...editForm, fatherPhone: formatUzPhoneInput(e.target.value) });
+                      if (editErrors.fatherPhone) setEditErrors({ ...editErrors, fatherPhone: '' });
+                    }}
+                    placeholder="+998 90 ..."
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                    style={inputStyle(Boolean(editErrors.fatherPhone))}
                   />
+                  {editErrors.fatherPhone && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {editErrors.fatherPhone}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Onasi telefoni</label>
                   <input
                     type="tel"
                     value={editForm.motherPhone || ''}
-                    onChange={(e) => setEditForm({ ...editForm, motherPhone: e.target.value })}
-                    className="w-full h-10 px-3 rounded-xl text-sm"
-                    style={inputStyle}
+                    onChange={(e) => {
+                      setEditForm({ ...editForm, motherPhone: formatUzPhoneInput(e.target.value) });
+                      if (editErrors.motherPhone) setEditErrors({ ...editErrors, motherPhone: '' });
+                    }}
+                    placeholder="+998 90 ..."
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                    style={inputStyle(Boolean(editErrors.motherPhone))}
                   />
+                  {editErrors.motherPhone && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {editErrors.motherPhone}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium mb-1">
-                  O&apos;quvchi tavsifi (Reception va Ustoz ko&apos;radi)
-                </label>
+                <label className="block text-xs font-medium mb-1">Izoh / Tavsif</label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={editForm.description || ''}
                   onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
-                  placeholder="Masalan: IELTS 6.5 maqsad, darsga kechikish holati, ota-ona kelishuvi..."
-                  className="w-full p-3 rounded-xl text-sm"
-                  style={inputStyle}
+                  placeholder="Qo'shimcha eslatma..."
+                  className="w-full p-3 rounded-xl text-sm outline-none"
+                  style={inputStyle(false)}
                 />
               </div>
 
-              <div className="rounded-xl p-3 space-y-2.5" style={inputStyle}>
+              <div className="rounded-xl p-3 space-y-2.5" style={inputStyle(false)}>
                 <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(editForm.isRedList)}
                     onChange={(e) => setEditForm({ ...editForm, isRedList: e.target.checked })}
                   />
-                  <span style={{ color: 'var(--danger)' }}>Red list (qizil ro&apos;yxat) ga kiritish</span>
+                  <span style={{ color: 'var(--danger)' }}>Red List ga kiritish</span>
                 </label>
                 {editForm.isRedList && (
                   <input
                     type="text"
                     value={editForm.redListReason || ''}
                     onChange={(e) => setEditForm({ ...editForm, redListReason: e.target.value })}
-                    placeholder="Red list sababi (masalan: 2 oylik qarz, intizom)..."
-                    className="w-full h-9 px-3 rounded-lg text-xs"
+                    placeholder="Sababi (masalan: vazifa bajarmadi, qarz)..."
+                    className="w-full h-9 px-3 rounded-lg text-xs outline-none"
                     style={{
                       background: 'var(--bg-card)',
                       border: '1px solid var(--border-primary)',
@@ -837,7 +1130,7 @@ export default function ReceptionStudentsPage() {
                   type="button"
                   onClick={() => setEditTarget(null)}
                   className="h-9 px-4 rounded-xl text-xs font-medium"
-                  style={inputStyle}
+                  style={inputStyle(false)}
                 >
                   Bekor qilish
                 </button>
@@ -859,7 +1152,7 @@ export default function ReceptionStudentsPage() {
       {/* Transfer Modal */}
       {transferTarget && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setTransferTarget(null);
           }}
@@ -869,7 +1162,7 @@ export default function ReceptionStudentsPage() {
               <div>
                 <h2 className="text-base font-semibold">Boshqa guruhga o&apos;tkazish</h2>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {transferTarget.fullName} · Hozirgi guruh: {transferTarget.groupCode}
+                  {stripRoleParentheses(transferTarget.fullName)} · {transferTarget.groupCode}
                 </p>
               </div>
               <button type="button" onClick={() => setTransferTarget(null)} aria-label="Yopish">
@@ -884,7 +1177,10 @@ export default function ReceptionStudentsPage() {
                   onChange={setToGroupId}
                   options={groups
                     .filter((g) => g.id !== transferTarget.groupId)
-                    .map((g) => ({ value: g.id, label: `${g.groupCode} · ${g.mainTeacherName}` }))}
+                    .map((g) => ({
+                      value: g.id,
+                      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+                    }))}
                   placeholder="Guruhni tanlang..."
                   fullWidth
                 />
@@ -895,9 +1191,9 @@ export default function ReceptionStudentsPage() {
                   type="text"
                   value={transferReason}
                   onChange={(e) => setTransferReason(e.target.value)}
-                  placeholder="Vaqt to'g'ri kelmadi, daraja oshdi..."
+                  placeholder="Vaqt qulayligi, daraja oshdi..."
                   className="w-full h-10 px-3 rounded-xl text-sm"
-                  style={inputStyle}
+                  style={inputStyle(false)}
                 />
               </div>
               <div className="flex justify-end gap-2">
@@ -905,7 +1201,7 @@ export default function ReceptionStudentsPage() {
                   type="button"
                   onClick={() => setTransferTarget(null)}
                   className="h-9 px-4 rounded-xl text-xs font-medium"
-                  style={inputStyle}
+                  style={inputStyle(false)}
                 >
                   Bekor qilish
                 </button>
@@ -926,7 +1222,7 @@ export default function ReceptionStudentsPage() {
       {/* Password Reset Result Modal */}
       {resetResult && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setResetResult(null);
           }}
@@ -938,7 +1234,7 @@ export default function ReceptionStudentsPage() {
                 <X size={16} />
               </button>
             </div>
-            <div className="rounded-xl p-4 space-y-2" style={inputStyle}>
+            <div className="rounded-xl p-4 space-y-2" style={inputStyle(false)}>
               <div className="text-sm font-semibold">{resetResult.studentName}</div>
               <div className="flex justify-between text-xs">
                 <span style={{ color: 'var(--text-secondary)' }}>ID:</span>
@@ -956,7 +1252,7 @@ export default function ReceptionStudentsPage() {
                 type="button"
                 onClick={() => copyCredentials(resetResult.credentials)}
                 className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-                style={inputStyle}
+                style={inputStyle(false)}
               >
                 <Copy size={13} />
                 <span>Nusxalash</span>

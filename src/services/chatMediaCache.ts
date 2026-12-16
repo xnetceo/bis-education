@@ -96,6 +96,11 @@ export function resolveAuthenticatedMediaUrl(
     return rawUrl;
   }
 
+  if (rawUrl.startsWith('/uploads/')) {
+    const base = String(options.apiBase || '').replace(/\/$/, '');
+    return `${base}${rawUrl}`;
+  }
+
   const cleanStoragePath = String(storagePath || '').trim().replace(/^\/+/, '') || extractStoragePath(rawUrl);
   const token =
     options.token !== undefined
@@ -225,10 +230,22 @@ export async function downloadMediaWithProgress(
     return { ...cached, fromCache: true };
   }
 
+  // Always send the authenticated URL + Bearer header so any chat member can fetch `/api/media/stream`
+  const token =
+    typeof window !== 'undefined' ? String(window.localStorage.getItem('bis_access_token') || '').trim() : '';
+  const requestUrl = resolveAuthenticatedMediaUrl(url) || url || key;
+
   const blob = await new Promise<Blob>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('GET', key, true);
+    xhr.open('GET', requestUrl, true);
     xhr.responseType = 'blob';
+    if (token && (requestUrl.includes('/api/media/') || requestUrl.startsWith('/'))) {
+      try {
+        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      } catch {
+        // ignore cross-origin header restrictions
+      }
+    }
 
     const onAbort = () => {
       try {
@@ -351,6 +368,10 @@ export function extractStoragePath(
         storage_path?: string;
         mediaMeta?: { storagePath?: string; storage_path?: string };
         photoUrl?: string;
+        videoUrl?: string;
+        docUrl?: string;
+        voiceSrc?: string;
+        audioUrl?: string;
         mediaUrl?: string;
         fileUrl?: string;
         url?: string;
@@ -370,15 +391,28 @@ export function extractStoragePath(
     if (String(direct).trim()) return String(direct).trim();
 
     const candidateUrl =
-      source.photoUrl || source.mediaUrl || source.fileUrl || source.url || '';
+      source.photoUrl ||
+      source.videoUrl ||
+      source.docUrl ||
+      source.voiceSrc ||
+      source.audioUrl ||
+      source.mediaUrl ||
+      source.fileUrl ||
+      source.url ||
+      '';
     return extractStoragePath(candidateUrl);
   }
 
   const raw = String(source).trim();
   if (!raw || isTemporaryLocalUrl(raw)) return '';
 
+  // Direct local upload path or static asset is not a private R2 storagePath
+  if (raw.startsWith('/uploads/') || raw.startsWith('/assets/') || raw.startsWith('/avatars/')) {
+    return '';
+  }
+
   // Already a relative storage path (not http/https and not /api/...)
-  if (!/^https?:\/\//i.test(raw) && !raw.startsWith('/api/') && !raw.startsWith('/assets/')) {
+  if (!/^https?:\/\//i.test(raw) && !raw.startsWith('/api/')) {
     return raw.replace(/^\/+/, '');
   }
 

@@ -1,20 +1,65 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { User, Sun, Moon, LogOut, KeyRound, Loader2 } from 'lucide-react';
+import {
+  User,
+  Sun,
+  Moon,
+  LogOut,
+  KeyRound,
+  Loader2,
+  SlidersHorizontal,
+  BookOpen,
+  CalendarDays,
+  ShoppingBag,
+  Headphones,
+  Users,
+  ChevronRight,
+  Award,
+  Swords,
+  FileText,
+} from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 
+const QUICK_LINKS = [
+  { to: '/student/certificates', label: 'Sertifikatlar', desc: 'Rasmiy Blue akademik diplomlar', icon: Award },
+  { to: '/student/battle', label: 'Jang Arenasi', desc: 'P2P 1v1, Guruh va AI bellashuv', icon: Swords },
+  { to: '/student/reading/lost-for-words', label: 'Reading mashqi', desc: 'Matn tushunish va yozma test', icon: FileText },
+  { to: '/student/library', label: 'Kutubxona', desc: 'Kino, kitoblar va materiallar', icon: BookOpen },
+  { to: '/student/schedule', label: 'Dars jadvali', desc: 'Haftalik mashg‘ulotlar', icon: CalendarDays },
+  { to: '/student/shop', label: "Do'kon", desc: 'Tangalarga sovg‘alar', icon: ShoppingBag },
+  { to: '/student/support', label: 'Support dars', desc: 'Qo‘shimcha yordam band qilish', icon: Headphones },
+  { to: '/student/referrals', label: 'Referal', desc: 'Do‘stlarni taklif qilish', icon: Users },
+];
+
 export default function StudentProfileScreen() {
   const { user, logout } = useAuth();
-  const { isDark, toggleTheme } = useTheme();
+  const { isDark, setTheme } = useTheme();
   const { toast } = useToast();
   const navigate = useNavigate();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
+  const [lang, setLang] = useState(() => {
+    try {
+      return localStorage.getItem('bis_student_lang') || 'UZ';
+    } catch {
+      return 'UZ';
+    }
+  });
+
+  const handleLanguageChange = (nextLang) => {
+    setLang(nextLang);
+    try {
+      localStorage.setItem('bis_student_lang', nextLang);
+    } catch {
+      // Ignore storage quota errors
+    }
+    toast.success(`Til ${nextLang} sifatida saqlandi`);
+  };
 
   const handlePasswordChange = async (e) => {
     e.preventDefault();
@@ -54,86 +99,229 @@ export default function StudentProfileScreen() {
 
   const cardClass = isDark
     ? 'bg-[#0E1525] border-white/[0.08] text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900';
+    : 'bg-white border-slate-200/90 text-slate-900';
+  const softClass = isDark
+    ? 'bg-[#060A14] border-white/[0.08]'
+    : 'bg-[#F8FAFC] border-slate-200/80';
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
   const inputCls = isDark
-    ? 'bg-[#060A14] border-white/[0.1] text-white'
-    : 'bg-slate-50 border-slate-200 text-slate-900';
+    ? 'bg-[#060A14] border-white/[0.1] text-white placeholder:text-slate-500 focus:border-[#2563EB]'
+    : 'bg-[#F8FAFC] border-slate-200 text-slate-900 placeholder:text-slate-400 focus:border-[#2563EB]';
+
+  const initials = String(user?.name || "O'quvchi")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0] || '')
+    .join('')
+    .toUpperCase() || 'O';
 
   return (
-    <div className="space-y-5 max-w-2xl" data-testid="student-profile-screen">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">Profil va Sozlamalar</h1>
-        <p className={`text-sm mt-0.5 ${muted}`}>Shaxsiy hisobingiz va xavfsizlik sozlamalari</p>
-      </div>
+    <div className="space-y-6 max-w-2xl" data-testid="student-profile-screen">
+      <header className="space-y-1">
+        <h1
+          className="text-2xl sm:text-[26px] font-bold tracking-[-0.025em]"
+          style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
+        >
+          Profil va sozlamalar
+        </h1>
+        <p className={`text-sm ${muted}`}>
+          Shaxsiy hisobingiz, ko&apos;rinish rejimi va xavfsizlik boshqaruvi
+        </p>
+      </header>
 
       {/* Identity Card */}
-      <section className={`rounded-2xl border p-5 flex items-center justify-between gap-4 ${cardClass}`}>
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="w-12 h-12 rounded-2xl bg-blue-500/15 text-blue-500 flex items-center justify-center shrink-0">
-            <User size={22} />
+      <section className={`rounded-2xl border p-5 sm:p-6 flex items-center gap-4 ${cardClass}`}>
+        <div
+          className={`w-14 h-14 rounded-2xl flex items-center justify-center text-base font-bold shrink-0 ${
+            isDark
+              ? 'bg-[#2563EB]/20 text-blue-300 border border-[#2563EB]/30'
+              : 'bg-[#2563EB]/10 text-[#1D4ED8] border border-[#2563EB]/20'
+          }`}
+        >
+          {initials || <User size={22} strokeWidth={1.65} />}
+        </div>
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-base sm:text-lg font-semibold truncate">
+            {user?.name || "O'quvchi"}
           </div>
-          <div className="min-w-0">
-            <div className="text-base font-bold truncate">{user?.name || "O'quvchi"}</div>
-            <div className={`text-xs tabular-nums ${muted}`}>
-              ID: {user?.id || '—'} · {user?.phone || 'Telefon kiritilmagan'}
+          <div className={`text-xs sm:text-sm tabular-nums ${muted}`}>
+            ID: {user?.id || '—'} · {user?.phone || 'Telefon kiritilmagan'}
+          </div>
+          <div className={`text-xs ${muted}`}>{user?.branch || 'Asosiy filial'}</div>
+        </div>
+      </section>
+
+      {/* Sozlamalar (Settings) — ONLY place for Light / Dark Mode Switch + Language */}
+      <section className={`rounded-2xl border p-5 sm:p-6 space-y-5 ${cardClass}`} data-testid="profile-settings-section">
+        <div className="flex items-center gap-2.5">
+          <SlidersHorizontal size={17} strokeWidth={1.65} className="text-[#2563EB]" />
+          <h2
+            className="text-base font-semibold tracking-[-0.015em]"
+            style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
+          >
+            Sozlamalar
+          </h2>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <div className="text-sm font-semibold">Ko&apos;rinish rejimi</div>
+            <div className={`text-xs leading-relaxed ${muted}`}>
+              Ilova mavzusini tanlang. Doska AI sirti har ikki rejimda oq qoladi.
             </div>
-            <div className={`text-xs ${muted}`}>{user?.branch || 'Asosiy filial'}</div>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Ko'rinish rejimi"
+            data-testid="theme-segmented-control"
+            className={`inline-grid grid-cols-2 p-1 rounded-xl border shrink-0 ${softClass}`}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!isDark}
+              data-testid="theme-option-light"
+              onClick={() => setTheme('light')}
+              className={`h-9 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                !isDark
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sun size={15} strokeWidth={1.65} />
+              <span>Kunduzgi</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isDark}
+              data-testid="theme-option-dark"
+              onClick={() => setTheme('dark')}
+              className={`h-9 px-4 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                isDark
+                  ? 'bg-[#2563EB] text-white'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Moon size={15} strokeWidth={1.65} />
+              <span>Tungi</span>
+            </button>
+          </div>
+        </div>
+
+        <div className={`pt-4 border-t flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isDark ? 'border-white/[0.08]' : 'border-slate-200/80'}`}>
+          <div className="space-y-0.5">
+            <div className="text-sm font-semibold">Til (Interface tili)</div>
+            <div className={`text-xs leading-relaxed ${muted}`}>
+              Dars tushuntirishlari va menyu tilini tanlang
+            </div>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Interface tili"
+            data-testid="lang-segmented-control"
+            className={`inline-grid grid-cols-3 p-1 rounded-xl border shrink-0 ${softClass}`}
+          >
+            {['UZ', 'RU', 'EN'].map((code) => (
+              <button
+                key={code}
+                type="button"
+                role="radio"
+                aria-checked={lang === code}
+                data-testid={`lang-option-${code}`}
+                onClick={() => handleLanguageChange(code)}
+                className={`h-9 px-3.5 rounded-lg text-xs font-bold transition-colors ${
+                  lang === code
+                    ? 'bg-[#2563EB] text-white'
+                    : isDark
+                      ? 'text-slate-400 hover:text-slate-200'
+                      : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {code}
+              </button>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Theme Toggle */}
-      <section className={`rounded-2xl border p-5 flex items-center justify-between gap-4 ${cardClass}`}>
-        <div>
-          <div className="text-sm font-semibold">Ko&apos;rinish rejimi</div>
-          <div className={`text-xs mt-0.5 ${muted}`}>
-            {isDark ? "Tungi (Dark) rejim faol" : "Kunduzgi (Light) rejim faol"}
-          </div>
+      {/* Mobile & Quick Section Links */}
+      <section className={`rounded-2xl border overflow-hidden ${cardClass}`}>
+        <div className={`px-5 py-3.5 border-b text-xs font-semibold uppercase tracking-[0.06em] ${isDark ? 'border-white/[0.08] text-slate-400' : 'border-slate-200/80 text-slate-500'}`}>
+          Bo&apos;limlar
         </div>
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className={`h-9 px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-            isDark ? 'border-white/[0.1] text-slate-200' : 'border-slate-200 text-slate-700'
-          }`}
-        >
-          {isDark ? <Sun size={14} /> : <Moon size={14} />}
-          <span>{isDark ? 'Kunduzgi' : 'Tungi'}</span>
-        </button>
+        <div className={`divide-y ${isDark ? 'divide-white/[0.07]' : 'divide-slate-100'}`}>
+          {QUICK_LINKS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.to}
+                type="button"
+                onClick={() => navigate(item.to)}
+                className={`w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                  isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${softClass}`}
+                  >
+                    <Icon size={17} strokeWidth={1.65} className="text-[#2563EB]" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold truncate">{item.label}</div>
+                    <div className={`text-xs truncate ${muted}`}>{item.desc}</div>
+                  </div>
+                </div>
+                <ChevronRight size={16} strokeWidth={1.65} className={muted} />
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {/* Change Password */}
-      <section className={`rounded-2xl border p-5 ${cardClass}`}>
-        <div className="flex items-center gap-2 mb-4">
-          <KeyRound size={16} className="text-blue-500" />
-          <h2 className="text-sm font-semibold">Parolni o&apos;zgartirish</h2>
+      <section className={`rounded-2xl border p-5 sm:p-6 ${cardClass}`}>
+        <div className="flex items-center gap-2.5 mb-5">
+          <KeyRound size={17} strokeWidth={1.65} className="text-[#2563EB]" />
+          <h2
+            className="text-base font-semibold tracking-[-0.015em]"
+            style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
+          >
+            Parolni o&apos;zgartirish
+          </h2>
         </div>
-        <form onSubmit={handlePasswordChange} className="space-y-3">
+
+        <form onSubmit={handlePasswordChange} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium mb-1">Joriy parol</label>
+            <label className="block text-xs font-medium mb-1.5">Joriy parol</label>
             <input
               type="password"
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+              placeholder="Amaldagi parolingiz"
+              className={`w-full h-11 px-3.5 rounded-xl border text-sm outline-none transition-colors ${inputCls}`}
             />
           </div>
           <div>
-            <label className="block text-xs font-medium mb-1">Yangi parol</label>
+            <label className="block text-xs font-medium mb-1.5">Yangi parol</label>
             <input
               type="password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className={`w-full h-10 px-3 rounded-xl border text-sm ${inputCls}`}
+              placeholder="Kamida 6 ta belgi"
+              className={`w-full h-11 px-3.5 rounded-xl border text-sm outline-none transition-colors ${inputCls}`}
             />
           </div>
           <button
             type="submit"
             disabled={savingPwd}
-            className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            className="h-11 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
           >
-            {savingPwd && <Loader2 size={14} className="animate-spin" />}
+            {savingPwd && <Loader2 size={15} strokeWidth={1.65} className="animate-spin" />}
             <span>Saqlash</span>
           </button>
         </form>
@@ -143,9 +331,13 @@ export default function StudentProfileScreen() {
       <button
         type="button"
         onClick={handleLogout}
-        className="h-10 px-5 rounded-xl border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+        className={`h-11 px-5 rounded-xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
+          isDark
+            ? 'border-rose-500/30 text-rose-400 hover:bg-rose-500/10'
+            : 'border-rose-200 text-rose-600 hover:bg-rose-50'
+        }`}
       >
-        <LogOut size={15} />
+        <LogOut size={16} strokeWidth={1.65} />
         <span>Hisobdan chiqish</span>
       </button>
     </div>

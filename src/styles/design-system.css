@@ -728,6 +728,24 @@ body.theme-dark .bis-select-check {
   padding-right: 44px;
 }
 
+.v3-login-input.has-error {
+  border-color: #EF4444;
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.v3-login-input.has-error:focus,
+.v3-login-input.has-error:focus-visible {
+  border-color: #EF4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.16);
+}
+
+.v3-login-field-error {
+  margin-top: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #F87171;
+}
+
 .v3-login-eye {
   position: absolute;
   right: 8px;

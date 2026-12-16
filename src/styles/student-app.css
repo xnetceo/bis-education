@@ -1,0 +1,338 @@
+/* ============================================================================
+   Blue Student Universe — Original Tactile Design System
+   Dark default (#080C16 / #111827) & Crisp Light (#F4F7FB / #FFFFFF)
+   Zero neon box-shadows, zero competitor background patterns.
+   ============================================================================ */
+
+.student-universe {
+  --su-canvas: #f4f7fb;
+  --su-surface: #ffffff;
+  --su-surface-soft: #f1f5f9;
+  --su-border: #e2e8f0;
+  --su-border-strong: #cbd5e1;
+  --su-ink: #0f172a;
+  --su-ink-muted: #475569;
+  --su-ink-subtle: #64748b;
+  --su-blue: #2563eb;
+  --su-blue-lip: #1d4ed8;
+  --su-green: #22c55e;
+  --su-green-lip: #16a34a;
+  --su-teal: #06b6d4;
+  --su-indigo: #6366f1;
+  --su-amber: #f59e0b;
+  --su-amber-lip: #d97706;
+  --su-red: #ef4444;
+  --su-red-lip: #dc2626;
+  --su-card-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  --su-dock-bg: rgba(255, 255, 255, 0.92);
+  --su-dock-border: rgba(15, 23, 42, 0.08);
+  background-color: var(--su-canvas);
+  color: var(--su-ink);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.dark .student-universe,
+.student-universe.student-universe--dark {
+  --su-canvas: #080c16;
+  --su-surface: #111827;
+  --su-surface-soft: #0c1220;
+  --su-border: rgba(255, 255, 255, 0.08);
+  --su-border-strong: rgba(255, 255, 255, 0.14);
+  --su-ink: #f8fafc;
+  --su-ink-muted: #94a3b8;
+  --su-ink-subtle: #64748b;
+  --su-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --su-dock-bg: rgba(17, 24, 39, 0.92);
+  --su-dock-border: rgba(255, 255, 255, 0.1);
+}
+
+.su-heading {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  letter-spacing: -0.025em;
+}
+
+.su-card {
+  background-color: var(--su-surface);
+  border: 1px solid var(--su-border);
+  box-shadow: var(--su-card-shadow);
+}
+
+.su-card-soft {
+  background-color: var(--su-surface-soft);
+  border: 1px solid var(--su-border);
+}
+
+/* Tactile Pressable Button — 3px physical bottom lip that sinks 2px on press */
+.su-tactile-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  border-radius: 0.875rem;
+  transition: transform 90ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  user-select: none;
+  cursor: pointer;
+}
+
+.su-tactile-btn:active:not(:disabled) {
+  transform: translateY(2px);
+}
+
+.su-tactile-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.su-tactile-btn--primary {
+  background-color: #2563eb;
+  color: #ffffff;
+  border: 1px solid #1d4ed8;
+  border-bottom: 3px solid #1e40af;
+}
+.su-tactile-btn--primary:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+.su-tactile-btn--primary:active:not(:disabled) {
+  border-bottom-width: 1px;
+}
+
+.su-tactile-btn--success {
+  background-color: #22c55e;
+  color: #ffffff;
+  border: 1px solid #16a34a;
+  border-bottom: 3px solid #15803d;
+}
+.su-tactile-btn--success:hover:not(:disabled) {
+  background-color: #16a34a;
+}
+.su-tactile-btn--success:active:not(:disabled) {
+  border-bottom-width: 1px;
+}
+
+.su-tactile-btn--danger {
+  background-color: #ef4444;
+  color: #ffffff;
+  border: 1px solid #dc2626;
+  border-bottom: 3px solid #b91c1c;
+}
+.su-tactile-btn--danger:hover:not(:disabled) {
+  background-color: #dc2626;
+}
+.su-tactile-btn--danger:active:not(:disabled) {
+  border-bottom-width: 1px;
+}
+
+.su-tactile-btn--amber {
+  background-color: #f59e0b;
+  color: #0f172a;
+  border: 1px solid #d97706;
+  border-bottom: 3px solid #b45309;
+}
+.su-tactile-btn--amber:hover:not(:disabled) {
+  background-color: #d97706;
+  color: #ffffff;
+}
+.su-tactile-btn--amber:active:not(:disabled) {
+  border-bottom-width: 1px;
+}
+
+.su-tactile-btn--surface {
+  background-color: var(--su-surface);
+  color: var(--su-ink);
+  border: 1px solid var(--su-border);
+  border-bottom: 3px solid var(--su-border-strong);
+}
+.su-tactile-btn--surface:hover:not(:disabled) {
+  background-color: var(--su-surface-soft);
+}
+.su-tactile-btn--surface:active:not(:disabled) {
+  border-bottom-width: 1px;
+}
+
+/* Floating Mobile Capsule Dock */
+.su-floating-dock {
+  background-color: var(--su-dock-bg);
+  border: 1px solid var(--su-dock-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px -10px rgba(2, 6, 23, 0.32);
+}
+
+/* Feedback Sheet Slide-Up */
+@keyframes suSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.su-feedback-sheet {
+  animation: suSlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Studio Human Portrait Natural Breathing & Live Speaking Motion */
+@keyframes suPortraitIdle {
+  0%, 100% {
+    transform: scale(1.03) translate3d(0px, 0px, 0px);
+  }
+  50% {
+    transform: scale(1.048) translate3d(0px, -3px, 0px);
+  }
+}
+
+@keyframes suPortraitSpeak {
+  0%, 100% {
+    transform: scale(1.045) translate3d(0px, -1px, 0px) rotate(-0.25deg);
+  }
+  33% {
+    transform: scale(1.06) translate3d(1.5px, -3.5px, 0px) rotate(0.25deg);
+  }
+  66% {
+    transform: scale(1.052) translate3d(-1.5px, -2px, 0px) rotate(-0.15deg);
+  }
+}
+
+.su-portrait-idle {
+  animation: suPortraitIdle 5.6s ease-in-out infinite;
+}
+
+.su-portrait-speaking {
+  animation: suPortraitSpeak 2.1s ease-in-out infinite;
+}
+
+/* Live Audio Equalizer Bars */
+@keyframes suWavePulse {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.su-wave-bar {
+  transform-origin: center;
+  animation: suWavePulse 0.9s ease-in-out infinite;
+}
+
+/* Grid Classroom Whiteboard Surface (ALWAYS pure white even in dark theme) */
+.su-classroom-grid {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(to right, rgba(203, 213, 225, 0.38) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(203, 213, 225, 0.38) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Tactile Option Card */
+.su-choice-card {
+  background-color: var(--su-surface);
+  border: 1px solid var(--su-border);
+  border-bottom: 3px solid var(--su-border-strong);
+  transition: transform 90ms ease, border-color 140ms ease, background-color 140ms ease;
+}
+.su-choice-card:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 1px;
+}
+
+/* ============================================================================
+   Unified Student Token Aliases (--st-*, .student-card, .st-btn, grid & portraits)
+   Ensures seamless contrast & tactile depth across Light and Dark modes
+   ============================================================================ */
+:root,
+.student-universe {
+  --st-blue: #2563eb;
+  --st-blue-soft: rgba(37, 99, 235, 0.11);
+  --st-border: #e2e8f0;
+  --st-border-strong: #cbd5e1;
+  --st-surface: #ffffff;
+  --st-surface-soft: #f8fafc;
+  --st-text: #0f172a;
+  --st-text-muted: #475569;
+}
+
+.dark,
+.dark .student-universe,
+.student-universe.student-universe--dark {
+  --st-blue: #3b82f6;
+  --st-blue-soft: rgba(59, 130, 246, 0.16);
+  --st-border: rgba(255, 255, 255, 0.09);
+  --st-border-strong: rgba(255, 255, 255, 0.16);
+  --st-surface: #0e1525;
+  --st-surface-soft: #0b1220;
+  --st-text: #f8fafc;
+  --st-text-muted: #94a3b8;
+}
+
+.student-card {
+  background-color: var(--st-surface);
+  border: 1px solid var(--st-border);
+  border-radius: 1.25rem;
+  box-shadow: var(--su-card-shadow, 0 8px 24px -12px rgba(15, 23, 42, 0.12));
+}
+
+.student-card-soft {
+  background-color: var(--st-surface-soft);
+  border: 1px solid var(--st-border);
+  border-radius: 1rem;
+}
+
+.st-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  font-weight: 700;
+  border-radius: 0.875rem;
+  white-space: nowrap;
+  transition: transform 90ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  user-select: none;
+  cursor: pointer;
+}
+
+.st-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 1px;
+}
+
+.st-btn--primary {
+  background-color: #2563eb;
+  color: #ffffff;
+  border: 1px solid #1d4ed8;
+  border-bottom: 3px solid #1e40af;
+}
+.st-btn--primary:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.st-btn--emerald {
+  background-color: #10b981;
+  color: #ffffff;
+  border: 1px solid #059669;
+  border-bottom: 3px solid #047857;
+}
+.st-btn--emerald:hover:not(:disabled) {
+  background-color: #059669;
+}
+
+.student-whiteboard-grid {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(to right, rgba(203, 213, 225, 0.42) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(203, 213, 225, 0.42) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.student-portrait-breathe {
+  animation: suPortraitIdle 5.6s ease-in-out infinite;
+}
+
+.student-portrait-speaking {
+  animation: suPortraitSpeak 2.1s ease-in-out infinite;
+}

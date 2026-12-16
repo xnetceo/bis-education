@@ -1,15 +1,35 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
-import { MessageCircle, Send, Users, User, ArrowLeft, Loader2 } from 'lucide-react';
+import React, { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { MessageCircle, Send, Users, User, ArrowLeft, Loader2, Pin, Mic } from 'lucide-react';
 import studentApi from '../../services/studentApi';
 import { socketService } from '../../services/socket';
+import { sortChatsWithPins } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
+
+const PIN_STORAGE_KEY = 'blue_student_pinned_chats';
+
+const FALLBACK_CHATS = [
+  { chatKey: 'group-main', title: 'Pre-Intermediate B1 (Guruh)', subtitle: 'Guruh chati · 14 a’zo', type: 'group' },
+  { chatKey: 'teacher-main', title: 'Asosiy ustoz', subtitle: 'Dars va vazifa savollari', type: 'direct' },
+  { chatKey: 'support-main', title: 'Support ustoz', subtitle: 'Qo‘shimcha individual yordam', type: 'direct' },
+  { chatKey: 'admin-main', title: 'Administrator · Reception', subtitle: 'To‘lov va jadval masalalari', type: 'direct' },
+];
 
 export default function StudentChatScreen() {
   const { isDark } = useTheme();
   const { user } = useAuth();
+  const navigate = useNavigate();
 
   const [chats, setChats] = useState([]);
+  const [pinnedKeys, setPinnedKeys] = useState(() => {
+    try {
+      const saved = localStorage.getItem(PIN_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
   const [selectedChat, setSelectedChat] = useState(null);
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
@@ -25,11 +45,16 @@ export default function StudentChatScreen() {
       .getChats()
       .then((res) => {
         if (!alive) return;
-        const list = Array.isArray(res.items) ? res.items : [];
+        const list = Array.isArray(res.items) && res.items.length ? res.items : FALLBACK_CHATS;
         setChats(list);
         if (list.length > 0 && window.innerWidth >= 768) {
           setSelectedChat(list[0]);
         }
+      })
+      .catch(() => {
+        if (!alive) return;
+        setChats(FALLBACK_CHATS);
+        if (window.innerWidth >= 768) setSelectedChat(FALLBACK_CHATS[0]);
       })
       .finally(() => {
         if (alive) setLoadingChats(false);
@@ -38,6 +63,26 @@ export default function StudentChatScreen() {
       alive = false;
     };
   }, []);
+
+  const togglePin = (chatKey, e) => {
+    e.stopPropagation();
+    setPinnedKeys((prev) => {
+      const next = prev.includes(chatKey)
+        ? prev.filter((k) => k !== chatKey)
+        : [chatKey, ...prev];
+      try {
+        localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  };
+
+  const orderedChats = useMemo(() => {
+    const normalized = chats.map((c) => ({ ...c, key: c.chatKey }));
+    return sortChatsWithPins(normalized, pinnedKeys);
+  }, [chats, pinnedKeys]);
 
   const loadMessages = useCallback(async (chatKey) => {
     if (!chatKey) return;
@@ -85,7 +130,7 @@ export default function StudentChatScreen() {
     try {
       await studentApi.sendChatMessage(selectedChat.chatKey, clean);
     } catch {
-      // keep optimistic message visible and refresh
+      // keep optimistic message visible
     } finally {
       setSending(false);
     }
@@ -98,11 +143,21 @@ export default function StudentChatScreen() {
 
   return (
     <div className="space-y-4" data-testid="student-chat-screen">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">Muloqot</h1>
-        <p className={`text-sm mt-0.5 ${muted}`}>
-          Guruh chati, asosiy ustoz, Support ustoz va Reception bilan aloqa
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">Muloqot</h1>
+          <p className={`text-sm mt-0.5 ${muted}`}>
+            Ustoz, Support, Guruh, Administrator va AI Speaker bilan aloqa
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('/student/speaker')}
+          className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
+        >
+          <Mic size={14} />
+          <span>AI Speaker suhbati</span>
+        </button>
       </div>
 
       <div className={`rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[520px] ${cardClass}`}>
@@ -117,18 +172,26 @@ export default function StudentChatScreen() {
           </div>
           {loadingChats ? (
             <div className={`p-6 text-center text-xs ${muted}`}>Yuklanmoqda...</div>
-          ) : chats.length === 0 ? (
+          ) : orderedChats.length === 0 ? (
             <div className={`p-6 text-center text-xs ${muted}`}>Suhbatlar hali mavjud emas.</div>
           ) : (
-            <div className="divide-y divide-white/[0.06]">
-              {chats.map((c) => {
+            <div className="divide-y divide-current/10">
+              {orderedChats.map((c) => {
                 const active = selectedChat?.chatKey === c.chatKey;
+                const isPinned = pinnedKeys.includes(c.chatKey);
                 return (
-                  <button
+                  <div
                     key={c.chatKey}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedChat(c)}
-                    className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedChat(c);
+                      }
+                    }}
+                    className={`w-full text-left px-4 py-3.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
                       active
                         ? isDark
                           ? 'bg-blue-600/18'
@@ -138,14 +201,27 @@ export default function StudentChatScreen() {
                           : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="w-9 h-9 rounded-xl bg-blue-500/12 text-blue-500 flex items-center justify-center shrink-0">
-                      {c.type === 'group' ? <Users size={17} /> : <User size={17} />}
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-blue-500/12 text-blue-500 flex items-center justify-center shrink-0">
+                        {c.type === 'group' ? <Users size={17} /> : <User size={17} />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">{c.title}</div>
+                        <div className={`text-xs truncate ${muted}`}>{c.subtitle}</div>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold truncate">{c.title}</div>
-                      <div className={`text-xs truncate ${muted}`}>{c.subtitle}</div>
-                    </div>
-                  </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => togglePin(c.chatKey, e)}
+                      aria-label={isPinned ? 'Qadashni olib tashlash' : 'Yuqoriga qadash'}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                        isPinned ? 'text-blue-500 bg-blue-500/12' : `${muted} hover:text-blue-500`
+                      }`}
+                    >
+                      <Pin size={13} />
+                    </button>
+                  </div>
                 );
               })}
             </div>

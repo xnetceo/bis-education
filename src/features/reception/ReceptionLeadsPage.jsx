@@ -1,0 +1,1233 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useOutletContext } from 'react-router-dom';
+import {
+  Search,
+  Plus,
+  Phone,
+  Copy,
+  Check,
+  ArrowLeft,
+  Clock,
+  CalendarPlus,
+  UserPlus,
+  X,
+  Inbox,
+  MessageSquare,
+  PhoneCall,
+  Loader2,
+  Send,
+} from 'lucide-react';
+import receptionApi from '../../services/receptionApi';
+import Select from '../../shared/components/ui/Select';
+import { useToast } from '../../shared/hooks/useToast';
+import {
+  formatUzPhoneInput,
+  isValidStrictUzPhone,
+  normalizeStrictUzPhone,
+} from '../../shared/utils/validation';
+
+const SOURCE_TABS = [
+  { id: 'all', label: 'Barchasi' },
+  { id: 'instagram', label: 'Instagram' },
+  { id: 'telegram', label: 'Telegram' },
+  { id: 'website', label: 'Sayt' },
+  { id: 'phone', label: "Qo'ng'iroq" },
+];
+
+const STAGE_OPTIONS = [
+  { value: 'all', label: 'Barcha holatlar' },
+  { value: 'new', label: 'Yangi' },
+  { value: 'callback', label: 'Qayta aloqa' },
+  { value: 'trial', label: 'Sinovda' },
+  { value: 'enrolled', label: "O'quvchi" },
+  { value: 'lost', label: 'Rad etdi' },
+];
+
+const LEAD_STAGE_EDIT_OPTIONS = STAGE_OPTIONS.filter((o) => o.value !== 'all');
+
+const SOURCE_CREATE_OPTIONS = [
+  { value: 'phone', label: "Qo'ng'iroq" },
+  { value: 'instagram', label: 'Instagram' },
+  { value: 'telegram', label: 'Telegram' },
+  { value: 'website', label: 'Sayt' },
+  { value: 'walk_in', label: 'Markazga kelgan' },
+];
+
+const OUTCOME_CHIPS = [
+  { id: 'answered', label: 'Gaplashdim' },
+  { id: 'no_answer', label: "Ko'tarmadi" },
+  { id: 'busy', label: 'Band edi' },
+  { id: 'thinking', label: "O'ylab ko'radi" },
+  { id: 'trial_agreed', label: 'Sinovga keladi' },
+  { id: 'declined', label: 'Rad etdi' },
+];
+
+const SOURCE_LABELS = {
+  instagram: 'Instagram',
+  telegram: 'Telegram',
+  website: 'Sayt',
+  phone: "Qo'ng'iroq",
+  walk_in: 'Tashrif',
+};
+
+const STAGE_META = {
+  new: { label: 'Yangi', dot: 'var(--accent-primary)' },
+  callback: { label: 'Qayta aloqa', dot: 'var(--warning)' },
+  trial: { label: 'Sinovda', dot: '#6366F1' },
+  enrolled: { label: "O'quvchi", dot: 'var(--success)' },
+  lost: { label: 'Rad etdi', dot: 'var(--text-tertiary)' },
+};
+
+const OUTCOME_LABELS = {
+  answered: 'Gaplashildi',
+  no_answer: "Ko'tarmadi",
+  busy: 'Band edi',
+  thinking: "O'ylab ko'radi",
+  trial_agreed: 'Sinovga keladi',
+  declined: 'Rad etdi',
+};
+
+function formatShortDateTime(iso) {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  if (sameDay) return `${hh}:${mm}`;
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mo = String(dt.getMonth() + 1).padStart(2, '0');
+  return `${dd}.${mo} ${hh}:${mm}`;
+}
+
+function todayIsoLocal() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export default function ReceptionLeadsPage() {
+  const outlet = useOutletContext() || {};
+  const { refreshTick = 0, triggerRefresh } = outlet;
+  const { toast } = useToast();
+
+  const [sourceTab, setSourceTab] = useState('all');
+  const [stageFilter, setStageFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [leads, setLeads] = useState([]);
+  const [countsBySource, setCountsBySource] = useState({
+    all: 0,
+    instagram: 0,
+    telegram: 0,
+    website: 0,
+    phone: 0,
+  });
+  const [loadingList, setLoadingList] = useState(true);
+
+  const [selectedId, setSelectedId] = useState('');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [detailLead, setDetailLead] = useState(null);
+  const [detailLogs, setDetailLogs] = useState([]);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+
+  // Call answer form state
+  const [outcome, setOutcome] = useState('answered');
+  const [answerText, setAnswerText] = useState('');
+  const [nextCallAt, setNextCallAt] = useState('');
+  const [savingCall, setSavingCall] = useState(false);
+  const [copiedPhone, setCopiedPhone] = useState(false);
+
+  // Groups for trial & student conversion modals
+  const [groups, setGroups] = useState([]);
+
+  // Create lead modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    fullName: '',
+    phone: '',
+    source: 'phone',
+    interestedCourse: '',
+    preferredTime: '',
+    note: '',
+  });
+  const [createError, setCreateError] = useState('');
+  const [creatingLead, setCreatingLead] = useState(false);
+
+  // Book trial modal
+  const [trialModalOpen, setTrialModalOpen] = useState(false);
+  const [trialForm, setTrialForm] = useState({
+    groupId: '',
+    trialDate: todayIsoLocal(),
+    trialTime: '15:00',
+    note: '',
+    sendSms: true,
+  });
+  const [bookingTrial, setBookingTrial] = useState(false);
+
+  // Convert student modal
+  const [convertModalOpen, setConvertModalOpen] = useState(false);
+  const [convertForm, setConvertForm] = useState({ groupId: '', sendSms: true });
+  const [convertingStudent, setConvertingStudent] = useState(false);
+  const [createdCredentials, setCreatedCredentials] = useState(null);
+
+  const loadLeads = useCallback(async () => {
+    setLoadingList(true);
+    try {
+      const res = await receptionApi.getLeads({
+        source: sourceTab,
+        stage: stageFilter,
+        q: searchQuery.trim() || undefined,
+      });
+      const items = Array.isArray(res?.items) ? res.items : [];
+      setLeads(items);
+      if (res?.countsBySource) setCountsBySource(res.countsBySource);
+      setSelectedId((prev) => {
+        if (prev && items.some((i) => i.id === prev)) return prev;
+        return items[0]?.id || '';
+      });
+    } catch (err) {
+      toast.error(err?.message || "Lidlarni yuklab bo'lmadi");
+    } finally {
+      setLoadingList(false);
+    }
+  }, [sourceTab, stageFilter, searchQuery, toast]);
+
+  const loadDetail = useCallback(
+    async (id) => {
+      if (!id) {
+        setDetailLead(null);
+        setDetailLogs([]);
+        return;
+      }
+      setLoadingDetail(true);
+      try {
+        const res = await receptionApi.getLeadDetail(id);
+        setDetailLead(res?.lead || null);
+        setDetailLogs(Array.isArray(res?.logs) ? res.logs : []);
+      } catch (err) {
+        toast.error(err?.message || "Lid tafsilotini yuklab bo'lmadi");
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [toast]
+  );
+
+  useEffect(() => {
+    loadLeads();
+  }, [loadLeads, refreshTick]);
+
+  useEffect(() => {
+    loadDetail(selectedId);
+  }, [selectedId, loadDetail]);
+
+  useEffect(() => {
+    receptionApi
+      .getGroups()
+      .then((res) => {
+        const list = Array.isArray(res?.items) ? res.items : Array.isArray(res?.groups) ? res.groups : [];
+        setGroups(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  const groupSelectOptions = useMemo(() => {
+    return [
+      { value: '', label: 'Guruh tanlanmagan (ixtiyoriy)' },
+      ...groups.map((g) => ({
+        value: g.id || g.groupId,
+        label: `${g.code || g.groupCode} · ${g.teacherName || 'Ustoz'} (${g.studentsCount ?? 0}/${g.maxCapacity ?? 14})`,
+      })),
+    ];
+  }, [groups]);
+
+  const activeLead = detailLead || leads.find((l) => l.id === selectedId) || null;
+
+  const handleSelectLead = (lead) => {
+    setSelectedId(lead.id);
+    setMobileDetailOpen(true);
+    setAnswerText('');
+    setNextCallAt('');
+    setOutcome('answered');
+  };
+
+  const handleCopyPhone = async (phone) => {
+    if (!phone) return;
+    try {
+      await navigator.clipboard?.writeText(phone);
+      setCopiedPhone(true);
+      setTimeout(() => setCopiedPhone(false), 1600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveCallAnswer = async (e) => {
+    e.preventDefault();
+    if (!activeLead || savingCall) return;
+    if (outcome === 'answered' && !answerText.trim()) {
+      toast.error('Mijoz javobini kiriting');
+      return;
+    }
+    setSavingCall(true);
+    try {
+      const res = await receptionApi.logLeadCall(activeLead.id, {
+        outcome,
+        answerText: answerText.trim(),
+        nextCallAt: nextCallAt ? new Date(nextCallAt).toISOString() : null,
+      });
+      toast.success(res?.message || "Javob saqlandi", { force: true });
+      setAnswerText('');
+      setNextCallAt('');
+      if (res?.lead) setDetailLead(res.lead);
+      await Promise.all([loadDetail(activeLead.id), loadLeads()]);
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Javobni saqlab bo'lmadi");
+    } finally {
+      setSavingCall(false);
+    }
+  };
+
+  const handleStageChange = async (newStage) => {
+    if (!activeLead || !newStage || newStage === activeLead.stage) return;
+    try {
+      const res = await receptionApi.updateLead(activeLead.id, { stage: newStage });
+      if (res?.lead) setDetailLead(res.lead);
+      setLeads((prev) => prev.map((l) => (l.id === activeLead.id ? { ...l, stage: newStage } : l)));
+      toast.success('Holat yangilandi');
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Holatni yangilab bo'lmadi");
+    }
+  };
+
+  const handleCreateLead = async (e) => {
+    e.preventDefault();
+    setCreateError('');
+    const name = createForm.fullName.trim();
+    if (name.length < 2) {
+      setCreateError('Mijoz ismini kiriting.');
+      return;
+    }
+    if (createForm.phone.trim() && !isValidStrictUzPhone(createForm.phone)) {
+      setCreateError("Telefon +998 dan boshlanib, jami 9 ta raqamdan iborat bo'lishi kerak.");
+      return;
+    }
+    setCreatingLead(true);
+    try {
+      const res = await receptionApi.createLead({
+        fullName: name,
+        phone: createForm.phone.trim() ? normalizeStrictUzPhone(createForm.phone) : '',
+        source: createForm.source,
+        interestedCourse: createForm.interestedCourse.trim(),
+        preferredTime: createForm.preferredTime.trim(),
+        note: createForm.note.trim(),
+      });
+      toast.success(res?.message || "Yangi lid qo'shildi", { force: true });
+      setCreateOpen(false);
+      setCreateForm({
+        fullName: '',
+        phone: '',
+        source: 'phone',
+        interestedCourse: '',
+        preferredTime: '',
+        note: '',
+      });
+      await loadLeads();
+      if (res?.lead?.id) {
+        setSelectedId(res.lead.id);
+        setMobileDetailOpen(true);
+      }
+      triggerRefresh?.();
+    } catch (err) {
+      setCreateError(err?.message || "Lid qo'shishda xatolik");
+    } finally {
+      setCreatingLead(false);
+    }
+  };
+
+  const handleBookTrial = async (e) => {
+    e.preventDefault();
+    if (!activeLead || bookingTrial) return;
+    setBookingTrial(true);
+    try {
+      const res = await receptionApi.bookLeadTrial(activeLead.id, {
+        groupId: trialForm.groupId || undefined,
+        trialDate: trialForm.trialDate,
+        trialTime: trialForm.trialTime,
+        note: trialForm.note.trim(),
+        sendSms: trialForm.sendSms,
+      });
+      toast.success(res?.message || 'Sinov darsiga yozildi', { force: true });
+      setTrialModalOpen(false);
+      await Promise.all([loadDetail(activeLead.id), loadLeads()]);
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Sinov darsiga yozib bo'lmadi");
+    } finally {
+      setBookingTrial(false);
+    }
+  };
+
+  const handleConvertStudent = async (e) => {
+    e.preventDefault();
+    if (!activeLead || convertingStudent) return;
+    setConvertingStudent(true);
+    try {
+      const res = await receptionApi.convertLeadToStudent(activeLead.id, {
+        groupId: convertForm.groupId || undefined,
+        sendSms: convertForm.sendSms,
+      });
+      toast.success(res?.message || "Doimiy o'quvchi qilindi", { force: true });
+      setCreatedCredentials(res?.student || null);
+      await Promise.all([loadDetail(activeLead.id), loadLeads()]);
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "O'quvchiga aylantirib bo'lmadi");
+    } finally {
+      setConvertingStudent(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4" data-testid="reception-leads-page">
+      {/* Single calm top toolbar row — no KPI clutter, no loud banners */}
+      <div
+        className="rounded-2xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+        style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-primary)',
+        }}
+      >
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 lg:pb-0">
+          {SOURCE_TABS.map((tab) => {
+            const active = sourceTab === tab.id;
+            const count = countsBySource?.[tab.id] ?? 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSourceTab(tab.id)}
+                className="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors"
+                style={{
+                  background: active ? 'var(--accent-soft)' : 'transparent',
+                  color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                }}
+              >
+                <span>{tab.label}</span>
+                <span className="tabular-nums opacity-75">{count}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <div className="flex-1 sm:flex-none sm:w-44 min-w-[140px]">
+            <Select
+              value={stageFilter}
+              onChange={(val) => setStageFilter(val)}
+              options={STAGE_OPTIONS}
+              placeholder="Holat"
+              size="sm"
+            />
+          </div>
+
+          <div
+            className="flex items-center gap-2 h-9 px-3 rounded-lg flex-1 sm:w-52 min-w-[160px]"
+            style={{
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+            }}
+          >
+            <Search size={14} strokeWidth={1.65} style={{ color: 'var(--text-tertiary)' }} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Ism, telefon, kurs..."
+              className="w-full bg-transparent text-xs outline-none"
+              style={{ color: 'var(--text-primary)' }}
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError('');
+              setCreateOpen(true);
+            }}
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            style={{ background: 'var(--accent-primary)' }}
+            data-testid="leads-add-btn"
+          >
+            <Plus size={14} strokeWidth={2} />
+            <span>Yangi lid</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2-Column Calm Master-Detail Inbox */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Left column — Lead list */}
+        <section
+          className={`lg:col-span-5 xl:col-span-4 rounded-2xl overflow-hidden ${
+            mobileDetailOpen ? 'hidden lg:block' : 'block'
+          }`}
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-primary)',
+          }}
+        >
+          <div className="max-h-[calc(100vh-220px)] overflow-y-auto divide-y" style={{ borderColor: 'var(--border-primary)' }}>
+            {loadingList ? (
+              <div className="p-8 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <Loader2 size={15} className="animate-spin" />
+                <span>Yuklanmoqda...</span>
+              </div>
+            ) : leads.length === 0 ? (
+              <div className="p-10 text-center space-y-2">
+                <Inbox size={26} strokeWidth={1.5} className="mx-auto" style={{ color: 'var(--text-tertiary)' }} />
+                <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                  Hozircha lidlar yo&apos;q
+                </div>
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  Kanallar bo&apos;limida Instagram, Telegram yoki Sayt ulanganda murojaatlar shu yerga tushadi.
+                </p>
+              </div>
+            ) : (
+              leads.map((lead) => {
+                const isSelected = lead.id === selectedId;
+                const stageInfo = STAGE_META[lead.stage] || STAGE_META.new;
+                const nextDue =
+                  lead.nextCallAt &&
+                  lead.stage !== 'enrolled' &&
+                  lead.stage !== 'lost' &&
+                  Date.parse(lead.nextCallAt) <= Date.now();
+                return (
+                  <button
+                    key={lead.id}
+                    type="button"
+                    onClick={() => handleSelectLead(lead)}
+                    className="w-full text-left px-4 py-3.5 transition-colors block"
+                    style={{
+                      background: isSelected ? 'var(--bg-secondary)' : 'transparent',
+                      borderLeft: isSelected ? '2px solid var(--accent-primary)' : '2px solid transparent',
+                    }}
+                    data-testid={`lead-row-${lead.id}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ background: stageInfo.dot }}
+                          title={stageInfo.label}
+                        />
+                        <span
+                          className="text-[13.5px] font-semibold truncate"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {lead.fullName}
+                        </span>
+                      </div>
+                      <span
+                        className="text-[11px] tabular-nums shrink-0"
+                        style={{ color: nextDue ? 'var(--warning)' : 'var(--text-tertiary)' }}
+                      >
+                        {formatShortDateTime(lead.nextCallAt || lead.updatedAt || lead.createdAt)}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <span className="text-xs tabular-nums truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {lead.phone || (lead.username ? `@${lead.username}` : 'Raqam kiritilmagan')}
+                      </span>
+                      <span
+                        className="text-[11px] px-1.5 py-0.5 rounded shrink-0"
+                        style={{
+                          background: 'var(--bg-secondary)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        {SOURCE_LABELS[lead.source] || lead.source}
+                      </span>
+                    </div>
+
+                    {(lead.interestedCourse || lead.lastAnswer) && (
+                      <div
+                        className="mt-1.5 text-xs truncate"
+                        style={{ color: 'var(--text-tertiary)' }}
+                      >
+                        {lead.lastAnswer
+                          ? lead.lastAnswer
+                          : lead.interestedCourse}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+
+        {/* Right column — Lead Detail & Call Answer Logger */}
+        <section
+          className={`lg:col-span-7 xl:col-span-8 rounded-2xl overflow-hidden ${
+            mobileDetailOpen ? 'block' : 'hidden lg:block'
+          }`}
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-primary)',
+          }}
+        >
+          {!activeLead ? (
+            <div className="p-14 text-center space-y-2">
+              <MessageSquare size={26} strokeWidth={1.5} className="mx-auto" style={{ color: 'var(--text-tertiary)' }} />
+              <div className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
+                Lidni tanlang
+              </div>
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Qo&apos;ng&apos;iroq javobini yozish, tarixni ko&apos;rish yoki sinov darsiga yozish uchun chap ro&apos;yxatdan mijozni tanlang.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y" style={{ borderColor: 'var(--border-primary)' }}>
+              {/* Lead header */}
+              <div className="p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileDetailOpen(false)}
+                      className="lg:hidden mt-0.5 w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }}
+                      aria-label="Orqaga"
+                    >
+                      <ArrowLeft size={15} strokeWidth={1.75} />
+                    </button>
+                    <div className="min-w-0">
+                      <h2
+                        className="text-base font-semibold truncate"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {activeLead.fullName}
+                      </h2>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {activeLead.phone && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <a
+                              href={`tel:${activeLead.phone}`}
+                              className="inline-flex items-center gap-1 font-medium tabular-nums hover:underline"
+                              style={{ color: 'var(--accent-primary)' }}
+                            >
+                              <Phone size={12.5} strokeWidth={1.75} />
+                              <span>{activeLead.phone}</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPhone(activeLead.phone)}
+                              className="p-1 rounded hover:opacity-80"
+                              title="Nusxalash"
+                              style={{ color: 'var(--text-tertiary)' }}
+                            >
+                              {copiedPhone ? <Check size={12} style={{ color: 'var(--success)' }} /> : <Copy size={12} />}
+                            </button>
+                          </span>
+                        )}
+                        <span>
+                          {SOURCE_LABELS[activeLead.source] || activeLead.source}
+                          {activeLead.sourceDetail ? ` · ${activeLead.sourceDetail}` : ''}
+                        </span>
+                        {activeLead.interestedCourse && <span>Kurs: {activeLead.interestedCourse}</span>}
+                        {activeLead.preferredTime && <span>Vaqt: {activeLead.preferredTime}</span>}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="w-36">
+                      <Select
+                        value={activeLead.stage || 'new'}
+                        onChange={handleStageChange}
+                        options={LEAD_STAGE_EDIT_OPTIONS}
+                        size="sm"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTrialForm({
+                          groupId: '',
+                          trialDate: todayIsoLocal(),
+                          trialTime: '15:00',
+                          note: activeLead.lastAnswer || '',
+                          sendSms: Boolean(activeLead.phone),
+                        });
+                        setTrialModalOpen(true);
+                      }}
+                      className="h-9 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <CalendarPlus size={14} strokeWidth={1.65} />
+                      <span>Sinovga yozish</span>
+                    </button>
+                    {activeLead.stage !== 'enrolled' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatedCredentials(null);
+                          setConvertForm({ groupId: '', sendSms: Boolean(activeLead.phone) });
+                          setConvertModalOpen(true);
+                        }}
+                        className="h-9 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5"
+                        style={{ background: 'var(--accent-primary)' }}
+                      >
+                        <UserPlus size={14} strokeWidth={1.75} />
+                        <span>O&apos;quvchi qilish</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Call outcome & answer form */}
+              <form onSubmit={handleSaveCallAnswer} className="p-4 sm:p-5 space-y-3">
+                <div className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                  Qo&apos;ng&apos;iroq natijasi va mijoz javobi
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {OUTCOME_CHIPS.map((chip) => {
+                    const active = outcome === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setOutcome(chip.id)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors"
+                        style={{
+                          background: active ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                          color: active ? 'var(--accent-primary)' : 'var(--text-secondary)',
+                          border: active
+                            ? '1px solid var(--accent-primary)'
+                            : '1px solid var(--border-primary)',
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={answerText}
+                  onChange={(e) => setAnswerText(e.target.value)}
+                  placeholder="Mijoz nima dedi? Qaysi kurs yoki vaqt qiziqtiryapti, qachon qayta bog'lanish kerak..."
+                  className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none resize-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                  data-testid="lead-answer-input"
+                />
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <Clock size={14} strokeWidth={1.65} />
+                    <span>Qayta qo&apos;ng&apos;iroq:</span>
+                    <input
+                      type="datetime-local"
+                      value={nextCallAt}
+                      onChange={(e) => setNextCallAt(e.target.value)}
+                      className="h-8 px-2.5 rounded-lg text-xs outline-none"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={savingCall}
+                    className="h-9 px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 disabled:opacity-60"
+                    style={{ background: 'var(--accent-primary)' }}
+                    data-testid="lead-save-answer-btn"
+                  >
+                    {savingCall ? <Loader2 size={14} className="animate-spin" /> : <Send size={13.5} strokeWidth={1.8} />}
+                    <span>Javobni saqlash</span>
+                  </button>
+                </div>
+              </form>
+
+              {/* Chronological history */}
+              <div className="p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    Aloqa tarixi ({detailLogs.length})
+                  </span>
+                  {activeLead.callCount > 0 && (
+                    <span className="text-xs tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+                      Jami qo&apos;ng&apos;iroqlar: {activeLead.callCount}
+                    </span>
+                  )}
+                </div>
+
+                {loadingDetail ? (
+                  <div className="py-6 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <Loader2 size={14} className="animate-spin" />
+                    <span>Tarix yuklanmoqda...</span>
+                  </div>
+                ) : detailLogs.length === 0 ? (
+                  <div className="py-6 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                    Hali qo&apos;ng&apos;iroq yoki yozishma qayd etilmagan.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[320px] overflow-y-auto pr-1">
+                    {detailLogs.map((log) => (
+                      <div
+                        key={log.id}
+                        className="rounded-xl p-3 space-y-1"
+                        style={{
+                          background: 'var(--bg-secondary)',
+                          border: '1px solid var(--border-primary)',
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <PhoneCall size={12.5} strokeWidth={1.7} style={{ color: 'var(--text-tertiary)' }} />
+                            <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                              {log.actorName}
+                            </span>
+                            {log.outcome && (
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[11px]"
+                                style={{
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border-primary)',
+                                  color: 'var(--text-secondary)',
+                                }}
+                              >
+                                {OUTCOME_LABELS[log.outcome] || log.outcome}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[11px] tabular-nums shrink-0" style={{ color: 'var(--text-tertiary)' }}>
+                            {formatShortDateTime(log.createdAt)}
+                          </span>
+                        </div>
+                        {log.answerText && (
+                          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
+                            {log.answerText}
+                          </p>
+                        )}
+                        {log.nextCallAt && (
+                          <div className="text-[11px]" style={{ color: 'var(--warning)' }}>
+                            Qayta qo&apos;ng&apos;iroq: {formatShortDateTime(log.nextCallAt)}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Modal: + Yangi lid */}
+      {createOpen && (
+        <div
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCreateOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <h3 className="text-sm font-semibold">Yangi lid qo&apos;shish</h3>
+              <button type="button" onClick={() => setCreateOpen(false)} aria-label="Yopish">
+                <X size={16} style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateLead} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Ism-familiya
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={createForm.fullName}
+                  onChange={(e) => setCreateForm((p) => ({ ...p, fullName: e.target.value }))}
+                  placeholder="Masalan: Jasur Karimov"
+                  className="w-full h-10 px-3 rounded-lg text-sm outline-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Telefon (+998)
+                  </label>
+                  <input
+                    type="tel"
+                    value={createForm.phone}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, phone: formatUzPhoneInput(e.target.value) }))}
+                    placeholder="+998 90 123 45 67"
+                    className="w-full h-10 px-3 rounded-lg text-sm outline-none tabular-nums"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Manba
+                  </label>
+                  <Select
+                    value={createForm.source}
+                    onChange={(val) => setCreateForm((p) => ({ ...p, source: val }))}
+                    options={SOURCE_CREATE_OPTIONS}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Qiziqqan kursi
+                  </label>
+                  <input
+                    type="text"
+                    value={createForm.interestedCourse}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, interestedCourse: e.target.value }))}
+                    placeholder="IELTS / General English"
+                    className="w-full h-10 px-3 rounded-lg text-sm outline-none"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Qulay vaqt
+                  </label>
+                  <input
+                    type="text"
+                    value={createForm.preferredTime}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, preferredTime: e.target.value }))}
+                    placeholder="Kechki 18:30"
+                    className="w-full h-10 px-3 rounded-lg text-sm outline-none"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Izoh
+                </label>
+                <textarea
+                  rows={2}
+                  value={createForm.note}
+                  onChange={(e) => setCreateForm((p) => ({ ...p, note: e.target.value }))}
+                  placeholder="Qo'shimcha ma'lumot..."
+                  className="w-full px-3 py-2 rounded-lg text-sm outline-none resize-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              {createError && (
+                <p className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
+                  {createError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreateOpen(false)}
+                  className="h-9 px-3.5 rounded-lg text-xs font-medium"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingLead}
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {creatingLead && <Loader2 size={13} className="animate-spin" />}
+                  <span>Saqlash</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Sinovga yozish */}
+      {trialModalOpen && activeLead && (
+        <div
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTrialModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <h3 className="text-sm font-semibold">Sinov darsiga yozish · {activeLead.fullName}</h3>
+              <button type="button" onClick={() => setTrialModalOpen(false)} aria-label="Yopish">
+                <X size={16} style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            </div>
+            <form onSubmit={handleBookTrial} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Guruh
+                </label>
+                <Select
+                  value={trialForm.groupId}
+                  onChange={(val) => setTrialForm((p) => ({ ...p, groupId: val }))}
+                  options={groupSelectOptions}
+                  placeholder="Guruh tanlang"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Sana
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={trialForm.trialDate}
+                    onChange={(e) => setTrialForm((p) => ({ ...p, trialDate: e.target.value }))}
+                    className="w-full h-10 px-3 rounded-lg text-sm outline-none"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Vaqt
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    value={trialForm.trialTime}
+                    onChange={(e) => setTrialForm((p) => ({ ...p, trialTime: e.target.value }))}
+                    className="w-full h-10 px-3 rounded-lg text-sm outline-none"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                <input
+                  type="checkbox"
+                  checked={trialForm.sendSms}
+                  onChange={(e) => setTrialForm((p) => ({ ...p, sendSms: e.target.checked }))}
+                />
+                <span>Taklif SMS xabarini yuborish</span>
+              </label>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setTrialModalOpen(false)}
+                  className="h-9 px-3.5 rounded-lg text-xs font-medium"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={bookingTrial}
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {bookingTrial && <Loader2 size={13} className="animate-spin" />}
+                  <span>Sinovga yozish</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: O'quvchi qilish */}
+      {convertModalOpen && activeLead && (
+        <div
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConvertModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <h3 className="text-sm font-semibold">Doimiy o&apos;quvchi qilish · {activeLead.fullName}</h3>
+              <button type="button" onClick={() => setConvertModalOpen(false)} aria-label="Yopish">
+                <X size={16} style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            </div>
+            {createdCredentials ? (
+              <div className="p-5 space-y-3">
+                <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                  O&apos;quvchi profili yaratildi. Quyidagi kirish ma&apos;lumotlarini saqlab oling:
+                </p>
+                <div
+                  className="rounded-xl p-3.5 space-y-1.5 text-xs tabular-nums"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                  }}
+                >
+                  <div>ID: <strong>{createdCredentials.displayCode}</strong></div>
+                  <div>Vaqtinchalik parol: <strong>{createdCredentials.tempPassword}</strong></div>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setConvertModalOpen(false)}
+                    className="h-9 px-4 rounded-lg text-xs font-semibold text-white"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    Yopish
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleConvertStudent} className="p-5 space-y-3.5">
+                <div>
+                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                    Guruhga biriktirish
+                  </label>
+                  <Select
+                    value={convertForm.groupId}
+                    onChange={(val) => setConvertForm((p) => ({ ...p, groupId: val }))}
+                    options={groupSelectOptions}
+                    placeholder="Guruh tanlang"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={convertForm.sendSms}
+                    onChange={(e) => setConvertForm((p) => ({ ...p, sendSms: e.target.checked }))}
+                  />
+                  <span>Login va parolni SMS orqali yuborish</span>
+                </label>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConvertModalOpen(false)}
+                    className="h-9 px-3.5 rounded-lg text-xs font-medium"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    Bekor qilish
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={convertingStudent}
+                    className="h-9 px-4 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    {convertingStudent && <Loader2 size={13} className="animate-spin" />}
+                    <span>O&apos;quvchi yaratish</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

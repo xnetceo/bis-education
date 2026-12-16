@@ -23,6 +23,45 @@ import {
   resolveAuthenticatedMediaUrl,
   triggerDeviceFileDownload,
 } from '../../../services/chatMediaCache';
+import { stripRoleParentheses } from '../../../shared/utils/validation';
+
+function SafeChatAvatar({ src, name = 'F', className = 'react-avatar', textSizeClass = 'text-[9px]' }) {
+  const resolvedSrc = src ? resolveAuthenticatedMediaUrl(src) : '';
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolvedSrc]);
+
+  const cleanName = stripRoleParentheses(name) || 'F';
+  const initials =
+    cleanName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() || '')
+      .join('') || 'F';
+
+  if (resolvedSrc && !failed) {
+    return (
+      <img
+        src={resolvedSrc}
+        alt={cleanName}
+        className={className}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+
+  return (
+    <span
+      className={`${className} inline-flex items-center justify-center bg-indigo-500/85 ${textSizeClass} font-bold text-white`}
+      aria-label={cleanName}
+    >
+      {initials}
+    </span>
+  );
+}
 
 /**
  * Telegram-style circular progress ring that fills smoothly from 0% to 100%
@@ -811,12 +850,7 @@ export default function MessengerBubble({
   }
 
   const avatarSrc = msg.avatar || '';
-  const senderInitials = String(msg.sender || 'F')
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((w) => w[0]?.toUpperCase() || '')
-    .join('') || 'F';
+  const cleanSenderName = stripRoleParentheses(msg.sender || '');
   const reactionsList = getNormalizedReactions(msg);
   const hasMediaOrDoc = Boolean(msg.isPhoto || msg.isVideo || msg.isDoc || msg.docName);
   const isPurePhoto = Boolean(
@@ -944,20 +978,15 @@ export default function MessengerBubble({
               e.stopPropagation();
               onOpenSenderProfile?.(msg);
             }}
-            title={`${msg.sender || 'Foydalanuvchi'} profilini ko'rish`}
+            title={`${cleanSenderName || 'Foydalanuvchi'} profilini ko'rish`}
             className="chat-msg-avatar-btn shrink-0"
           >
-            {avatarSrc ? (
-              <img
-                src={avatarSrc}
-                alt={msg.sender || 'Avatar'}
-                className="chat-msg-avatar"
-              />
-            ) : (
-              <span className="chat-msg-avatar inline-flex items-center justify-center bg-indigo-500/85 text-[11px] font-extrabold text-white">
-                {senderInitials}
-              </span>
-            )}
+            <SafeChatAvatar
+              src={avatarSrc}
+              name={cleanSenderName || 'F'}
+              className="chat-msg-avatar"
+              textSizeClass="text-[11px]"
+            />
           </button>
         )}
 
@@ -1322,6 +1351,10 @@ export default function MessengerBubble({
                 <div className="chat-msg-reactions-wrap">
                   {reactionsList.map((r) => {
                     const hasMine = r.users.some((u) => u.isMine || u.id === 'me');
+                    const reactorNames = r.users
+                      .map((u) => stripRoleParentheses(u.name || ''))
+                      .filter(Boolean)
+                      .join(', ');
                     return (
                       <button
                         key={r.emoji}
@@ -1331,32 +1364,32 @@ export default function MessengerBubble({
                           onToggleReaction(idx, r.emoji);
                         }}
                         className={`chat-msg-reaction-pill ${hasMine ? 'active-mine' : ''}`}
-                        title={r.users.map((u) => u.name).join(', ')}
+                        title={reactorNames || r.emoji}
                       >
                         <span className="react-emoji">{r.emoji}</span>
-                        <span className="react-avatars-stack">
-                          {r.users.slice(0, 3).map((u, uIdx) =>
-                            u.avatar ? (
-                              <img
-                                key={`${u.id || uIdx}`}
-                                src={u.avatar}
-                                alt={u.name || 'User'}
-                                className="react-avatar"
-                              />
-                            ) : (
-                              <span
-                                key={`${u.id || uIdx}`}
-                                className="react-avatar inline-flex items-center justify-center bg-indigo-500/80 text-[9px] font-bold text-white"
-                              >
-                                {(u.name || 'U').trim().charAt(0).toUpperCase()}
-                              </span>
-                            )
-                          )}
-                        </span>
-                        {r.users.length > 1 && (
-                          <span className="text-[11px] font-bold opacity-85">
+                        {isGroupChat ? (
+                          <span className="text-[11px] font-bold tabular-nums leading-none px-0.5">
                             {r.users.length}
                           </span>
+                        ) : (
+                          <>
+                            <span className="react-avatars-stack">
+                              {r.users.slice(0, 3).map((u, uIdx) => (
+                                <SafeChatAvatar
+                                  key={`${u.id || uIdx}`}
+                                  src={u.avatar}
+                                  name={u.name || 'U'}
+                                  className="react-avatar"
+                                  textSizeClass="text-[9px]"
+                                />
+                              ))}
+                            </span>
+                            {r.users.length > 1 && (
+                              <span className="text-[11px] font-bold tabular-nums opacity-85">
+                                {r.users.length}
+                              </span>
+                            )}
+                          </>
                         )}
                       </button>
                     );

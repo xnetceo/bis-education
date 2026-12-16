@@ -1,6 +1,10 @@
 import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom';
 import { AuthProvider, useAuth, getDefaultHomeRoute } from '../features/auth/AuthContext';
+import {
+  resolveProtectedRouteDecision,
+  resolvePublicRouteDecision,
+} from '../features/auth/authRoutingUtils';
 import { ThemeProvider } from '../shared/hooks/useTheme';
 import { ToastProvider } from '../shared/hooks/useToast';
 import { PrivacyProvider } from '../shared/hooks/usePrivacy';
@@ -37,10 +41,20 @@ const ReceptionMessagesPage = lazy(() => import('../features/reception/Reception
 const ReceptionTrialsPage = lazy(() => import('../features/reception/ReceptionTrialsPage'));
 const ReceptionLibraryPage = lazy(() => import('../features/reception/ReceptionLibraryPage'));
 const ReceptionFinancePage = lazy(() => import('../features/reception/ReceptionFinancePage'));
+const ReceptionSchedulePage = lazy(() => import('../features/reception/ReceptionSchedulePage'));
+const ReceptionLeadsPage = lazy(() => import('../features/reception/ReceptionLeadsPage'));
+const ReceptionChannelsPage = lazy(() => import('../features/reception/ReceptionChannelsPage'));
 
 // Lazy-loaded Student App
 const StudentLayout = lazy(() => import('../features/student/StudentLayout'));
 const StudentHomeScreen = lazy(() => import('../features/student/StudentHomeScreen'));
+const StudentLearningPathScreen = lazy(() => import('../features/student/StudentLearningPathScreen'));
+const StudentWhiteboardAiScreen = lazy(() => import('../features/student/StudentWhiteboardAiScreen'));
+const StudentSpeakingStudioScreen = lazy(() => import('../features/student/StudentSpeakingStudioScreen'));
+const StudentMediaLabScreen = lazy(() => import('../features/student/StudentMediaLabScreen'));
+const StudentRankingScreen = lazy(() => import('../features/student/StudentRankingScreen'));
+const StudentShopScreen = lazy(() => import('../features/student/StudentShopScreen'));
+const StudentReferralScreen = lazy(() => import('../features/student/StudentReferralScreen'));
 const StudentHomeworkScreen = lazy(() => import('../features/student/StudentHomeworkScreen'));
 const StudentScheduleScreen = lazy(() => import('../features/student/StudentScheduleScreen'));
 const StudentProgressScreen = lazy(() => import('../features/student/StudentProgressScreen'));
@@ -48,10 +62,14 @@ const StudentBooksScreen = lazy(() => import('../features/student/StudentBooksSc
 const StudentSupportScreen = lazy(() => import('../features/student/StudentSupportScreen'));
 const StudentChatScreen = lazy(() => import('../features/student/StudentChatScreen'));
 const StudentProfileScreen = lazy(() => import('../features/student/StudentProfileScreen'));
+const StudentBattleScreen = lazy(() => import('../features/student/StudentBattleScreen'));
+const StudentCertificatesScreen = lazy(() => import('../features/student/StudentCertificatesScreen'));
+const StudentReadingExerciseScreen = lazy(() => import('../features/student/StudentReadingExerciseScreen'));
 
+// Strict 1-Profile = 1-Portal isolation (a single profile is bound exclusively to one workspace)
 const RECEPTION_ROLES = ['reception', 'admin', 'director', 'super_admin', 'owner'];
-const STAFF_APP_ROLES = ['main_teacher', 'support_teacher', 'admin', 'director', 'super_admin', 'owner'];
-const STUDENT_PORTAL_ROLES = ['student', 'admin', 'director', 'super_admin', 'owner'];
+const STAFF_APP_ROLES = ['main_teacher', 'support_teacher'];
+const STUDENT_PORTAL_ROLES = ['student'];
 
 function RouteSpinner() {
   return (
@@ -68,34 +86,39 @@ function LibraryBookRedirect() {
 
 function ProtectedRoute({ children, allowedDbRoles }) {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const decision = resolveProtectedRouteDecision({
+    isAuthenticated,
+    isLoading,
+    hasUser: Boolean(user),
+    userDbRole: user?.dbRole || user?.role,
+    allowedDbRoles,
+    defaultHomeRoute: getDefaultHomeRoute(user),
+  });
 
-  if (isLoading) {
+  if (decision.action === 'loading') {
     return <RouteSpinner />;
   }
-
-  if (!isAuthenticated || !user) {
-    return <Navigate to="/login" replace />;
+  if (decision.action === 'redirect') {
+    return <Navigate to={decision.to} replace />;
   }
-
-  const dbRole = String(user.dbRole || user.role || '').trim().toLowerCase();
-  if (Array.isArray(allowedDbRoles) && allowedDbRoles.length > 0 && !allowedDbRoles.includes(dbRole)) {
-    return <Navigate to={getDefaultHomeRoute(user)} replace />;
-  }
-
   return children;
 }
 
 function PublicAuthRoute({ children }) {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const decision = resolvePublicRouteDecision({
+    isAuthenticated,
+    isLoading,
+    hasUser: Boolean(user),
+    defaultHomeRoute: getDefaultHomeRoute(user),
+  });
 
-  if (isLoading) {
+  if (decision.action === 'loading') {
     return <RouteSpinner />;
   }
-
-  if (isAuthenticated && user) {
-    return <Navigate to={getDefaultHomeRoute(user)} replace />;
+  if (decision.action === 'redirect') {
+    return <Navigate to={decision.to} replace />;
   }
-
   return children;
 }
 
@@ -103,8 +126,15 @@ function AppRoutes() {
   return (
     <Suspense fallback={<RouteSpinner />}>
       <Routes>
-        {/* Public Landing & Auth Portals */}
-        <Route path="/" element={<LandingPage />} />
+        {/* Public Landing & Auth Portals (auto-redirects logged-in users straight to home) */}
+        <Route
+          path="/"
+          element={
+            <PublicAuthRoute>
+              <LandingPage />
+            </PublicAuthRoute>
+          }
+        />
         <Route
           path="/login"
           element={
@@ -185,6 +215,9 @@ function AppRoutes() {
         >
           <Route index element={<Navigate to="dashboard" replace />} />
           <Route path="dashboard" element={<ReceptionDashboard />} />
+          <Route path="schedule" element={<ReceptionSchedulePage />} />
+          <Route path="leads" element={<ReceptionLeadsPage />} />
+          <Route path="channels" element={<ReceptionChannelsPage />} />
           <Route path="messages" element={<ReceptionMessagesPage />} />
           <Route path="trials" element={<ReceptionTrialsPage />} />
           <Route path="calls" element={<ReceptionAttendanceCalls />} />
@@ -195,6 +228,7 @@ function AppRoutes() {
           <Route path="finance" element={<ReceptionFinancePage />} />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
+          <Route path="cabinet" element={<CabinetScreen />} />
         </Route>
 
         {/* Student Portal & Mobile App (/student/*) */}
@@ -208,6 +242,15 @@ function AppRoutes() {
         >
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<StudentHomeScreen />} />
+          <Route path="path" element={<StudentLearningPathScreen />} />
+          <Route path="ai-tutor" element={<StudentWhiteboardAiScreen />} />
+          <Route path="whiteboard" element={<StudentWhiteboardAiScreen />} />
+          <Route path="speaking" element={<StudentSpeakingStudioScreen />} />
+          <Route path="speaker" element={<StudentSpeakingStudioScreen />} />
+          <Route path="library" element={<StudentMediaLabScreen />} />
+          <Route path="ranking" element={<StudentRankingScreen />} />
+          <Route path="shop" element={<StudentShopScreen />} />
+          <Route path="referrals" element={<StudentReferralScreen />} />
           <Route path="homework" element={<StudentHomeworkScreen />} />
           <Route path="schedule" element={<StudentScheduleScreen />} />
           <Route path="progress" element={<StudentProgressScreen />} />
@@ -215,6 +258,10 @@ function AppRoutes() {
           <Route path="support" element={<StudentSupportScreen />} />
           <Route path="chat" element={<StudentChatScreen />} />
           <Route path="profile" element={<StudentProfileScreen />} />
+          <Route path="battle" element={<StudentBattleScreen />} />
+          <Route path="certificates" element={<StudentCertificatesScreen />} />
+          <Route path="reading" element={<StudentReadingExerciseScreen />} />
+          <Route path="reading/:id" element={<StudentReadingExerciseScreen />} />
         </Route>
 
         {/* Fallback to Landing */}

@@ -17,29 +17,29 @@ const CAPABILITY_CARDS = [
   {
     icon: BookOpen,
     title: "O'qituvchilar",
-    desc: "Jonli dars taymeri, HD PDF darsliklar, 1-bosish davomat, AI uyga vazifa tekshiruvi va oylik/KPI nazorati.",
+    desc: 'Jonli dars, PDF darsliklar, 1-bosish davomat va oylik nazorat.',
   },
   {
     icon: Headphones,
     title: 'Support ustozlar',
-    desc: "Zaif mavzular bo'yicha individual mashg'ulot navbati, natijalarni qayd etish va asosiy ustozga avtomatik xabar.",
+    desc: "Individual mashg'ulotlar, natijalar va asosiy ustoz bilan aloqa.",
   },
   {
     icon: LayoutDashboard,
     title: 'Reception va Boshqaruv',
-    desc: "Besabab kelmaganlar bo'yicha ota-ona qo'ng'iroq navbati, yangi hisoblar, SMS tizimi va Blue AI dispetcher.",
+    desc: "Sinov darslari, o'quvchilar, moliya, SMS va Blue AI dispetcher.",
   },
   {
     icon: Smartphone,
     title: "O'quvchilar ilovasi",
-    desc: "Dars jadvali, interaktiv uyga vazifalar, oflayn saqlanadigan darsliklar, coinlar, reyting va Supportga yozilish.",
+    desc: 'Jadval, vazifalar, oflayn darsliklar, tangalar va Support.',
   },
 ];
 
 const PLATFORM_PILLARS = [
-  "Yagona ID orqali avtomatik rolga yo'naltirish (O'quvchi, Ustoz, Support, Reception)",
-  "Real vaqtli davomat ogohlantirishlari va ota-onalarga avtomatik SMS xabarnomalar",
-  "Desktop va 390px mobil ekranlar uchun moslashtirilgan tezkor interfeys",
+  "Yagona ID orqali rolga avtomatik yo'naltirish",
+  'Jonli davomat va ota-onalarga tezkor SMS xabarnoma',
+  'Desktop va mobil ekranlar uchun yagona qulay interfeys',
 ];
 
 export default function LandingPage() {

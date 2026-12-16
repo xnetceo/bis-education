@@ -11,27 +11,31 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
-import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 
 const QUICK_CHIPS = [
-  'Bugungi holat',
+  'Javobsiz lidlar',
+  'Bugungi darslar va xonalar',
+  'Mos guruh topish',
   'Besabab kelmaganlar',
-  'Ketib qolish xavfi',
   'Ota-onaga SMS skript',
-  'Ustozlar faolligi',
-  'Support & Shikoyatlar',
+  'Support navbati',
 ];
 
-export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
-  const { isDark } = useTheme();
+export default function ReceptionAiPanel({
+  open,
+  onClose,
+  onDataChanged,
+  onActionCompleted,
+  sidebarExpanded = false,
+}) {
   const { toast } = useToast();
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'assistant',
       content:
-        "Assalomu alaykum! Men Blue Reception AI dispetcheriman. Bugungi besabab kelmaganlar, ota-onaga qo'ng'iroq yoki SMS skripti, xavf o'quvchilari va Support navbati bo'yicha darhol yordam beraman.",
+        "Assalomu alaykum! Bugungi holat, besabab kelmaganlar, Red List va ota-onaga qo'ng'iroq/SMS matnlari bo'yicha yordam beraman.",
       studentCards: [],
       actionCard: null,
     },
@@ -130,6 +134,7 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
       );
       toast.success(res?.message || 'Amal tasdiqlandi', { force: true });
       onDataChanged?.();
+      onActionCompleted?.();
     } catch (err) {
       toast.error(err?.message || 'Amalni bajarishda xatolik.');
     } finally {
@@ -143,52 +148,61 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
     );
   };
 
-  const surface = isDark
-    ? 'bg-[#0E1525] border-white/[0.08] text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900';
-  const muted = isDark ? 'text-slate-400' : 'text-slate-600';
-  const cardBg = isDark
-    ? 'bg-[#060A14] border-white/[0.08]'
-    : 'bg-slate-50 border-slate-200';
-
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/45"
+      className={`fixed inset-y-0 right-0 z-[1550] flex justify-start items-stretch bg-slate-950/30 md:bg-transparent md:pointer-events-none p-2.5 sm:p-3.5 transition-[left] duration-200 ${
+        sidebarExpanded ? 'left-0 md:left-[64px] lg:left-[256px]' : 'left-0 md:left-[64px]'
+      }`}
       role="dialog"
       aria-modal="true"
-      aria-label="Blue Reception AI paneli"
+      aria-label="Blue AI"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}
     >
       <aside
-        className={`w-full max-w-[440px] h-full border-l flex flex-col ${surface}`}
+        className="bis-ai-left-panel pointer-events-auto relative w-full h-full md:w-[460px] lg:w-[500px] max-w-full rounded-[24px] flex flex-col overflow-hidden"
+        style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-primary)',
+          color: 'var(--text-primary)',
+          boxShadow: '0 24px 64px -18px rgba(2, 6, 23, 0.45)',
+        }}
         data-testid="reception-ai-panel"
+        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div
-          className={`px-5 py-4 border-b flex items-center justify-between gap-3 ${
-            isDark ? 'border-white/[0.08]' : 'border-slate-200'
-          }`}
+          className="px-5 py-4 flex items-center justify-between gap-3 shrink-0"
+          style={{ borderBottom: '1px solid var(--border-primary)' }}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-blue-600/15 border border-blue-500/25 flex items-center justify-center text-blue-500 shrink-0">
-              <Sparkles size={18} strokeWidth={1.7} />
+            <div
+              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+              style={{
+                background: 'var(--accent-soft)',
+                color: 'var(--accent-primary)',
+              }}
+            >
+              <Sparkles size={17} strokeWidth={1.8} />
             </div>
             <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold truncate">Blue Reception AI</h2>
-              <p className={`text-xs truncate ${muted}`}>Tezkor dispetcher yordamchisi</p>
+              <h2 className="text-[15px] font-semibold truncate">Blue AI</h2>
+              <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                Qabulxona yordamchisi
+              </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Yopish"
-            className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors ${
-              isDark
-                ? 'border-white/[0.08] text-slate-300 hover:bg-white/[0.06]'
-                : 'border-slate-200 text-slate-600 hover:bg-slate-100'
-            }`}
+            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
+            style={{
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-secondary)',
+            }}
           >
             <X size={16} strokeWidth={1.8} />
           </button>
@@ -196,9 +210,8 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
 
         {/* Quick chips */}
         <div
-          className={`px-4 py-3 border-b flex flex-wrap gap-1.5 ${
-            isDark ? 'border-white/[0.08]' : 'border-slate-200'
-          }`}
+          className="px-4 py-3 flex flex-wrap gap-1.5 shrink-0"
+          style={{ borderBottom: '1px solid var(--border-primary)' }}
         >
           {QUICK_CHIPS.map((chip) => (
             <button
@@ -206,11 +219,12 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
               type="button"
               disabled={sending}
               onClick={() => sendMessage(chip)}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                isDark
-                  ? 'bg-[#060A14] border-white/[0.09] text-slate-200 hover:border-blue-500/50 hover:text-white'
-                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-blue-500/50 hover:text-blue-700'
-              }`}
+              className="px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-primary)',
+              }}
             >
               {chip}
             </button>
@@ -225,42 +239,63 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
               className={`flex flex-col gap-2 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
             >
               <div
-                className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap ${
+                className="max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap"
+                style={
                   msg.role === 'user'
-                    ? 'bg-[#2563EB] text-white'
-                    : isDark
-                      ? 'bg-[#060A14] border border-white/[0.08] text-slate-100'
-                      : 'bg-slate-100 border border-slate-200 text-slate-900'
-                }`}
+                    ? {
+                        background: 'var(--accent-primary)',
+                        color: '#ffffff',
+                      }
+                    : {
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }
+                }
               >
                 {msg.content}
               </div>
 
-              {/* Student contact cards with 1-click copy */}
+              {/* Student contact cards */}
               {Array.isArray(msg.studentCards) && msg.studentCards.length > 0 && (
                 <div className="w-full space-y-2">
                   {msg.studentCards.map((card, idx) => {
                     const cKey = `${msg.id}_${card.studentId}_${idx}`;
                     return (
-                      <div key={cKey} className={`rounded-xl border p-3 ${cardBg}`}>
+                      <div
+                        key={cKey}
+                        className="rounded-xl p-3"
+                        style={{
+                          background: 'var(--bg-secondary)',
+                          border: '1px solid var(--border-primary)',
+                        }}
+                      >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="text-xs font-semibold truncate">
                               {card.studentName}{' '}
-                              <span className={`font-normal ${muted}`}>({card.groupCode})</span>
+                              <span className="font-normal" style={{ color: 'var(--text-secondary)' }}>
+                                ({card.groupCode})
+                              </span>
                             </div>
-                            <div className={`text-xs mt-0.5 ${muted}`}>
+                            <div className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
                               Ota-ona: {card.parentName}
                             </div>
                             {card.reason && (
-                              <div className="text-xs text-amber-500 mt-0.5">{card.reason}</div>
+                              <div className="text-xs mt-0.5" style={{ color: 'var(--warning)' }}>
+                                {card.reason}
+                              </div>
                             )}
                           </div>
                           {card.parentPhone && (
                             <div className="flex items-center gap-1 shrink-0">
                               <a
                                 href={`tel:${card.parentPhone}`}
-                                className="w-7 h-7 rounded-lg bg-blue-600/15 text-blue-500 hover:bg-blue-600/25 flex items-center justify-center"
+                                className="w-7 h-7 rounded-lg flex items-center justify-center"
+                                style={{
+                                  background: 'var(--accent-soft)',
+                                  color: 'var(--accent-primary)',
+                                }}
                                 title="Qo'ng'iroq qilish"
                               >
                                 <Phone size={13} strokeWidth={1.8} />
@@ -268,21 +303,22 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
                               <button
                                 type="button"
                                 onClick={() => copyPhone(card.parentPhone, cKey)}
-                                className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
-                                  isDark
-                                    ? 'border-white/[0.1] text-slate-200 hover:bg-white/[0.06]'
-                                    : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-                                }`}
+                                className="h-7 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1"
+                                style={{
+                                  background: 'var(--bg-card)',
+                                  border: '1px solid var(--border-primary)',
+                                  color: 'var(--text-primary)',
+                                }}
                               >
                                 {copiedKey === cKey ? (
                                   <>
-                                    <Check size={12} strokeWidth={2} className="text-emerald-500" />
+                                    <Check size={12} strokeWidth={2} style={{ color: 'var(--success)' }} />
                                     <span>Nusxalandi</span>
                                   </>
                                 ) : (
                                   <>
                                     <Copy size={12} strokeWidth={1.8} />
-                                    <span>{card.parentPhone}</span>
+                                    <span className="tabular-nums">{card.parentPhone}</span>
                                   </>
                                 )}
                               </button>
@@ -297,21 +333,33 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
 
               {/* Action confirmation card */}
               {msg.actionCard && (
-                <div className={`w-full rounded-xl border p-3.5 ${cardBg}`}>
-                  <div className="text-xs font-semibold text-blue-500">
+                <div
+                  className="w-full rounded-xl p-3.5"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                  }}
+                >
+                  <div className="text-xs font-semibold" style={{ color: 'var(--accent-primary)' }}>
                     {msg.actionCard.title}
                   </div>
-                  <p className={`text-xs mt-1 leading-relaxed ${muted}`}>
+                  <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
                     {msg.actionCard.description}
                   </p>
 
                   {msg.actionStatus === 'confirmed' ? (
-                    <div className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-500">
+                    <div
+                      className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium"
+                      style={{ color: 'var(--success)' }}
+                    >
                       <CheckCircle2 size={14} strokeWidth={2} />
-                      <span>{msg.actionResult || 'Tasdiqlandi va bajarildi'}</span>
+                      <span>{msg.actionResult || 'Tasdiqlandi'}</span>
                     </div>
                   ) : msg.actionStatus === 'cancelled' ? (
-                    <div className={`mt-3 inline-flex items-center gap-1.5 text-xs ${muted}`}>
+                    <div
+                      className="mt-3 inline-flex items-center gap-1.5 text-xs"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
                       <AlertCircle size={14} strokeWidth={1.8} />
                       <span>Bekor qilindi</span>
                     </div>
@@ -321,7 +369,8 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
                         type="button"
                         disabled={executingCardId === msg.id}
                         onClick={() => handleConfirmAction(msg.id, msg.actionCard)}
-                        className="flex-1 h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                        className="flex-1 h-8 px-3 rounded-lg text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+                        style={{ background: 'var(--accent-primary)' }}
                       >
                         {executingCardId === msg.id ? (
                           <Loader2 size={13} className="animate-spin" />
@@ -334,11 +383,12 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
                         type="button"
                         disabled={executingCardId === msg.id}
                         onClick={() => handleCancelAction(msg.id)}
-                        className={`h-8 px-3 rounded-lg border text-xs font-medium transition-colors ${
-                          isDark
-                            ? 'border-white/[0.1] text-slate-300 hover:bg-white/[0.06]'
-                            : 'border-slate-200 text-slate-700 hover:bg-slate-100'
-                        }`}
+                        className="h-8 px-3 rounded-lg text-xs font-medium transition-colors"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-secondary)',
+                        }}
                       >
                         Bekor qilish
                       </button>
@@ -350,9 +400,9 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
           ))}
 
           {sending && (
-            <div className="flex items-center gap-2 text-xs text-blue-500 px-1">
+            <div className="flex items-center gap-2 text-xs px-1" style={{ color: 'var(--accent-primary)' }}>
               <Loader2 size={14} className="animate-spin" />
-              <span>Ma&apos;lumotlar tekshirilmoqda...</span>
+              <span>Tekshirilmoqda...</span>
             </div>
           )}
         </div>
@@ -363,27 +413,28 @@ export default function ReceptionAiPanel({ open, onClose, onDataChanged }) {
             e.preventDefault();
             sendMessage();
           }}
-          className={`p-3 border-t flex items-center gap-2 ${
-            isDark ? 'border-white/[0.08]' : 'border-slate-200'
-          }`}
+          className="p-3.5 flex items-center gap-2 shrink-0"
+          style={{ borderTop: '1px solid var(--border-primary)' }}
         >
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Masalan: Bugun kimlar besabab kelmadi?"
+            placeholder="Savolingizni yozing..."
             disabled={sending}
-            className={`flex-1 h-10 px-3.5 rounded-xl border text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40 ${
-              isDark
-                ? 'bg-[#060A14] border-white/[0.1] text-white placeholder:text-slate-400'
-                : 'bg-slate-50 border-slate-200 text-slate-900 placeholder:text-slate-500'
-            }`}
+            className="flex-1 h-10 px-3.5 rounded-xl text-sm outline-none"
+            style={{
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
           />
           <button
             type="submit"
             disabled={sending || !input.trim()}
             aria-label="Yuborish"
-            className="w-10 h-10 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white flex items-center justify-center transition-colors disabled:opacity-50 shrink-0"
+            className="w-10 h-10 rounded-xl text-white flex items-center justify-center transition-colors disabled:opacity-50 shrink-0"
+            style={{ background: 'var(--accent-primary)' }}
           >
             <Send size={16} strokeWidth={1.8} />
           </button>

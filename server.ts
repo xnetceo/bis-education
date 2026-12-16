@@ -51,8 +51,13 @@ import { registerReceptionRoutes } from './server/receptionRoutes.ts';
 import { registerReceptionAiRoutes } from './server/receptionAiRoutes.ts';
 import { registerStudentPortalRoutes } from './server/studentPortalRoutes.ts';
 import { registerStudentAiRoutes } from './server/studentAiRoutes.ts';
+import { registerStudentWhiteboardAiRoutes } from './server/studentWhiteboardAiRoutes.ts';
+import { registerStudentAiSuiteRoutes } from './server/studentAiSuiteRoutes.ts';
+import { registerStudentSpeakingAvatarRoutes } from './server/studentSpeakingAvatarRoutes.ts';
 import { registerStudentLearningRoutes } from './server/studentLearningRoutes.ts';
 import { registerStudentEconomyRoutes } from './server/studentEconomyRoutes.ts';
+import { registerStudentBattleRoutes } from './server/studentBattleRoutes.ts';
+import { registerStudentCertificateRoutes } from './server/studentCertificateRoutes.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
   isPublicAvatarFileName,
@@ -2068,8 +2073,13 @@ async function startServer() {
   registerReceptionAiRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
   registerStudentAiRoutes(app, { verifyBearerWithGo });
+  registerStudentWhiteboardAiRoutes(app, { verifyBearerWithGo });
+  registerStudentAiSuiteRoutes(app, { verifyBearerWithGo });
+  registerStudentSpeakingAvatarRoutes(app, { verifyBearerWithGo });
   registerStudentLearningRoutes(app, { verifyBearerWithGo });
   registerStudentEconomyRoutes(app, { verifyBearerWithGo });
+  registerStudentBattleRoutes(app, { verifyBearerWithGo });
+  registerStudentCertificateRoutes(app, { verifyBearerWithGo });
   registerSupportTeacherRoutes(app, { verifyBearerWithGo });
 
   // Register ultra-fast Supabase REST hot-path handlers BEFORE Go proxy

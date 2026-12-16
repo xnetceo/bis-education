@@ -11,10 +11,12 @@ import {
   X,
   Loader2,
   ChevronRight,
+  Trash2,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import { stripRoleParentheses } from '../../shared/utils/validation';
 
 const SCHEDULE_OPTIONS = [
   { value: 'odd', label: 'Dushanba · Chorshanba · Juma (Toq)' },
@@ -43,6 +45,7 @@ const EMPTY_FORM = {
   lessonEndTime: '10:30',
   roomNumber: '101',
   monthlyPriceSom: '550000',
+  maxStudents: '15',
   startDate: '',
   isActive: true,
 };
@@ -64,7 +67,11 @@ export default function ReceptionGroupsPage() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
 
-  // Side Drawer for selected group (Students + Curriculum + 1-click Chat)
+  // Delete group confirmation
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  // Side Drawer for selected group
   const [selectedGroup, setSelectedGroup] = useState(null);
   const [groupStudents, setGroupStudents] = useState([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
@@ -91,10 +98,9 @@ export default function ReceptionGroupsPage() {
       setTeachers(Array.isArray(teaRes.items) ? teaRes.items : []);
       setLibraryBooks(Array.isArray(libRes.items) ? libRes.items : []);
 
-      // Keep selectedGroup synced after refresh
       setSelectedGroup((prev) => {
         if (!prev) return prev;
-        return grpItems.find((g) => g.id === prev.id) || prev;
+        return grpItems.find((g) => g.id === prev.id) || null;
       });
     } catch (err) {
       toast.error(err?.message || "Guruhlarni yuklab bo'lmadi.");
@@ -150,6 +156,7 @@ export default function ReceptionGroupsPage() {
       lessonEndTime: g.lessonEndTime || '10:30',
       roomNumber: g.roomNumber || '',
       monthlyPriceSom: String(g.monthlyPriceSom || 550000),
+      maxStudents: String(g.maxStudents || 15),
       startDate: g.startDate || '',
       isActive: g.isActive !== false,
     });
@@ -162,11 +169,13 @@ export default function ReceptionGroupsPage() {
       toast.error('Guruh kodini kiriting.');
       return;
     }
+    const maxStu = Math.max(1, Math.min(200, Number(form.maxStudents) || 15));
     setSaving(true);
     try {
       const payload = {
         ...form,
         monthlyPriceSom: Number(form.monthlyPriceSom) || 0,
+        maxStudents: maxStu,
       };
       if (editingId) {
         await receptionApi.updateGroup(editingId, payload);
@@ -182,6 +191,23 @@ export default function ReceptionGroupsPage() {
       toast.error(err?.message || 'Guruhni saqlashda xatolik.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeleteGroup = async () => {
+    if (!deleteTarget?.id) return;
+    setDeleting(true);
+    try {
+      await receptionApi.deleteGroup(deleteTarget.id);
+      toast.success(`${deleteTarget.groupCode} o'chirildi`, { force: true });
+      if (selectedGroup?.id === deleteTarget.id) setSelectedGroup(null);
+      setDeleteTarget(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Guruhni o'chirishda xatolik.");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -219,7 +245,7 @@ export default function ReceptionGroupsPage() {
         toGroupId,
         reason: transferReason,
       });
-      toast.success(res.message || "O'quvchi boshqa guruhga o'tkazildi", { force: true });
+      toast.success(res.message || "O'quvchi boshqa guruhga ko'chirildi", { force: true });
       setTransferStudent(null);
       setToGroupId('');
       setTransferReason('');
@@ -227,7 +253,7 @@ export default function ReceptionGroupsPage() {
       await loadData();
       outlet.triggerRefresh?.();
     } catch (err) {
-      toast.error(err?.message || "Guruhga o'tkazishda xatolik.");
+      toast.error(err?.message || "Guruhga ko'chirishda xatolik.");
     } finally {
       setTransferring(false);
     }
@@ -237,12 +263,15 @@ export default function ReceptionGroupsPage() {
     { value: '', label: 'Belgilanmagan' },
     ...teachers
       .filter((t) => t.role === 'main_teacher' || !t.role)
-      .map((t) => ({ value: t.id, label: `${t.fullName} (${t.displayCode})` })),
+      .map((t) => ({ value: t.id, label: `${stripRoleParentheses(t.fullName)} · ${t.displayCode}` })),
   ];
 
   const supportTeacherOptions = [
     { value: '', label: 'Belgilanmagan' },
-    ...teachers.map((t) => ({ value: t.id, label: `${t.fullName} (${t.roleLabel})` })),
+    ...teachers.map((t) => ({
+      value: t.id,
+      label: `${stripRoleParentheses(t.fullName)} · ${t.displayCode}`,
+    })),
   ];
 
   const bookOptions = [
@@ -266,14 +295,14 @@ export default function ReceptionGroupsPage() {
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-groups-page">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-          Guruhlar jadvali, joriy kitob va unitlar, o&apos;quvchilar va guruh chatlari
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          Jami {groups.length} guruh
         </p>
         <button
           type="button"
           onClick={openCreate}
-          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
+          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
           style={{ background: 'var(--accent-primary)' }}
         >
           <Plus size={15} strokeWidth={2.2} />
@@ -305,108 +334,141 @@ export default function ReceptionGroupsPage() {
                 >
                   <th className="py-3 px-4">Guruh / Daraja</th>
                   <th className="py-3 px-4">Ustozlar</th>
-                  <th className="py-3 px-4">Kitob &amp; Joriy Unit</th>
+                  <th className="py-3 px-4">Kitob &amp; Unit</th>
                   <th className="py-3 px-4">Jadval / Xona</th>
-                  <th className="py-3 px-4">O&apos;quvchi</th>
+                  <th className="py-3 px-4">Sig&apos;im</th>
                   <th className="py-3 px-4">Oylik narx</th>
                   <th className="py-3 px-4 text-right">Amallar</th>
                 </tr>
               </thead>
               <tbody>
-                {groups.map((g) => (
-                  <tr
-                    key={g.id}
-                    onClick={() => openGroupDrawer(g)}
-                    className="cursor-pointer transition-colors"
-                    style={{ borderBottom: '1px solid var(--border-primary)' }}
-                  >
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold">{g.groupCode}</span>
-                        {g.isLiveNow && (
-                          <span
-                            className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase text-white"
-                            style={{ background: 'var(--success)' }}
-                          >
-                            Jonli
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                        {g.level}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs">
-                      <div className="font-medium">{g.mainTeacherName}</div>
-                      <div style={{ color: 'var(--text-secondary)' }}>Support: {g.supportTeacherName}</div>
-                    </td>
-                    <td className="py-3.5 px-4 text-xs">
-                      {g.currentBookTitle || g.currentUnitCode ? (
-                        <div>
-                          <div className="font-medium truncate max-w-[200px]">
-                            {g.currentBookTitle || 'Darslik'}
-                          </div>
-                          <div className="tabular-nums" style={{ color: 'var(--accent-primary)' }}>
-                            {g.currentUnitCode || `Unit ${g.currentUnitNumber || 1}`}
-                            {g.totalUnits ? ` / ${g.totalUnits}` : ''}
-                          </div>
+                {groups.map((g) => {
+                  const maxCap = Number(g.maxStudents || 15);
+                  const isFull = Number(g.studentsCount || 0) >= maxCap;
+                  return (
+                    <tr
+                      key={g.id}
+                      onClick={() => openGroupDrawer(g)}
+                      className="cursor-pointer transition-colors"
+                      style={{ borderBottom: '1px solid var(--border-primary)' }}
+                    >
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold">{g.groupCode}</span>
+                          {g.isLiveNow && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase text-white"
+                              style={{ background: 'var(--accent-primary)' }}
+                            >
+                              Jonli
+                            </span>
+                          )}
                         </div>
-                      ) : (
-                        <span style={{ color: 'var(--text-tertiary)' }}>Kitob biriktirilmagan</span>
-                      )}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs">
-                      <div className="font-medium">{g.scheduleLabel}</div>
-                      <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                        {g.lessonStartTime}–{g.lessonEndTime} · Xona {g.roomNumber || '—'}
-                      </div>
-                    </td>
-                    <td className="py-3.5 px-4 text-sm font-semibold tabular-nums">{g.studentsCount}</td>
-                    <td className="py-3.5 px-4 text-xs font-medium tabular-nums">
-                      {Number(g.monthlyPriceSom || 0).toLocaleString('uz-UZ')} so&apos;m
-                    </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            navigate(`/reception/messages?chat=${encodeURIComponent(g.groupCode)}`);
-                          }}
-                          className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {g.level}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs">
+                        <div className="font-medium">{stripRoleParentheses(g.mainTeacherName)}</div>
+                        <div style={{ color: 'var(--text-secondary)' }}>
+                          Support: {stripRoleParentheses(g.supportTeacherName)}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs">
+                        {g.currentBookTitle || g.currentUnitCode ? (
+                          <div>
+                            <div className="font-medium truncate max-w-[190px]">
+                              {g.currentBookTitle || 'Darslik'}
+                            </div>
+                            <div className="tabular-nums" style={{ color: 'var(--accent-primary)' }}>
+                              {g.currentUnitCode || `Unit ${g.currentUnitNumber || 1}`}
+                              {g.totalUnits ? ` / ${g.totalUnits}` : ''}
+                            </div>
+                          </div>
+                        ) : (
+                          <span style={{ color: 'var(--text-tertiary)' }}>—</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs">
+                        <div className="font-medium">{g.scheduleLabel}</div>
+                        <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          {g.lessonStartTime}–{g.lessonEndTime} · Xona {g.roomNumber || '—'}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-semibold tabular-nums">
+                        <span
+                          className="px-2 py-0.5 rounded-md"
                           style={{
-                            background: 'var(--accent-soft)',
-                            color: 'var(--accent-primary)',
+                            background: isFull ? 'var(--danger-soft)' : 'var(--bg-secondary)',
+                            color: isFull ? 'var(--danger)' : 'var(--text-primary)',
                           }}
-                          title="Guruh chatiga o'tish"
                         >
-                          <MessageSquare size={13} />
-                          <span>Chat</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => openEdit(g, e)}
-                          className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
-                          style={inputStyle}
-                        >
-                          <Settings2 size={13} />
-                          <span>Sozlash</span>
-                        </button>
-                        <ChevronRight size={15} style={{ color: 'var(--text-tertiary)' }} />
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {g.studentsCount ?? 0} / {maxCap}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs font-medium tabular-nums">
+                        {Number(g.monthlyPriceSom || 0).toLocaleString('uz-UZ')} so&apos;m
+                      </td>
+                      <td className="py-3.5 px-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              navigate(`/reception/messages?chat=${encodeURIComponent(g.groupCode)}`);
+                            }}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center"
+                            style={{
+                              background: 'var(--accent-soft)',
+                              color: 'var(--accent-primary)',
+                            }}
+                            title="Guruh chati"
+                            aria-label={`${g.groupCode} chati`}
+                          >
+                            <MessageSquare size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => openEdit(g, e)}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center"
+                            style={inputStyle}
+                            title="Sozlash"
+                            aria-label={`${g.groupCode} sozlash`}
+                          >
+                            <Settings2 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteTarget(g);
+                            }}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center"
+                            style={{
+                              background: 'var(--danger-soft)',
+                              color: 'var(--danger)',
+                            }}
+                            title="Guruhni o'chirish"
+                            aria-label={`${g.groupCode} o'chirish`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                          <ChevronRight size={15} style={{ color: 'var(--text-tertiary)' }} />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
-      {/* Group Detail Slide-over Drawer (Curriculum + Students + Transfer + Chat) */}
+      {/* Group Detail Slide-over Drawer */}
       {selectedGroup && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex justify-end"
+          className="fixed inset-0 z-[320] bg-black/55 flex justify-end"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedGroup(null);
           }}
@@ -426,9 +488,10 @@ export default function ReceptionGroupsPage() {
                     {selectedGroup.level}
                   </span>
                 </div>
-                <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-                  Ustoz: {selectedGroup.mainTeacherName} · {selectedGroup.scheduleLabel} ·{' '}
-                  {selectedGroup.lessonStartTime}–{selectedGroup.lessonEndTime}
+                <p className="text-xs mt-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                  {stripRoleParentheses(selectedGroup.mainTeacherName)} · {selectedGroup.scheduleLabel} ·{' '}
+                  {selectedGroup.lessonStartTime}–{selectedGroup.lessonEndTime} · Sig&apos;im:{' '}
+                  {selectedGroup.studentsCount ?? 0}/{selectedGroup.maxStudents || 15}
                 </p>
               </div>
               <button
@@ -441,7 +504,7 @@ export default function ReceptionGroupsPage() {
               </button>
             </div>
 
-            {/* 1-click Chat & Edit */}
+            {/* 1-click Chat, Edit, Delete */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -450,7 +513,7 @@ export default function ReceptionGroupsPage() {
                 style={{ background: 'var(--accent-primary)' }}
               >
                 <MessageSquare size={14} />
-                <span>Guruh chatini ochish</span>
+                <span>Guruh chati</span>
               </button>
               <button
                 type="button"
@@ -460,6 +523,15 @@ export default function ReceptionGroupsPage() {
               >
                 <Settings2 size={14} />
                 <span>Sozlash</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(selectedGroup)}
+                className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                aria-label="Guruhni o'chirish"
+              >
+                <Trash2 size={14} />
               </button>
             </div>
 
@@ -509,18 +581,18 @@ export default function ReceptionGroupsPage() {
                   style={{ background: 'var(--accent-primary)' }}
                 >
                   {savingCurriculum && <Loader2 size={13} className="animate-spin" />}
-                  <span>Dasturni saqlash</span>
+                  <span>Saqlash</span>
                 </button>
               </div>
             </form>
 
-            {/* Enrolled Students + Transfer */}
+            {/* Enrolled Students */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider">
-                  <Users size={14} style={{ color: 'var(--accent-primary)' }} />
-                  <span>Guruh o&apos;quvchilari ({groupStudents.length})</span>
-                </div>
+              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider">
+                <Users size={14} style={{ color: 'var(--accent-primary)' }} />
+                <span>
+                  O&apos;quvchilar ({groupStudents.length} / {selectedGroup.maxStudents || 15})
+                </span>
               </div>
               {loadingStudents ? (
                 <div className="py-6 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -539,7 +611,9 @@ export default function ReceptionGroupsPage() {
                       style={inputStyle}
                     >
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold truncate">{st.fullName}</div>
+                        <div className="text-sm font-semibold truncate">
+                          {stripRoleParentheses(st.fullName)}
+                        </div>
                         <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                           {st.displayCode} · Reyting: {st.ratingPct}%
                           {st.debtAmountSom > 0 && (
@@ -576,10 +650,48 @@ export default function ReceptionGroupsPage() {
         </div>
       )}
 
+      {/* Delete Confirm Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-[335] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeleteTarget(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl p-5 space-y-4" style={cardStyle}>
+            <h3 className="text-base font-semibold">Guruhni o&apos;chirish</h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              <strong>{deleteTarget.groupCode}</strong> guruhini o&apos;chirishni tasdiqlaysizmi?
+              Guruhdagi o&apos;quvchilarning shaxsiy hisoblari saqlanib qoladi.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 px-4 rounded-xl text-xs font-medium"
+                style={inputStyle}
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteGroup}
+                className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                style={{ background: 'var(--danger)' }}
+              >
+                {deleting && <Loader2 size={13} className="animate-spin" />}
+                <span>O&apos;chirish</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Transfer Student Modal from Group Drawer */}
       {transferStudent && selectedGroup && (
         <div
-          className="fixed inset-0 z-[60] bg-black/55 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[330] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setTransferStudent(null);
           }}
@@ -589,7 +701,7 @@ export default function ReceptionGroupsPage() {
               <div>
                 <h3 className="text-base font-semibold">Boshqa guruhga ko&apos;chirish</h3>
                 <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                  {transferStudent.fullName} ({selectedGroup.groupCode})
+                  {stripRoleParentheses(transferStudent.fullName)} ({selectedGroup.groupCode})
                 </p>
               </div>
               <button type="button" onClick={() => setTransferStudent(null)} aria-label="Yopish">
@@ -604,7 +716,10 @@ export default function ReceptionGroupsPage() {
                   onChange={setToGroupId}
                   options={groups
                     .filter((g) => g.id !== selectedGroup.id)
-                    .map((g) => ({ value: g.id, label: `${g.groupCode} · ${g.mainTeacherName}` }))}
+                    .map((g) => ({
+                      value: g.id,
+                      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+                    }))}
                   placeholder="Guruhni tanlang..."
                   fullWidth
                 />
@@ -646,7 +761,7 @@ export default function ReceptionGroupsPage() {
       {/* Create / Edit Group Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4 overflow-y-auto"
+          className="fixed inset-0 z-[330] bg-black/55 flex items-center justify-center p-4 overflow-y-auto"
           onClick={(e) => {
             if (e.target === e.currentTarget) setModalOpen(false);
           }}
@@ -751,14 +866,26 @@ export default function ReceptionGroupsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Oylik narx (so&apos;m)</label>
                   <input
                     type="number"
                     value={form.monthlyPriceSom}
                     onChange={(e) => setForm({ ...form, monthlyPriceSom: e.target.value })}
-                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Maks. o&apos;quvchi</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={form.maxStudents}
+                    onChange={(e) => setForm({ ...form, maxStudents: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
                     style={inputStyle}
                   />
                 </div>

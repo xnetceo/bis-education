@@ -18,6 +18,12 @@ import {
 import receptionApi from '../../services/receptionApi';
 import Select from '../../shared/components/ui/Select';
 import { useToast } from '../../shared/hooks/useToast';
+import {
+  stripRoleParentheses,
+  formatUzPhoneInput,
+  isValidStrictUzPhone,
+  normalizeStrictUzPhone,
+} from '../../shared/utils/validation';
 
 const TABS = [
   { key: 'all', label: 'Barchasi' },
@@ -105,7 +111,7 @@ function getStatusBadge(trial) {
 
 export default function ReceptionTrialsPage() {
   const outlet = useOutletContext() || {};
-  const toast = useToast();
+  const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [filter, setFilter] = useState('all');
@@ -126,9 +132,10 @@ export default function ReceptionTrialsPage() {
   // Create modal
   const [createOpen, setCreateOpen] = useState(false);
   const [createSaving, setCreateSaving] = useState(false);
+  const [createErrors, setCreateErrors] = useState({});
   const [createForm, setCreateForm] = useState({
     studentName: '',
-    studentPhone: '',
+    studentPhone: '+998 ',
     parentName: '',
     parentPhone: '',
     teacherId: '',
@@ -198,8 +205,8 @@ export default function ReceptionTrialsPage() {
       { value: '', label: 'Ustoz tanlanmagan' },
       ...teachers.map((t) => ({
         value: t.id,
-        label: t.fullName,
-        sublabel: t.roleLabel || (t.role === 'support_teacher' ? 'Support ustoz' : 'Asosiy ustoz'),
+        label: stripRoleParentheses(t.fullName),
+        sublabel: t.displayCode || (t.role === 'support_teacher' ? 'Support' : 'Asosiy'),
       })),
     ],
     [teachers]
@@ -263,18 +270,35 @@ export default function ReceptionTrialsPage() {
 
   const handleCreateSubmit = async (e) => {
     e.preventDefault();
+    const errs = {};
     if (createForm.studentName.trim().length < 2) {
-      toast.error("O'quvchi ismini kiriting.");
+      errs.studentName = "O'quvchi ismini kiriting.";
+    }
+    const sp = String(createForm.studentPhone || '').trim();
+    const pp = String(createForm.parentPhone || '').trim();
+    if (sp && sp !== '+998' && !isValidStrictUzPhone(sp)) {
+      errs.studentPhone = "Telefon +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.";
+    }
+    if (pp && pp !== '+998' && !isValidStrictUzPhone(pp)) {
+      errs.parentPhone = "Ota-ona telefoni +998 va 9 ta raqamdan iborat bo'lishi kerak.";
+    }
+    if (Object.keys(errs).length > 0) {
+      setCreateErrors(errs);
       return;
     }
+    setCreateErrors({});
     setCreateSaving(true);
     try {
-      const res = await receptionApi.createTrial(createForm);
+      const res = await receptionApi.createTrial({
+        ...createForm,
+        studentPhone: isValidStrictUzPhone(sp) ? normalizeStrictUzPhone(sp) : '',
+        parentPhone: isValidStrictUzPhone(pp) ? normalizeStrictUzPhone(pp) : '',
+      });
       toast.success(res.message || 'Sinov darsi yaratildi.', { force: true });
       setCreateOpen(false);
       setCreateForm({
         studentName: '',
-        studentPhone: '',
+        studentPhone: '+998 ',
         parentName: '',
         parentPhone: '',
         teacherId: '',
@@ -287,6 +311,7 @@ export default function ReceptionTrialsPage() {
       await loadData();
       outlet.triggerRefresh?.();
     } catch (err) {
+      if (err?.field) setCreateErrors({ [err.field]: err.message });
       toast.error(err.message || "Sinov darsini saqlab bo'lmadi.");
     } finally {
       setCreateSaving(false);
@@ -533,7 +558,7 @@ export default function ReceptionTrialsPage() {
 
                       <td className="py-3.5 px-4 align-top">
                         <div className="font-medium text-[var(--text-primary)]">
-                          {trial.teacherName || 'Ustoz belgilanmagan'}
+                          {stripRoleParentheses(trial.teacherName) || 'Ustoz belgilanmagan'}
                         </div>
                         <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">
                           {trial.groupCode ? (
@@ -644,16 +669,18 @@ export default function ReceptionTrialsPage() {
 
       {/* Create Trial Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[320] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCreateOpen(false);
+          }}
+        >
           <div className="w-full max-w-xl bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
               <div>
                 <h2 className="text-[16px] font-bold text-[var(--text-primary)]">
                   Yangi sinov darsiga yozish
                 </h2>
-                <p className="text-[12px] text-[var(--text-secondary)]">
-                  Ustoz va guruh tanlanganda dars vaqti avtomatik to'ldiriladi.
-                </p>
               </div>
               <button
                 type="button"
@@ -665,32 +692,45 @@ export default function ReceptionTrialsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleCreateSubmit} className="p-5 space-y-4 overflow-y-auto">
+            <form onSubmit={handleCreateSubmit} className="p-5 space-y-4 overflow-y-auto" noValidate>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
-                  <label className={LABEL_CLS}>O'quvchi ism-familiyasi *</label>
+                  <label className={LABEL_CLS}>O&apos;quvchi ism-familiyasi *</label>
                   <input
                     type="text"
-                    required
                     value={createForm.studentName}
-                    onChange={(e) =>
-                      setCreateForm((p) => ({ ...p, studentName: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setCreateForm((p) => ({ ...p, studentName: e.target.value }));
+                      if (createErrors.studentName) setCreateErrors({ ...createErrors, studentName: '' });
+                    }}
                     placeholder="Masalan: Jasur Karimov"
                     className={INPUT_CLS}
+                    style={createErrors.studentName ? { borderColor: 'var(--danger)' } : undefined}
                   />
+                  {createErrors.studentName && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {createErrors.studentName}
+                    </p>
+                  )}
                 </div>
                 <div>
-                  <label className={LABEL_CLS}>O'quvchi telefoni</label>
+                  <label className={LABEL_CLS}>O&apos;quvchi telefoni</label>
                   <input
                     type="tel"
                     value={createForm.studentPhone}
-                    onChange={(e) =>
-                      setCreateForm((p) => ({ ...p, studentPhone: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setCreateForm((p) => ({ ...p, studentPhone: formatUzPhoneInput(e.target.value) }));
+                      if (createErrors.studentPhone) setCreateErrors({ ...createErrors, studentPhone: '' });
+                    }}
                     placeholder="+998 90 123 45 67"
-                    className={INPUT_CLS}
+                    className={`${INPUT_CLS} tabular-nums`}
+                    style={createErrors.studentPhone ? { borderColor: 'var(--danger)' } : undefined}
                   />
+                  {createErrors.studentPhone && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {createErrors.studentPhone}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className={LABEL_CLS}>Ota-ona ismi</label>
@@ -709,12 +749,19 @@ export default function ReceptionTrialsPage() {
                   <input
                     type="tel"
                     value={createForm.parentPhone}
-                    onChange={(e) =>
-                      setCreateForm((p) => ({ ...p, parentPhone: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      setCreateForm((p) => ({ ...p, parentPhone: formatUzPhoneInput(e.target.value) }));
+                      if (createErrors.parentPhone) setCreateErrors({ ...createErrors, parentPhone: '' });
+                    }}
                     placeholder="+998 90 987 65 43"
-                    className={INPUT_CLS}
+                    className={`${INPUT_CLS} tabular-nums`}
+                    style={createErrors.parentPhone ? { borderColor: 'var(--danger)' } : undefined}
                   />
+                  {createErrors.parentPhone && (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--danger)' }}>
+                      {createErrors.parentPhone}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -808,7 +855,7 @@ export default function ReceptionTrialsPage() {
 
       {/* Edit Trial Result / Contact Modal */}
       {editTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[320] bg-black/60 flex items-center justify-center p-4">
           <div className="w-full max-w-xl bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden max-h-[92vh] flex flex-col">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
               <div>
@@ -943,7 +990,7 @@ export default function ReceptionTrialsPage() {
 
       {/* Enroll Confirmation & Credentials Modal */}
       {enrollTarget && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[320] bg-black/60 flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
               <h2 className="text-[16px] font-bold text-[var(--text-primary)]">

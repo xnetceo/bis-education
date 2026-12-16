@@ -38,6 +38,29 @@ import {
 import { broadcastWsEvent } from './wsHub.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
+import {
+  distributeMonthlyCoins,
+  isValidStrictUzPhone,
+  normalizeStrictUzPhone,
+  stripRoleParentheses,
+  validatePasswordStandard,
+} from '../src/shared/utils/validation.js';
+
+function cleanName(raw: unknown, fallback = ''): string {
+  const cleaned = stripRoleParentheses(strVal(raw));
+  return cleaned || fallback;
+}
+
+function broadcastReceptionChange(scope: string) {
+  try {
+    broadcastWsEvent('reception:data_changed', {
+      scope,
+      ts: new Date().toISOString(),
+    });
+  } catch {
+    // non-fatal
+  }
+}
 
 export function computeRealAttendancePct(
   presentOrLate: number,
@@ -46,6 +69,474 @@ export function computeRealAttendancePct(
   if (!Number.isFinite(markedTotal) || markedTotal <= 0) return null;
   const safePresent = Math.max(0, Math.min(markedTotal, Number(presentOrLate) || 0));
   return Math.round((safePresent / markedTotal) * 100);
+}
+
+export function parseTimeToMinutes(raw: unknown): number | null {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
+export function resolveScheduleIsoDays(scheduleType: unknown): number[] {
+  const low = String(scheduleType || '').trim().toLowerCase();
+  if (low === 'even' || low === 'juft' || low.includes('sesh')) return [2, 4, 6];
+  if (low === 'daily' || low === 'har_kuni' || low.includes('har kuni') || low.includes('dush-shan')) {
+    return [1, 2, 3, 4, 5, 6];
+  }
+  return [1, 3, 5];
+}
+
+export function getIsoWeekdayForDate(dateIso: string): number {
+  const m = String(dateIso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    const now = new Date();
+    const d = now.getDay();
+    return d === 0 ? 7 : d;
+  }
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const d = dt.getUTCDay();
+  return d === 0 ? 7 : d;
+}
+
+export interface ScheduleConflictResult {
+  type: 'teacher' | 'room';
+  conflictGroupId: string;
+  conflictGroupCode: string;
+  conflictTime: string;
+  sharedDays: number[];
+  message: string;
+}
+
+export function findScheduleOverlapConflict(
+  candidate: {
+    groupId?: string;
+    mainTeacherId?: string | null;
+    roomNumber?: string | null;
+    scheduleType: string;
+    lessonStartTime: string;
+    lessonEndTime: string;
+    isActive?: boolean;
+  },
+  existingGroups: Array<Record<string, any>>
+): ScheduleConflictResult | null {
+  if (candidate.isActive === false) return null;
+  const candStart = parseTimeToMinutes(candidate.lessonStartTime);
+  const candEndRaw = parseTimeToMinutes(candidate.lessonEndTime);
+  if (candStart === null) return null;
+  const candEnd = candEndRaw !== null && candEndRaw > candStart ? candEndRaw : candStart + 90;
+  const candDays = new Set(resolveScheduleIsoDays(candidate.scheduleType));
+  const candTeacher = strVal(candidate.mainTeacherId);
+  const candRoom = strVal(candidate.roomNumber).toLowerCase();
+  const selfId = strVal(candidate.groupId);
+
+  for (const g of existingGroups || []) {
+    if (g.is_active === false) continue;
+    const gid = strVal(g.group_id || g.id);
+    if (selfId && gid === selfId) continue;
+
+    const gDays = resolveScheduleIsoDays(g.schedule_type || g.scheduleType);
+    const sharedDays = gDays.filter((d) => candDays.has(d));
+    if (sharedDays.length === 0) continue;
+
+    const gStart = parseTimeToMinutes(g.lesson_start_time || g.startTime);
+    if (gStart === null) continue;
+    const gEndRaw = parseTimeToMinutes(g.lesson_end_time || g.endTime);
+    const gEnd = gEndRaw !== null && gEndRaw > gStart ? gEndRaw : gStart + 90;
+
+    // Interval overlap check: [candStart, candEnd) intersects [gStart, gEnd)
+    const overlaps = candStart < gEnd && gStart < candEnd;
+    if (!overlaps) continue;
+
+    const gCode = firstNonEmpty(g.group_code, g.groupCode, 'Guruh');
+    const gStartStr = strVal(g.lesson_start_time || g.startTime).slice(0, 5);
+    const gEndStr = strVal(g.lesson_end_time || g.endTime).slice(0, 5);
+    const gTimeLabel = gEndStr ? `${gStartStr}–${gEndStr}` : gStartStr;
+
+    const gTeacher = strVal(g.main_teacher_id || g.mainTeacherId);
+    if (candTeacher && gTeacher && candTeacher === gTeacher) {
+      return {
+        type: 'teacher',
+        conflictGroupId: gid,
+        conflictGroupCode: gCode,
+        conflictTime: gTimeLabel,
+        sharedDays,
+        message: `Bu ustozda shu vaqtda allaqachon ${gCode} (${gTimeLabel}) guruhi bor. Bir vaqtda bitta ustozga ikkita dars biriktirib bo'lmaydi.`,
+      };
+    }
+
+    const gRoom = strVal(g.room_number || g.roomNumber).toLowerCase();
+    if (candRoom && gRoom && candRoom === gRoom) {
+      return {
+        type: 'room',
+        conflictGroupId: gid,
+        conflictGroupCode: gCode,
+        conflictTime: gTimeLabel,
+        sharedDays,
+        message: `${strVal(candidate.roomNumber)}-xona shu vaqtda ${gCode} (${gTimeLabel}) guruhi bilan band. Boshqa xona yoki vaqt tanlang.`,
+      };
+    }
+  }
+  return null;
+}
+
+export interface ReceptionScheduleLesson {
+  groupId: string;
+  groupCode: string;
+  level: string;
+  direction: string;
+  roomNumber: string;
+  maxCapacity: number;
+  teacherId: string;
+  teacherName: string;
+  supportTeacherName: string;
+  scheduleType: string;
+  startTime: string;
+  endTime: string;
+  currentBookTitle: string;
+  currentUnitCode: string;
+  status: 'live' | 'upcoming' | 'finished';
+  enrolledCount: number;
+  attendanceMarked: boolean;
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+  excusedCount: number;
+  seatedNowCount: number | null;
+  freeSeats: number;
+  trialGuestsCount: number;
+  hasTeacherConflict: boolean;
+  hasRoomConflict: boolean;
+  students: Array<{
+    studentId: string;
+    displayCode: string;
+    fullName: string;
+    phone: string;
+    attendanceStatus: string | null;
+  }>;
+}
+
+export function computeReceptionScheduleSnapshot(params: {
+  dateIso: string;
+  nowTimeStr: string;
+  isToday: boolean;
+  groups: any[];
+  users: any[];
+  enrollments: any[];
+  schedules: any[];
+  attendanceRecords: any[];
+  unitProgress: any[];
+  trials: any[];
+}) {
+  const { dateIso, nowTimeStr, isToday, groups, users, enrollments, schedules, attendanceRecords, unitProgress, trials } = params;
+  const targetWeekday = getIsoWeekdayForDate(dateIso);
+  const nowMin = parseTimeToMinutes(nowTimeStr) ?? 720;
+
+  const userById = new Map<string, any>();
+  for (const u of users || []) userById.set(strVal(u.user_id), u);
+
+  const activeGroups = (groups || []).filter((g) => g.is_active !== false);
+
+  const enrollmentsByGroup = new Map<string, any[]>();
+  for (const e of enrollments || []) {
+    const gid = strVal(e.group_id);
+    if (!gid) continue;
+    const list = enrollmentsByGroup.get(gid) || [];
+    list.push(e);
+    enrollmentsByGroup.set(gid, list);
+  }
+
+  const scheduleIdByGroup = new Map<string, string>();
+  for (const s of schedules || []) {
+    if (strVal(s.lesson_date).slice(0, 10) === dateIso) {
+      scheduleIdByGroup.set(strVal(s.group_id), strVal(s.schedule_id));
+    }
+  }
+
+  const recordsBySchedule = new Map<string, any[]>();
+  for (const r of attendanceRecords || []) {
+    const sid = strVal(r.schedule_id);
+    if (!sid) continue;
+    const list = recordsBySchedule.get(sid) || [];
+    list.push(r);
+    recordsBySchedule.set(sid, list);
+  }
+
+  const progressByGroup = new Map<string, any>();
+  for (const p of unitProgress || []) {
+    const gid = strVal(p.group_id);
+    if (gid && !progressByGroup.has(gid)) progressByGroup.set(gid, p);
+  }
+
+  const trialsByGroup = new Map<string, number>();
+  for (const t of trials || []) {
+    if (strVal(t.trial_date).slice(0, 10) === dateIso && strVal(t.status) !== 'cancelled') {
+      const gid = strVal(t.group_id);
+      if (gid) trialsByGroup.set(gid, (trialsByGroup.get(gid) || 0) + 1);
+    }
+  }
+
+  const buildLessonEntry = (g: any): ReceptionScheduleLesson => {
+    const gid = strVal(g.group_id);
+    const startTime = strVal(g.lesson_start_time || '09:00').slice(0, 5);
+    const endTime = strVal(g.lesson_end_time || '10:30').slice(0, 5);
+    const startMin = parseTimeToMinutes(startTime) ?? 540;
+    const endMin = parseTimeToMinutes(endTime) ?? startMin + 90;
+    const teacher = userById.get(strVal(g.main_teacher_id));
+    const support = userById.get(strVal(g.support_teacher_id));
+    const prog = progressByGroup.get(gid);
+    const groupEnrs = enrollmentsByGroup.get(gid) || [];
+    const maxCap = Math.max(1, Number(g.max_capacity ?? g.max_students ?? 14) || 14);
+    const enrolledCount = groupEnrs.length;
+
+    const schedId = scheduleIdByGroup.get(gid) || '';
+    const attRows = schedId ? recordsBySchedule.get(schedId) || [] : [];
+    const attByStudent = new Map<string, string>();
+    let presentCount = 0;
+    let lateCount = 0;
+    let absentCount = 0;
+    let excusedCount = 0;
+
+    for (const row of attRows) {
+      const st = strVal(row.attendance_status).toLowerCase();
+      if (!st || st === 'unmarked') continue;
+      const sid = strVal(row.student_id);
+      if (st === 'present' || st === 'keldi') {
+        attByStudent.set(sid, 'present');
+        presentCount += 1;
+      } else if (st === 'late' || st === 'kechikdi') {
+        attByStudent.set(sid, 'late');
+        lateCount += 1;
+      } else if (st === 'excused' || st === 'sababli') {
+        attByStudent.set(sid, 'excused');
+        excusedCount += 1;
+      } else if (st === 'absent' || st === 'kelmadi') {
+        attByStudent.set(sid, 'absent');
+        absentCount += 1;
+      }
+    }
+
+    const attendanceMarked = attByStudent.size > 0;
+    const seatedNowCount = attendanceMarked ? presentCount + lateCount : null;
+
+    let status: 'live' | 'upcoming' | 'finished' = 'upcoming';
+    if (boolVal(g.is_live_now, false) && isToday) {
+      status = 'live';
+    } else if (isToday) {
+      if (nowMin >= startMin && nowMin < endMin) status = 'live';
+      else if (nowMin >= endMin) status = 'finished';
+      else status = 'upcoming';
+    } else {
+      status = dateIso < getTashkentTimeMeta().tashkentDateIso ? 'finished' : 'upcoming';
+    }
+
+    const conflict = findScheduleOverlapConflict(
+      {
+        groupId: gid,
+        mainTeacherId: strVal(g.main_teacher_id),
+        roomNumber: strVal(g.room_number),
+        scheduleType: strVal(g.schedule_type || 'odd'),
+        lessonStartTime: startTime,
+        lessonEndTime: endTime,
+        isActive: true,
+      },
+      activeGroups
+    );
+
+    const students = groupEnrs
+      .map((e) => {
+        const u = userById.get(strVal(e.student_id));
+        return {
+          studentId: strVal(e.student_id),
+          displayCode: strVal(u?.display_code || ''),
+          fullName: cleanName(u?.full_name, "O'quvchi"),
+          phone: strVal(u?.phone || ''),
+          attendanceStatus: attByStudent.get(strVal(e.student_id)) || null,
+        };
+      })
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+    return {
+      groupId: gid,
+      groupCode: strVal(g.group_code || 'Guruh'),
+      level: strVal(g.level || ''),
+      direction: strVal(g.direction || 'General English'),
+      roomNumber: firstNonEmpty(g.room_number, '1-xona'),
+      maxCapacity: maxCap,
+      teacherId: strVal(g.main_teacher_id),
+      teacherName: cleanName(teacher?.full_name, 'Biriktirilmagan'),
+      supportTeacherName: support ? cleanName(support.full_name, '') : '',
+      scheduleType: strVal(g.schedule_type || 'odd'),
+      startTime,
+      endTime,
+      currentBookTitle: strVal(prog?.book_title || ''),
+      currentUnitCode: firstNonEmpty(
+        g.current_unit_code,
+        prog?.current_unit ? `Unit ${prog.current_unit}` : ''
+      ),
+      status,
+      enrolledCount,
+      attendanceMarked,
+      presentCount,
+      lateCount,
+      absentCount,
+      excusedCount,
+      seatedNowCount,
+      freeSeats: Math.max(0, maxCap - enrolledCount),
+      trialGuestsCount: trialsByGroup.get(gid) || 0,
+      hasTeacherConflict: conflict?.type === 'teacher',
+      hasRoomConflict: conflict?.type === 'room',
+      students,
+    };
+  };
+
+  const todayLessons = activeGroups
+    .filter((g) => resolveScheduleIsoDays(g.schedule_type).includes(targetWeekday))
+    .map(buildLessonEntry)
+    .sort((a, b) => (parseTimeToMinutes(a.startTime) ?? 0) - (parseTimeToMinutes(b.startTime) ?? 0));
+
+  // Build room occupancy cards across all known rooms
+  const roomMap = new Map<
+    string,
+    {
+      roomNumber: string;
+      maxCapacity: number;
+      todayLessons: ReceptionScheduleLesson[];
+    }
+  >();
+  for (const g of activeGroups) {
+    const rn = firstNonEmpty(g.room_number, '1-xona');
+    const cap = Math.max(1, Number(g.max_capacity ?? g.max_students ?? 14) || 14);
+    const existing = roomMap.get(rn);
+    if (!existing) {
+      roomMap.set(rn, { roomNumber: rn, maxCapacity: cap, todayLessons: [] });
+    } else if (cap > existing.maxCapacity) {
+      existing.maxCapacity = cap;
+    }
+  }
+  for (const l of todayLessons) {
+    const entry = roomMap.get(l.roomNumber);
+    if (entry) entry.todayLessons.push(l);
+    else roomMap.set(l.roomNumber, { roomNumber: l.roomNumber, maxCapacity: l.maxCapacity, todayLessons: [l] });
+  }
+
+  const rooms = Array.from(roomMap.values())
+    .sort((a, b) => a.roomNumber.localeCompare(b.roomNumber, undefined, { numeric: true }))
+    .map((r) => {
+      const currentLesson = r.todayLessons.find((l) => l.status === 'live') || null;
+      const nextLessonToday = r.todayLessons.find((l) => l.status === 'upcoming') || null;
+      return {
+        roomNumber: r.roomNumber,
+        maxCapacity: currentLesson?.maxCapacity || r.maxCapacity,
+        isOccupiedNow: Boolean(currentLesson),
+        currentLesson,
+        nextLessonToday,
+        todayLessonsCount: r.todayLessons.length,
+        seatedNowCount: currentLesson ? currentLesson.seatedNowCount : null,
+        enrolledCount: currentLesson ? currentLesson.enrolledCount : 0,
+        freeSeats: currentLesson ? currentLesson.freeSeats : r.maxCapacity,
+      };
+    });
+
+  // Build 6-day weeklyGrid (Dushanba..Shanba)
+  const WEEKDAY_NAMES: Array<{ isoDay: number; name: string; short: string }> = [
+    { isoDay: 1, name: 'Dushanba', short: 'Dush' },
+    { isoDay: 2, name: 'Seshanba', short: 'Sesh' },
+    { isoDay: 3, name: 'Chorshanba', short: 'Chor' },
+    { isoDay: 4, name: 'Payshanba', short: 'Pay' },
+    { isoDay: 5, name: 'Juma', short: 'Jum' },
+    { isoDay: 6, name: 'Shanba', short: 'Shan' },
+  ];
+
+  const weeklyGrid = WEEKDAY_NAMES.map((day) => {
+    const items = activeGroups
+      .filter((g) => resolveScheduleIsoDays(g.schedule_type).includes(day.isoDay))
+      .map((g) => {
+        const gid = strVal(g.group_id);
+        const teacher = userById.get(strVal(g.main_teacher_id));
+        const maxCap = Math.max(1, Number(g.max_capacity ?? g.max_students ?? 14) || 14);
+        const enrolledCount = (enrollmentsByGroup.get(gid) || []).length;
+        return {
+          groupId: gid,
+          groupCode: strVal(g.group_code || 'Guruh'),
+          level: strVal(g.level || ''),
+          roomNumber: firstNonEmpty(g.room_number, '1-xona'),
+          teacherName: cleanName(teacher?.full_name, 'Biriktirilmagan'),
+          startTime: strVal(g.lesson_start_time || '09:00').slice(0, 5),
+          endTime: strVal(g.lesson_end_time || '10:30').slice(0, 5),
+          enrolledCount,
+          maxCapacity: maxCap,
+          freeSeats: Math.max(0, maxCap - enrolledCount),
+          isLiveNow: day.isoDay === targetWeekday && isToday && boolVal(g.is_live_now, false),
+        };
+      })
+      .sort((a, b) => (parseTimeToMinutes(a.startTime) ?? 0) - (parseTimeToMinutes(b.startTime) ?? 0));
+    return {
+      isoDay: day.isoDay,
+      dayName: day.name,
+      shortName: day.short,
+      isToday: day.isoDay === targetWeekday && isToday,
+      lessons: items,
+    };
+  });
+
+  return {
+    date: dateIso,
+    weekdayIso: targetWeekday,
+    lessons: todayLessons,
+    rooms,
+    weeklyGrid,
+  };
+}
+
+export async function loadReceptionScheduleSnapshot(requestedDate?: string) {
+  const meta = getTashkentTimeMeta();
+  const dateIso =
+    requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate)
+      ? requestedDate
+      : meta.tashkentDateIso;
+  const isToday = dateIso === meta.tashkentDateIso;
+
+  const [groups, users, enrollments, schedules, unitProgress, trials] = await Promise.all([
+    sbOptionalGet(
+      'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,max_students,max_capacity,current_unit_code,is_active,is_live_now'
+    ),
+    sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,is_active'),
+    sbOptionalGet('group_enrollments?select=group_id,student_id'),
+    sbOptionalGet(
+      `group_lesson_schedule?lesson_date=eq.${encodeURIComponent(dateIso)}&select=schedule_id,group_id,lesson_date`
+    ),
+    sbOptionalGet('group_unit_progress?select=group_id,book_title,current_unit'),
+    sbOptionalGet(
+      `trial_lessons?trial_date=eq.${encodeURIComponent(dateIso)}&select=id,group_id,trial_date,status`
+    ),
+  ]);
+
+  let attendanceRecords: any[] = [];
+  const scheduleIds = schedules.map((s) => strVal(s.schedule_id)).filter(Boolean);
+  if (scheduleIds.length > 0) {
+    const inClause = scheduleIds.map((id) => encodeURIComponent(id)).join(',');
+    attendanceRecords = await sbOptionalGet(
+      `lesson_student_records?schedule_id=in.(${inClause})&select=schedule_id,student_id,attendance_status`
+    );
+  }
+
+  return computeReceptionScheduleSnapshot({
+    dateIso,
+    nowTimeStr: meta.tashkentTimeStr,
+    isToday,
+    groups,
+    users,
+    enrollments,
+    schedules,
+    attendanceRecords,
+    unitProgress,
+    trials,
+  });
 }
 
 export function computeTeacherDisciplinePct(params: {
@@ -831,6 +1322,24 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           );
           return res.status(httpStatus).json({ ok: false, error: message });
         }
+        // Also persist website inquiry cleanly into public.leads for the Leads Inbox
+        const phoneNorm = normalizeStrictUzPhone(phone) || normalizeUzPhone(phone);
+        await sbRest(
+          'POST',
+          'leads',
+          {
+            id: crypto.randomUUID(),
+            branch_name: firstNonEmpty(centerName, 'Asosiy filial'),
+            full_name: fullName,
+            phone: phoneNorm || phone,
+            phone_normalized: phoneNorm || digitsOnly(phone),
+            source: 'website',
+            source_detail: firstNonEmpty(centerName, 'Sayt formasi'),
+            interested_course: firstNonEmpty(note, ''),
+            stage: 'new',
+          },
+          'return=minimal'
+        ).catch(() => {});
       }
 
       const notifTitle = 'Saytdan yangi murojaat';
@@ -998,6 +1507,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const churnRiskStudents: any[] = [];
       const homeworkMissingStudents: any[] = [];
+      const redListStudents: any[] = [];
 
       for (const enr of enrollments) {
         const gid = strVal(enr.group_id);
@@ -1009,6 +1519,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const grp = groupById.get(gid);
         const teacher = grp ? userById.get(strVal(grp.main_teacher_id)) : null;
         const parent = parentByStudent.get(sid) || {};
+        const stuDisplayName = cleanName(stu.full_name, "O'quvchi");
+        const teacherDisplayName = cleanName(teacher?.full_name, '—');
 
         const stuRecs = recordsByStudent.get(sid) || [];
         let consecutiveAbsences = 0;
@@ -1063,10 +1575,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           homeworkMissingStudents.push({
             studentId: sid,
             displayCode: strVal(stu.display_code || ''),
-            studentName: strVal(stu.full_name || "O'quvchi"),
+            studentName: stuDisplayName,
             groupId: gid,
             groupCode: strVal(grp?.group_code || ''),
-            teacherName: strVal(teacher?.full_name || '—'),
+            teacherName: teacherDisplayName,
             missingCount: studentHwMissing,
             doneCount: studentHwDone,
             parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone, stu.phone),
@@ -1077,8 +1589,34 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         totalDebtUzs += debt;
         if (debt > 0) debtorsCount++;
 
-        const isRedList = boolVal(enr.is_red_list, false);
-        if (isRedList) redListCount++;
+        const isManualRedList = boolVal(enr.is_red_list, false);
+        const isHwRedList = studentHwMissing > 0;
+        const isRedList = isManualRedList || isHwRedList;
+        if (isRedList) {
+          redListCount++;
+          const redReasons: string[] = [];
+          if (studentHwMissing > 0) {
+            redReasons.push(`Uyga vazifa topshirilmagan (${studentHwMissing} ta)`);
+          }
+          if (strVal(enr.red_list_reason)) {
+            redReasons.push(strVal(enr.red_list_reason));
+          } else if (isManualRedList && redReasons.length === 0) {
+            redReasons.push('Red listga kiritilgan');
+          }
+          redListStudents.push({
+            studentId: sid,
+            displayCode: strVal(stu.display_code || ''),
+            studentName: stuDisplayName,
+            groupId: gid,
+            groupCode: strVal(grp?.group_code || 'Guruhsiz'),
+            teacherName: teacherDisplayName,
+            missingHwCount: studentHwMissing,
+            doneHwCount: studentHwDone,
+            isManualRedList,
+            reasons: redReasons,
+            parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone, stu.phone),
+          });
+        }
 
         const ratingPct = numVal(enr.rolling_rating_pct, 0);
         const riskEval = evaluateStudentRiskFlags({
@@ -1103,10 +1641,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           churnRiskStudents.push({
             studentId: sid,
             displayCode: strVal(stu.display_code || ''),
-            studentName: strVal(stu.full_name || "O'quvchi"),
+            studentName: stuDisplayName,
             groupId: gid,
             groupCode: strVal(grp?.group_code || 'Guruhsiz'),
-            teacherName: strVal(teacher?.full_name || '—'),
+            teacherName: teacherDisplayName,
             ratingPct,
             debtAmountUzs: debt,
             isRedList,
@@ -1222,6 +1760,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         homeworkStats,
         urgentCalls,
         churnRiskStudents: churnRiskStudents.slice(0, 12),
+        redListStudents: redListStudents
+          .sort((a, b) => (b.missingHwCount || 0) - (a.missingHwCount || 0))
+          .slice(0, 20),
         homeworkMissingStudents: homeworkMissingStudents
           .sort((a, b) => b.missingCount - a.missingCount)
           .slice(0, 12),
@@ -1602,8 +2143,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
         const debt = Math.max(0, numVal(primaryEnr?.debt_amount_som, 0));
         const ratingPct = numVal(primaryEnr?.rolling_rating_pct, 0);
-        const isRedList = boolVal(primaryEnr?.is_red_list, false);
-        const redListReason = strVal(primaryEnr?.red_list_reason || '');
+        const isManualRedList = boolVal(primaryEnr?.is_red_list, false);
+        const isHwMissing = homeworkTotalCount > 0 && homeworkDoneCount < homeworkTotalCount;
+        const isRedList = isManualRedList || isHwMissing;
+        const redListReason =
+          strVal(primaryEnr?.red_list_reason || '') ||
+          (isHwMissing ? `Uyga vazifa topshirilmagan (${homeworkTotalCount - homeworkDoneCount} ta)` : '');
 
         const riskEval = evaluateStudentRiskFlags({
           score: ratingPct,
@@ -1623,13 +2168,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
         const isChurnRisk = riskEval.isRisk || boolVal(primaryEnr?.is_xavf_flagged, false);
         const isWatchlist = riskEval.isWatchlist || boolVal(primaryEnr?.is_nazorat_flagged, false);
-        const isHwMissing = homeworkTotalCount > 0 && homeworkDoneCount < homeworkTotalCount;
         const totalGroupLessons = (groupDatesMap.get(primaryGroupId)?.size) || stuRecs.length;
 
         return {
           id: sid,
           displayCode: strVal(u.display_code || sid.slice(0, 8)),
-          fullName: strVal(u.full_name || "O'quvchi"),
+          fullName: cleanName(u.full_name, "O'quvchi"),
           phone: strVal(u.phone).startsWith('no-phone:') ? '' : strVal(u.phone),
           branchName: strVal(u.branch_name || 'Asosiy filial'),
           isActive: u.is_active !== false,
@@ -1643,7 +2187,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           groupCode: strVal(primaryGroup?.group_code || 'Guruhsiz'),
           groupLevel: strVal(primaryGroup?.level || primaryGroup?.direction || ''),
           teacherId: strVal(primaryGroup?.main_teacher_id || ''),
-          teacherName: strVal(mainTeacher?.full_name || '—'),
+          teacherName: cleanName(mainTeacher?.full_name, '—'),
           allGroupIds: studentEnrs.map((e) => strVal(e.group_id)),
           ratingPct,
           homeworkDoneCount,
@@ -1656,6 +2200,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           paidUntilDate: strVal(primaryEnr?.paid_until_date || ''),
           lastPaidAt: lastPaidByStudent.get(sid) || '',
           weakTopic: strVal(primaryEnr?.main_weak_topic || ''),
+          isManualRedList,
           isRedList,
           redListReason,
           isWatchlist,
@@ -1745,25 +2290,76 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (!actor) return;
 
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const fullName = firstNonEmpty(body.fullName, body.name);
+      const fullName = cleanName(firstNonEmpty(body.fullName, body.name));
       if (fullName.length < 2) {
-        return res.status(400).json({ ok: false, error: "O'quvchining to'liq ismini kiriting." });
+        return res.status(400).json({ ok: false, field: 'fullName', error: "O'quvchining to'liq ismini kiriting." });
       }
 
       const rawStudentPhone = strVal(body.phone || body.studentPhone);
-      const normalizedStudentPhone = normalizeUzPhone(rawStudentPhone) || rawStudentPhone;
+      if (rawStudentPhone && !isValidStrictUzPhone(rawStudentPhone)) {
+        return res.status(400).json({
+          ok: false,
+          field: 'phone',
+          error: "Telefon raqami +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.",
+        });
+      }
+      const normalizedStudentPhone = rawStudentPhone ? normalizeStrictUzPhone(rawStudentPhone) : '';
+
       const fatherName = strVal(body.fatherName || body.parentName);
-      const fatherPhone = normalizeUzPhone(body.fatherPhone || body.parentPhone) || strVal(body.fatherPhone || body.parentPhone);
+      const rawFatherPhone = strVal(body.fatherPhone || body.parentPhone);
+      if (rawFatherPhone && !isValidStrictUzPhone(rawFatherPhone)) {
+        return res.status(400).json({
+          ok: false,
+          field: 'fatherPhone',
+          error: "Ota telefon raqami +998 va 9 ta raqamdan iborat bo'lishi kerak.",
+        });
+      }
+      const fatherPhone = rawFatherPhone ? normalizeStrictUzPhone(rawFatherPhone) : '';
+
       const motherName = strVal(body.motherName);
-      const motherPhone = normalizeUzPhone(body.motherPhone) || strVal(body.motherPhone);
+      const rawMotherPhone = strVal(body.motherPhone);
+      if (rawMotherPhone && !isValidStrictUzPhone(rawMotherPhone)) {
+        return res.status(400).json({
+          ok: false,
+          field: 'motherPhone',
+          error: "Ona telefon raqami +998 va 9 ta raqamdan iborat bo'lishi kerak.",
+        });
+      }
+      const motherPhone = rawMotherPhone ? normalizeStrictUzPhone(rawMotherPhone) : '';
       const parentTelegram = strVal(body.parentTelegram || body.telegram);
       const groupId = strVal(body.groupId);
       const branchName = firstNonEmpty(body.branchName, actor.branch, 'Asosiy filial');
       const sendSmsFlag = body.sendSms !== false;
       const customPassword = strVal(body.password);
 
+      if (customPassword) {
+        const pwdCheck = validatePasswordStandard(customPassword);
+        if (!pwdCheck.valid) {
+          return res.status(400).json({ ok: false, field: 'password', error: pwdCheck.error });
+        }
+      }
+
+      // Check group max capacity before creating/enrolling
+      if (groupId && isUUID(groupId)) {
+        const [grpCheckRows, grpEnrRows] = await Promise.all([
+          sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,max_students&limit=1`),
+          sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&select=student_id`),
+        ]);
+        const targetGrp = grpCheckRows[0];
+        if (targetGrp) {
+          const maxStudents = Math.max(1, numVal(targetGrp.max_students, 15));
+          if (grpEnrRows.length >= maxStudents) {
+            return res.status(400).json({
+              ok: false,
+              field: 'groupId',
+              error: `${strVal(targetGrp.group_code)} guruhi to'lgan (maksimal ${maxStudents} nafar o'quvchi).`,
+            });
+          }
+        }
+      }
+
       const studentCode = await nextCodeForRole('student');
-      const plainPassword = customPassword.length >= 6 ? customPassword : generateStrongTempPassword('Blue');
+      const plainPassword = customPassword || generateStrongTempPassword('Blue');
       const passwordHash = await hashPasswordBcrypt(plainPassword);
       const studentId = crypto.randomUUID();
 
@@ -1875,6 +2471,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         smsDeliveries.push(smsRes);
       }
 
+      broadcastReceptionChange('students');
+
       return res.json({
         ok: true,
         student: {
@@ -1914,11 +2512,22 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const userPatch: Record<string, any> = {};
       if (body.fullName !== undefined || body.name !== undefined) {
-        userPatch.full_name = firstNonEmpty(body.fullName, body.name);
+        const cleaned = cleanName(firstNonEmpty(body.fullName, body.name));
+        if (cleaned.length < 2) {
+          return res.status(400).json({ ok: false, field: 'fullName', error: "To'liq ism kamida 2 ta harf bo'lishi kerak." });
+        }
+        userPatch.full_name = cleaned;
       }
       if (body.phone !== undefined) {
-        const p = normalizeUzPhone(body.phone) || strVal(body.phone);
-        if (p) userPatch.phone = p;
+        const rawP = strVal(body.phone);
+        if (rawP && !isValidStrictUzPhone(rawP)) {
+          return res.status(400).json({
+            ok: false,
+            field: 'phone',
+            error: "Telefon raqami +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.",
+          });
+        }
+        if (rawP) userPatch.phone = normalizeStrictUzPhone(rawP);
       }
       if (body.isActive !== undefined) {
         userPatch.is_active = Boolean(body.isActive);
@@ -2037,6 +2646,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
       }
 
+      broadcastReceptionChange('students');
       return res.json({ ok: true, message: "O'quvchi ma'lumotlari yangilandi." });
     } catch (err: any) {
       console.error('[PATCH /api/reception/students/:id]:', err?.message || err);
@@ -2065,12 +2675,13 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return res.status(400).json({ ok: false, error: "O'quvchi allaqachon shu guruhda." });
       }
 
-      const [studentRows, toGrpRows, fromGrpRows] = await Promise.all([
+      const [studentRows, toGrpRows, fromGrpRows, toEnrRows] = await Promise.all([
         sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,full_name&limit=1`),
-        sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(toGroupId)}&select=group_id,group_code,main_teacher_id&limit=1`),
+        sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(toGroupId)}&select=group_id,group_code,main_teacher_id,max_students&limit=1`),
         fromGroupId
           ? sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(fromGroupId)}&select=group_id,group_code,main_teacher_id&limit=1`)
           : Promise.resolve([]),
+        sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(toGroupId)}&select=student_id`),
       ]);
 
       const student = studentRows[0];
@@ -2078,6 +2689,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const fromGroup = fromGrpRows[0] || null;
       if (!student || !toGroup) {
         return res.status(404).json({ ok: false, error: "O'quvchi yoki yangi guruh topilmadi." });
+      }
+      const toMax = Math.max(1, numVal(toGroup.max_students, 15));
+      const alreadyInTo = toEnrRows.some((e: any) => strVal(e.student_id) === studentId);
+      if (!alreadyInTo && toEnrRows.length >= toMax) {
+        return res.status(400).json({
+          ok: false,
+          error: `${strVal(toGroup.group_code)} guruhi to'lgan (maksimal ${toMax} nafar o'quvchi).`,
+        });
       }
 
       if (fromGroupId) {
@@ -2144,9 +2763,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         });
       }
 
+      broadcastReceptionChange('students');
+
       return res.json({
         ok: true,
-        message: `${studentName} ${strVal(toGroup.group_code)} guruhiga o'tkazildi.`,
+        message: `${cleanName(studentName)} ${strVal(toGroup.group_code)} guruhiga o'tkazildi.`,
       });
     } catch (err: any) {
       console.error('[POST /api/reception/students/:id/transfer]:', err?.message || err);
@@ -2351,7 +2972,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return {
           id: tid,
           displayCode: strVal(t.display_code || tid.slice(0, 8)),
-          fullName: strVal(t.full_name || "O'qituvchi"),
+          fullName: cleanName(t.full_name, "O'qituvchi"),
           role,
           roleLabel: role === 'support_teacher' ? 'Support ustoz' : 'Asosiy ustoz',
           phone: strVal(t.phone),
@@ -2359,6 +2980,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           branchName: strVal(t.branch_name || 'Asosiy filial'),
           isActive: t.is_active !== false,
           salarySharePct,
+          payoutCardNumber: strVal(t.payout_card_number || ''),
           groupsCount: teacherGroups.length,
           studentsCount: studentIds.size,
           strongStudentsCount: strongCount,
@@ -2388,6 +3010,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
               roomNumber: strVal(g.room_number || '—'),
               isLiveNow: boolVal(g.is_live_now, false),
               studentsCount: grpStuCount,
+              maxStudents: Math.max(1, numVal(g.max_students, 15)),
               currentBookTitle,
               currentUnitCode,
             };
@@ -2409,27 +3032,37 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (!actor) return;
 
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const fullName = firstNonEmpty(body.fullName, body.name);
+      const fullName = cleanName(firstNonEmpty(body.fullName, body.name));
       const rawPhone = strVal(body.phone);
-      const phone = normalizeUzPhone(rawPhone) || rawPhone;
       const rawRole = strVal(body.role || 'main_teacher').toLowerCase();
       const dbRole = rawRole === 'support_teacher' || rawRole === 'support' ? 'support_teacher' : 'main_teacher';
       const branchName = firstNonEmpty(body.branchName, actor.branch, 'Asosiy filial');
       const email = strVal(body.email).toLowerCase();
       const sendSmsFlag = body.sendSms !== false;
       const sharePctRaw = Number(body.salarySharePct ?? body.sharePct ?? 50);
-      const salarySharePct = Number.isFinite(sharePctRaw) ? Math.max(0, Math.min(100, sharePctRaw)) : 50;
+      const salarySharePct = Number.isFinite(sharePctRaw) ? Math.max(0, Math.min(100, Math.round(sharePctRaw))) : 50;
+      const customPassword = strVal(body.password);
 
-      if (fullName.length < 3) {
-        return res.status(400).json({ ok: false, error: "Ustozning to'liq ismini kiriting." });
+      if (fullName.length < 2) {
+        return res.status(400).json({ ok: false, field: 'fullName', error: "Ustozning to'liq ismini kiriting." });
       }
-      if (digitsOnly(phone).length < 9) {
-        return res.status(400).json({ ok: false, error: "To'g'ri telefon raqamini kiriting." });
+      if (!isValidStrictUzPhone(rawPhone)) {
+        return res.status(400).json({
+          ok: false,
+          field: 'phone',
+          error: "Telefon raqami +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.",
+        });
       }
+      if (customPassword) {
+        const pwdCheck = validatePasswordStandard(customPassword);
+        if (!pwdCheck.valid) {
+          return res.status(400).json({ ok: false, field: 'password', error: pwdCheck.error });
+        }
+      }
+      const phone = normalizeStrictUzPhone(rawPhone);
 
       const displayCode = await nextCodeForRole(dbRole);
-      const plainPassword =
-        strVal(body.password).length >= 6 ? strVal(body.password) : generateStrongTempPassword('Blue');
+      const plainPassword = customPassword || generateStrongTempPassword('Blue');
       const passwordHash = await hashPasswordBcrypt(plainPassword);
       const teacherId = crypto.randomUUID();
 
@@ -2475,6 +3108,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         });
       }
 
+      broadcastReceptionChange('teachers');
       return res.json({
         ok: true,
         teacher: {
@@ -2506,13 +3140,27 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (!actor) return;
 
       const teacherId = strVal(req.params.id);
+      if (!teacherId) return res.status(400).json({ ok: false, error: 'Ustoz ID kerak.' });
+
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const patch: Record<string, any> = {};
       if (body.fullName !== undefined || body.name !== undefined) {
-        patch.full_name = firstNonEmpty(body.fullName, body.name);
+        const cleaned = cleanName(firstNonEmpty(body.fullName, body.name));
+        if (cleaned.length < 2) {
+          return res.status(400).json({ ok: false, field: 'fullName', error: "Ism kamida 2 ta belgidan iborat bo'lishi kerak." });
+        }
+        patch.full_name = cleaned;
       }
       if (body.phone !== undefined) {
-        patch.phone = normalizeUzPhone(body.phone) || strVal(body.phone);
+        const rawP = strVal(body.phone);
+        if (rawP && !isValidStrictUzPhone(rawP)) {
+          return res.status(400).json({
+            ok: false,
+            field: 'phone',
+            error: "Telefon raqami +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.",
+          });
+        }
+        if (rawP) patch.phone = normalizeStrictUzPhone(rawP);
       }
       if (body.role !== undefined) {
         const r = strVal(body.role).toLowerCase();
@@ -2520,23 +3168,40 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
       if (body.branchName !== undefined) patch.branch_name = strVal(body.branchName);
       if (body.isActive !== undefined) patch.is_active = Boolean(body.isActive);
+      if (body.payoutCardNumber !== undefined) {
+        patch.payout_card_number = strVal(body.payoutCardNumber).replace(/\s+/g, '');
+      }
       if (body.salarySharePct !== undefined || body.sharePct !== undefined) {
         const n = Number(body.salarySharePct ?? body.sharePct);
-        if (Number.isFinite(n) && n >= 0 && n <= 100) {
-          patch.base_salary_share_pct = Math.round(n);
+        if (!Number.isFinite(n) || n < 0 || n > 100) {
+          return res.status(400).json({ ok: false, field: 'salarySharePct', error: "Ulush foizi 0 dan 100 gacha bo'lishi kerak." });
         }
+        patch.base_salary_share_pct = Math.round(n);
       }
 
-      const upd = await sbRest(
+      if (Object.keys(patch).length === 0) {
+        return res.json({ ok: true, message: "O'zgartirish kiritilmadi." });
+      }
+
+      let upd = await sbRest(
         'PATCH',
         `users?user_id=eq.${encodeURIComponent(teacherId)}`,
         patch,
         'return=minimal'
       );
+      if (!upd.ok && isMissingColumnErr(upd.errText)) {
+        const safePatch = { ...patch };
+        if (String(upd.errText).includes('payout_card_number')) delete safePatch.payout_card_number;
+        if (String(upd.errText).includes('base_salary_share_pct')) delete safePatch.base_salary_share_pct;
+        if (Object.keys(safePatch).length > 0) {
+          upd = await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(teacherId)}`, safePatch, 'return=minimal');
+        }
+      }
       if (!upd.ok) {
         const { httpStatus, message } = formatSupabaseError(upd, "Ustoz ma'lumotlarini yangilab bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastReceptionChange('teachers');
       return res.json({ ok: true, message: "Ustoz ma'lumotlari yangilandi." });
     } catch (err: any) {
       console.error('[PATCH /api/reception/teachers/:id]:', err?.message || err);
@@ -2565,6 +3230,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const { httpStatus, message } = formatSupabaseError(upd, "Ulush foizini saqlab bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastReceptionChange('teachers');
       return res.json({
         ok: true,
         sharePct: Math.round(rawShare),
@@ -2661,15 +3327,16 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           direction: strVal(g.direction || 'General English'),
           level: strVal(g.level || 'Beginner'),
           mainTeacherId: strVal(g.main_teacher_id || ''),
-          mainTeacherName: strVal(mainT?.full_name || 'Belgilanmagan'),
+          mainTeacherName: cleanName(mainT?.full_name, 'Belgilanmagan'),
           supportTeacherId: strVal(g.support_teacher_id || ''),
-          supportTeacherName: strVal(suppT?.full_name || 'Belgilanmagan'),
+          supportTeacherName: cleanName(suppT?.full_name, 'Belgilanmagan'),
           scheduleType: strVal(g.schedule_type || 'odd'),
           scheduleLabel: scheduleLabelUz(strVal(g.schedule_type || 'odd')),
           lessonStartTime: firstNonEmpty(g.lesson_start_time, '09:00'),
           lessonEndTime: firstNonEmpty(g.lesson_end_time, '10:30'),
           roomNumber: strVal(g.room_number || ''),
           monthlyPriceSom: numVal(g.monthly_price_som, 0),
+          maxStudents: Math.max(1, numVal(g.max_students, 15)),
           startDate: strVal(g.start_date || ''),
           isLiveNow: boolVal(g.is_live_now, false) || liveSessionGroupIds.has(gid),
           isActive: g.is_active !== false,
@@ -2838,26 +3505,71 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const scheduleType = normalizeScheduleEnum(body.scheduleType || body.schedule);
+      const maxStudents = Math.max(1, Math.min(60, Number(body.maxStudents ?? body.maxCapacity ?? 14) || 14));
+      const mainTeacherId = nullIfEmpty(body.mainTeacherId);
+      const lessonStartTime = firstNonEmpty(body.lessonStartTime, body.startTime, '09:00');
+      const lessonEndTime = firstNonEmpty(body.lessonEndTime, body.endTime, scheduleType === 'daily' ? '10:00' : '10:30');
+      const roomNumber = firstNonEmpty(body.roomNumber, body.room, '101');
+
+      // Enforce strict 1-profile = 1-role separation (Reception/Director/Student cannot be bound as a teacher)
+      if (mainTeacherId) {
+        const tRows = await sbOptionalGet(
+          `users?user_id=eq.${encodeURIComponent(mainTeacherId)}&select=user_id,role,full_name&limit=1`
+        );
+        const tRole = strVal(tRows[0]?.role).toLowerCase();
+        if (tRows[0] && tRole !== 'main_teacher' && tRole !== 'support_teacher') {
+          return res.status(400).json({
+            ok: false,
+            error: "Reception yoki rahbar profilini ustoz sifatida guruhga biriktirib bo'lmaydi. Har bir profil faqat o'z bo'limiga bog'langan.",
+          });
+        }
+      }
+
+      // Enforce strict teacher & room schedule conflict guard (no double-booked lessons!)
+      const existingGroups = await sbOptionalGet(
+        'groups?select=group_id,group_code,main_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_active'
+      );
+      const conflict = findScheduleOverlapConflict(
+        {
+          mainTeacherId,
+          roomNumber,
+          scheduleType,
+          lessonStartTime,
+          lessonEndTime,
+          isActive: body.isActive !== false,
+        },
+        existingGroups
+      );
+      if (conflict) {
+        return res.status(409).json({ ok: false, error: conflict.message, conflict });
+      }
+
       const groupId = crypto.randomUUID();
       const payload: Record<string, any> = {
         group_id: groupId,
         group_code: groupCode,
         direction: firstNonEmpty(body.direction, 'General English'),
         level: firstNonEmpty(body.level, 'Elementary'),
-        main_teacher_id: nullIfEmpty(body.mainTeacherId),
+        main_teacher_id: mainTeacherId,
         support_teacher_id: nullIfEmpty(body.supportTeacherId),
         schedule_type: scheduleType,
-        lesson_start_time: firstNonEmpty(body.lessonStartTime, body.startTime, '09:00'),
-        lesson_end_time: firstNonEmpty(body.lessonEndTime, body.endTime, scheduleType === 'daily' ? '10:00' : '10:30'),
+        lesson_start_time: lessonStartTime,
+        lesson_end_time: lessonEndTime,
         lesson_duration_min: scheduleType === 'daily' ? 60 : 90,
-        room_number: firstNonEmpty(body.roomNumber, body.room, '101'),
+        room_number: roomNumber,
         monthly_price_som: numVal(body.monthlyPriceSom, 550000),
+        max_students: maxStudents,
+        max_capacity: maxStudents,
         start_date: nullIfEmpty(body.startDate) || getTashkentTimeMeta().tashkentDateIso,
         is_active: body.isActive !== false,
         is_live_now: false,
       };
 
-      const ins = await sbRest<any[]>('POST', 'groups', payload, 'return=representation');
+      let ins = await sbRest<any[]>('POST', 'groups', payload, 'return=representation');
+      if (!ins.ok && isMissingColumnErr(ins.errText)) {
+        const { max_students: _ign1, max_capacity: _ign2, ...rest } = payload;
+        ins = await sbRest<any[]>('POST', 'groups', rest, 'return=representation');
+      }
       if (!ins.ok) {
         const { httpStatus, message } = formatSupabaseError(ins, "Yangi guruh yaratib bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
@@ -2874,6 +3586,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         });
       }
 
+      broadcastReceptionChange('groups');
       return res.json({
         ok: true,
         group: ins.data?.[0] || payload,
@@ -2908,23 +3621,146 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (body.lessonEndTime !== undefined) patch.lesson_end_time = strVal(body.lessonEndTime);
       if (body.roomNumber !== undefined) patch.room_number = strVal(body.roomNumber);
       if (body.monthlyPriceSom !== undefined) patch.monthly_price_som = numVal(body.monthlyPriceSom, 0);
+      if (body.maxStudents !== undefined || body.maxCapacity !== undefined) {
+        const cap = Math.max(1, Math.min(60, Number(body.maxStudents ?? body.maxCapacity) || 14));
+        patch.max_students = cap;
+        patch.max_capacity = cap;
+      }
       if (body.startDate !== undefined) patch.start_date = nullIfEmpty(body.startDate);
       if (body.isActive !== undefined) patch.is_active = Boolean(body.isActive);
 
-      const upd = await sbRest(
+      // Strict teacher-only role validation on PATCH
+      if (patch.main_teacher_id) {
+        const tRows = await sbOptionalGet(
+          `users?user_id=eq.${encodeURIComponent(patch.main_teacher_id)}&select=user_id,role&limit=1`
+        );
+        const tRole = strVal(tRows[0]?.role).toLowerCase();
+        if (tRows[0] && tRole !== 'main_teacher' && tRole !== 'support_teacher') {
+          return res.status(400).json({
+            ok: false,
+            error: "Reception yoki rahbar profilini ustoz sifatida guruhga biriktirib bo'lmaydi.",
+          });
+        }
+      }
+
+      // Enforce strict teacher & room schedule conflict guard when schedule/teacher/room/active changes
+      if (
+        patch.main_teacher_id !== undefined ||
+        patch.room_number !== undefined ||
+        patch.schedule_type !== undefined ||
+        patch.lesson_start_time !== undefined ||
+        patch.lesson_end_time !== undefined ||
+        patch.is_active === true
+      ) {
+        const existingGroups = await sbOptionalGet(
+          'groups?select=group_id,group_code,main_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_active'
+        );
+        const current = existingGroups.find((g) => strVal(g.group_id) === groupId) || {};
+        const conflict = findScheduleOverlapConflict(
+          {
+            groupId,
+            mainTeacherId:
+              patch.main_teacher_id !== undefined ? patch.main_teacher_id : current.main_teacher_id,
+            roomNumber:
+              patch.room_number !== undefined ? patch.room_number : current.room_number,
+            scheduleType:
+              patch.schedule_type !== undefined ? patch.schedule_type : strVal(current.schedule_type || 'odd'),
+            lessonStartTime:
+              patch.lesson_start_time !== undefined
+                ? patch.lesson_start_time
+                : strVal(current.lesson_start_time || '09:00'),
+            lessonEndTime:
+              patch.lesson_end_time !== undefined
+                ? patch.lesson_end_time
+                : strVal(current.lesson_end_time || '10:30'),
+            isActive: patch.is_active !== undefined ? patch.is_active : current.is_active !== false,
+          },
+          existingGroups
+        );
+        if (conflict) {
+          return res.status(409).json({ ok: false, error: conflict.message, conflict });
+        }
+      }
+
+      let upd = await sbRest(
         'PATCH',
         `groups?group_id=eq.${encodeURIComponent(groupId)}`,
         patch,
         'return=minimal'
       );
+      if (!upd.ok && (patch.max_students !== undefined || patch.max_capacity !== undefined) && isMissingColumnErr(upd.errText)) {
+        const { max_students: _ign1, max_capacity: _ign2, ...rest } = patch;
+        upd = await sbRest('PATCH', `groups?group_id=eq.${encodeURIComponent(groupId)}`, rest, 'return=minimal');
+      }
       if (!upd.ok) {
         const { httpStatus, message } = formatSupabaseError(upd, "Guruh sozlamalarini saqlab bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastReceptionChange('groups');
       return res.json({ ok: true, message: 'Guruh sozlamalari yangilandi.' });
     } catch (err: any) {
       console.error('[PATCH /api/reception/groups/:id]:', err?.message || err);
       return res.status(500).json({ ok: false, error: 'Guruhni yangilashda xatolik.' });
+    }
+  });
+
+  app.delete('/api/reception/groups/:id', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      if (!groupId) return res.status(400).json({ ok: false, error: 'Guruh ID kerak.' });
+
+      const grpRows = await sbOptionalGet(
+        `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,main_teacher_id&limit=1`
+      );
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      await sbRest(
+        'DELETE',
+        `group_enrollments?group_id=eq.${encodeURIComponent(groupId)}`,
+        undefined,
+        'return=minimal'
+      ).catch(() => {});
+
+      const del = await sbRest(
+        'DELETE',
+        `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+        undefined,
+        'return=minimal'
+      );
+      if (!del.ok) {
+        // Fallback soft-deactivate if historical foreign keys reference this group
+        const soft = await sbRest(
+          'PATCH',
+          `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+          { is_active: false, is_live_now: false, main_teacher_id: null, support_teacher_id: null },
+          'return=minimal'
+        );
+        if (!soft.ok) {
+          const { httpStatus, message } = formatSupabaseError(del, "Guruhni o'chirib bo'lmadi");
+          return res.status(httpStatus).json({ ok: false, error: message });
+        }
+      }
+
+      if (grp.main_teacher_id) {
+        await notifyUserInApp({
+          userId: strVal(grp.main_teacher_id),
+          groupId: null,
+          type: 'group_removed',
+          title: `Guruh o'chirildi: ${strVal(grp.group_code)}`,
+          body: `${strVal(grp.group_code)} guruhi Reception tomonidan yopildi.`,
+          actionUrl: '/app/groups',
+        });
+      }
+
+      broadcastReceptionChange('groups');
+      return res.json({ ok: true, message: `${strVal(grp.group_code)} guruhi o'chirildi.` });
+    } catch (err: any) {
+      console.error('[DELETE /api/reception/groups/:id]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Guruhni o'chirishda xatolik." });
     }
   });
 
@@ -2988,6 +3824,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         strVal(b.createdAt).localeCompare(strVal(a.createdAt))
       );
 
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const rawMonth = strVal(req.query.month || defaultMonth);
+      const selectedMonth = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+
       const slots = supportSlots.map((s) => {
         const sid = strVal(s.student_id);
         const student = userById.get(sid);
@@ -2996,12 +3836,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return {
           id: strVal(s.slot_id || s.id),
           studentId: sid,
-          studentName: strVal(student?.full_name || "O'quvchi"),
+          studentName: cleanName(student?.full_name, "O'quvchi"),
           studentCode: strVal(student?.display_code || ''),
           groupId: strVal(s.group_id),
           groupCode: strVal(grp?.group_code || '—'),
           supportTeacherId: strVal(s.support_teacher_id),
-          supportTeacherName: firstNonEmpty(suppT?.full_name, s.support_teacher_name, 'Support ustoz'),
+          supportTeacherName: cleanName(firstNonEmpty(suppT?.full_name, s.support_teacher_name), 'Support ustoz'),
           slotDate: strVal(s.slot_date),
           slotTime: strVal(s.slot_time),
           roomNumber: strVal(s.room_number || 'Support xonasi'),
@@ -3013,7 +3853,37 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         };
       });
 
-      return res.json({ ok: true, complaints, supportSlots: slots });
+      const monthlySlots = slots.filter((s) => s.slotDate.startsWith(selectedMonth));
+      const monthlyStudentMap = new Map<string, any>();
+      for (const s of monthlySlots) {
+        const key = s.studentId || s.studentName;
+        const cur = monthlyStudentMap.get(key) || {
+          studentId: s.studentId,
+          studentName: s.studentName,
+          studentCode: s.studentCode,
+          groupCode: s.groupCode,
+          bookingsCount: 0,
+          completedCount: 0,
+          lastSlotDate: s.slotDate,
+          topics: [],
+        };
+        cur.bookingsCount += 1;
+        if (s.status === 'completed') cur.completedCount += 1;
+        if (s.slotDate > cur.lastSlotDate) cur.lastSlotDate = s.slotDate;
+        if (s.weakTopic && !cur.topics.includes(s.weakTopic)) cur.topics.push(s.weakTopic);
+        monthlyStudentMap.set(key, cur);
+      }
+
+      return res.json({
+        ok: true,
+        selectedMonth,
+        complaints,
+        supportSlots: slots,
+        monthlySupportSlots: monthlySlots,
+        monthlySupportStudents: Array.from(monthlyStudentMap.values()).sort(
+          (a, b) => b.bookingsCount - a.bookingsCount
+        ),
+      });
     } catch (err: any) {
       console.error('[GET /api/reception/complaints-and-support]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Shikoyatlar va Support yozuvlarini yuklashda xatolik." });
@@ -3704,13 +4574,39 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const rawMonth = strVal(req.query.month || defaultMonth);
       const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
 
-      const [users, groups, enrollments, payments, parents] = await Promise.all([
+      const [users, groups, enrollments, payments, parents, payoutCards, payoutTransfers] = await Promise.all([
         sbOptionalGet('users?select=*'),
         sbOptionalGet('groups?select=*'),
         sbOptionalGet('group_enrollments?select=*'),
         sbOptionalGet('student_tuition_payments?select=*&order=paid_at.desc&limit=1500'),
         sbOptionalGet('student_parent_contacts?select=*'),
+        sbOptionalGet('teacher_payout_cards?select=*&order=is_primary.desc,created_at.desc&limit=300'),
+        sbOptionalGet(`teacher_payout_transfers?billing_month=eq.${encodeURIComponent(month)}&select=*&order=created_at.desc&limit=300`),
       ]);
+
+      const cardByTeacher = new Map<string, string>();
+      for (const c of payoutCards) {
+        const tid = strVal(c.teacher_id);
+        const cnum = strVal(c.card_number);
+        if (tid && cnum && !cardByTeacher.has(tid)) {
+          cardByTeacher.set(tid, cnum);
+        }
+      }
+
+      const transfersByTeacher = new Map<string, any[]>();
+      for (const tr of payoutTransfers) {
+        const tid = strVal(tr.teacher_id);
+        if (!tid) continue;
+        const arr = transfersByTeacher.get(tid) || [];
+        arr.push({
+          id: strVal(tr.id),
+          amountUzs: Math.max(0, numVal(tr.amount_uzs, 0)),
+          payoutCardNumber: strVal(tr.payout_card_number),
+          note: strVal(tr.note),
+          createdAt: strVal(tr.created_at),
+        });
+        transfersByTeacher.set(tid, arr);
+      }
 
       const userById = new Map<string, any>();
       for (const u of users) userById.set(strVal(u.user_id), u);
@@ -3767,14 +4663,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const row = {
           studentId: sid,
           displayCode: strVal(stu.display_code || ''),
-          fullName: strVal(stu.full_name || "O'quvchi"),
+          fullName: cleanName(stu.full_name, "O'quvchi"),
           phone: strVal(stu.phone).startsWith('no-phone:') ? '' : strVal(stu.phone),
           parentName: firstNonEmpty(parent.father_name, parent.mother_name),
           parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone),
           groupId: gid,
           groupCode: strVal(grp?.group_code || 'Guruhsiz'),
           teacherId: strVal(grp?.main_teacher_id || ''),
-          teacherName: strVal(teacher?.full_name || '—'),
+          teacherName: cleanName(teacher?.full_name, '—'),
           monthlyPriceUzs: monthlyPrice,
           paidThisMonthUzs: paidInMonth,
           debtAmountUzs: debt,
@@ -3815,16 +4711,25 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             ? Number(rawShare)
             : 50;
 
-        return computeTeacherPayrollRow({
+        const baseRow = computeTeacherPayrollRow({
           teacherId: tid,
           displayCode: strVal(t.display_code || ''),
-          fullName: strVal(t.full_name || "O'qituvchi"),
+          fullName: cleanName(t.full_name, "O'qituvchi"),
           role: strVal(t.role).toLowerCase(),
           sharePct,
           groups: tGroups,
           enrollments: tEnrs,
           monthPayments: tPayments,
         });
+        const teacherTransfers = transfersByTeacher.get(tid) || [];
+        const paidOutThisMonthUzs = teacherTransfers.reduce((s, tr) => s + tr.amountUzs, 0);
+        return {
+          ...baseRow,
+          payoutCardNumber: firstNonEmpty(t.payout_card_number, cardByTeacher.get(tid)),
+          paidOutThisMonthUzs,
+          remainingDueUzs: Math.max(0, baseRow.salaryDueUzs - paidOutThisMonthUzs),
+          payoutTransfers: teacherTransfers,
+        };
       });
 
       const totalTeacherPayrollUzs = teacherPayroll.reduce((s, r) => s + r.salaryDueUzs, 0);
@@ -3942,6 +4847,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         ).catch(() => {});
       }
 
+      broadcastReceptionChange('finance');
       return res.json({
         ok: true,
         paymentId,
@@ -3950,6 +4856,402 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[POST /api/reception/finance/payments]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "To'lovni qayd etishda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/finance/teacher-payout', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const teacherId = strVal(body.teacherId);
+      const amountUzs = Math.round(Number(body.amountUzs ?? body.amount ?? 0));
+      const billingMonth = firstNonEmpty(body.billingMonth, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
+      const note = strVal(body.note);
+
+      if (!teacherId) return res.status(400).json({ ok: false, error: 'Ustozni tanlang.' });
+      if (!Number.isFinite(amountUzs) || amountUzs <= 0) {
+        return res.status(400).json({ ok: false, error: "O'tkazma summasini to'g'ri kiriting." });
+      }
+
+      const [tRows, cardRows] = await Promise.all([
+        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(teacherId)}&select=user_id,full_name,payout_card_number&limit=1`),
+        sbOptionalGet(`teacher_payout_cards?teacher_id=eq.${encodeURIComponent(teacherId)}&select=card_number&order=is_primary.desc,created_at.desc&limit=1`),
+      ]);
+      const teacher = tRows[0];
+      if (!teacher) return res.status(404).json({ ok: false, error: 'Ustoz topilmadi.' });
+
+      const payoutCardNumber = firstNonEmpty(
+        strVal(body.payoutCardNumber).replace(/\s+/g, ''),
+        teacher.payout_card_number,
+        cardRows[0]?.card_number
+      );
+      const transferId = crypto.randomUUID();
+
+      const ins = await sbRest(
+        'POST',
+        'teacher_payout_transfers',
+        {
+          id: transferId,
+          teacher_id: teacherId,
+          billing_month: billingMonth,
+          amount_uzs: amountUzs,
+          payout_card_number: payoutCardNumber,
+          note,
+          paid_by: nullIfEmpty(actor.uuid),
+        },
+        'return=representation'
+      );
+      if (!ins.ok) {
+        const { httpStatus, message } = formatSupabaseError(ins, "Oylik o'tkazmasini saqlab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      await notifyUserInApp({
+        userId: teacherId,
+        groupId: null,
+        type: 'salary_payout',
+        title: `Oylik o'tkazildi: ${amountUzs.toLocaleString('uz-UZ')} so'm`,
+        body: payoutCardNumber
+          ? `${billingMonth} oyi uchun ${payoutCardNumber.slice(-4)} kartasiga o'tkazildi.${note ? ` ${note}` : ''}`
+          : `${billingMonth} oyi uchun oylik to'lov qayd etildi.${note ? ` ${note}` : ''}`,
+        actionUrl: '/app/cabinet',
+      });
+
+      broadcastReceptionChange('finance');
+      return res.json({
+        ok: true,
+        transferId,
+        payoutCardNumber,
+        message: `${cleanName(teacher.full_name, 'Ustoz')}ga ${amountUzs.toLocaleString('uz-UZ')} so'm oylik o'tkazmasi qayd etildi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/finance/teacher-payout]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Oylik o'tkazmasini qayd etishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // 14B. MONTHLY MOTIVATION COINS SYSTEM (GET /coins, POST /coins/budget, POST /coins/award)
+  // ============================================================================
+  app.get('/api/reception/coins', async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const actor = await deps.verifyBearerWithGo(authHeader);
+      if (!actor) {
+        return res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi.' });
+      }
+      const actorRole = strVal(actor.dbRole || actor.role).toLowerCase();
+      if (!isReceptionOrAdminRole(actorRole) && actorRole !== 'main_teacher' && actorRole !== 'support_teacher') {
+        return res.status(403).json({ ok: false, error: "Tangalar tizimiga ruxsat yo'q." });
+      }
+
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const rawMonth = strVal(req.query.month || defaultMonth);
+      const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+
+      const [users, groups, enrollments, budgets, overrides, ledger] = await Promise.all([
+        sbOptionalGet('users?select=user_id,display_code,full_name,role,is_active'),
+        sbOptionalGet('groups?select=group_id,group_code,main_teacher_id,support_teacher_id,is_active'),
+        sbOptionalGet('group_enrollments?select=group_id,student_id'),
+        sbOptionalGet(`center_coin_budgets?budget_month=eq.${encodeURIComponent(month)}&select=*&limit=1`),
+        sbOptionalGet(`teacher_coin_allocations?budget_month=eq.${encodeURIComponent(month)}&select=*`),
+        sbOptionalGet(`student_coin_ledger?budget_month=eq.${encodeURIComponent(month)}&select=*&order=created_at.desc&limit=500`),
+      ]);
+
+      const userById = new Map<string, any>();
+      for (const u of users) userById.set(strVal(u.user_id), u);
+      const groupById = new Map<string, any>();
+      for (const g of groups) groupById.set(strVal(g.group_id), g);
+
+      const totalBudgetCoins = Math.max(0, numVal(budgets[0]?.total_coins, 1000));
+      const overrideByTeacher = new Map<string, { allocatedCoins: number; isManualOverride: boolean }>();
+      for (const ov of overrides) {
+        if (boolVal(ov.is_manual_override, false)) {
+          overrideByTeacher.set(strVal(ov.teacher_id), {
+            allocatedCoins: Math.max(0, numVal(ov.allocated_coins, 0)),
+            isManualOverride: true,
+          });
+        }
+      }
+
+      const activeTeachers = users.filter((u) => {
+        const r = strVal(u.role).toLowerCase();
+        return (r === 'main_teacher' || r === 'support_teacher') && u.is_active !== false;
+      });
+
+      const teacherStudentCounts = new Map<string, number>();
+      for (const t of activeTeachers) {
+        const tid = strVal(t.user_id);
+        const tGroupIds = new Set(
+          groups
+            .filter(
+              (g) =>
+                g.is_active !== false &&
+                (strVal(g.main_teacher_id) === tid || strVal(g.support_teacher_id) === tid)
+            )
+            .map((g) => strVal(g.group_id))
+        );
+        const sIds = new Set<string>();
+        for (const e of enrollments) {
+          if (tGroupIds.has(strVal(e.group_id))) sIds.add(strVal(e.student_id));
+        }
+        teacherStudentCounts.set(tid, sIds.size);
+      }
+
+      const spentByTeacher = new Map<string, number>();
+      const balanceByStudent = new Map<string, number>();
+      for (const entry of ledger) {
+        const delta = Number(entry.delta_coins) || 0;
+        const sid = strVal(entry.student_id);
+        const tid = strVal(entry.teacher_id);
+        if (sid) balanceByStudent.set(sid, (balanceByStudent.get(sid) || 0) + delta);
+        if (tid && delta > 0) spentByTeacher.set(tid, (spentByTeacher.get(tid) || 0) + delta);
+      }
+
+      const split = distributeMonthlyCoins(
+        totalBudgetCoins,
+        activeTeachers.map((t) => {
+          const tid = strVal(t.user_id);
+          const ov = overrideByTeacher.get(tid);
+          return {
+            teacherId: tid,
+            studentsCount: teacherStudentCounts.get(tid) || 0,
+            manualOverrideCoins: ov ? ov.allocatedCoins : null,
+          };
+        })
+      );
+      const splitByTeacher = new Map<string, any>();
+      for (const s of split) splitByTeacher.set(s.teacherId, s);
+
+      const teacherAllocations = activeTeachers.map((t) => {
+        const tid = strVal(t.user_id);
+        const alloc = splitByTeacher.get(tid) || { allocatedCoins: 0, sharePct: 0, isManualOverride: false };
+        const awardedCoins = spentByTeacher.get(tid) || 0;
+        return {
+          teacherId: tid,
+          displayCode: strVal(t.display_code || ''),
+          fullName: cleanName(t.full_name, "O'qituvchi"),
+          role: strVal(t.role).toLowerCase(),
+          studentsCount: teacherStudentCounts.get(tid) || 0,
+          allocatedCoins: alloc.allocatedCoins,
+          awardedCoins,
+          remainingCoins: Math.max(0, alloc.allocatedCoins - awardedCoins),
+          sharePct: alloc.sharePct,
+          isManualOverride: alloc.isManualOverride,
+        };
+      });
+
+      const activeStudents = users.filter(
+        (u) => strVal(u.role).toLowerCase() === 'student' && u.is_active !== false
+      );
+      const groupByStudent = new Map<string, string>();
+      for (const e of enrollments) {
+        const sid = strVal(e.student_id);
+        if (!groupByStudent.has(sid)) {
+          groupByStudent.set(sid, strVal(groupById.get(strVal(e.group_id))?.group_code || 'Guruhsiz'));
+        }
+      }
+
+      const studentLeaderboard = activeStudents
+        .map((s) => {
+          const sid = strVal(s.user_id);
+          return {
+            studentId: sid,
+            displayCode: strVal(s.display_code || ''),
+            fullName: cleanName(s.full_name, "O'quvchi"),
+            groupCode: groupByStudent.get(sid) || 'Guruhsiz',
+            coinsBalance: balanceByStudent.get(sid) || 0,
+          };
+        })
+        .sort((a, b) => b.coinsBalance - a.coinsBalance || a.fullName.localeCompare(b.fullName));
+
+      const recentLedger = ledger.slice(0, 60).map((entry) => {
+        const stu = userById.get(strVal(entry.student_id));
+        const tea = userById.get(strVal(entry.teacher_id));
+        const grp = groupById.get(strVal(entry.group_id));
+        return {
+          id: strVal(entry.id),
+          studentId: strVal(entry.student_id),
+          studentName: cleanName(stu?.full_name, "O'quvchi"),
+          teacherName: cleanName(tea?.full_name, 'Reception'),
+          groupCode: strVal(grp?.group_code || ''),
+          deltaCoins: Number(entry.delta_coins) || 0,
+          reason: strVal(entry.reason || ''),
+          createdAt: strVal(entry.created_at),
+        };
+      });
+
+      return res.json({
+        ok: true,
+        month,
+        totalBudgetCoins,
+        totalAwardedCoins: teacherAllocations.reduce((s, t) => s + t.awardedCoins, 0),
+        teacherAllocations,
+        studentLeaderboard,
+        recentLedger,
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/coins]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Tangalar tizimi ma'lumotlarini yuklashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/coins/budget', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const month = /^\d{4}-\d{2}$/.test(strVal(body.month)) ? strVal(body.month) : defaultMonth;
+      const totalCoins = Math.max(0, Math.min(1000000, Math.round(Number(body.totalCoins ?? 1000) || 0)));
+
+      const existing = await sbOptionalGet(
+        `center_coin_budgets?budget_month=eq.${encodeURIComponent(month)}&select=id&limit=1`
+      );
+      if (existing.length > 0) {
+        await sbRest(
+          'PATCH',
+          `center_coin_budgets?budget_month=eq.${encodeURIComponent(month)}`,
+          { total_coins: totalCoins, updated_by: nullIfEmpty(actor.uuid), updated_at: new Date().toISOString() },
+          'return=minimal'
+        );
+      } else {
+        await sbRest(
+          'POST',
+          'center_coin_budgets',
+          {
+            id: crypto.randomUUID(),
+            budget_month: month,
+            total_coins: totalCoins,
+            updated_by: nullIfEmpty(actor.uuid),
+          },
+          'return=minimal'
+        );
+      }
+
+      if (body.resetOverrides) {
+        await sbRest(
+          'DELETE',
+          `teacher_coin_allocations?budget_month=eq.${encodeURIComponent(month)}`,
+          undefined,
+          'return=minimal'
+        ).catch(() => {});
+      }
+
+      if (Array.isArray(body.teacherOverrides)) {
+        for (const ov of body.teacherOverrides) {
+          const tid = strVal(ov?.teacherId);
+          if (!tid) continue;
+          const alloc = Math.max(0, Math.round(Number(ov?.allocatedCoins) || 0));
+          const exOv = await sbOptionalGet(
+            `teacher_coin_allocations?budget_month=eq.${encodeURIComponent(month)}&teacher_id=eq.${encodeURIComponent(tid)}&select=id&limit=1`
+          );
+          if (exOv.length > 0) {
+            await sbRest(
+              'PATCH',
+              `teacher_coin_allocations?budget_month=eq.${encodeURIComponent(month)}&teacher_id=eq.${encodeURIComponent(tid)}`,
+              { allocated_coins: alloc, is_manual_override: true, updated_at: new Date().toISOString() },
+              'return=minimal'
+            );
+          } else {
+            await sbRest(
+              'POST',
+              'teacher_coin_allocations',
+              {
+                id: crypto.randomUUID(),
+                budget_month: month,
+                teacher_id: tid,
+                allocated_coins: alloc,
+                is_manual_override: true,
+              },
+              'return=minimal'
+            );
+          }
+        }
+      }
+
+      broadcastReceptionChange('coins');
+      return res.json({
+        ok: true,
+        month,
+        totalBudgetCoins: totalCoins,
+        message: `${month} oyi uchun tanga limiti ${totalCoins.toLocaleString('uz-UZ')} tanga qilib saqlandi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/coins/budget]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Tanga limitini saqlashda xatolik.' });
+    }
+  });
+
+  app.post('/api/reception/coins/award', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const actor = await deps.verifyBearerWithGo(authHeader);
+      if (!actor) return res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi.' });
+      const actorRole = strVal(actor.dbRole || actor.role).toLowerCase();
+      if (!isReceptionOrAdminRole(actorRole) && actorRole !== 'main_teacher' && actorRole !== 'support_teacher') {
+        return res.status(403).json({ ok: false, error: "Tanga berish huquqi yo'q." });
+      }
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const studentId = strVal(body.studentId);
+      const deltaCoins = Math.round(Number(body.deltaCoins ?? body.coins ?? 0));
+      const reason = firstNonEmpty(body.reason, deltaCoins > 0 ? 'Darsda faollik uchun' : "Sovg'aga almashtirildi");
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const month = /^\d{4}-\d{2}$/.test(strVal(body.month)) ? strVal(body.month) : defaultMonth;
+      const teacherId = firstNonEmpty(body.teacherId, actor.uuid);
+      const groupId = strVal(body.groupId);
+
+      if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchini tanlang." });
+      if (!Number.isFinite(deltaCoins) || deltaCoins === 0 || Math.abs(deltaCoins) > 5000) {
+        return res.status(400).json({ ok: false, error: "Tanga miqdorini to'g'ri kiriting." });
+      }
+
+      const entryId = crypto.randomUUID();
+      const ins = await sbRest(
+        'POST',
+        'student_coin_ledger',
+        {
+          id: entryId,
+          student_id: studentId,
+          teacher_id: nullIfEmpty(teacherId),
+          group_id: nullIfEmpty(groupId),
+          budget_month: month,
+          delta_coins: deltaCoins,
+          reason,
+        },
+        'return=representation'
+      );
+      if (!ins.ok) {
+        const { httpStatus, message } = formatSupabaseError(ins, "Tangani yozib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      await notifyUserInApp({
+        userId: studentId,
+        groupId: nullIfEmpty(groupId),
+        type: 'coin_award',
+        title: deltaCoins > 0 ? `+${deltaCoins} tanga qo'shildi!` : `${deltaCoins} tanga ishlatildi`,
+        body: reason,
+        actionUrl: '/student/progress',
+      });
+
+      broadcastReceptionChange('coins');
+      return res.json({
+        ok: true,
+        id: entryId,
+        deltaCoins,
+        message:
+          deltaCoins > 0
+            ? `O'quvchiga +${deltaCoins} tanga berildi.`
+            : `O'quvchi hisobidan ${Math.abs(deltaCoins)} tanga yechib olindi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/coins/award]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Tanga yozishda xatolik yuz berdi.' });
     }
   });
 
@@ -4012,6 +5314,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           });
         }
         const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
+        const bookCategory = firstNonEmpty(
+          b.book_category,
+          boolVal(b.is_center_book, false) ? 'library' : 'coursebook'
+        );
         return {
           id: strVal(b.id),
           source: 'uploaded',
@@ -4020,6 +5326,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           totalUnits: numVal(b.total_units, 12) || 12,
           filePath: strVal(b.file_path),
           isCenterBook: boolVal(b.is_center_book, false),
+          bookCategory: bookCategory === 'library' ? 'library' : 'coursebook',
           createdAt: strVal(b.created_at),
           assignedGroups: uniqueAssigned,
         };
@@ -4039,6 +5346,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           totalUnits: Array.isArray(cb.units) && cb.units.length > 0 ? cb.units.length : 12,
           filePath: strVal(cb.fileName || ''),
           isCenterBook: true,
+          bookCategory: 'coursebook',
           createdAt: '',
           assignedGroups: uniqueAssigned,
         };
@@ -4053,6 +5361,78 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[GET /api/reception/library]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Markaz kutubxonasini yuklashda xatolik." });
+    }
+  });
+
+  app.patch('/api/reception/library/:id', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const bookId = strVal(req.params.id);
+      if (!bookId) return res.status(400).json({ ok: false, error: 'Kitob ID kerak.' });
+
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const patch: Record<string, any> = {};
+      if (body.title !== undefined) {
+        const t = strVal(body.title);
+        if (t.length < 2) return res.status(400).json({ ok: false, error: 'Kitob nomini kiriting.' });
+        patch.title = t;
+      }
+      if (body.level !== undefined) patch.level = strVal(body.level);
+      if (body.totalUnits !== undefined) {
+        patch.total_units = Math.max(1, Math.min(60, Number(body.totalUnits) || 12));
+      }
+      if (body.bookCategory !== undefined) {
+        const cat = strVal(body.bookCategory).toLowerCase() === 'library' ? 'library' : 'coursebook';
+        patch.book_category = cat;
+        patch.is_center_book = cat === 'library';
+      }
+
+      let upd = await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, patch, 'return=minimal');
+      if (!upd.ok && patch.book_category !== undefined && isMissingColumnErr(upd.errText)) {
+        const { book_category: _ign, ...rest } = patch;
+        upd = await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, rest, 'return=minimal');
+      }
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Kitob ma'lumotlarini yangilab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      broadcastWsEvent('library:updated', { action: 'updated', bookId, ts: new Date().toISOString() });
+      broadcastReceptionChange('library');
+      return res.json({ ok: true, message: 'Kitob yangilandi.' });
+    } catch (err: any) {
+      console.error('[PATCH /api/reception/library/:id]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'Kitobni yangilashda xatolik.' });
+    }
+  });
+
+  app.delete('/api/reception/library/:id', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const bookId = strVal(req.params.id);
+      if (!bookId) return res.status(400).json({ ok: false, error: 'Kitob ID kerak.' });
+
+      const del = await sbRest(
+        'DELETE',
+        `library_books?id=eq.${encodeURIComponent(bookId)}`,
+        undefined,
+        'return=minimal'
+      );
+      if (!del.ok) {
+        const { httpStatus, message } = formatSupabaseError(del, "Kitobni o'chirib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      broadcastWsEvent('library:updated', { action: 'deleted', bookId, ts: new Date().toISOString() });
+      broadcastReceptionChange('library');
+      return res.json({ ok: true, message: "Kitob kutubxonadan o'chirildi." });
+    } catch (err: any) {
+      console.error('[DELETE /api/reception/library/:id]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Kitobni o'chirishda xatolik." });
     }
   });
 
@@ -4122,6 +5502,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         );
       }
 
+      broadcastWsEvent('library:updated', { action: 'assigned', groupId, bookTitle: resolvedTitle, ts: new Date().toISOString() });
+      broadcastReceptionChange('library');
       return res.json({
         ok: true,
         message: `"${resolvedTitle}" kitobi ${strVal(grp.group_code)} guruhiga biriktirildi (Unit ${startingUnit}).`,
@@ -4129,6 +5511,23 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[POST /api/reception/library/assign]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Kitobni guruhga biriktirishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // GET /api/reception/schedule?date=YYYY-MM-DD (Bugungi darslar & Xonalar bandligi)
+  // ============================================================================
+  app.get('/api/reception/schedule', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const requestedDate = strVal(req.query.date);
+      const snapshot = await loadReceptionScheduleSnapshot(requestedDate || undefined);
+      return res.json({ ok: true, ...snapshot });
+    } catch (err: any) {
+      console.error('[GET /api/reception/schedule]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Bugungi darslar jadvalini yuklashda xatolik." });
     }
   });
 }

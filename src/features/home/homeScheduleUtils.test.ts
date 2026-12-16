@@ -3,19 +3,36 @@ import assert from 'node:assert/strict';
 import {
   pickNearestLessonGroup,
   resolveInitialScheduleTab,
+  resolveNearestLessonFocus,
   sortGroupsByStartTime,
   filterGroupsByScheduleTab,
+  matchesLiveSessionGroup,
 } from './homeScheduleUtils.ts';
 
-test('pickNearestLessonGroup prioritizes currently live group first', () => {
+test('pickNearestLessonGroup prioritizes currently live group first (via isLive or activeLiveSession UUID)', () => {
   // Saturday 2026-04-18 11:00 Tashkent = 06:00 UTC
   const now = new Date('2026-04-18T06:00:00.000Z');
   const groups = [
-    { id: 'g1', name: 'ENG-101', sched: 'even', time: '11:30 - 13:00', isLive: false },
-    { id: 'g2', name: 'ENG-804', sched: 'even', time: '15:30 - 17:00', isLive: true },
+    { id: 'ENG-101', uuid: 'uuid-101', name: 'ENG-101', sched: 'even', time: '11:30 - 13:00', isLive: false },
+    { id: 'ENG-804', uuid: 'uuid-804', name: 'ENG-804', sched: 'even', time: '15:30 - 17:00', isLive: true },
   ];
-  const picked = pickNearestLessonGroup(groups, now);
-  assert.equal(picked?.id, 'g2');
+  assert.equal(pickNearestLessonGroup(groups, now)?.id, 'ENG-804');
+
+  // Also matches activeLiveSession by UUID even before g.isLive flips
+  const groupsNotFlagged = [
+    { id: 'ENG-101', uuid: 'uuid-101', name: 'ENG-101', sched: 'even', time: '11:30 - 13:00', isLive: false },
+    { id: 'ENG-804', uuid: 'uuid-804', name: 'ENG-804', sched: 'odd', time: '15:30 - 17:00', isLive: false },
+  ];
+  const liveSession = { status: 'live', groupId: 'uuid-804', groupName: 'ENG-804' };
+  const focus = resolveNearestLessonFocus(groupsNotFlagged, now, liveSession);
+  assert.equal(focus.group?.id, 'ENG-804');
+  assert.equal(focus.reason, 'live');
+  assert.equal(focus.recommendedTab, 'today');
+  assert.equal(matchesLiveSessionGroup(groupsNotFlagged[1], liveSession), true);
+
+  // And filterGroupsByScheduleTab('today') includes that live session group
+  const todayList = filterGroupsByScheduleTab(groupsNotFlagged, 'today', now, liveSession);
+  assert.equal(todayList.some((g) => g.id === 'ENG-804'), true);
 });
 
 test('pickNearestLessonGroup picks nearest upcoming lesson today when none is live', () => {
@@ -26,8 +43,11 @@ test('pickNearestLessonGroup picks nearest upcoming lesson today when none is li
     { id: 'g-soon', name: 'ENG-804', sched: 'even', time: '10:30 - 12:00' },
     { id: 'g-past', name: 'EARLY-08', sched: 'even', time: '08:00 - 09:30' },
   ];
-  const picked = pickNearestLessonGroup(groups, now);
-  assert.equal(picked?.id, 'g-soon');
+  const focus = resolveNearestLessonFocus(groups, now);
+  assert.equal(focus.group?.id, 'g-soon');
+  assert.equal(focus.reason, 'upcoming_today');
+  assert.equal(focus.minutesUntilStart, 30);
+  assert.equal(focus.recommendedTab, 'today');
 });
 
 test('pickNearestLessonGroup picks currently ongoing lesson window over later classes', () => {
@@ -37,8 +57,40 @@ test('pickNearestLessonGroup picks currently ongoing lesson window over later cl
     { id: 'g-late', name: 'BIS 3:30', sched: 'even', time: '15:30 - 17:00' },
     { id: 'g-now', name: 'ENG-804', sched: 'even', time: '10:30 - 12:00' },
   ];
-  const picked = pickNearestLessonGroup(groups, now);
-  assert.equal(picked?.id, 'g-now');
+  const focus = resolveNearestLessonFocus(groups, now);
+  assert.equal(focus.group?.id, 'g-now');
+  assert.equal(focus.reason, 'in_progress');
+  assert.equal(focus.recommendedTab, 'today');
+});
+
+test('when today classes have ended, picks tomorrow nearest class and switches tab so it is visible', () => {
+  // Monday 2026-04-20 19:00 Tashkent = 14:00 UTC (Monday classes already ended)
+  const monEvening = new Date('2026-04-20T14:00:00.000Z');
+  const groups = [
+    { id: 'mon-1030', name: 'MWF-10', sched: 'odd', time: '10:30 - 12:00' },
+    { id: 'mon-1530', name: 'MWF-15', sched: 'odd', time: '15:30 - 17:00' },
+    { id: 'tue-0900', name: 'TTS-09', sched: 'even', time: '09:00 - 10:30' },
+  ];
+  const focus = resolveNearestLessonFocus(groups, monEvening);
+  assert.equal(focus.group?.id, 'tue-0900');
+  assert.equal(focus.reason, 'upcoming_next');
+  assert.equal(focus.recommendedTab, 'even');
+  // Guaranteed visible inside recommendedTab
+  const visible = filterGroupsByScheduleTab(groups, focus.recommendedTab, monEvening);
+  assert.equal(visible.some((g) => g.id === focus.group?.id), true);
+});
+
+test('when today has no lessons, picks the closest upcoming weekday (Friday 16:00 beats Saturday 09:00 on Thursday)', () => {
+  // Thursday 2026-04-16 12:00 Tashkent = 07:00 UTC
+  const thursday = new Date('2026-04-16T07:00:00.000Z');
+  const groups = [
+    { id: 'sat-09', name: 'SAT-09', daysList: ['Shanba'], time: '09:00 - 10:30' },
+    { id: 'fri-16', name: 'FRI-16', daysList: ['Juma'], time: '16:00 - 17:30' },
+  ];
+  const focus = resolveNearestLessonFocus(groups, thursday);
+  assert.equal(focus.group?.id, 'fri-16');
+  assert.equal(focus.reason, 'upcoming_next');
+  assert.equal(focus.recommendedTab, 'odd');
 });
 
 test('resolveInitialScheduleTab defaults to today when any group runs today, else falls back to nearest schedule tab (never all)', () => {

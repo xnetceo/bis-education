@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { clearAllSessionCachedPdfs } from '../../services/pdfSessionCache';
 import { socketService } from '../../services/socket';
 import { resolveCanonicalTeacherId } from '../finance/financeUtils';
+import { shouldClearSessionOnInitFailure } from './authRoutingUtils';
 
 export interface AuthUser {
   id: string;
@@ -189,19 +190,35 @@ function normalizeAuthUser(raw: any): AuthUser {
   };
 }
 
-let inFlightRefreshPromise: Promise<{ token: string; user: AuthUser } | null> | null = null;
-
-export async function refreshAuthTokenSilently(): Promise<{
+interface RefreshOutcome {
   token: string;
   user: AuthUser;
-} | null> {
-  if (inFlightRefreshPromise) return inFlightRefreshPromise;
+  status: number;
+}
 
+let inFlightRefreshPromise: Promise<RefreshOutcome | null> | null = null;
+let lastRefreshHttpStatus: number | null = null;
+
+async function refreshAuthTokenDetailed(): Promise<{
+  result: { token: string; user: AuthUser } | null;
+  status: number | null;
+}> {
   const storedRefresh =
     typeof window !== 'undefined'
       ? localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)
       : null;
-  if (!storedRefresh) return null;
+  if (!storedRefresh) {
+    lastRefreshHttpStatus = null;
+    return { result: null, status: null };
+  }
+
+  if (inFlightRefreshPromise) {
+    const shared = await inFlightRefreshPromise;
+    return {
+      result: shared ? { token: shared.token, user: shared.user } : null,
+      status: shared ? shared.status : lastRefreshHttpStatus,
+    };
+  }
 
   inFlightRefreshPromise = (async () => {
     try {
@@ -217,6 +234,7 @@ export async function refreshAuthTokenSilently(): Promise<{
           appMode,
         }),
       });
+      lastRefreshHttpStatus = res.status;
       if (!res.ok) return null;
       const data = await res.json();
       if (data.ok && data.accessToken && data.user) {
@@ -237,17 +255,30 @@ export async function refreshAuthTokenSilently(): Promise<{
             })
           );
         }
-        return { token: data.accessToken, user: normalized };
+        return { token: data.accessToken, user: normalized, status: res.status };
       }
       return null;
     } catch {
+      lastRefreshHttpStatus = 0;
       return null;
     } finally {
       inFlightRefreshPromise = null;
     }
   })();
 
-  return inFlightRefreshPromise;
+  const outcome = await inFlightRefreshPromise;
+  return {
+    result: outcome ? { token: outcome.token, user: outcome.user } : null,
+    status: outcome ? outcome.status : lastRefreshHttpStatus,
+  };
+}
+
+export async function refreshAuthTokenSilently(): Promise<{
+  token: string;
+  user: AuthUser;
+} | null> {
+  const { result } = await refreshAuthTokenDetailed();
+  return result;
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -294,8 +325,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorage = (ev: StorageEvent) => {
+      if (
+        ev.key !== TOKEN_STORAGE_KEY &&
+        ev.key !== USER_STORAGE_KEY &&
+        ev.key !== null
+      ) {
+        return;
+      }
+      const nextToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+      const nextUserRaw = localStorage.getItem(USER_STORAGE_KEY);
+      if (!nextToken || !nextUserRaw) {
+        setToken(null);
+        setUser(null);
+        return;
+      }
+      try {
+        setToken(nextToken);
+        setUser(normalizeAuthUser(JSON.parse(nextUserRaw)));
+      } catch {
+        // ignore malformed cache
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  useEffect(() => {
     let mounted = true;
     const initializeAuth = async () => {
+      let meStatus: number | null = null;
+      let refreshStatus: number | null = null;
       try {
         const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
         const savedRefresh = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
@@ -312,40 +373,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         const appMode = detectClientAppMode();
         if (savedToken) {
-          const res = await fetch('/api/auth/me', {
-            headers: {
-              Authorization: `Bearer ${savedToken}`,
-              'X-App-Mode': appMode,
-            },
-          });
+          try {
+            const res = await fetch('/api/auth/me', {
+              headers: {
+                Authorization: `Bearer ${savedToken}`,
+                'X-App-Mode': appMode,
+              },
+            });
+            meStatus = res.status;
 
-          if (res.ok) {
-            const data = await res.json();
-            if (data.ok && data.user) {
-              const normalized = normalizeAuthUser(data.user);
-              const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
-              if (rtJwt) {
-                socketService.setRealtimeAuthToken(rtJwt);
+            if (res.ok) {
+              const data = await res.json();
+              if (data.ok && data.user) {
+                const normalized = normalizeAuthUser(data.user);
+                const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
+                if (rtJwt) {
+                  socketService.setRealtimeAuthToken(rtJwt);
+                }
+                localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
+                if (mounted) {
+                  setToken(localStorage.getItem(TOKEN_STORAGE_KEY) || savedToken);
+                  setUser(normalized);
+                  setIsLoading(false);
+                }
+                return;
               }
-              localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
-              if (mounted) {
-                setToken(localStorage.getItem(TOKEN_STORAGE_KEY) || savedToken);
-                setUser(normalized);
-                setIsLoading(false);
-              }
-              return;
             }
+          } catch {
+            meStatus = 0;
           }
         }
 
         if (!mounted) return;
 
-        // Token expired or server restarted -> silently refresh via refresh_token in Supabase!
-        const refreshed = await refreshAuthTokenSilently();
-        if (refreshed) {
+        // Token expired or server restarted -> silently refresh via refresh_token!
+        const refreshAttempt = await refreshAuthTokenDetailed();
+        refreshStatus = refreshAttempt.status;
+        if (refreshAttempt.result) {
           if (mounted) {
-            setToken(refreshed.token);
-            setUser(refreshed.user);
+            setToken(refreshAttempt.result.token);
+            setUser(refreshAttempt.result.user);
             setIsLoading(false);
           }
           return;
@@ -353,8 +420,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         if (!mounted) return;
 
-        // If network error but cached user exists, keep cached user instead of logging out
-        if (savedUserStr && savedToken) {
+        const shouldClear = shouldClearSessionOnInitFailure({
+          meStatus,
+          refreshStatus,
+          hasCachedUser: Boolean(savedUserStr && savedToken),
+        });
+
+        if (!shouldClear && savedUserStr && savedToken) {
           try {
             const parsed = normalizeAuthUser(JSON.parse(savedUserStr));
             if (mounted) {
@@ -364,7 +436,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
             return;
           } catch {
-            // ignore
+            // fall through and clear corrupt cache
           }
         }
 

@@ -273,6 +273,8 @@ const RAW_PHRASE_DICT: Record<string, { en: string; ru: string }> = {
   'Bonus tangalar:': { en: 'Bonus coins:', ru: 'Бонусные монеты:' },
   "O'qituvchi": { en: 'Teacher', ru: 'Учитель' },
   'Jonli': { en: 'Live', ru: 'В эфире' },
+  'Hozir': { en: 'Now', ru: 'Сейчас' },
+  'Eng yaqin': { en: 'Next up', ru: 'Ближайший' },
   'Dars jonli ketmoqda': { en: 'Lesson is live', ru: 'Урок идёт сейчас' },
   'Har bir dars boshlanishidan 10 daqiqa oldin bildirishnoma yuborilsinmi?': {
     en: 'Send a reminder 10 minutes before each lesson starts?',

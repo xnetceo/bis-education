@@ -22,6 +22,7 @@ export default function LoginPage({ portal = 'staff' }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({ identifier: '', password: '' });
   const [loading, setLoading] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -57,11 +58,28 @@ export default function LoginPage({ portal = 'staff' }) {
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
     const cleanId = identifier.trim();
-    if (!cleanId || !password.trim()) {
-      setError(t("ID raqami va parolni to'liq kiriting."));
+    const cleanPassword = password.trim();
+    const nextFieldErrors = { identifier: '', password: '' };
+
+    if (!cleanId) {
+      nextFieldErrors.identifier = t('ID raqamini kiriting');
+    } else if (cleanId.length < 4 || /\s/.test(cleanId)) {
+      nextFieldErrors.identifier = t("ID raqami noto'g'ri formatda");
+    }
+
+    if (!cleanPassword) {
+      nextFieldErrors.password = t('Parolni kiriting');
+    } else if (cleanPassword.length < 4) {
+      nextFieldErrors.password = t("Parol kamida 4 belgidan iborat bo'lsin");
+    }
+
+    if (nextFieldErrors.identifier || nextFieldErrors.password) {
+      setFieldErrors(nextFieldErrors);
+      setError('');
       return;
     }
 
+    setFieldErrors({ identifier: '', password: '' });
     setError('');
     setLoading(true);
     try {
@@ -74,10 +92,14 @@ export default function LoginPage({ portal = 'staff' }) {
         const dest = result.redirectPath || getDefaultHomeRoute(result.user);
         navigate(dest, { replace: true });
       } else {
-        setError(t(result?.error || "ID raqami yoki parol noto'g'ri. Qayta urinib ko'ring."));
+        const errMsg = t(result?.error || "ID raqami yoki parol noto'g'ri.");
+        setError(errMsg);
+        setFieldErrors({ identifier: ' ', password: ' ' });
       }
     } catch (err) {
-      setError(t(err?.message || "ID raqami yoki parol noto'g'ri. Qayta urinib ko'ring."));
+      const errMsg = t(err?.message || "ID raqami yoki parol noto'g'ri.");
+      setError(errMsg);
+      setFieldErrors({ identifier: ' ', password: ' ' });
     } finally {
       setLoading(false);
     }
@@ -87,7 +109,7 @@ export default function LoginPage({ portal = 'staff' }) {
     languages.find((item) => item.id === lang) || languages[0];
 
   const portalChipLabel =
-    normalizedPortal === 'student' ? "O'quvchi kirishi" : "O'qituvchi kirishi";
+    normalizedPortal === 'student' ? "O'quvchi" : "O'qituvchi / Xodim";
 
   return (
     <div className="v3-login-shell" data-testid="login-page" data-portal={normalizedPortal}>
@@ -95,13 +117,7 @@ export default function LoginPage({ portal = 'staff' }) {
 
       <main className="v3-login-main">
         <div className="v3-login-header">
-          <BlueLogo size={42} textSize={32} tone="light" />
-          <h1 className="v3-login-headline">
-            Bitta tizimda hamma imkoniyat.
-          </h1>
-          <p className="v3-login-subtitle">
-            Zamonaviy o&apos;quv markazlarining yagona ish maydoni.
-          </p>
+          <BlueLogo size={40} textSize={30} tone="light" />
         </div>
 
         <section className="v3-login-card" aria-label="Hisobga kirish">
@@ -118,10 +134,7 @@ export default function LoginPage({ portal = 'staff' }) {
             </span>
           </div>
 
-          <h2 className="v3-login-card-title">Hisobga kirish</h2>
-          <p className="v3-login-card-desc">
-            ID raqami va parolingizni kiriting
-          </p>
+          <h1 className="v3-login-card-title mb-5">Hisobga kirish</h1>
 
           <form onSubmit={handleLoginSubmit} noValidate>
             <div className="v3-login-field">
@@ -135,12 +148,22 @@ export default function LoginPage({ portal = 'staff' }) {
                   type="text"
                   autoComplete="username"
                   value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
+                  onChange={(e) => {
+                    setIdentifier(e.target.value);
+                    if (fieldErrors.identifier || error) {
+                      setFieldErrors((prev) => ({ ...prev, identifier: '' }));
+                      setError('');
+                    }
+                  }}
                   placeholder="ID raqami"
-                  className="v3-login-input"
+                  aria-invalid={Boolean(fieldErrors.identifier)}
+                  className={`v3-login-input ${fieldErrors.identifier ? 'has-error' : ''}`}
                   disabled={loading}
                 />
               </div>
+              {fieldErrors.identifier.trim() && (
+                <p className="v3-login-field-error">{fieldErrors.identifier}</p>
+              )}
             </div>
 
             <div className="v3-login-field">
@@ -154,9 +177,16 @@ export default function LoginPage({ portal = 'staff' }) {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (fieldErrors.password || error) {
+                      setFieldErrors((prev) => ({ ...prev, password: '' }));
+                      setError('');
+                    }
+                  }}
                   placeholder="Parol"
-                  className="v3-login-input has-eye"
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  className={`v3-login-input has-eye ${fieldErrors.password ? 'has-error' : ''}`}
                   disabled={loading}
                 />
                 <button
@@ -173,6 +203,9 @@ export default function LoginPage({ portal = 'staff' }) {
                   )}
                 </button>
               </div>
+              {fieldErrors.password.trim() && (
+                <p className="v3-login-field-error">{fieldErrors.password}</p>
+              )}
             </div>
 
             {error && (
@@ -207,16 +240,14 @@ export default function LoginPage({ portal = 'staff' }) {
               onClick={() => setHelpOpen(true)}
               className="bg-transparent border-0 p-0 text-inherit cursor-pointer hover:text-slate-200 transition-colors"
             >
-              Kirishda muammo bormi? Reception bo&apos;limiga murojaat qiling
+              Parolni unutdingizmi?
             </button>
           </p>
         </section>
       </main>
 
       <footer className="v3-login-footer">
-        <div className="v3-login-footer-copy">
-          © 2026 Blue · Barcha huquqlar himoyalangan.
-        </div>
+        <div className="v3-login-footer-copy">© 2026 Blue</div>
 
         <div className="v3-login-footer-actions">
           <button
@@ -294,17 +325,13 @@ export default function LoginPage({ portal = 'staff' }) {
             </div>
 
             <div className="v3-login-help-item">
-              <h3>ID raqami va parolni qayerdan olaman?</h3>
-              <p>
-                Barcha o&apos;quvchi va xodim hisoblari faqat markaz Reception bo&apos;limi tomonidan yaratiladi va SMS orqali yuboriladi.
-              </p>
+              <h3>ID va parol</h3>
+              <p>Hisoblar markaz Reception bo&apos;limi orqali beriladi.</p>
             </div>
 
             <div className="v3-login-help-item">
-              <h3>Parolni unutdingizmi?</h3>
-              <p>
-                Reception xodimiga murojaat qiling — ular bir necha soniyada yangi parol yaratib, telefon raqamingizga SMS yuborishadi.
-              </p>
+              <h3>Parolni tiklash</h3>
+              <p>Reception xodimiga murojaat qiling — yangi parol SMS orqali yuboriladi.</p>
             </div>
 
             <button

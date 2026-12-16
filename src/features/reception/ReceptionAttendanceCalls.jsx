@@ -10,12 +10,12 @@ import {
   PhoneCall,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
-import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import { stripRoleParentheses } from '../../shared/utils/validation';
 
 const FILTER_TABS = [
-  { id: 'unexcused', label: 'Besabab (gaplashish kerak)' },
+  { id: 'unexcused', label: 'Besabab' },
   { id: 'excused', label: 'Sababli' },
   { id: 'late', label: 'Kechikkan' },
   { id: 'present', label: 'Kelganlar' },
@@ -32,15 +32,14 @@ const OUTCOME_OPTIONS = [
 ];
 
 const STATUS_BADGE = {
-  absent: { label: 'Besabab', cls: 'bg-rose-500/15 text-rose-500' },
-  excused: { label: 'Sababli', cls: 'bg-amber-500/15 text-amber-500' },
-  late: { label: 'Kechikkan', cls: 'bg-sky-500/15 text-sky-500' },
-  present: { label: 'Kelgan', cls: 'bg-emerald-500/15 text-emerald-500' },
-  unmarked: { label: 'Belgilanmagan', cls: 'bg-slate-500/15 text-slate-400' },
+  absent: { label: 'Besabab', style: { background: 'var(--danger-soft)', color: 'var(--danger)' } },
+  excused: { label: 'Sababli', style: { background: 'var(--warning-soft)', color: 'var(--warning)' } },
+  late: { label: 'Kechikkan', style: { background: 'var(--accent-soft)', color: 'var(--accent-primary)' } },
+  present: { label: 'Kelgan', style: { background: 'var(--bg-secondary)', color: 'var(--text-primary)' } },
+  unmarked: { label: 'Belgilanmagan', style: { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' } },
 };
 
 export default function ReceptionAttendanceCalls() {
-  const { isDark } = useTheme();
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
 
@@ -112,105 +111,99 @@ export default function ReceptionAttendanceCalls() {
       await loadRows();
       outlet.triggerRefresh?.();
     } catch (err) {
-      toast.error(err?.message || "Saqlashda xatolik yuz berdi.");
+      toast.error(err?.message || 'Saqlashda xatolik yuz berdi.');
     } finally {
       setSaving(false);
     }
   };
 
-  const cardClass = isDark
-    ? 'bg-[#0E1525] border-white/[0.08] text-slate-100'
-    : 'bg-white border-slate-200 text-slate-900';
-  const muted = isDark ? 'text-slate-400' : 'text-slate-600';
+  const cardStyle = {
+    background: 'var(--bg-card)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
+  const inputStyle = {
+    background: 'var(--bg-secondary)',
+    border: '1px solid var(--border-primary)',
+    color: 'var(--text-primary)',
+  };
 
   return (
-    <div className="space-y-5" data-testid="reception-attendance-calls">
-      {/* Header + Date picker */}
+    <div className="space-y-5 pb-8" data-testid="reception-attendance-calls">
+      {/* Filter Tabs + Date Picker (no duplicate H1) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">
-            Qo&apos;ng&apos;iroq navbati va Davomat
-          </h1>
-          <p className={`text-sm mt-0.5 ${muted}`}>
-            Besabab kelmaganlar bo&apos;yicha ota-onalar bilan bog&apos;lanish va sababli qilish
-          </p>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {FILTER_TABS.map((tab) => {
+            const active = filter === tab.id;
+            const cnt = counts[tab.id];
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className="h-9 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+                style={{
+                  background: active ? 'var(--accent-primary)' : 'var(--bg-card)',
+                  border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
+                  color: active ? '#FFFFFF' : 'var(--text-primary)',
+                }}
+              >
+                <span>{tab.label}</span>
+                {cnt !== undefined && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-md text-[11px] tabular-nums"
+                    style={{
+                      background: active ? 'rgba(255,255,255,0.2)' : 'var(--bg-secondary)',
+                      color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {cnt}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="relative flex items-center">
-            <Calendar size={14} className={`absolute left-3 pointer-events-none ${muted}`} />
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              aria-label="Sana tanlash"
-              className={`h-9 pl-9 pr-3 rounded-xl border text-xs font-medium tabular-nums ${
-                isDark
-                  ? 'bg-[#0E1525] border-white/[0.1] text-white'
-                  : 'bg-white border-slate-200 text-slate-900'
-              }`}
-            />
-          </div>
+        <div className="relative flex items-center shrink-0">
+          <Calendar
+            size={14}
+            className="absolute left-3 pointer-events-none"
+            style={{ color: 'var(--text-tertiary)' }}
+          />
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            aria-label="Sana tanlash"
+            className="h-9 pl-9 pr-3 rounded-xl text-xs font-medium tabular-nums outline-none"
+            style={cardStyle}
+          />
         </div>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {FILTER_TABS.map((tab) => {
-          const active = filter === tab.id;
-          const cnt = counts[tab.id];
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={`h-9 px-3.5 rounded-xl border text-xs font-semibold whitespace-nowrap inline-flex items-center gap-2 transition-colors shrink-0 ${
-                active
-                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
-                  : isDark
-                    ? 'bg-[#0E1525] border-white/[0.08] text-slate-300 hover:bg-white/[0.05]'
-                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              <span>{tab.label}</span>
-              {cnt !== undefined && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
-                    active
-                      ? 'bg-white/20 text-white'
-                      : isDark
-                        ? 'bg-white/[0.06] text-slate-300'
-                        : 'bg-slate-100 text-slate-600'
-                  }`}
-                >
-                  {cnt}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Table / Cards */}
-      <div className={`rounded-2xl border overflow-hidden ${cardClass}`}>
+      {/* Table */}
+      <div className="rounded-2xl overflow-hidden" style={cardStyle}>
         {loading ? (
-          <div className={`p-10 text-center text-sm ${muted}`}>Yuklanmoqda...</div>
+          <div className="p-10 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+            Yuklanmoqda...
+          </div>
         ) : items.length === 0 ? (
           <div className="p-10 text-center">
-            <PhoneCall size={24} className={`mx-auto mb-2 ${muted}`} />
+            <PhoneCall size={24} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
             <div className="text-sm font-semibold">Ushbu filtr bo&apos;yicha yozuvlar topilmadi</div>
-            <p className={`text-xs mt-1 ${muted}`}>Boshqa sana yoki filtrni tanlab ko&apos;ring.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[760px]">
               <thead>
                 <tr
-                  className={`border-b text-[11px] font-semibold uppercase tracking-wider ${
-                    isDark
-                      ? 'border-white/[0.08] text-slate-400 bg-[#060A14]/60'
-                      : 'border-slate-200 text-slate-500 bg-slate-50'
-                  }`}
+                  className="text-[11px] font-semibold uppercase tracking-wider"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    borderBottom: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                  }}
                 >
                   <th className="py-3 px-4">O&apos;quvchi</th>
                   <th className="py-3 px-4">Guruh / Ustoz</th>
@@ -220,28 +213,29 @@ export default function ReceptionAttendanceCalls() {
                   <th className="py-3 px-4 text-right">Amal</th>
                 </tr>
               </thead>
-              <tbody className={`divide-y ${isDark ? 'divide-white/[0.06]' : 'divide-slate-200/80'}`}>
+              <tbody>
                 {items.map((row) => {
                   const st = STATUS_BADGE[row.status] || STATUS_BADGE.unmarked;
                   return (
-                    <tr
-                      key={row.id}
-                      className={isDark ? 'hover:bg-white/[0.02]' : 'hover:bg-slate-50/70'}
-                    >
+                    <tr key={row.id} style={{ borderBottom: '1px solid var(--border-primary)' }}>
                       <td className="py-3.5 px-4">
-                        <div className="text-sm font-semibold">{row.studentName}</div>
-                        <div className={`text-xs tabular-nums ${muted}`}>{row.studentCode}</div>
+                        <div className="text-sm font-semibold">{stripRoleParentheses(row.studentName)}</div>
+                        <div className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          {row.studentCode}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="text-sm font-medium">{row.groupCode}</div>
-                        <div className={`text-xs ${muted}`}>{row.teacherName}</div>
+                        <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          {stripRoleParentheses(row.teacherName)}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4">
-                        <span className={`inline-flex px-2 py-0.5 rounded-md text-xs font-semibold ${st.cls}`}>
+                        <span className="inline-flex px-2 py-0.5 rounded-md text-xs font-semibold" style={st.style}>
                           {st.label}
                         </span>
                         {row.reason && (
-                          <div className={`text-xs mt-1 max-w-[200px] truncate ${muted}`}>
+                          <div className="text-xs mt-1 max-w-[200px] truncate" style={{ color: 'var(--text-secondary)' }}>
                             {row.reason}
                           </div>
                         )}
@@ -252,7 +246,8 @@ export default function ReceptionAttendanceCalls() {
                           <div className="mt-1 flex items-center gap-1.5">
                             <a
                               href={`tel:${row.parent.primaryPhone}`}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-blue-500 hover:underline tabular-nums"
+                              className="inline-flex items-center gap-1 text-xs font-medium hover:underline tabular-nums"
+                              style={{ color: 'var(--accent-primary)' }}
                             >
                               <Phone size={12} />
                               <span>{row.parent.primaryPhone}</span>
@@ -261,31 +256,33 @@ export default function ReceptionAttendanceCalls() {
                               type="button"
                               onClick={() => copyPhone(row.parent.primaryPhone, row.id)}
                               aria-label="Raqamni nusxalash"
-                              className={`p-1 rounded-md ${
-                                isDark ? 'hover:bg-white/[0.08]' : 'hover:bg-slate-200/70'
-                              }`}
+                              className="p-1 rounded-md cursor-pointer"
                             >
                               {copiedId === row.id ? (
-                                <Check size={12} className="text-emerald-500" />
+                                <Check size={12} style={{ color: 'var(--success)' }} />
                               ) : (
-                                <Copy size={12} className={muted} />
+                                <Copy size={12} style={{ color: 'var(--text-tertiary)' }} />
                               )}
                             </button>
                           </div>
                         ) : (
-                          <span className={`text-xs ${muted}`}>Raqam kiritilmagan</span>
+                          <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                            Raqam kiritilmagan
+                          </span>
                         )}
                       </td>
                       <td className="py-3.5 px-4">
                         {row.lastCall ? (
                           <div className="text-xs">
                             <div className="font-medium">{row.lastCall.outcome}</div>
-                            <div className={muted}>
+                            <div style={{ color: 'var(--text-secondary)' }}>
                               {row.lastCall.excuseReason || row.lastCall.notes || row.lastCall.lessonDate}
                             </div>
                           </div>
                         ) : (
-                          <span className={`text-xs ${muted}`}>Qo&apos;ng&apos;iroq qilinmagan</span>
+                          <span className="text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                            —
+                          </span>
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
@@ -298,9 +295,10 @@ export default function ReceptionAttendanceCalls() {
                             setNotes('');
                             setSendSms(false);
                           }}
-                          className="h-8 px-3 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors"
+                          className="h-8 px-3 rounded-lg text-white text-xs font-semibold transition-colors cursor-pointer"
+                          style={{ background: 'var(--accent-primary)' }}
                         >
-                          Qo&apos;ng&apos;iroqni qayd etish
+                          Qayd etish
                         </button>
                       </td>
                     </tr>
@@ -315,17 +313,17 @@ export default function ReceptionAttendanceCalls() {
       {/* Log Call Modal */}
       {selected && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[320] bg-black/55 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelected(null);
           }}
         >
-          <div className={`w-full max-w-md rounded-2xl border p-5 ${cardClass}`}>
+          <div className="w-full max-w-md rounded-2xl p-5" style={cardStyle}>
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-base font-semibold">Qo&apos;ng&apos;iroq natijasi</h2>
-                <p className={`text-xs mt-0.5 ${muted}`}>
-                  {selected.studentName} · {selected.groupCode}
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {stripRoleParentheses(selected.studentName)} · {selected.groupCode}
                 </p>
               </div>
               <button
@@ -340,13 +338,8 @@ export default function ReceptionAttendanceCalls() {
 
             <form onSubmit={handleSubmitCall} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium mb-1.5">Qo&apos;ng&apos;iroq natijasi</label>
-                <Select
-                  value={outcome}
-                  onChange={setOutcome}
-                  options={OUTCOME_OPTIONS}
-                  fullWidth
-                />
+                <label className="block text-xs font-medium mb-1.5">Natija</label>
+                <Select value={outcome} onChange={setOutcome} options={OUTCOME_OPTIONS} fullWidth />
               </div>
 
               <div>
@@ -355,12 +348,9 @@ export default function ReceptionAttendanceCalls() {
                   type="text"
                   value={excuseReason}
                   onChange={(e) => setExcuseReason(e.target.value)}
-                  placeholder="Masalan: Betob, ota-onasi ruxsat so'radi"
-                  className={`w-full h-10 px-3 rounded-xl border text-sm ${
-                    isDark
-                      ? 'bg-[#060A14] border-white/[0.1] text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-900'
-                  }`}
+                  placeholder="Masalan: Betob, oilaviy sabab..."
+                  className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                  style={inputStyle}
                 />
               </div>
 
@@ -370,12 +360,9 @@ export default function ReceptionAttendanceCalls() {
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Keyingi qadam yoki kelishuv..."
-                  className={`w-full p-3 rounded-xl border text-sm ${
-                    isDark
-                      ? 'bg-[#060A14] border-white/[0.1] text-white'
-                      : 'bg-slate-50 border-slate-200 text-slate-900'
-                  }`}
+                  placeholder="Keyingi qadam..."
+                  className="w-full p-3 rounded-xl text-sm outline-none"
+                  style={inputStyle}
                 />
               </div>
 
@@ -392,16 +379,16 @@ export default function ReceptionAttendanceCalls() {
                 <button
                   type="button"
                   onClick={() => setSelected(null)}
-                  className={`h-9 px-4 rounded-xl border text-xs font-medium ${
-                    isDark ? 'border-white/[0.1] text-slate-300' : 'border-slate-200 text-slate-700'
-                  }`}
+                  className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                  style={inputStyle}
                 >
                   Bekor qilish
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="h-9 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
                 >
                   {saving && <Loader2 size={14} className="animate-spin" />}
                   <span>Saqlash</span>

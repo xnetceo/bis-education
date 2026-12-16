@@ -21,7 +21,7 @@ import {
   sbRest,
   strVal,
 } from './supabaseFallbackHelpers.ts';
-import { loadReceptionAttendanceCalls } from './receptionRoutes.ts';
+import { loadReceptionAttendanceCalls, loadReceptionScheduleSnapshot } from './receptionRoutes.ts';
 
 export interface ReceptionStudentCard {
   studentId: string;
@@ -37,7 +37,7 @@ export interface ReceptionStudentCard {
 }
 
 export interface ReceptionActionCard {
-  type: 'send_sms' | 'log_call' | 'book_support' | 'transfer_student';
+  type: 'send_sms' | 'log_call' | 'book_support' | 'transfer_student' | 'log_lead_call' | 'book_lead_trial';
   title: string;
   description: string;
   endpoint: string;
@@ -141,6 +141,87 @@ export function getReceptionAiToolDefinitions(): any[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'list_unanswered_leads',
+        description:
+          "Instagram, Telegram, Sayt va qo'ng'iroqlardan kelgan javob berilmagan yoki qayta aloqa vaqti kelgan lidlar ro'yxatini olish.",
+        parameters: {
+          type: 'object',
+          properties: {
+            source: {
+              type: 'string',
+              enum: ['all', 'instagram', 'telegram', 'website', 'phone'],
+              description: "Ixtiyoriy manba filtri",
+            },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'match_lead_to_group_and_room',
+        description:
+          "Yangi lid yoki o'quvchiga kurs/daraja va qulay vaqtiga qarab bo'sh o'rinli eng mos guruh va xonani topish.",
+        parameters: {
+          type: 'object',
+          properties: {
+            course_or_level: {
+              type: 'string',
+              description: "Kurs nomi yoki daraja (masalan: IELTS, Beginner, General English)",
+            },
+            preferred_time: {
+              type: 'string',
+              description: "Qulay vaqt (masalan: ertalab, kunduzi, kechqurun, 14:00, 18:30)",
+            },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'get_today_schedule_and_rooms',
+        description:
+          "Bugungi yoki tanlangan sanadagi barcha darslar jadvali, qaysi xonada hozir qaysi dars ketayotgani va real davomat bandligini olish.",
+        parameters: {
+          type: 'object',
+          properties: {
+            date: { type: 'string', description: 'Ixtiyoriy sana YYYY-MM-DD' },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'log_lead_call_or_propose_trial',
+        description:
+          "Lidga qilingan qo'ng'iroq javobini yozish yoki uni sinov darsiga yozish uchun 1-bosishda tasdiqlanadigan amal kartasini tayyorlash.",
+        parameters: {
+          type: 'object',
+          properties: {
+            action_type: {
+              type: 'string',
+              enum: ['log_call', 'book_trial'],
+            },
+            lead_query: { type: 'string', description: "Lid ismi yoki telefon raqami" },
+            outcome: {
+              type: 'string',
+              enum: ['answered', 'no_answer', 'busy', 'thinking', 'trial_agreed', 'declined'],
+            },
+            answer_text: { type: 'string', description: "Mijoz javobi yoki izoh" },
+            next_call_at: { type: 'string', description: "Qayta qo'ng'iroq vaqti ISO" },
+            group_code: { type: 'string', description: "Sinov darsi uchun guruh kodi" },
+            trial_date: { type: 'string', description: "Sinov darsi sanasi YYYY-MM-DD" },
+            trial_time: { type: 'string', description: "Sinov darsi vaqti HH:MM" },
+          },
+          required: ['action_type', 'lead_query'],
+        },
+      },
+    },
   ];
 }
 
@@ -198,11 +279,12 @@ export async function executeReceptionTool(
       return st === 'booked' || st === 'scheduled';
     });
     const marked = att.counts.present + att.counts.late + att.counts.excused + att.counts.absent;
-    const pct = marked > 0 ? Math.round(((att.counts.present + att.counts.late) / marked) * 100) : 100;
+    const pctLabel =
+      marked > 0 ? `${Math.round(((att.counts.present + att.counts.late) / marked) * 100)}%` : 'Belgilanmagan';
 
     return [
       `Sana: ${today}`,
-      `Bugungi davomat: ${pct}% (Kelgan: ${att.counts.present}, Kechikkan: ${att.counts.late}, Sababli: ${att.counts.excused}, Besabab: ${att.counts.unexcused})`,
+      `Bugungi davomat: ${pctLabel} (Kelgan: ${att.counts.present}, Kechikkan: ${att.counts.late}, Sababli: ${att.counts.excused}, Besabab: ${att.counts.unexcused})`,
       `Qo'ng'iroq kutayotganlar: ${att.counts.needsCall} nafar`,
       `Jonli darslar: ${liveGroups.length} / ${activeGroups.length} ta guruh`,
       `Ochiq shikoyatlar: ${openComplaints.length} ta · Support yozuvlari: ${openSlots.length} ta`,
@@ -471,6 +553,249 @@ export async function executeReceptionTool(
     }
 
     return "Amal kartasini tuzish uchun o'quvchi topilmadi.";
+  }
+
+  if (toolName === 'list_unanswered_leads') {
+    const srcFilter = strVal(args.source || 'all').toLowerCase();
+    const rows = await sbOptionalGet(
+      'leads?select=id,full_name,phone,source,source_detail,interested_course,stage,last_answer,last_outcome,next_call_at,call_count,created_at&order=updated_at.desc&limit=100'
+    );
+    const nowMs = Date.now();
+    const pending = rows.filter((l) => {
+      const stage = strVal(l.stage || 'new').toLowerCase();
+      if (stage === 'enrolled' || stage === 'lost') return false;
+      if (srcFilter !== 'all' && strVal(l.source).toLowerCase() !== srcFilter) return false;
+      const calls = numVal(l.call_count, 0);
+      const nextTs = l.next_call_at ? Date.parse(String(l.next_call_at)) : NaN;
+      const isDue = Number.isFinite(nextTs) && nextTs <= nowMs;
+      return stage === 'new' || stage === 'callback' || calls === 0 || isDue;
+    });
+
+    const sourceNames: Record<string, string> = {
+      instagram: 'Instagram',
+      telegram: 'Telegram',
+      website: 'Sayt',
+      phone: "Qo'ng'iroq",
+      walk_in: 'Tashrif',
+    };
+
+    for (const l of pending.slice(0, 6)) {
+      const lid = strVal(l.id);
+      if (lid && !ctx.studentCards.some((c) => c.studentId === lid)) {
+        const srcLabel = sourceNames[strVal(l.source).toLowerCase()] || 'Lid';
+        ctx.studentCards.push({
+          studentId: lid,
+          studentCode: srcLabel,
+          studentName: firstNonEmpty(l.full_name, 'Yangi mijoz'),
+          groupId: '',
+          groupCode: firstNonEmpty(l.interested_course, srcLabel),
+          teacherName: '',
+          status: strVal(l.stage || 'new'),
+          parentName: firstNonEmpty(l.source_detail, srcLabel),
+          parentPhone: strVal(l.phone),
+          reason: firstNonEmpty(
+            l.last_answer,
+            numVal(l.call_count, 0) === 0 ? "Hali qo'ng'iroq qilinmagan" : "Qayta qo'ng'iroq kutilmoqda"
+          ),
+        });
+      }
+    }
+
+    if (pending.length === 0) {
+      return "Hozirda javobsiz yoki qayta aloqa kutayotgan lidlar yo'q.";
+    }
+
+    return [
+      `Javobsiz / qayta aloqa kutayotgan lidlar (${pending.length} ta):`,
+      ...pending.slice(0, 10).map((l, idx) => {
+        const src = sourceNames[strVal(l.source).toLowerCase()] || strVal(l.source);
+        const course = strVal(l.interested_course) ? ` · ${strVal(l.interested_course)}` : '';
+        const answer = strVal(l.last_answer) ? ` — "${strVal(l.last_answer).slice(0, 70)}"` : '';
+        return `${idx + 1}. ${firstNonEmpty(l.full_name, 'Mijoz')} (${src}${course}) · ${strVal(l.phone) || 'raqamsiz'}${answer}`;
+      }),
+    ].join('\n');
+  }
+
+  if (toolName === 'match_lead_to_group_and_room') {
+    const courseQuery = strVal(args.course_or_level).toLowerCase();
+    const timeQuery = strVal(args.preferred_time).toLowerCase();
+
+    const [groups, enrollments, users] = await Promise.all([
+      sbOptionalGet(
+        'groups?is_active=eq.true&select=group_id,group_code,direction,level,main_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,max_students,max_capacity'
+      ),
+      sbOptionalGet('group_enrollments?select=group_id,student_id'),
+      sbOptionalGet('users?select=user_id,full_name'),
+    ]);
+
+    const userById = new Map<string, string>();
+    for (const u of users) userById.set(strVal(u.user_id), strVal(u.full_name));
+
+    const enrCount = new Map<string, number>();
+    for (const e of enrollments) {
+      const gid = strVal(e.group_id);
+      if (gid) enrCount.set(gid, (enrCount.get(gid) || 0) + 1);
+    }
+
+    const candidates = groups
+      .map((g) => {
+        const gid = strVal(g.group_id);
+        const maxCap = Math.max(1, Number(g.max_capacity ?? g.max_students ?? 14) || 14);
+        const enrolled = enrCount.get(gid) || 0;
+        const freeSeats = Math.max(0, maxCap - enrolled);
+        const start = strVal(g.lesson_start_time || '09:00').slice(0, 5);
+        const end = strVal(g.lesson_end_time || '10:30').slice(0, 5);
+        const startHour = Number(start.split(':')[0] || 9);
+        const hay = `${strVal(g.group_code)} ${strVal(g.direction)} ${strVal(g.level)}`.toLowerCase();
+
+        let score = freeSeats > 0 ? 10 : -50;
+        if (courseQuery && hay.includes(courseQuery)) score += 20;
+        if (timeQuery) {
+          if (timeQuery.includes('ertalab') && startHour < 12) score += 15;
+          else if ((timeQuery.includes('kunduz') || timeQuery.includes('tush')) && startHour >= 12 && startHour < 17) score += 15;
+          else if ((timeQuery.includes('kech') || timeQuery.includes('oqshom')) && startHour >= 17) score += 15;
+          else if (start.includes(timeQuery)) score += 20;
+        }
+
+        const schedLabel =
+          strVal(g.schedule_type).toLowerCase() === 'even'
+            ? 'Sesh-Pay-Shan'
+            : strVal(g.schedule_type).toLowerCase() === 'daily'
+              ? 'Har kuni'
+              : 'Dush-Chor-Jum';
+
+        return {
+          groupCode: strVal(g.group_code),
+          level: firstNonEmpty(g.level, g.direction),
+          roomNumber: firstNonEmpty(g.room_number, '1-xona'),
+          teacherName: userById.get(strVal(g.main_teacher_id)) || 'Belgilanmagan',
+          schedLabel,
+          timeRange: `${start}–${end}`,
+          enrolled,
+          maxCap,
+          freeSeats,
+          score,
+        };
+      })
+      .filter((g) => g.freeSeats > 0)
+      .sort((a, b) => b.score - a.score || b.freeSeats - a.freeSeats);
+
+    if (candidates.length === 0) {
+      return "Hozircha bo'sh o'rinli faol guruh topilmadi. Yangi guruh ochish yoki sig'imni tekshirish tavsiya etiladi.";
+    }
+
+    return [
+      `Bo'sh o'rinli mos guruhlar (${candidates.length} ta):`,
+      ...candidates.slice(0, 6).map(
+        (g, idx) =>
+          `${idx + 1}. ${g.groupCode}${g.level ? ` (${g.level})` : ''} · ${g.schedLabel} ${g.timeRange} · ${g.roomNumber} · Ustoz: ${g.teacherName} · Bo'sh o'rin: ${g.freeSeats} (${g.enrolled}/${g.maxCap})`
+      ),
+    ].join('\n');
+  }
+
+  if (toolName === 'get_today_schedule_and_rooms') {
+    const snap = await loadReceptionScheduleSnapshot(strVal(args.date) || undefined);
+    const liveLessons = snap.lessons.filter((l) => l.status === 'live');
+    const upcomingLessons = snap.lessons.filter((l) => l.status === 'upcoming');
+
+    const roomLines = snap.rooms.slice(0, 12).map((r) => {
+      if (!r.isOccupiedNow || !r.currentLesson) {
+        const nextInfo = r.nextLessonToday
+          ? `Keyingi: ${r.nextLessonToday.groupCode} (${r.nextLessonToday.startTime})`
+          : "Bugun boshqa dars yo'q";
+        return `- ${r.roomNumber}: Bo'sh · ${nextInfo}`;
+      }
+      const l = r.currentLesson;
+      const occupancy =
+        l.seatedNowCount !== null
+          ? `Xonada: ${l.seatedNowCount} / ${l.maxCapacity}`
+          : `Ro'yxatda: ${l.enrolledCount} / ${l.maxCapacity} (Davomat kutilmoqda)`;
+      return `- ${r.roomNumber}: Hozir darsda — ${l.groupCode} (${l.teacherName}, ${l.startTime}–${l.endTime}) · ${occupancy}`;
+    });
+
+    const lessonLines = snap.lessons.slice(0, 10).map((l) => {
+      const st = l.status === 'live' ? 'Jonli' : l.status === 'finished' ? 'Yakunlangan' : 'Kutilmoqda';
+      const occ =
+        l.seatedNowCount !== null
+          ? `${l.seatedNowCount}/${l.maxCapacity} qatnashdi`
+          : `${l.enrolledCount}/${l.maxCapacity} (Davomat kutilmoqda)`;
+      return `- ${l.startTime}–${l.endTime} · ${l.groupCode} (${l.roomNumber}, ${l.teacherName}) · ${st} · ${occ}`;
+    });
+
+    return [
+      `Sana: ${snap.date} · Jami darslar: ${snap.lessons.length} ta (Jonli: ${liveLessons.length}, Kutilayotgan: ${upcomingLessons.length})`,
+      '',
+      'Xonalar holati:',
+      ...(roomLines.length > 0 ? roomLines : ["- Faol xonalar topilmadi."]),
+      '',
+      'Darslar:',
+      ...(lessonLines.length > 0 ? lessonLines : ["- Bu sanada rejalashtirilgan dars yo'q."]),
+    ].join('\n');
+  }
+
+  if (toolName === 'log_lead_call_or_propose_trial') {
+    const actionType = strVal(args.action_type) === 'book_trial' ? 'book_trial' : 'log_call';
+    const q = strVal(args.lead_query).toLowerCase();
+    const leads = await sbOptionalGet('leads?select=id,full_name,phone,interested_course,stage&order=updated_at.desc&limit=150');
+    const match = leads.find((l) => {
+      const name = strVal(l.full_name).toLowerCase();
+      const phone = strVal(l.phone).toLowerCase();
+      return name.includes(q) || phone.includes(q) || strVal(l.id).toLowerCase() === q;
+    });
+    if (!match) {
+      return `"${args.lead_query}" bo'yicha lid topilmadi.`;
+    }
+    const leadId = strVal(match.id);
+    const leadName = firstNonEmpty(match.full_name, 'Mijoz');
+
+    if (actionType === 'book_trial') {
+      const trialDate = strVal(args.trial_date) || today;
+      const trialTime = strVal(args.trial_time) || '14:00';
+      let groupId: string | undefined;
+      let groupLabel = '';
+      if (strVal(args.group_code)) {
+        const gCodeQ = strVal(args.group_code).toLowerCase();
+        const groups = await sbOptionalGet('groups?is_active=eq.true&select=group_id,group_code');
+        const g = groups.find((x) => strVal(x.group_code).toLowerCase().includes(gCodeQ));
+        if (g) {
+          groupId = strVal(g.group_id);
+          groupLabel = strVal(g.group_code);
+        }
+      }
+      ctx.actionCard = {
+        type: 'book_lead_trial',
+        title: 'Lidni sinov darsiga yozish',
+        description: `${leadName} (${strVal(match.phone) || 'raqamsiz'}) · ${trialDate} ${trialTime}${groupLabel ? ` · ${groupLabel}` : ''}`,
+        endpoint: `/api/reception/leads/${encodeURIComponent(leadId)}/book-trial`,
+        method: 'POST',
+        payload: {
+          groupId,
+          trialDate,
+          trialTime,
+          note: strVal(args.answer_text),
+          sendSms: Boolean(strVal(match.phone)),
+        },
+        confirmLabel: 'Sinovga yozishni tasdiqlash',
+      };
+      return `${leadName} uchun sinov darsiga yozish kartasi tayyorlandi (${trialDate} ${trialTime}).`;
+    }
+
+    const outcome = strVal(args.outcome || 'answered');
+    const answerText = firstNonEmpty(args.answer_text, "Mijoz bilan bog'lanildi");
+    ctx.actionCard = {
+      type: 'log_lead_call',
+      title: "Lid qo'ng'iroq javobini saqlash",
+      description: `${leadName} · Natija: ${outcome} · "${answerText}"`,
+      endpoint: `/api/reception/leads/${encodeURIComponent(leadId)}/calls`,
+      method: 'POST',
+      payload: {
+        outcome,
+        answerText,
+        nextCallAt: nullIfEmpty(args.next_call_at),
+      },
+      confirmLabel: 'Javobni saqlash',
+    };
+    return `${leadName} uchun qo'ng'iroq javobini saqlash kartasi tayyorlandi.`;
   }
 
   return "Noma'lum amal.";
