@@ -71,7 +71,7 @@ function getPool(): Pool | null {
     max: 6,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 6_000,
-    ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    ssl: (isLocal || process.env.PGSSLMODE === "disable" || process.env.DATABASE_SSL === "false") ? undefined : { rejectUnauthorized: false },
   });
   sharedPool.on('error', (err) => {
     console.warn('[PG Fallback Pool Warning]:', err?.message || err);

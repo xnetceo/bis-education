@@ -6,6 +6,7 @@
  * Never exposes internal AI model names or database table names in public responses.
  */
 
+import { hasServerDatabaseWriteAccess as __bisHasDb } from './supabaseFallbackHelpers.ts';
 import type { Express, Request, Response } from 'express';
 import express from 'express';
 import fs from 'node:fs';
@@ -1967,7 +1968,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       });
     };
 
-    if (cfg.url && cfg.serviceKey) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       const qPrimary = await sbRest(
         cfg,
         'GET',
@@ -2019,7 +2020,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const cfg = deps.resolveSupabaseConfig();
     let persistedRemote = false;
 
-    if (cfg.url && cfg.serviceKey) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       // 1. Primary table from migration 015: library_book_comments
       const primaryRecord = {
         id: commentId,
@@ -2148,7 +2149,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     });
 
     // Sync canonical unit string back to groups table in Supabase so Home/Journal/Homework/Darslarim match 100%
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const mergedArr = Array.isArray(progress.merged_units) ? progress.merged_units : [];
       const canonicalUnitCode =
         mergedArr.length > 1
@@ -2384,7 +2385,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let persistedToSupabase = false;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const bIns = await sbRest(cfg, 'POST', 'library_books', bookRecord, 'return=representation');
       if (bIns.ok) {
         persistedToSupabase = true;
@@ -2779,7 +2780,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let persistedToSupabase = false;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const bIns = await sbRest(cfg, 'POST', 'library_books', bookRecord, 'return=representation');
       if (bIns.ok) {
         persistedToSupabase = true;
@@ -3056,7 +3057,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const cfg = deps.resolveSupabaseConfig();
     let matchedBook: any = null;
 
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const bRes = await sbRest(
         cfg,
         'GET',
@@ -3142,7 +3143,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     };
 
     let copiedKitsCount = 0;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const ins = await sbRest(cfg, 'POST', 'library_books', clonedRecord, 'return=representation');
       if (!ins.ok && !isMissingTableError(ins)) {
         const { analysis_json: _omit, ...minRec } = clonedRecord;
@@ -3220,7 +3221,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let filePath = '';
     let r2KeyCandidate = '';
 
-    if (cfg.url && cfg.serviceKey && isUuid(bookId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(bookId)) {
       const existing = await sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(bookId)}&limit=1`);
       const row = existing.ok && Array.isArray(existing.data) ? existing.data[0] : null;
       if (row) {
@@ -3262,7 +3263,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       const targetKey = r2KeyCandidate || extractR2KeyFromReference(filePath);
       if (targetKey) {
         let stillReferencedElsewhere = false;
-        if (cfg.url && cfg.serviceKey) {
+        if ((__bisHasDb() || (cfg.url && cfg.serviceKey))) {
           const refs = await sbRest(
             cfg,
             'GET',
@@ -3454,7 +3455,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let sourceBook: any = null;
-    if (isUuid(sourceBookId) && cfg.url && cfg.serviceKey) {
+    if (isUuid(sourceBookId) && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       const bRes = await sbRest(cfg, 'GET', `library_books?id=eq.${encodeURIComponent(sourceBookId)}&limit=1`);
       if (bRes.ok && Array.isArray(bRes.data) && bRes.data[0]) {
         sourceBook = bRes.data[0];
@@ -3529,7 +3530,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     };
 
     let persistedToSupabase = false;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const ins = await sbRest(cfg, 'POST', 'library_books', clonedRecord, 'return=representation');
       if (ins.ok) {
         persistedToSupabase = true;
@@ -3936,7 +3937,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     });
 
     const totalUnits = builtKits.length;
-    if (cfg.url && cfg.serviceKey && isUuid(bookId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(bookId)) {
       await sbRest(
         cfg,
         'DELETE',
@@ -4135,7 +4136,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let savedToSupabase = false;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId) && isUuid(String(bookId))) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId) && isUuid(String(bookId))) {
       const delFilter = [
         `book_id=eq.${encodeURIComponent(String(bookId))}`,
         `teacher_id=eq.${encodeURIComponent(teacherId)}`,
@@ -4275,7 +4276,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let unitKitPageStart: number | null = pStart;
     let unitKitPageEnd: number | null = pEnd;
 
-    if (bookId && cfg.url && cfg.serviceKey && isUuid(teacherId) && isUuid(String(bookId))) {
+    if (bookId && (__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId) && isUuid(String(bookId))) {
       // Look up exact page_start..page_end for unitNum from book_unit_kits so AI never leaks another unit's pages
       if (!isPagesScope && unitNum !== null && Number.isFinite(unitNum)) {
         const kitRes = await sbRest(
@@ -4840,7 +4841,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     if (bookId && enrichedPageText.length < 200) {
       const cfg = deps.resolveSupabaseConfig();
       const teacherId = resolveTeacherUuid(user);
-      if (cfg.url && cfg.serviceKey) {
+      if ((__bisHasDb() || (cfg.url && cfg.serviceKey))) {
         const qChunks = await sbRest(
           cfg,
           'GET',
@@ -4990,7 +4991,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let saved = false;
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       let ins = await sbRest(cfg, 'POST', 'homework_assignments', fullRecord, 'return=representation');
       // Adaptive column strip if migration 015 hasn't been applied to the remote DB yet
       if (!ins.ok && (ins.status === 400 || String(ins.errText || '').includes('column'))) {
@@ -5039,7 +5040,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const cfg = deps.resolveSupabaseConfig();
 
     const byId = new Map<string, any>();
-    if (cfg.url && cfg.serviceKey && isUuid(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(teacherId)) {
       const filters = [`teacher_id=eq.${encodeURIComponent(teacherId)}`, 'order=created_at.desc', 'limit=100'];
       if (groupId) filters.push(`group_id=eq.${encodeURIComponent(groupId)}`);
       const qRes = await sbRest(cfg, 'GET', `homework_assignments?${filters.join('&')}`);
@@ -5098,7 +5099,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         }
       };
 
-      if (cfg.url && cfg.serviceKey) {
+      if ((__bisHasDb() || (cfg.url && cfg.serviceKey))) {
         const inExpr = assignmentIds.slice(0, 60).map((id) => encodeURIComponent(id)).join(',');
         const qSubs = await sbRest(
           cfg,
@@ -5225,7 +5226,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
 
     const cfg = deps.resolveSupabaseConfig();
     let saved = false;
-    if (cfg.url && cfg.serviceKey && isUuid(targetAssignmentId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(targetAssignmentId)) {
       const ins = await sbRest(cfg, 'POST', 'homework_submissions', record, 'return=representation');
       if (ins.ok) {
         saved = true;
@@ -5248,7 +5249,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
         let targetTeacherId = '';
         let assignTitle = 'Uyga vazifa';
         let assignGroupId = '';
-        if (cfg.url && cfg.serviceKey && isUuid(targetAssignmentId)) {
+        if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(targetAssignmentId)) {
           const aRes = await sbRest(
             cfg,
             'GET',
@@ -5297,7 +5298,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     let submission: any = null;
     let assignment: any = null;
 
-    if (cfg.url && cfg.serviceKey && isUuid(submissionId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(submissionId)) {
       const subRes = await sbRest(
         cfg,
         'GET',
@@ -5447,7 +5448,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     };
 
     let persisted = false;
-    if (cfg.url && cfg.serviceKey && isUuid(submission.id)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(submission.id)) {
       const ins = await sbRest(cfg, 'POST', 'homework_ai_reviews', reviewRecord, 'return=representation');
       if (ins.ok) {
         persisted = true;

@@ -1447,6 +1447,8 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     const mid = strVal(m.material_id);
     const { desc, meta } = decodeLibraryMeta(strVal(m.description_text));
     const authorUUID = strVal(m.author_user_id);
+    const callerLibRole = strVal(userMap.get(currentTeacherUUID)?.role).toLowerCase();
+    const isPrivilegedLibAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(callerLibRole);
     const isOwner = Boolean(currentTeacherUUID && authorUUID === currentTeacherUUID);
     return {
       id: mid,
@@ -1460,7 +1462,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       uploadedBy: authorUUID,
       isOwner,
       is_owner: isOwner,
-      canDelete: isOwner,
+      canDelete: isOwner || isPrivilegedLibAdmin,
       duration: firstNonEmpty(m.duration_label, 'PDF'),
       pagesCount: numVal(m.pages_count, 1),
       desc,

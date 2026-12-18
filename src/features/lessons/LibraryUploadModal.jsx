@@ -322,6 +322,16 @@ export default function LibraryUploadModal({
 
   const handleUploadAsset = async (kind, file) => {
     if (!file) return;
+    const _lowerName = String(file.name || '').toLowerCase();
+    const _lowerMime = String(file.type || '').toLowerCase();
+    if (kind === 'book' && (_lowerMime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|svg|heic)$/.test(_lowerName))) {
+      setInlineError("Kitob bo'limiga rasm yuklab bo'lmaydi. Faqat PDF, EPUB, DOCX yoki PPTX fayl tanlang.");
+      return;
+    }
+    if (kind === 'video' && !(_lowerMime.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/.test(_lowerName))) {
+      setInlineError("Video bo'limiga faqat video fayl (MP4, WebM, MOV) yuklash mumkin.");
+      return;
+    }
     setInlineError('');
     const stateKey = kind === 'test' ? 'testPdf' : kind;
 
@@ -430,6 +440,12 @@ export default function LibraryUploadModal({
 
   const handleCoverUpload = async (file) => {
     if (!file) return;
+    const _coverName = String(file.name || '').toLowerCase();
+    const _coverMime = String(file.type || '').toLowerCase();
+    if (!(_coverMime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/.test(_coverName))) {
+      setInlineError("Muqova uchun faqat rasm (PNG, JPG, WebP) yuklash mumkin.");
+      return;
+    }
     setInlineError('');
     setUploadingState((prev) => ({ ...prev, cover: true }));
     try {
@@ -770,7 +786,7 @@ export default function LibraryUploadModal({
         <input
           ref={bookFileRef}
           type="file"
-          accept=".pdf,.docx,.doc,.pptx,.txt,.md,.epub,.png,.jpg,.jpeg,.webp"
+          accept=".pdf,.docx,.doc,.pptx,.txt,.md,.epub"
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];

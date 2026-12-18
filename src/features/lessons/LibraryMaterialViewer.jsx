@@ -102,7 +102,7 @@ export default function LibraryMaterialViewer({
     }
 
     let cancelled = false;
-    if (item?.id && item?.fileUrl && String(item.fileUrl).includes('/storage/v1/object/')) {
+    if (item?.id && item?.fileUrl && (!/^https?:\/\//i.test(String(item.fileUrl)) || String(item.fileUrl).includes('/storage/v1/object/') || String(item.fileUrl).includes('r2.cloudflarestorage.com'))) {
       getMaterialAccessUrl(item.id, 'read').then((url) => {
         if (!cancelled && url) setSignedReadUrl(url);
       });

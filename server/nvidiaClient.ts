@@ -1012,6 +1012,126 @@ export function detectDeterministicRefusal(prompt: string, role = 'teacher'): st
   return null;
 }
 
+
+// === MULTI-PROVIDER AUTO-FAILOVER ROUTER (ExpLabs Luna -> Groq -> Existing NVIDIA NIM) ===
+const __bisAiCooldownUntil = new Map<string, number>();
+
+function __isModelCoolingDown(key: string): boolean {
+  const until = __bisAiCooldownUntil.get(key) || 0;
+  return Date.now() < until;
+}
+
+function __markModelCooldown(key: string, status: number): void {
+  const ms = status === 402 ? 15 * 60_000 : status === 429 ? 3 * 60_000 : 45_000;
+  __bisAiCooldownUntil.set(key, Date.now() + ms);
+}
+
+function __hasVisionPayload(messages: Array<{ content: any }>): boolean {
+  return messages.some(
+    (m) => Array.isArray(m.content) && m.content.some((part: any) => part?.type === 'image_url')
+  );
+}
+
+async function __tryExternalAiProviders(params: {
+  task: 'chat' | 'reasoning' | 'fast_router' | 'omni_audio';
+  messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: any; tool_call_id?: string; tool_calls?: any[] }>;
+  maxTokens?: number;
+  temperature?: number;
+  tools?: any[];
+}): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[] } | null> {
+  const expKey = String(process.env.EXPLABS_API_KEY || '').trim();
+  const expBase = String(process.env.EXPLABS_BASE_URL || 'https://api.experientiallabs.ai/v1').replace(/\/+$/, '');
+  const groqKey = String(process.env.GROQ_API_KEY || '').trim();
+  const groqBase = 'https://api.groq.com/openai/v1';
+
+  const hasTools = Boolean(params.tools && params.tools.length > 0);
+  const isVision = __hasVisionPayload(params.messages);
+  const isHard = hasTools || params.task === 'reasoning';
+
+  type Candidate = { id: string; baseUrl: string; apiKey: string; model: string; timeoutMs: number };
+  const candidates: Candidate[] = [];
+
+  if (isVision) {
+    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 22000 });
+  } else if (isHard) {
+    // Agent, Reception, tugma bosish va murakkab tahlil -> eng kuchli tool-calling modellari
+    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 20000 });
+    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
+    if (expKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: expBase, apiKey: expKey, model: 'deepseek-flash-latest:free', timeoutMs: 18000 });
+    if (groqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: groqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 14000 });
+  } else {
+    // Oddiy tezkor savollar va o'quvchilar AI -> tez + limiti keng modellar
+    if (groqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: groqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 12000 });
+    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-20b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-20b', timeoutMs: 12000 });
+    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 18000 });
+    if (expKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: expBase, apiKey: expKey, model: 'deepseek-flash-latest:free', timeoutMs: 16000 });
+    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
+  }
+
+  for (const c of candidates) {
+    if (__isModelCoolingDown(c.id)) continue;
+    const reqPayload: Record<string, any> = {
+      model: c.model,
+      messages: params.messages,
+      max_tokens: params.maxTokens ?? (params.task === 'reasoning' ? 1500 : 850),
+      temperature: params.temperature ?? 0.2,
+      stream: false,
+    };
+    if (hasTools) {
+      reqPayload.tools = params.tools;
+      reqPayload.tool_choice = 'auto';
+    }
+    try {
+      let resp = await fetch(`${c.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${c.apiKey}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(reqPayload),
+        signal: AbortSignal.timeout(c.timeoutMs),
+      });
+      if ((resp.status === 400 || resp.status === 422) && reqPayload.tools) {
+        delete reqPayload.tools;
+        delete reqPayload.tool_choice;
+        resp = await fetch(`${c.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${c.apiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(reqPayload),
+          signal: AbortSignal.timeout(c.timeoutMs),
+        });
+      }
+      if (resp.ok) {
+        const data: any = await resp.json().catch(() => ({}));
+        const msg = data?.choices?.[0]?.message;
+        if (!msg) continue;
+        const parsedToolCalls = parseToolCallsFromMessage(msg);
+        if (parsedToolCalls.length > 0) {
+          return { text: '', message: msg, parsedToolCalls };
+        }
+        const rawContent = Array.isArray(msg.content)
+          ? msg.content.map((part: any) => part?.text || '').join('')
+          : String(msg.content || '');
+        const clean = sanitizeUzbekAiReply(rawContent);
+        if (clean) return { text: clean, message: msg, parsedToolCalls: [] };
+      } else if (resp.status === 429 || resp.status === 402 || resp.status >= 500) {
+        __markModelCooldown(c.id, resp.status);
+        console.warn(`[AI Router] ${c.id} HTTP ${resp.status} -> keyingi modelga o'tilmoqda`);
+      } else if (resp.status === 401 || resp.status === 403) {
+        __markModelCooldown(c.id, 402);
+      }
+    } catch {
+      __markModelCooldown(c.id, 503);
+    }
+  }
+  return null;
+}
+
 export async function callNvidiaChat(params: {
   task: 'chat' | 'reasoning' | 'fast_router' | 'omni_audio';
   messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: any; tool_call_id?: string; tool_calls?: any[] }>;
@@ -1019,6 +1139,9 @@ export async function callNvidiaChat(params: {
   temperature?: number;
   tools?: any[];
 }): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[] } | null> {
+  const extResp = await __tryExternalAiProviders(params);
+  if (extResp) return extResp;
+
   const apiKey = getNvidiaApiKey();
   if (!apiKey) return null;
 

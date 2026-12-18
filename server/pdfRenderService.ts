@@ -17,6 +17,7 @@
  *    `server/bookPageAiRoutes.ts` (live open-page context + scanned OCR fallback).
  */
 
+import { hasServerDatabaseWriteAccess as __bisHasDb } from './supabaseFallbackHelpers.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -516,7 +517,7 @@ export async function resolveBookPdfLocalFile(params: {
   let bookTitle = safeBookId;
   let totalPagesHint: number | undefined;
 
-  if (UUID_RE.test(safeBookId) && cfg.url && cfg.serviceKey) {
+  if (UUID_RE.test(safeBookId) && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
     const [matRows, bookRows] = await Promise.all([
       sbRestGet(cfg, `library_materials?material_id=eq.${encodeURIComponent(safeBookId)}&limit=1`),
       sbRestGet(cfg, `library_books?id=eq.${encodeURIComponent(safeBookId)}&limit=1`),
@@ -1079,7 +1080,7 @@ async function resolvePdfStreamSource(params: {
 
   // 2) Lookup DB / local store metadata if no explicit storagePath was provided
   if (!storagePath && safeBookId) {
-    if (UUID_RE.test(safeBookId) && cfg.url && cfg.serviceKey) {
+    if (UUID_RE.test(safeBookId) && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       const [matRows, bookRows] = await Promise.all([
         sbRestGet(cfg, `library_materials?material_id=eq.${encodeURIComponent(safeBookId)}&limit=1`),
         sbRestGet(cfg, `library_books?id=eq.${encodeURIComponent(safeBookId)}&limit=1`),

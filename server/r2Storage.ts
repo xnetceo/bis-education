@@ -516,10 +516,7 @@ export async function uploadExactDedupBufferToR2(opts: {
   }
 }
 
-export async function getR2PresignedUrl(
-  storagePath: string,
-  expiresInSeconds = 3600
-): Promise<string | null> {
+export async function getR2PresignedUrl(storagePath: string, expiresInSeconds = 14400, downloadFileName?: string): Promise<string | null> {
   const cfg = getR2Config();
   const client = getR2Client(cfg);
   if (!client) return null;

@@ -54,7 +54,7 @@ export default function ReceptionGroupsPage() {
   const { toast } = useToast();
   const navigate = useNavigate();
   const outlet = useOutletContext() || {};
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [groups, setGroups] = useState([]);
   const [teachers, setTeachers] = useState([]);
@@ -112,6 +112,15 @@ export default function ReceptionGroupsPage() {
   useEffect(() => {
     loadData();
   }, [loadData, outlet.refreshTick]);
+
+  const closeGroupDrawer = useCallback(() => {
+    setSelectedGroup(null);
+    if (searchParams.get('group')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('group');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const openGroupDrawer = useCallback(async (g) => {
     setSelectedGroup(g);
@@ -200,7 +209,7 @@ export default function ReceptionGroupsPage() {
     try {
       await receptionApi.deleteGroup(deleteTarget.id);
       toast.success(`${deleteTarget.groupCode} o'chirildi`, { force: true });
-      if (selectedGroup?.id === deleteTarget.id) setSelectedGroup(null);
+      if (selectedGroup?.id === deleteTarget.id) closeGroupDrawer();
       setDeleteTarget(null);
       await loadData();
       outlet.triggerRefresh?.();
@@ -470,7 +479,7 @@ export default function ReceptionGroupsPage() {
         <div
           className="fixed inset-0 z-[320] bg-black/55 flex justify-end"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setSelectedGroup(null);
+            if (e.target === e.currentTarget) closeGroupDrawer();
           }}
         >
           <aside className="w-full max-w-lg h-full p-5 overflow-y-auto space-y-5" style={cardStyle}>
@@ -496,7 +505,7 @@ export default function ReceptionGroupsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedGroup(null)}
+                onClick={closeGroupDrawer}
                 className="w-8 h-8 rounded-lg flex items-center justify-center"
                 aria-label="Yopish"
               >

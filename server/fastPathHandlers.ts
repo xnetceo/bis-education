@@ -1,3 +1,4 @@
+import { hasServerDatabaseWriteAccess as __bisHasDb } from './supabaseFallbackHelpers.ts';
 import type { Express, Request, Response } from 'express';
 import express from 'express';
 import {
@@ -261,7 +262,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
   // =========================================================================
   app.post('/api/groups', express.json({ limit: '1mb' }), async (req: Request, res: Response, next) => {
     const cfg = deps.resolveSupabaseConfig();
-    if (!cfg.url || !cfg.serviceKey) return next();
+    if (!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) return next();
 
     const authHeader = String(req.headers.authorization || '');
     const user = await deps.verifyBearerWithGo(authHeader);
@@ -521,7 +522,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
   // =========================================================================
   app.get('/api/chat/:chatKey/messages', async (req: Request, res: Response) => {
     const cfg = deps.resolveSupabaseConfig();
-    if (!cfg.url || !cfg.serviceKey) {
+    if (!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) {
       res.status(503).json({ ok: false, error: "Ma'lumotlar bazasi ulanishi sozlanmagan" });
       return;
     }
@@ -789,7 +790,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
   // =========================================================================
   app.post('/api/chat/:chatKey/messages', express.json({ limit: '2mb' }), async (req: Request, res: Response) => {
     const cfg = deps.resolveSupabaseConfig();
-    if (!cfg.url || !cfg.serviceKey) {
+    if (!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) {
       console.error('[ChatFastPath] Supabase configuration missing during POST /api/chat/:chatKey/messages');
       res.status(503).json({
         ok: false,
@@ -1339,7 +1340,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
   // =========================================================================
   app.post('/api/library/materials', express.json({ limit: '5mb' }), async (req: Request, res: Response, next) => {
     const cfg = deps.resolveSupabaseConfig();
-    if (!cfg.url || !cfg.serviceKey) return next();
+    if (!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) return next();
 
     const authHeader = String(req.headers.authorization || '');
     const user = await deps.verifyBearerWithGo(authHeader);
@@ -1446,7 +1447,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
   // =========================================================================
   app.delete('/api/library/materials/:id', async (req: Request, res: Response, next) => {
     const cfg = deps.resolveSupabaseConfig();
-    if (!cfg.url || !cfg.serviceKey) return next();
+    if (!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) return next();
 
     const authHeader = String(req.headers.authorization || '');
     const user = await deps.verifyBearerWithGo(authHeader);
@@ -1476,7 +1477,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
 
       const ownerUuid = String(row.author_user_id || '').trim();
       const callerUuid = String(user.uuid || user.user_id || '').trim();
-      const canDelete = !ownerUuid || ownerUuid === callerUuid || isPrivilegedAdmin(user);
+      const canDelete = (Boolean(ownerUuid) && ownerUuid === callerUuid) || isPrivilegedAdmin(user);
 
       if (!canDelete) {
         res.status(403).json({
@@ -1567,28 +1568,53 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       : 'read';
     const cfg = deps.resolveSupabaseConfig();
 
-    if (!cfg.url || !cfg.serviceKey || !materialId) {
+    if ((!__bisHasDb() && (!cfg.url || !cfg.serviceKey)) || !materialId) {
       res.status(404).json({ ok: false, error: 'Material topilmadi' });
       return;
     }
 
     try {
-      const lookup = await sbRest(
+      let lookup = await sbRest(
         cfg,
         'GET',
         `library_materials?material_id=eq.${encodeURIComponent(materialId)}&select=material_id,title,file_url&limit=1`
       );
-      const row = Array.isArray(lookup.data) ? lookup.data[0] : null;
+      let row = Array.isArray(lookup.data) ? lookup.data[0] : null;
+      if (!row || !row.file_url) {
+        const bkLookup = await sbRest(
+          cfg,
+          'GET',
+          `library_books?id=eq.${encodeURIComponent(materialId)}&select=id,title,file_path&limit=1`
+        );
+        const bk = Array.isArray(bkLookup.data) ? bkLookup.data[0] : null;
+        if (bk && bk.file_path) row = { title: bk.title, file_url: bk.file_path };
+      }
+      if (!row || !row.file_url) {
+        const catLookup = await sbRest(
+          cfg,
+          'GET',
+          `catalog_books?slug=eq.${encodeURIComponent(materialId)}&select=slug,title,r2_key&limit=1`
+        );
+        const cb = Array.isArray(catLookup.data) ? catLookup.data[0] : null;
+        if (cb && cb.r2_key) row = { title: cb.title, file_url: cb.r2_key };
+      }
       if (!row || !row.file_url) {
         res.status(404).json({ ok: false, error: 'Material fayli topilmadi' });
         return;
       }
 
-      const rawUrl = String(row.file_url);
+      const rawUrl = String(row.file_url).trim();
       if (isR2Configured()) {
-        const r2Check = validateR2StoragePath(rawUrl);
-        if (r2Check.valid && r2Check.normalizedPath) {
-          const r2Signed = await getR2PresignedUrl(r2Check.normalizedPath, 14400);
+        const cleanKey = rawUrl.replace(/^r2:\/\//i, '').replace(/^\/+/, '');
+        const r2Check = validateR2StoragePath(cleanKey);
+        const targetKey = r2Check.valid && r2Check.normalizedPath
+          ? r2Check.normalizedPath
+          : (/^(catalog-books|library-books|bis-library|chat-media|uploads)\//i.test(cleanKey) ? cleanKey : '');
+        if (targetKey) {
+          const safeDl = mode === 'download'
+            ? String(row.title || 'material').replace(/[^a-zA-Z0-9._ -]/g, '_') + (targetKey.match(/\.[a-z0-9]{2,5}$/i)?.[0] || '.pdf')
+            : undefined;
+          const r2Signed = await getR2PresignedUrl(targetKey, 14400, safeDl);
           if (r2Signed) {
             res.json({ ok: true, url: r2Signed, mode, expiresInSeconds: 14400 });
             return;
@@ -1680,7 +1706,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     let savedRow: StoredFeedbackRow | null = null;
     let storage: 'supabase' | 'local' = 'local';
 
-    if (cfg.url && cfg.serviceKey && isUUID(userId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUUID(userId)) {
       try {
         // Check existing feedback for same user + message_key (for like/dislike toggles & inline comment updates)
         let existingId = '';
@@ -1801,7 +1827,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     let rows: any[] = [];
     let storage: 'supabase' | 'local' = 'local';
 
-    if (cfg.url && cfg.serviceKey) {
+    if (__bisHasDb() || (cfg.url && cfg.serviceKey)) {
       try {
         const filters: string[] = ['select=*', 'order=created_at.desc', `limit=${limit}`];
         if (!isAdmin && isUUID(userId)) {
@@ -2218,7 +2244,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     // Merge legacy ai_conversations rows if any exist and are not already in teacher_chat_sessions
-    if (cfg.url && cfg.serviceKey && isUUID(teacherId)) {
+    if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUUID(teacherId)) {
       const legacyRes = await sbDirectRest(
         'GET',
         `ai_conversations?teacher_id=eq.${encodeURIComponent(teacherId)}&order=updated_at.desc&limit=30`

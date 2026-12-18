@@ -5263,10 +5263,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
-      const [libraryBooks, groups, unitProgressRows] = await Promise.all([
+      const [libraryBooks, groups, unitProgressRows, libraryMaterials] = await Promise.all([
         sbOptionalGet('library_books?select=*&order=created_at.desc&limit=400'),
         sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,current_unit_code,is_active'),
         sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
+        sbOptionalGet('library_materials?select=*&order=created_at.desc&limit=400'),
       ]);
 
       const groupById = new Map<string, any>();
@@ -5352,11 +5353,28 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         };
       });
 
+      const materialItems = (libraryMaterials || []).map((m: any) => ({
+        id: strVal(m.material_id),
+        source: 'library_material',
+        kind: firstNonEmpty(m.kind, 'book'),
+        title: strVal(m.title),
+        level: firstNonEmpty(m.level_label, 'Kutubxona'),
+        authorName: firstNonEmpty(m.author_name, 'Ustoz'),
+        totalUnits: numVal(m.pages_count, 1) || 1,
+        filePath: strVal(m.file_url),
+        coverUrl: strVal(m.cover_url),
+        isCenterBook: strVal(m.source_type) === 'center',
+        bookCategory: 'library',
+        createdAt: strVal(m.created_at),
+        assignedGroups: [],
+      }));
+
       return res.json({
         ok: true,
-        uploadedBooks: uploadedItems,
+        uploadedBooks: [...uploadedItems, ...materialItems],
         catalogBooks: catalogItems,
-        items: [...uploadedItems, ...catalogItems],
+        libraryMaterials: materialItems,
+        items: [...uploadedItems, ...materialItems, ...catalogItems],
       });
     } catch (err: any) {
       console.error('[GET /api/reception/library]:', err?.message || err);

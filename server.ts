@@ -49,6 +49,7 @@ import { registerFastPathRoutes } from './server/fastPathHandlers.ts';
 import { registerRagAndHomeworkRoutes } from './server/ragRoutes.ts';
 import { registerReceptionRoutes } from './server/receptionRoutes.ts';
 import { registerReceptionAiRoutes } from './server/receptionAiRoutes.ts';
+import { registerLeadsRoutes } from './server/leadsRoutes.ts';
 import { registerStudentPortalRoutes } from './server/studentPortalRoutes.ts';
 import { registerStudentAiRoutes } from './server/studentAiRoutes.ts';
 import { registerStudentWhiteboardAiRoutes } from './server/studentWhiteboardAiRoutes.ts';
@@ -1582,7 +1583,7 @@ async function startServer() {
                 : shouldUseReasoningTask(effectivePrompt, mode)
                   ? 'reasoning'
                   : 'chat';
-            const tools = needsGlobalAgentTools ? getBisToolDefinitions() : undefined;
+            const tools = (needsGlobalAgentTools || (adaptiveMode !== 'casual_short' && canonicalRole !== 'student')) ? getBisToolDefinitions() : undefined;
 
             const loopResult = await runNvidiaToolLoop({
               task,
@@ -1590,7 +1591,7 @@ async function startServer() {
               maxTokens: adaptiveMode === 'casual_short' ? 260 : task === 'reasoning' ? 1400 : 950,
               temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
               tools,
-              maxRounds: needsGlobalAgentTools ? 5 : 1,
+              maxRounds: tools ? 5 : 1,
               onExecuteTool: async (tc) => {
                 const execRes = await executeGlobalChatTool(tc, {
                   teacherId: teacherUuid,
@@ -2071,6 +2072,7 @@ async function startServer() {
   // Register Reception Portal, Blue Reception AI Copilot, Student Portal, and Support Teacher routes
   registerReceptionRoutes(app, { verifyBearerWithGo });
   registerReceptionAiRoutes(app, { verifyBearerWithGo });
+  registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
   registerStudentAiRoutes(app, { verifyBearerWithGo });
   registerStudentWhiteboardAiRoutes(app, { verifyBearerWithGo });
