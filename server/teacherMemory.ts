@@ -7,6 +7,7 @@
  * if migration 011 tables are not yet applied in the connected project.
  */
 
+import { hasServerDatabaseWriteAccess as __bisHasDb } from './supabaseFallbackHelpers.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -174,7 +175,7 @@ export async function loadTeacherMemoryContext(
   let facts: TeacherMemoryFact[] = [];
   let recentMessages: Array<{ role: 'user' | 'assistant'; content: string }> = [];
 
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const encTid = encodeURIComponent(tid);
     const [factsRes, msgsRes] = await Promise.all([
       sbRest(
@@ -254,7 +255,7 @@ export async function persistTeacherChatTurn(
   const assistantMsgId = crypto.randomUUID();
   let persistedDb = false;
 
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const sessCheck = await sbRest(
       cfg,
       'GET',
@@ -309,6 +310,11 @@ export async function persistTeacherChatTurn(
             teacher_id: tid,
             role: 'assistant',
             content: params.assistantText.slice(0, 12000),
+            metadata_json: {
+              thinkingSteps: Array.isArray(params.thinkingSteps) ? params.thinkingSteps : [],
+              actionsExecuted: Array.isArray(params.actionsExecuted) ? params.actionsExecuted : [],
+              sources: Array.isArray(params.sources) ? params.sources : [],
+            },
             created_at: assistantIso,
           },
         ],
@@ -397,7 +403,7 @@ export async function listTeacherChatSessions(
 
   const sessionsMap = new Map<string, TeacherChatSessionDTO>();
 
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const encTid = encodeURIComponent(tid);
     const [sessRes, msgRes] = await Promise.all([
       sbRest(
@@ -408,7 +414,7 @@ export async function listTeacherChatSessions(
       sbRest(
         cfg,
         'GET',
-        `teacher_chat_messages?teacher_id=eq.${encTid}&order=created_at.asc&limit=500`
+        `teacher_chat_messages?teacher_id=eq.${encTid}&order=created_at.desc&limit=500`
       ),
     ]);
 
@@ -427,24 +433,38 @@ export async function listTeacherChatSessions(
         });
       }
       if (msgRes.ok && Array.isArray(msgRes.data)) {
-        for (const m of msgRes.data) {
+        const orderedMsgs = [...msgRes.data].reverse();
+        for (const m of orderedMsgs) {
           const sid = String(m.session_id || '');
           const bucket = sessionsMap.get(sid);
           if (!bucket) continue;
           const content = String(m.content || '');
-          const meta =
+          const dbMeta = m.metadata_json && typeof m.metadata_json === 'object' ? m.metadata_json : {};
+          const localMeta =
             m.role === 'assistant'
               ? localMetaBySessionAndText.get(`${sid}::${content.slice(0, 120)}`)
               : undefined;
+          const thinkingSteps =
+            Array.isArray(dbMeta.thinkingSteps) && dbMeta.thinkingSteps.length > 0
+              ? dbMeta.thinkingSteps
+              : localMeta?.thinkingSteps;
+          const actionsExecuted =
+            Array.isArray(dbMeta.actionsExecuted) && dbMeta.actionsExecuted.length > 0
+              ? dbMeta.actionsExecuted
+              : localMeta?.actionsExecuted;
+          const sources =
+            Array.isArray(dbMeta.sources) && dbMeta.sources.length > 0
+              ? dbMeta.sources
+              : localMeta?.sources;
           bucket.messages.push({
             id: String(m.id || crypto.randomUUID()),
             role: m.role === 'assistant' ? 'assistant' : 'user',
             text: content,
             content,
-            thinkingSteps: meta?.thinkingSteps,
-            durationSec: meta?.durationSec,
-            actionsExecuted: meta?.actionsExecuted,
-            sources: meta?.sources,
+            thinkingSteps,
+            durationSec: localMeta?.durationSec,
+            actionsExecuted,
+            sources,
             createdAt: String(m.created_at || ''),
           });
         }
@@ -502,7 +522,7 @@ export async function renameTeacherChatSession(
   if (!tid || !sid || !cleanTitle) return false;
 
   const nowIso = getTashkentNow().iso;
-  if (cfg.url && cfg.serviceKey && isUuid(tid) && isUuid(sid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid) && isUuid(sid)) {
     await sbRest(
       cfg,
       'PATCH',
@@ -531,7 +551,7 @@ export async function deleteTeacherChatSession(
   const sid = String(sessionId || '').trim();
   if (!tid || !sid) return false;
 
-  if (cfg.url && cfg.serviceKey && isUuid(tid) && isUuid(sid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid) && isUuid(sid)) {
     await sbRest(
       cfg,
       'DELETE',
@@ -640,7 +660,7 @@ export function extractAndSaveTeacherMemoryAsync(
       if (toInsert.length === 0) return;
 
       let persisted = false;
-      if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+      if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
         const ins = await sbRest(cfg, 'POST', 'teacher_memory_facts', toInsert, 'return=minimal');
         persisted = ins.ok;
       }
@@ -667,7 +687,7 @@ export async function getGroupUnitProgress(
   const store = readLocalMemoryStore();
   const localFound = store.progress.find((p) => p.teacher_id === tid && p.group_id === gid);
 
-  if (cfg.url && cfg.serviceKey && isUuid(tid) && gid) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid) && gid) {
     const res = await sbRest(
       cfg,
       'GET',
@@ -727,7 +747,7 @@ export async function listAllGroupUnitProgress(
   for (const lp of store.progress.filter((p) => p.teacher_id === tid)) {
     if (lp.group_id) byGroup.set(lp.group_id, lp);
   }
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const res = await sbRest(
       cfg,
       'GET',
@@ -853,7 +873,7 @@ export async function upsertGroupUnitProgress(
       : cleanExtraUnits;
 
   let savedDb = false;
-  if (cfg.url && cfg.serviceKey && isUuid(tid) && gid) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid) && gid) {
     const existing = await sbRest(
       cfg,
       'GET',
@@ -994,7 +1014,7 @@ export async function saveAiFeedbackLesson(
   };
 
   let savedDb = false;
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const ins = await sbRest(
       cfg,
       'POST',
@@ -1034,7 +1054,7 @@ export async function loadAiFeedbackLessons(
   if (!tid) return [];
 
   let rows: AiFeedbackLesson[] = [];
-  if (cfg.url && cfg.serviceKey && isUuid(tid)) {
+  if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUuid(tid)) {
     const res = await sbRest(
       cfg,
       'GET',

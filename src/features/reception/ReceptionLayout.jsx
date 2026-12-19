@@ -26,6 +26,7 @@ import {
   Clock,
   Inbox,
   Plug,
+  Activity,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import { useTheme } from '../../shared/hooks/useTheme';
@@ -38,6 +39,8 @@ import { usePlatform } from '../platform/PlatformContext';
 import receptionApi from '../../services/receptionApi';
 import { socketService } from '../../services/socket';
 import { stripRoleParentheses } from '../../shared/utils/validation';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
+import AiAgentCursor from '../../shared/components/ai/AiAgentCursor';
 import ReceptionAiPanel from './ReceptionAiPanel';
 
 const NAV_GROUPS = [
@@ -117,6 +120,86 @@ export default function ReceptionLayout() {
   const platform = usePlatform();
   const navigate = useNavigate();
   const location = useLocation();
+  const [activityModalOpen, setActivityModalOpen] = React.useState(false);
+  const [activityItems, setActivityItems] = React.useState([]);
+  const [activityLoading, setActivityLoading] = React.useState(false);
+  const [activityError, setActivityError] = React.useState('');
+  const [activityQuery, setActivityQuery] = React.useState('');
+  const [activityFilter, setActivityFilter] = React.useState('all'); // 'all' | 'online' | 'offline' | 'teachers' | 'students'
+  const [expandedActivityUserId, setExpandedActivityUserId] = React.useState('');
+
+  const openActivityModal = React.useCallback(async () => {
+    setActivityModalOpen(true);
+    setActivityLoading(true);
+    setActivityError('');
+    try {
+      const token =
+        localStorage.getItem('bis_access_token') ||
+        sessionStorage.getItem('bis_access_token') ||
+        '';
+      const r = await fetch('/api/admin/user-activity', {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || d?.ok === false) {
+        setActivityError(d?.error || "Faollik ma'lumotlarini yuklab bo'lmadi");
+        setActivityItems([]);
+      } else {
+        setActivityItems(Array.isArray(d.items) ? d.items : []);
+      }
+    } catch {
+      setActivityError("Server bilan aloqa uzildi");
+      setActivityItems([]);
+    } finally {
+      setActivityLoading(false);
+    }
+  }, []);
+
+  const filteredActivityItems = React.useMemo(() => {
+    const q = activityQuery.trim().toLowerCase();
+    return activityItems.filter((u) => {
+      const roleLow = String(u.role || '').toLowerCase();
+      if (activityFilter === 'online' && !u.is_online) return false;
+      if (activityFilter === 'offline' && u.is_online) return false;
+      if (activityFilter === 'teachers' && !roleLow.includes('teacher')) return false;
+      if (activityFilter === 'students' && roleLow !== 'student') return false;
+      if (!q) return true;
+      return [u.full_name, u.display_code, u.phone, u.phone_number, u.role]
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [activityItems, activityQuery, activityFilter]);
+
+  const activityOnlineCount = React.useMemo(
+    () => activityItems.filter((u) => Boolean(u.is_online)).length,
+    [activityItems]
+  );
+
+  const fmtDuration = (sec) => {
+    const s = Math.max(0, Number(sec) || 0);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (h > 0) return `${h} soat ${m} daq`;
+    if (m > 0) return `${m} daqiqa`;
+    return s > 0 ? `${s} soniya` : '0 daq';
+  };
+  const fmtTime = (iso) => {
+    if (!iso) return '—';
+    try {
+      return new Date(iso).toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    } catch { return String(iso).slice(0, 16); }
+  };
+  const fmtRoleUz = (r) => {
+    const low = String(r || '').toLowerCase();
+    if (low === 'director') return 'Direktor';
+    if (low === 'admin' || low === 'super_admin' || low === 'owner') return 'Admin';
+    if (low === 'reception') return 'Qabulxona';
+    if (low === 'main_teacher') return 'Asosiy ustoz';
+    if (low === 'support_teacher') return 'Support ustoz';
+    if (low === 'student') return "O'quvchi";
+    return r || 'Foydalanuvchi';
+  };
   const railRef = useRef(null);
   const wsRefreshTimerRef = useRef(null);
 
@@ -196,18 +279,36 @@ export default function ReceptionLayout() {
     return () => clearInterval(timer);
   }, [loadBadges, refreshTick]);
 
+  // Toggle body.in-cabinet-mode so mobile hides top header cleanly inside Reception Cabinet
+  useEffect(() => {
+    const inCabinet = location.pathname.startsWith('/reception/cabinet');
+    document.body.classList.toggle('in-cabinet-mode', inCabinet);
+    return () => {
+      document.body.classList.remove('in-cabinet-mode');
+    };
+  }, [location.pathname]);
+
   // Real-time WebSocket auto-refresh across all Reception screens without reload
   useEffect(() => {
+    socketService.connect().catch(() => {});
     const unsub = socketService.onPlatformEvent((evt) => {
       if (!evt?.type) return;
       if (
+        evt.type === 'data:changed' ||
         evt.type === 'lead:new' ||
         evt.type === 'reception:data_changed' ||
+        evt.type === 'reception:call_logged' ||
         evt.type === 'library:updated' ||
         evt.type === 'lesson:live_changed' ||
         evt.type === 'lesson:auto_started' ||
-        evt.type === 'lesson:auto_ended'
+        evt.type === 'lesson:auto_ended' ||
+        evt.type === 'homework:submitted' ||
+        evt.type === 'student.red_list.updated' ||
+        evt.type === 'student.shop.order_created' ||
+        evt.type === 'support:booked' ||
+        evt.type === 'group:live_toggled'
       ) {
+        if (evt.type === 'data:changed' && evt.payload?.domain === 'messages') return;
         if (wsRefreshTimerRef.current) clearTimeout(wsRefreshTimerRef.current);
         wsRefreshTimerRef.current = setTimeout(() => {
           triggerRefresh();
@@ -434,7 +535,7 @@ export default function ReceptionLayout() {
                           </button>
                           {!railExpanded && (
                             <span className="bis-rail-tooltip">
-                              <span>{item.label}</span>
+                              <span className="mob-nav-label">{item.label}</span>
                               {badge > 0 && <span className="bis-rail-tooltip-count">{badge}</span>}
                             </span>
                           )}
@@ -461,15 +562,12 @@ export default function ReceptionLayout() {
                   data-testid="reception-sidebar-cabinet"
                 >
                   <span className="bis-rail-avatar-wrap">
-                    {user?.avatar ? (
-                      <img
-                        src={user.avatar}
-                        alt={cleanUserName}
-                        className="bis-rail-avatar-img"
-                      />
-                    ) : (
-                      <span className="bis-rail-avatar-initials">{initials}</span>
-                    )}
+                    <UserAvatar
+                      src={user?.avatar}
+                      name={cleanUserName}
+                      size={32}
+                      className="bis-rail-avatar-img"
+                    />
                     <span className="bis-rail-online-dot" aria-hidden="true" />
                   </span>
                   <span className="bis-rail-profile-meta">
@@ -520,15 +618,12 @@ export default function ReceptionLayout() {
                   aria-label="Shaxsiy kabinet"
                 >
                   <span className="bis-rail-avatar-wrap">
-                    {user?.avatar ? (
-                      <img
-                        src={user.avatar}
-                        alt={cleanUserName}
-                        className="bis-rail-avatar-img"
-                      />
-                    ) : (
-                      <span className="bis-rail-avatar-initials">{initials}</span>
-                    )}
+                    <UserAvatar
+                      src={user?.avatar}
+                      name={cleanUserName}
+                      size={32}
+                      className="bis-rail-avatar-img"
+                    />
                     <span className="bis-rail-online-dot" aria-hidden="true" />
                   </span>
                 </button>
@@ -577,25 +672,25 @@ export default function ReceptionLayout() {
             <button
               type="button"
               onClick={() => navigate('/reception/students?new=1')}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold text-white transition-colors"
+              className="inline-flex items-center justify-center gap-1.5 h-8 w-8 sm:w-auto sm:px-3 rounded-lg text-xs font-semibold text-white transition-colors shrink-0"
               style={{ background: 'var(--accent-primary)' }}
+              title="Yangi o'quvchi"
+              aria-label="Yangi o'quvchi"
               data-testid="reception-new-student-btn"
             >
               <Plus size={14} strokeWidth={2} />
               <span className="hidden sm:inline">Yangi o&apos;quvchi</span>
-              <span className="sm:hidden">Qo&apos;shish</span>
             </button>
 
             <button
               type="button"
-              onClick={toggleTheme}
-              className="theme-switch-pill hidden sm:inline-flex"
-              id="btnReceptionThemeToggle"
-              title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
-              aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+              onClick={openActivityModal}
+              className="header-icon-btn relative"
+              title="Foydalanuvchilar faolligi"
+              aria-label="Foydalanuvchilar faolligi"
+              data-testid="reception-user-activity-btn"
             >
-              {isDark ? <Sun size={15} strokeWidth={1.75} /> : <Moon size={15} strokeWidth={1.75} />}
-              <span>{isDark ? 'Kun' : 'Tun'}</span>
+              <Activity size={16} strokeWidth={1.65} />
             </button>
 
             <button
@@ -612,32 +707,6 @@ export default function ReceptionLayout() {
                   style={{ background: 'var(--accent-primary)' }}
                 />
               )}
-            </button>
-
-            {/* Profile chip — clickable -> Cabinet, clean name without role parentheses */}
-            <button
-              type="button"
-              className="header-teacher-chip hidden md:inline-flex"
-              onClick={() => navigate('/reception/cabinet')}
-              title={`${cleanUserName} • Kabinet`}
-              data-testid="reception-topbar-cabinet"
-            >
-              {user?.avatar ? (
-                <img
-                  src={user.avatar}
-                  alt={cleanUserName}
-                  width="30"
-                  height="30"
-                />
-              ) : (
-                <span className="header-teacher-initials">{initials}</span>
-              )}
-              <div className="header-teacher-meta">
-                <span className="header-teacher-name">{cleanUserName}</span>
-                <span className="header-teacher-role tabular-nums">
-                  {roleLabel} • {safeDisplayId}
-                </span>
-              </div>
             </button>
           </div>
         </header>
@@ -685,7 +754,7 @@ export default function ReceptionLayout() {
                   </span>
                 )}
               </span>
-              <span>{item.label}</span>
+              <span className="mob-nav-label">{item.label}</span>
             </button>
           );
         })}
@@ -697,7 +766,7 @@ export default function ReceptionLayout() {
           <span className="relative inline-flex items-center justify-center">
             <MoreHorizontal size={20} strokeWidth={1.75} />
           </span>
-          <span>Menyu</span>
+          <span className="mob-nav-label">Menyu</span>
         </button>
       </nav>
 
@@ -874,7 +943,7 @@ export default function ReceptionLayout() {
                   >
                     <span className="flex items-center gap-2.5">
                       <Icon size={15} strokeWidth={1.65} style={{ color: 'var(--text-secondary)' }} />
-                      <span>{item.label}</span>
+                      <span className="mob-nav-label">{item.label}</span>
                     </span>
                     <span className="text-[10px] uppercase" style={{ color: 'var(--text-tertiary)' }}>
                       {item.section}
@@ -895,6 +964,173 @@ export default function ReceptionLayout() {
         onDataChanged={triggerRefresh}
         onActionCompleted={triggerRefresh}
       />
+
+      {activityModalOpen && (
+        <div
+          className="fixed inset-0 z-[1600] bg-black/60 flex items-center justify-center p-3 sm:p-5"
+          onClick={(e) => { if (e.target === e.currentTarget) setActivityModalOpen(false); }}
+        >
+          <div className="bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl w-full max-w-5xl max-h-[86vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[15px] font-bold text-[var(--text-primary)]">
+                  Foydalanuvchilar faolligi
+                </h3>
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  Hozir onlayn: <strong className="text-[var(--text-primary)] tabular-nums">{activityOnlineCount}</strong> / {activityItems.length} nafar • Kirish–chiqish vaqti va umumiy ishlash davomiyligi
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openActivityModal}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] cursor-pointer hover:border-[var(--accent-primary)] transition"
+                >
+                  Yangilash
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivityModalOpen(false)}
+                  aria-label="Yopish"
+                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-xs font-bold bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-b border-[var(--border-primary)] flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1 max-w-sm">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={activityQuery}
+                  onChange={(e) => setActivityQuery(e.target.value)}
+                  placeholder="Ism, telefon yoki ID bo'yicha qidirish..."
+                  className="w-full h-9 pl-9 pr-3 rounded-lg text-xs bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-primary)]"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all', label: 'Barchasi' },
+                  { id: 'online', label: 'Onlayn' },
+                  { id: 'offline', label: 'Oflayn' },
+                  { id: 'teachers', label: 'Ustozlar' },
+                  { id: 'students', label: "O'quvchilar" },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setActivityFilter(f.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold transition cursor-pointer ${activityFilter === f.id
+                      ? 'bg-[var(--accent-primary)] text-white'
+                      : 'bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto flex-1">
+              {activityLoading ? (
+                <div className="py-12 text-center text-xs text-[var(--text-secondary)]">Yuklanmoqda...</div>
+              ) : activityError ? (
+                <div className="py-10 text-center text-xs font-medium text-rose-500">{activityError}</div>
+              ) : filteredActivityItems.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--text-secondary)]">Mos foydalanuvchi topilmadi</div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-[var(--border-primary)] text-[var(--text-secondary)]">
+                        <th className="py-2 pr-3 font-semibold">Foydalanuvchi</th>
+                        <th className="py-2 pr-3 font-semibold">Holati / Oxirgi kirish</th>
+                        <th className="py-2 pr-3 font-semibold">Bugun</th>
+                        <th className="py-2 pr-3 font-semibold">Jami</th>
+                        <th className="py-2 font-semibold">Kirish–chiqish tarixi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredActivityItems.map((u) => {
+                        const sessions = Array.isArray(u.recent_sessions) ? u.recent_sessions : [];
+                        const lastS = sessions[0] || null;
+                        const isExpanded = expandedActivityUserId === u.user_id;
+                        return (
+                          <React.Fragment key={u.user_id}>
+                            <tr
+                              className="border-b border-[var(--border-primary)]/60 hover:bg-[var(--bg-secondary)]/50 transition cursor-pointer"
+                              onClick={() =>
+                                setExpandedActivityUserId(isExpanded ? '' : u.user_id)
+                              }
+                            >
+                              <td className="py-2.5 pr-3">
+                                <div className="font-semibold text-[var(--text-primary)]">{u.full_name}</div>
+                                <div className="text-[11px] text-[var(--text-secondary)]">
+                                  {fmtRoleUz(u.role)} · {u.display_code || u.phone || u.phone_number || ''}
+                                </div>
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                {u.is_online ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
+                                    ● Onlayn
+                                  </span>
+                                ) : (
+                                  <span className="text-[var(--text-secondary)] tabular-nums">{fmtTime(u.last_seen_at)}</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 pr-3 font-semibold text-[var(--text-primary)] tabular-nums">
+                                {fmtDuration(u.today_seconds)}
+                              </td>
+                              <td className="py-2.5 pr-3 font-semibold text-[var(--text-secondary)] tabular-nums">
+                                {fmtDuration(u.total_seconds)}
+                              </td>
+                              <td className="py-2.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                {lastS
+                                  ? `${fmtTime(lastS.connected_at)} → ${lastS.disconnected_at ? fmtTime(lastS.disconnected_at) : 'Hozir faol'} (${fmtDuration(lastS.duration_seconds)})`
+                                  : 'Hali yozilmagan'}
+                                {sessions.length > 1 && (
+                                  <span className="ml-2 text-[var(--accent-primary)] font-semibold">
+                                    {isExpanded ? 'Yopish' : `+${sessions.length - 1} ta`}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                            {isExpanded && sessions.length > 0 && (
+                              <tr className="bg-[var(--bg-secondary)]/45 border-b border-[var(--border-primary)]/60">
+                                <td colSpan={5} className="px-4 py-2.5">
+                                  <div className="space-y-1">
+                                    {sessions.map((s, sIdx) => (
+                                      <div
+                                        key={`${u.user_id}-sess-${sIdx}`}
+                                        className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--text-secondary)] tabular-nums"
+                                      >
+                                        <span>
+                                          {fmtTime(s.connected_at)} → {s.disconnected_at ? fmtTime(s.disconnected_at) : 'Hozir faol'}
+                                        </span>
+                                        <span className="font-semibold text-[var(--text-primary)]">
+                                          {fmtDuration(s.duration_seconds)}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AiAgentCursor />
     </div>
   );
 }

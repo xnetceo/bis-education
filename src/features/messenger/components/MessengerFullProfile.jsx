@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import { getInitials } from '../messengerConstants';
+import UserAvatar from '../../../shared/components/ui/UserAvatar';
 import { uploadPlatformFile } from '../../../services/nvidiaAiService';
 import {
   extractStoragePath,
@@ -176,12 +177,8 @@ export default function MessengerFullProfile({
         {/* Katta profil avatar + ism + status */}
         <div className="tg-prof-hero">
           <div className="relative mb-3">
-            <div className="tg-prof-avatar-circle">
-              {chat.avatar ? (
-                <img src={chat.avatar} alt={chat.title} />
-              ) : (
-                <span>{getInitials(chat.title)}</span>
-              )}
+            <div className="tg-prof-avatar-circle" style={{ overflow: 'hidden' }}>
+              <UserAvatar src={chat.avatar} name={chat.title} size={92} />
             </div>
             {isGroup && (
               <>
@@ -213,7 +210,7 @@ export default function MessengerFullProfile({
           <button
             type="button"
             onClick={() => {
-              onSelectDirectChat?.(chat);
+              onSelectDirectChat?.(chat.id, chat);
               onClose();
             }}
             className="tg-prof-action-tile"
@@ -321,16 +318,8 @@ export default function MessengerFullProfile({
                     }
                     className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-white/5"
                   >
-                    <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-blue-600 text-[13px] font-extrabold text-white">
-                      {m.avatar ? (
-                        <img
-                          src={m.avatar}
-                          alt={m.name}
-                          className="h-full w-full rounded-full object-cover"
-                        />
-                      ) : (
-                        getInitials(m.name)
-                      )}
+                    <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
+                      <UserAvatar src={m.avatar} name={m.name} size={40} />
                       {m.online && (
                         <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[#0E1422] bg-emerald-400" />
                       )}
@@ -360,7 +349,7 @@ export default function MessengerFullProfile({
                     <button
                       key={i}
                       type="button"
-                      onClick={() => onOpenImage(p.url, p.title)}
+                      onClick={() => onOpenImage(p.title || 'Rasm', p.url)}
                       className="tg-prof-media-tile"
                     >
                       <img

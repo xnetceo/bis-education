@@ -16,7 +16,6 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_HOME_FEED } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../../shared/hooks/useToast';
@@ -29,12 +28,7 @@ const SKILL_CONFIG = [
   { key: 'grammar', label: 'Grammar', color: '#10B981', route: '/student/whiteboard' },
 ];
 
-const FALLBACK_TOP4 = [
-  { id: 't1', name: 'Madina A.', initials: 'MA', coins: 1420, bg: '#0EA5A4' },
-  { id: 't2', name: 'Sarvar K.', initials: 'SK', coins: 1290, bg: '#2563EB' },
-  { id: 't3', name: 'Jasur T.', initials: 'JT', coins: 1180, bg: '#6366F1' },
-  { id: 't4', name: 'Dilnoza R.', initials: 'DR', coins: 1050, bg: '#10B981' },
-];
+const FALLBACK_TOP4 = [];
 
 function getInitials(name) {
   const parts = String(name || "O'quvchi")
@@ -53,18 +47,9 @@ function buildSkillEqualizer(feed) {
       Math.max(0, Math.min(100, Number(s.pct) || 0)),
     ])
   );
-  const base = Math.max(24, Math.min(100, Number(feed?.currentUnit?.progressPct) || 68));
-  const defaults = {
-    vocabulary: Math.min(100, Math.round(base * 1.05)),
-    writing: Math.max(22, Math.round(base * 0.68)),
-    reading: Math.max(28, Math.round(base * 0.82)),
-    listening: Math.max(25, Math.round(base * 0.74)),
-    grammar: Math.min(100, Math.round(base * 0.92)),
-  };
-
   return SKILL_CONFIG.map((cfg) => ({
     ...cfg,
-    pct: apiMap.has(cfg.key) ? apiMap.get(cfg.key) : defaults[cfg.key],
+    pct: apiMap.has(cfg.key) ? apiMap.get(cfg.key) : 0,
   }));
 }
 
@@ -74,9 +59,16 @@ export default function StudentHomeScreen() {
   const { toast } = useToast();
   const navigate = useNavigate();
 
-  const [feed, setFeed] = useState(DEMO_HOME_FEED);
+  const [feed, setFeed] = useState(null);
   const [leaderboardTop4, setLeaderboardTop4] = useState(FALLBACK_TOP4);
-  const [myRank, setMyRank] = useState(5);
+  const [myRank, setMyRank] = useState(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  useEffect(() => {
+    const onDataChanged = () => setRefreshTick((t) => t + 1);
+    window.addEventListener('bis:data-changed', onDataChanged);
+    return () => window.removeEventListener('bis:data-changed', onDataChanged);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [activeStoryIndex, setActiveStoryIndex] = useState(null);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
@@ -113,8 +105,9 @@ export default function StudentHomeScreen() {
         }
 
         setFeed((prev) => {
+          const basePrev = prev || { student: {}, stories: [], events: [], currentUnit: {} };
           const mergedStudent = {
-            ...prev.student,
+            ...(basePrev.student || {}),
             ...(boot?.student || {}),
             ...(apiFeed?.student || {}),
             name:
@@ -122,33 +115,29 @@ export default function StudentHomeScreen() {
               boot?.student?.full_name ||
               boot?.student?.name ||
               user?.name ||
-              prev.student.name,
+              basePrev.student?.name ||
+              "O'quvchi",
             groupName:
               apiFeed?.student?.groupName ||
               boot?.group?.name ||
               boot?.student?.group_name ||
-              prev.student.groupName,
+              basePrev.student?.groupName ||
+              '',
           };
 
           return {
-            ...prev,
+            ...basePrev,
             ...(apiFeed || {}),
             student: mergedStudent,
-            stories:
-              Array.isArray(apiFeed?.stories) && apiFeed.stories.length
-                ? apiFeed.stories
-                : prev.stories,
-            events:
-              Array.isArray(apiFeed?.events) && apiFeed.events.length
-                ? apiFeed.events
-                : prev.events,
-            currentUnit: apiFeed?.currentUnit || prev.currentUnit,
+            stories: Array.isArray(apiFeed?.stories) ? apiFeed.stories : (basePrev.stories || []),
+            events: Array.isArray(apiFeed?.events) ? apiFeed.events : (basePrev.events || []),
+            currentUnit: apiFeed?.currentUnit || basePrev.currentUnit || null,
             paymentReminder:
               apiFeed?.paymentReminder !== undefined
                 ? apiFeed.paymentReminder
-                : prev.paymentReminder,
+                : basePrev.paymentReminder,
             redListAlert:
-              apiFeed?.redListAlert !== undefined ? apiFeed.redListAlert : prev.redListAlert,
+              apiFeed?.redListAlert !== undefined ? apiFeed.redListAlert : basePrev.redListAlert,
           };
         });
       })
@@ -158,7 +147,7 @@ export default function StudentHomeScreen() {
     return () => {
       active = false;
     };
-  }, [user?.name]);
+  }, [user?.name, refreshTick]);
 
   const handleToggleRsvp = async (ev) => {
     const nextGoing = !ev.rsvped;
@@ -192,22 +181,21 @@ export default function StudentHomeScreen() {
   const handlePaymentSubmit = async () => {
     setPaymentSubmitting(true);
     try {
-      await studentApi.createPaymentIntent({
+      const res = await studentApi.createPaymentIntent({
         provider: paymentProvider,
-        amountUzs: feed.paymentReminder?.amountUzs || 650000,
+        amountUzs: feed?.paymentReminder?.amountUzs || 0,
       });
-    } catch {
-      // Preview confirmation
+      if (!res || res.ok === false) {
+        toast.error(res?.error || "To'lov so'rovini yaratib bo'lmadi.");
+        return;
+      }
+      setPaymentModalOpen(false);
+      setRefreshTick((t) => t + 1);
+      toast.success(res.message || "To'lov so'rovi qabul qilindi.");
+    } catch (err) {
+      toast.error(err?.message || "To'lov so'rovini yaratishda xatolik yuz berdi.");
     } finally {
       setPaymentSubmitting(false);
-      setPaymentModalOpen(false);
-      const bonus = feed.paymentReminder?.bonusCoins || 100;
-      setFeed((prev) => ({
-        ...prev,
-        student: { ...prev.student, coins: (prev.student.coins || 0) + bonus },
-        paymentReminder: null,
-      }));
-      toast.success(`To‘lov so‘rovi yaratildi. +${bonus} ta tanga hisobingizga qo‘shildi.`);
     }
   };
 
@@ -220,7 +208,7 @@ export default function StudentHomeScreen() {
     }
     if (story.ctaAction.startsWith('event:')) {
       const targetId = story.ctaAction.slice(6);
-      const ev = feed.events.find((e) => e.id === targetId);
+      const ev = (feed?.events || []).find((e) => e.id === targetId);
       if (ev && !ev.rsvped) handleToggleRsvp(ev);
     }
   };
@@ -234,11 +222,21 @@ export default function StudentHomeScreen() {
   const softBg = isDark ? 'bg-[#070C18] border-white/[0.08]' : 'bg-slate-50 border-slate-200/80';
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
 
+  if (!feed) {
+    return (
+      <div className="space-y-4 p-6 text-center text-sm" data-testid="student-home-screen">
+        <div className={muted}>
+          {loading ? 'Yuklanmoqda...' : "Ma'lumotlarni yuklab bo'lmadi."}
+        </div>
+      </div>
+    );
+  }
+
   const skillBars = buildSkillEqualizer(feed);
-  const firstName = String(feed.student.name || "O'quvchi").split(' ')[0];
-  const initials = getInitials(feed.student.name);
+  const firstName = String(feed.student?.name || user?.name || "O'quvchi").split(' ')[0];
+  const initials = getInitials(feed.student?.name || user?.name);
   const nextEvent = feed.events?.[0] || null;
-  const activeStory = activeStoryIndex !== null ? feed.stories[activeStoryIndex] : null;
+  const activeStory = activeStoryIndex !== null ? feed.stories?.[activeStoryIndex] : null;
   const showPaymentCard =
     feed.paymentReminder && Number(feed.paymentReminder.daysUntilPayment) <= 10;
 

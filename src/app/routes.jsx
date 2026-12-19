@@ -37,6 +37,7 @@ const ReceptionTeachersPage = lazy(() => import('../features/reception/Reception
 const ReceptionGroupsPage = lazy(() => import('../features/reception/ReceptionGroupsPage'));
 const ReceptionTicketsSupport = lazy(() => import('../features/reception/ReceptionTicketsSupport'));
 const ReceptionSmsLogs = lazy(() => import('../features/reception/ReceptionSmsLogs'));
+const ReceptionCabinetPage = lazy(() => import('../features/reception/ReceptionCabinetPage'));
 const ReceptionMessagesPage = lazy(() => import('../features/reception/ReceptionMessagesPage'));
 const ReceptionTrialsPage = lazy(() => import('../features/reception/ReceptionTrialsPage'));
 const ReceptionLibraryPage = lazy(() => import('../features/reception/ReceptionLibraryPage'));
@@ -228,7 +229,7 @@ function AppRoutes() {
           <Route path="finance" element={<ReceptionFinancePage />} />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
-          <Route path="cabinet" element={<CabinetScreen />} />
+          <Route path="cabinet" element={<ReceptionCabinetPage />} />
         </Route>
 
         {/* Student Portal & Mobile App (/student/*) */}

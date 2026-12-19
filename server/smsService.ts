@@ -542,3 +542,53 @@ export async function retrySmsLog(
     found: true,
   };
 }
+
+export async function sendTelegramBotMessage(params: {
+  botToken: string;
+  chatId: string;
+  text: string;
+}): Promise<{ ok: boolean; status: string; messageId?: number; error?: string }> {
+  const token = strVal(params.botToken);
+  const chatId = strVal(params.chatId);
+  const text = strVal(params.text);
+  if (!token) {
+    return { ok: false, status: 'not_configured', error: 'Telegram Bot Token sozlanmagan.' };
+  }
+  if (!chatId) {
+    return { ok: false, status: 'missing_chat_id', error: 'Foydalanuvchi Telegram Chat ID kiritilmagan.' };
+  }
+  if (!text) {
+    return { ok: false, status: 'empty_text', error: 'Xabar matni bo‘sh.' };
+  }
+  try {
+    const resp = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        disable_web_page_preview: true,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const json: any = await resp.json().catch(() => ({}));
+    if (resp.ok && json?.ok) {
+      return {
+        ok: true,
+        status: 'sent',
+        messageId: json?.result?.message_id,
+      };
+    }
+    return {
+      ok: false,
+      status: 'failed',
+      error: strVal(json?.description || `Telegram HTTP ${resp.status}`),
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 'network_error',
+      error: strVal(err?.message || 'Telegram serveriga ulanib bo‘lmadi.'),
+    };
+  }
+}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { usePlatform } from '../platform/PlatformContext';
 import { SKILL_NAMES_UZ } from '../platform/mockData';
 import Select from '../../shared/components/ui/Select';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
 import { clampPercent, dedupeLeaderboardTeachers } from './rankingUtils';
 
 export default function RankingScreen() {
@@ -70,10 +71,41 @@ export default function RankingScreen() {
       : [0, 0, 0, 0, 0]
     : [0, 1, 2, 3, 4].map((idx) => avgOfGroups((g) => g.skills?.[idx] ?? 0));
 
-  const latePct = !hasStudents
-    ? 0
-    : Math.max(0, Math.min(100 - attPct, Math.round((100 - attPct) * 0.4)));
-  const absPct = !hasStudents ? 0 : Math.max(0, 100 - attPct - latePct);
+  // Honest real breakdown from students' recorded attendance (ZERO fabricated 40%/60% splits!)
+  const realAttCounts = useMemo(() => {
+    const scope = selectedGrp
+      ? (students || []).filter((s) => s.groupId === selectedGrp.id || s.group === selectedGrp.id)
+      : (students || []);
+    let present = 0;
+    let late = 0;
+    let absent = 0;
+    let excused = 0;
+    for (const s of scope) {
+      if (Array.isArray(s.attendanceHistory) && s.attendanceHistory.length > 0) {
+        for (const h of s.attendanceHistory) {
+          const a = String(h.attendance || '').toLowerCase();
+          if (a === 'present') present++;
+          else if (a === 'late') late++;
+          else if (a === 'excused' || a === 'excused_support') excused++;
+          else if (a === 'absent') absent++;
+        }
+      } else if (s.isAttendanceMarked) {
+        const a = String(s.att || '').toLowerCase();
+        if (a === 'present') present++;
+        else if (a === 'late') late++;
+        else if (a === 'excused') excused++;
+        else if (a === 'absent') absent++;
+      }
+    }
+    const total = present + late + absent + excused;
+    return {
+      total,
+      latePct: total > 0 ? Math.round((late / total) * 100) : 0,
+      absPct: total > 0 ? Math.round(((absent + excused) / total) * 100) : 0,
+    };
+  }, [students, selectedGrp]);
+  const latePct = realAttCounts.latePct;
+  const absPct = realAttCounts.absPct;
 
   const yCoords = pts.map((p) =>
     p === 0 ? 128 : Math.max(20, Math.min(128, Math.round(135 - (p - 50) * 2.1)))
@@ -406,36 +438,12 @@ export default function RankingScreen() {
                 >
                   {t.rank}-O&apos;RIN
                 </div>
-                {t.isMe && teacher.avatar ? (
-                  <img
-                    src={teacher.avatar}
-                    alt={t.name}
-                    style={{ width: 58, height: 58, borderRadius: '50%', objectFit: 'cover', margin: '0 auto 8px' }}
-                  />
-                ) : t.avatar ? (
-                  <img
-                    src={t.avatar}
-                    alt={t.name}
-                    style={{ width: 58, height: 58, borderRadius: '50%', objectFit: 'cover', margin: '0 auto 8px' }}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      width: 58,
-                      height: 58,
-                      borderRadius: '50%',
-                      margin: '0 auto 8px',
-                      display: 'grid',
-                      placeItems: 'center',
-                      fontWeight: 700,
-                      fontSize: 18,
-                      background: 'var(--accent-primary)',
-                      color: '#FFFFFF',
-                    }}
-                  >
-                    {String(t.isMe ? teacher.name : t.name || 'U').slice(0, 2).toUpperCase()}
-                  </div>
-                )}
+                <UserAvatar
+                  src={t.isMe ? teacher.avatar : t.avatar}
+                  name={t.isMe ? teacher.name : t.name}
+                  size={58}
+                  style={{ margin: '0 auto 8px' }}
+                />
                 <div className="podium-name">
                   {t.isMe ? `${teacher.name} (Siz)` : t.name}
                 </div>
@@ -446,7 +454,9 @@ export default function RankingScreen() {
                   className="fin-capsule fin-paid tabular-nums"
                   style={{ fontSize: 13, padding: '4px 12px', fontWeight: 700 }}
                 >
-                  Natija: {safeScore}%
+                  {t.hasData === false || (Number(t.students) === 0 && safeScore === 0)
+                    ? "Ma'lumot yo'q"
+                    : `Natija: ${safeScore}%`}
                 </span>
               </div>
             );
@@ -495,30 +505,12 @@ export default function RankingScreen() {
                       </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {(t.isMe ? teacher.avatar : t.avatar) ? (
-                            <img
-                              src={t.isMe ? teacher.avatar : t.avatar}
-                              alt={t.name}
-                              style={{ width: 36, height: 36, borderRadius: 10, objectFit: 'cover' }}
-                            />
-                          ) : (
-                            <div
-                              style={{
-                                width: 36,
-                                height: 36,
-                                borderRadius: 10,
-                                display: 'grid',
-                                placeItems: 'center',
-                                fontWeight: 700,
-                                fontSize: 12.5,
-                                background: 'var(--bg-tertiary)',
-                                color: 'var(--text-primary)',
-                                border: '1px solid var(--border-primary)',
-                              }}
-                            >
-                              {String(t.isMe ? teacher.name : t.name || 'U').slice(0, 2).toUpperCase()}
-                            </div>
-                          )}
+                          <UserAvatar
+                            src={t.isMe ? teacher.avatar : t.avatar}
+                            name={t.isMe ? teacher.name : t.name}
+                            size={36}
+                            rounded={10}
+                          />
                           <strong>{t.isMe ? `${teacher.name} (Siz)` : t.name}</strong>
                         </div>
                       </td>
@@ -528,8 +520,13 @@ export default function RankingScreen() {
                       </td>
                       <td className="tabular-nums">{Number(t.students) || 0} nafar faol o&apos;quvchi</td>
                       <td>
-                        <span className="fin-capsule fin-paid tabular-nums" style={{ fontSize: 13 }}>
-                          {safeScore}%
+                        <span
+                          className={`fin-capsule tabular-nums ${t.hasData === false ? 'fin-shield' : 'fin-paid'}`}
+                          style={{ fontSize: 13 }}
+                        >
+                          {t.hasData === false || (Number(t.students) === 0 && safeScore === 0)
+                            ? "Ma'lumot yo'q"
+                            : `${safeScore}%`}
                         </span>
                       </td>
                     </tr>

@@ -22,6 +22,7 @@ import {
   strVal,
 } from './supabaseFallbackHelpers.ts';
 import { loadReceptionAttendanceCalls, loadReceptionScheduleSnapshot } from './receptionRoutes.ts';
+import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 
 export interface ReceptionStudentCard {
   studentId: string;
@@ -46,11 +47,24 @@ export interface ReceptionActionCard {
   confirmLabel: string;
 }
 
+export interface ReceptionClientAction {
+  type: 'navigate_route' | 'open_chat' | 'click_element' | 'fill_input';
+  path?: string;
+  labelUz?: string;
+  targetType?: 'group' | 'student' | 'staff';
+  targetId?: string;
+  targetLabel?: string;
+  tab?: 'channels' | 'direct' | 'staff';
+  selector?: string;
+  value?: string;
+}
+
 export interface ReceptionToolExecutionContext {
   actorId: string;
   actorName: string;
   studentCards: ReceptionStudentCard[];
   actionCard: ReceptionActionCard | null;
+  clientActions: ReceptionClientAction[];
   toolsUsed: string[];
 }
 
@@ -222,6 +236,76 @@ export function getReceptionAiToolDefinitions(): any[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'send_group_or_direct_message',
+        description:
+          "Haqiqiy guruh chatiga yoki o'quvchi/ustozga to'g'ridan-to'g'ri xabar yuborish (bazaga saqlanadi va real-time WebSocket orqali darhol yetib boradi).",
+        parameters: {
+          type: 'object',
+          properties: {
+            target_type: { type: 'string', enum: ['group', 'student', 'staff'] },
+            target_query: { type: 'string', description: "Guruh kodi (masalan: ENG-253) yoki ism" },
+            message_text: { type: 'string', description: "Yuboriladigan toza o'zbekcha xabar" },
+          },
+          required: ['target_type', 'target_query', 'message_text'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'navigate_reception_screen',
+        description:
+          "Foydalanuvchi ekranidagi kerakli Reception bo'limiga AI mishkasi bilan o'tish va ochib ko'rsatish.",
+        parameters: {
+          type: 'object',
+          properties: {
+            route: {
+              type: 'string',
+              enum: [
+                '/reception/dashboard',
+                '/reception/schedule',
+                '/reception/leads',
+                '/reception/channels',
+                '/reception/messages',
+                '/reception/trials',
+                '/reception/calls',
+                '/reception/students',
+                '/reception/teachers',
+                '/reception/groups',
+                '/reception/library',
+                '/reception/finance',
+                '/reception/tickets',
+                '/reception/sms',
+                '/reception/cabinet',
+              ],
+            },
+            label_uz: { type: 'string', description: "Qisqa tushuntirish" },
+          },
+          required: ['route'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'record_student_payment_card',
+        description:
+          "O'quvchining qo'lda to'lovini tasdiqlab bazaga kiritish uchun tayyor to'lov kartasini chiqarish.",
+        parameters: {
+          type: 'object',
+          properties: {
+            student_query: { type: 'string', description: "O'quvchi ismi yoki kodi" },
+            amount_uzs: { type: 'number', description: "Summa so'mda" },
+            method: { type: 'string', enum: ['cash', 'card', 'click', 'payme', 'bank'] },
+            note: { type: 'string', description: 'Izoh' },
+          },
+          required: ['student_query', 'amount_uzs'],
+        },
+      },
+    },
   ];
 }
 
@@ -265,7 +349,7 @@ export async function executeReceptionTool(
     const [att, groups, escalations, slots] = await Promise.all([
       loadReceptionAttendanceCalls(today, 'all'),
       sbOptionalGet('groups?select=group_id,group_code,is_live_now,is_active'),
-      sbOptionalGet('ceo_escalations?select=id,status'),
+      sbOptionalGet('ceo_escalations?select=escalation_id,status'),
       sbOptionalGet('support_slots?select=slot_id,status,slot_date'),
     ]);
     const activeGroups = groups.filter((g) => g.is_active !== false);
@@ -340,7 +424,8 @@ export async function executeReceptionTool(
       return `"${args.student_query}" bo'yicha o'quvchi topilmadi.`;
     }
 
-    await sbRest(
+    const combinedNote = [excuseReason ? `Sabab: ${excuseReason}` : '', notes].filter(Boolean).join(' — ');
+    const callIns = await sbRest(
       'POST',
       'parent_call_logs',
       {
@@ -348,16 +433,17 @@ export async function executeReceptionTool(
         student_id: match.studentId,
         group_id: nullIfEmpty(match.groupId),
         lesson_date: today,
-        called_by_user_id: nullIfEmpty(ctx.actorId),
-        called_phone: match.parent.primaryPhone || null,
+        called_by: nullIfEmpty(ctx.actorId),
+        parent_phone: match.parent.primaryPhone || '',
         parent_name: match.parent.primaryName,
-        call_outcome: outcome,
-        excuse_reason: excuseReason || null,
-        notes: notes || null,
-        sms_sent: false,
+        outcome,
+        note: combinedNote,
       },
       'return=minimal'
     );
+    if (!callIns.ok) {
+      return `XATO: ${match.studentName} uchun qo'ng'iroq natijasi bazaga yozilmadi (${callIns.status}).`;
+    }
 
     if (outcome === 'excused' && match.groupId) {
       const scheds = await sbOptionalGet(
@@ -368,8 +454,8 @@ export async function executeReceptionTool(
           'PATCH',
           `lesson_student_records?schedule_id=eq.${encodeURIComponent(strVal(scheds[0].schedule_id))}&student_id=eq.${encodeURIComponent(match.studentId)}`,
           {
-            attendance_status: normalizeAttendanceForDB('excused'),
-            teacher_comment: excuseReason ? `Reception: ${excuseReason}` : 'Reception orqali sababli',
+            attendance: normalizeAttendanceForDB('excused'),
+            attendance_reason: excuseReason ? `Reception: ${excuseReason}` : 'Reception orqali sababli',
           },
           'return=minimal'
         ).catch(() => {});
@@ -444,7 +530,7 @@ export async function executeReceptionTool(
 
   if (toolName === 'list_support_and_complaints') {
     const [escalations, slots, users] = await Promise.all([
-      sbOptionalGet('ceo_escalations?select=id,student_id,summary,urgency,status,created_at&order=created_at.desc&limit=20'),
+      sbOptionalGet('ceo_escalations?select=escalation_id,student_id,summary,urgency,status,created_at&order=created_at.desc&limit=20'),
       sbOptionalGet('support_slots?select=slot_id,student_id,support_teacher_name,slot_date,slot_time,weak_topic,status&order=slot_date.asc&limit=20'),
       sbOptionalGet('users?select=user_id,full_name'),
     ]);
@@ -657,10 +743,11 @@ export async function executeReceptionTool(
           else if (start.includes(timeQuery)) score += 20;
         }
 
+        const schedTypeLow = strVal(g.schedule_type).toLowerCase();
         const schedLabel =
-          strVal(g.schedule_type).toLowerCase() === 'even'
+          schedTypeLow.includes('even') || schedTypeLow.includes('juft')
             ? 'Sesh-Pay-Shan'
-            : strVal(g.schedule_type).toLowerCase() === 'daily'
+            : schedTypeLow.includes('daily') || schedTypeLow.includes('har')
               ? 'Har kuni'
               : 'Dush-Chor-Jum';
 
@@ -796,6 +883,195 @@ export async function executeReceptionTool(
       confirmLabel: 'Javobni saqlash',
     };
     return `${leadName} uchun qo'ng'iroq javobini saqlash kartasi tayyorlandi.`;
+  }
+
+  if (toolName === 'send_group_or_direct_message') {
+    const targetType = strVal(args.target_type || 'group').toLowerCase();
+    const q = strVal(args.target_query).trim().toLowerCase();
+    const text = strVal(args.message_text).trim();
+    if (!q || !text) {
+      return 'XATO: Qabul qiluvchi va xabar matni kiritilishi shart.';
+    }
+    const nowIso = new Date().toISOString();
+    const nowParts = getTashkentTimeMeta();
+    if (targetType === 'group') {
+      const groups = await sbOptionalGet('groups?is_active=neq.false&select=group_id,group_code,main_teacher_id,support_teacher_id');
+      const g = groups.find(
+        (row) => strVal(row.group_code).toLowerCase() === q || strVal(row.group_code).toLowerCase().includes(q)
+      );
+      if (!g) {
+        return `XATO: "${args.target_query}" nomli faol guruh topilmadi.`;
+      }
+      const gId = strVal(g.group_id);
+      const gCode = strVal(g.group_code);
+      const ins = await sbRest<any[]>(
+        'POST',
+        'group_contextual_messages',
+        {
+          group_id: gId,
+          sender_user_id: ctx.actorId,
+          message_type: 'text',
+          message_text: text,
+        },
+        'return=representation'
+      );
+      const row = Array.isArray(ins.data) ? ins.data[0] : ins.data;
+      const msgId = strVal(row?.message_id || row?.id);
+      if (!ins.ok || !msgId) {
+        return `XATO: ${gCode} guruhiga xabar bazaga yozilmadi (${ins.status}).`;
+      }
+      broadcastWsEvent('chat:message', {
+        id: msgId,
+        groupId: gId,
+        chatKey: gCode,
+        senderId: ctx.actorId,
+        senderUuid: ctx.actorId,
+        senderName: ctx.actorName,
+        text,
+        content: text,
+        type: 'text',
+        createdAt: nowIso,
+        message: {
+          id: msgId,
+          chatId: gCode,
+          sender: ctx.actorName,
+          senderId: ctx.actorId,
+          role: 'Reception',
+          mine: false,
+          me: false,
+          status: 'sent',
+          text,
+          type: 'text',
+          date: nowParts.tashkentDateIso,
+          time: nowParts.tashkentTimeStr,
+          createdAt: nowIso,
+        },
+      });
+      ctx.clientActions.push({
+        type: 'open_chat',
+        targetType: 'group',
+        targetId: gCode,
+        targetLabel: gCode,
+        tab: 'channels',
+        labelUz: `${gCode} guruh chati ochilmoqda`,
+      });
+      return `${gCode} guruh chatiga xabar muvaffaqiyatli yuborildi va bazaga saqlandi.`;
+    }
+
+    const users = await sbOptionalGet('users?is_active=neq.false&select=user_id,full_name,display_code,role');
+    const peer = users.find(
+      (u) =>
+        strVal(u.full_name).toLowerCase().includes(q) ||
+        strVal(u.display_code).toLowerCase() === q
+    );
+    if (!peer) {
+      return `XATO: "${args.target_query}" nomli foydalanuvchi topilmadi.`;
+    }
+    const peerId = strVal(peer.user_id);
+    const peerName = strVal(peer.full_name);
+    const low = ctx.actorId < peerId ? ctx.actorId : peerId;
+    const high = ctx.actorId < peerId ? peerId : ctx.actorId;
+    const chatKey = `${low}:${high}`;
+    const ins = await sbRest<any[]>(
+      'POST',
+      'direct_messages',
+      {
+        sender_user_id: ctx.actorId,
+        recipient_user_id: peerId,
+        chat_key: chatKey,
+        message_type: 'text',
+        message_text: text,
+      },
+      'return=representation'
+    );
+    const row = Array.isArray(ins.data) ? ins.data[0] : ins.data;
+    const msgId = strVal(row?.message_id || row?.id);
+    if (!ins.ok || !msgId) {
+      return `XATO: ${peerName} ga xabar bazaga yozilmadi (${ins.status}).`;
+    }
+    broadcastWsEvent(
+      'chat:message',
+      {
+        id: msgId,
+        chatKey: strVal(peer.display_code || peerId),
+        peerChatKey: strVal(peer.display_code || peerId),
+        isDirect: true,
+        senderUuid: ctx.actorId,
+        senderName: ctx.actorName,
+        text,
+        createdAt: nowIso,
+        message: {
+          id: msgId,
+          chatId: strVal(peer.display_code || peerId),
+          sender: ctx.actorName,
+          senderId: ctx.actorId,
+          role: 'Reception',
+          mine: false,
+          me: false,
+          status: 'sent',
+          text,
+          type: 'text',
+          date: nowParts.tashkentDateIso,
+          time: nowParts.tashkentTimeStr,
+          createdAt: nowIso,
+        },
+      },
+      [ctx.actorId, peerId]
+    );
+    ctx.clientActions.push({
+      type: 'open_chat',
+      targetType: targetType === 'staff' ? 'staff' : 'student',
+      targetId: strVal(peer.display_code || peerId),
+      targetLabel: peerName,
+      tab: targetType === 'staff' ? 'staff' : 'direct',
+      labelUz: `${peerName} chati ochilmoqda`,
+    });
+    return `${peerName} ga xabar muvaffaqiyatli yuborildi va bazaga saqlandi.`;
+  }
+
+  if (toolName === 'navigate_reception_screen') {
+    const route = strVal(args.route);
+    if (!route.startsWith('/reception/')) {
+      return 'XATO: Noto‘g‘ri Reception sahifasi.';
+    }
+    ctx.clientActions.push({
+      type: 'navigate_route',
+      path: route,
+      labelUz: firstNonEmpty(args.label_uz, `${route} sahifasiga o'tilmoqda`),
+    });
+    return `Ekranda ${route} bo'limi ochildi.`;
+  }
+
+  if (toolName === 'record_student_payment_card') {
+    const q = strVal(args.student_query).trim().toLowerCase();
+    const amountUzs = Math.round(Number(args.amount_uzs || 0));
+    if (!q || amountUzs <= 0) {
+      return "XATO: O'quvchi va musbat summa kiritilishi kerak.";
+    }
+    const users = await sbOptionalGet('users?role=eq.student&select=user_id,full_name,display_code');
+    const stu = users.find(
+      (u) => strVal(u.full_name).toLowerCase().includes(q) || strVal(u.display_code).toLowerCase() === q
+    );
+    if (!stu) return `XATO: "${args.student_query}" nomli o'quvchi topilmadi.`;
+    const method = strVal(args.method || 'cash');
+    const billingMonth = today.slice(0, 7);
+    ctx.actionCard = {
+      type: 'log_call',
+      title: `To'lov kiritish · ${strVal(stu.full_name)}`,
+      description: `${amountUzs.toLocaleString('uz-UZ')} so'm (${method}) · ${billingMonth}`,
+      endpoint: '/api/reception/finance/payments',
+      method: 'POST',
+      payload: {
+        studentId: strVal(stu.user_id),
+        amountUzs,
+        method,
+        billingMonth,
+        note: firstNonEmpty(args.note, 'Reception AI orqali kiritildi'),
+      },
+      confirmLabel: "To'lovni saqlash",
+    };
+    broadcastDataChanged('finance', { action: 'payment_prepared', studentId: strVal(stu.user_id) });
+    return `${strVal(stu.full_name)} uchun ${amountUzs.toLocaleString('uz-UZ')} so'm to'lov kartasi tayyorlandi.`;
   }
 
   return "Noma'lum amal.";

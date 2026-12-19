@@ -215,15 +215,12 @@ async function notifyReceptionStaff(params: { title: string; body: string; type:
     );
     for (const s of staff) {
       if (!s?.user_id) continue;
-      await sbRest('notifications', {
-        method: 'POST',
-        body: {
-          user_id: s.user_id,
-          group_id: params.groupId || null,
-          type: params.type,
-          title: params.title.slice(0, 240),
-          body: params.body.slice(0, 1000),
-        },
+      await sbRest('POST', 'notifications', {
+        user_id: s.user_id,
+        group_id: params.groupId || null,
+        type: params.type,
+        title: params.title.slice(0, 240),
+        body: params.body.slice(0, 1000),
       }).catch(() => {});
     }
   } catch {
@@ -235,9 +232,8 @@ async function ensureStudentReferralCode(studentId: string, existingCode?: strin
   const cleaned = strVal(existingCode).toUpperCase();
   if (cleaned) return cleaned;
   const generated = `BLUE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  await sbRest(`users?user_id=eq.${encodeURIComponent(studentId)}`, {
-    method: 'PATCH',
-    body: { referral_code: generated },
+  await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(studentId)}`, {
+    referral_code: generated,
   }).catch(() => {});
   return generated;
 }
@@ -372,15 +368,16 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         }
       }
 
-      await sbRest('event_registrations?on_conflict=event_id,student_id', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'event_registrations?on_conflict=event_id,student_id',
+        {
           event_id: eventId,
           student_id: ctx.studentId,
           status: nextStatus,
         },
-      });
+        'resolution=merge-duplicates,return=minimal'
+      );
 
       return res.json({
         ok: true,
@@ -532,33 +529,35 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
       const activeGroup = core.enrolledGroups[0] || null;
 
       // 1) Write negative coins_ledger entry
-      await sbRest('coins_ledger', {
-        method: 'POST',
-        body: {
-          student_id: ctx.studentId,
-          group_id: activeGroup?.id || null,
-          delta_coins: -priceCoins,
-          reason_text: `Shop xaridi: ${strVal(item.title)}`,
-        },
+      const ledgerRes = await sbRest('POST', 'coins_ledger', {
+        student_id: ctx.studentId,
+        group_id: activeGroup?.id || null,
+        delta_coins: -priceCoins,
+        reason_text: `Shop xaridi: ${strVal(item.title)}`,
       });
+      if (!ledgerRes.ok) {
+        return res.status(500).json({ ok: false, error: ledgerRes.errorText || 'Coin yozish xatosi' });
+      }
 
       // 2) Deduct student total_coins & decrement stock_qty
-      await Promise.all([
-        sbRest(`users?user_id=eq.${encodeURIComponent(ctx.studentId)}`, {
-          method: 'PATCH',
-          body: { total_coins: check.remainingCoins },
+      const [userUpdRes, stockUpdRes] = await Promise.all([
+        sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(ctx.studentId)}`, {
+          total_coins: check.remainingCoins,
         }),
-        sbRest(`shop_items?id=eq.${encodeURIComponent(itemId)}`, {
-          method: 'PATCH',
-          body: { stock_qty: check.remainingStock, updated_at: new Date().toISOString() },
+        sbRest('PATCH', `shop_items?id=eq.${encodeURIComponent(itemId)}`, {
+          stock_qty: check.remainingStock,
+          updated_at: new Date().toISOString(),
         }),
       ]);
+      if (!userUpdRes.ok || !stockUpdRes.ok) {
+        return res.status(500).json({ ok: false, error: 'Xarid balansini yangilashda xatolik' });
+      }
 
       // 3) Create shop_orders row
-      const orderCreated = await sbRest('shop_orders', {
-        method: 'POST',
-        prefer: 'return=representation',
-        body: {
+      const orderCreated = await sbRest(
+        'POST',
+        'shop_orders',
+        {
           id: orderId,
           student_id: ctx.studentId,
           item_id: itemId,
@@ -566,7 +565,11 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
           coins_spent: priceCoins,
           status: 'pending',
         },
-      });
+        'return=representation'
+      );
+      if (!orderCreated.ok) {
+        return res.status(500).json({ ok: false, error: orderCreated.errorText || 'Buyurtma yaratish xatosi' });
+      }
 
       // 4) Log activity & notify Reception
       await logStudentActivity({
@@ -586,14 +589,15 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         body: `${strVal(core.user?.full_name || "O'quvchi")} ${priceCoins} coin evaziga "${strVal(item.title)}" buyurtma qildi.`,
       });
 
-      broadcastWsEvent({
-        type: 'student.shop.order_created',
-        payload: { orderId, studentId: ctx.studentId, itemTitle: strVal(item.title) },
+      broadcastWsEvent('student.shop.order_created', {
+        orderId,
+        studentId: ctx.studentId,
+        itemTitle: strVal(item.title),
       });
 
       return res.status(201).json({
         ok: true,
-        order: Array.isArray(orderCreated) ? orderCreated[0] : orderCreated,
+        order: Array.isArray(orderCreated.data) ? orderCreated.data[0] : orderCreated.data,
         remainingCoins: check.remainingCoins,
         remainingStock: check.remainingStock,
       });
@@ -616,10 +620,10 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         return res.status(400).json({ ok: false, error: 'title va priceCoins (> 0) majburiy.' });
       }
 
-      const created = await sbRest('shop_items', {
-        method: 'POST',
-        prefer: 'return=representation',
-        body: {
+      const created = await sbRest(
+        'POST',
+        'shop_items',
+        {
           id: crypto.randomUUID(),
           branch_name: strVal(body.branchName || body.branch_name).slice(0, 120),
           title,
@@ -631,9 +635,13 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
           is_active: boolVal(body.isActive ?? body.is_active, true),
           created_by: auth.userId,
         },
-      });
+        'return=representation'
+      );
+      if (!created.ok) {
+        return res.status(500).json({ ok: false, error: created.errorText || 'Mahsulot yaratish xatosi' });
+      }
 
-      return res.status(201).json({ ok: true, item: Array.isArray(created) ? created[0] : created });
+      return res.status(201).json({ ok: true, item: Array.isArray(created.data) ? created.data[0] : created.data });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Mahsulot yaratish xatosi' });
     }
@@ -666,13 +674,17 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         patch.is_active = boolVal(body.isActive ?? body.is_active, true);
       }
 
-      const updated = await sbRest(`shop_items?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        prefer: 'return=representation',
-        body: patch,
-      });
+      const updated = await sbRest(
+        'PATCH',
+        `shop_items?id=eq.${encodeURIComponent(id)}`,
+        patch,
+        'return=representation'
+      );
+      if (!updated.ok) {
+        return res.status(500).json({ ok: false, error: updated.errorText || 'Mahsulot yangilash xatosi' });
+      }
 
-      return res.json({ ok: true, item: Array.isArray(updated) ? updated[0] : updated });
+      return res.json({ ok: true, item: Array.isArray(updated.data) ? updated.data[0] : updated.data });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Mahsulot yangilash xatosi' });
     }
@@ -694,16 +706,20 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
       const existing = orderRows[0];
       if (!existing) return res.status(404).json({ ok: false, error: 'Buyurtma topilmadi.' });
 
-      const updated = await sbRest(`shop_orders?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        prefer: 'return=representation',
-        body: {
+      const updated = await sbRest(
+        'PATCH',
+        `shop_orders?id=eq.${encodeURIComponent(id)}`,
+        {
           status,
           reception_note: strVal(body.receptionNote ?? body.note).slice(0, 500),
           handled_by: auth.userId,
           updated_at: new Date().toISOString(),
         },
-      });
+        'return=representation'
+      );
+      if (!updated.ok) {
+        return res.status(500).json({ ok: false, error: updated.errorText || 'Buyurtma yangilash xatosi' });
+      }
 
       // Refund coins if cancelling an uncancelled order
       if (status === 'cancelled' && strVal(existing.status) !== 'cancelled') {
@@ -713,22 +729,18 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         );
         const curCoins = numVal(userRows[0]?.total_coins, 0);
         await Promise.all([
-          sbRest('coins_ledger', {
-            method: 'POST',
-            body: {
-              student_id: existing.student_id,
-              delta_coins: refundCoins,
-              reason_text: `Shop buyurtmasi bekor qilindi (qaytarildi): ${strVal(existing.item_title)}`,
-            },
+          sbRest('POST', 'coins_ledger', {
+            student_id: existing.student_id,
+            delta_coins: refundCoins,
+            reason_text: `Shop buyurtmasi bekor qilindi (qaytarildi): ${strVal(existing.item_title)}`,
           }),
-          sbRest(`users?user_id=eq.${encodeURIComponent(strVal(existing.student_id))}`, {
-            method: 'PATCH',
-            body: { total_coins: curCoins + refundCoins },
+          sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(strVal(existing.student_id))}`, {
+            total_coins: curCoins + refundCoins,
           }),
         ]).catch(() => {});
       }
 
-      return res.json({ ok: true, order: Array.isArray(updated) ? updated[0] : updated });
+      return res.json({ ok: true, order: Array.isArray(updated.data) ? updated.data[0] : updated.data });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Buyurtma yangilash xatosi' });
     }
@@ -816,36 +828,37 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
       }
 
       const leadId = crypto.randomUUID();
-      await sbRest('leads', {
-        method: 'POST',
-        body: {
-          id: leadId,
-          full_name: fullName,
-          phone,
-          source: referrerStudent ? 'student_referral' : 'public_referral',
-          referral_code: referralCode,
-          referrer_student_id: referrerStudent ? referrerStudent.user_id : null,
-          note,
-          status: 'new',
-        },
+      const phoneNormalized = phone.replace(/\D/g, '');
+      const sourceDetail = referralCode
+        ? `ref:${referralCode}${referrerStudent ? `:${referrerStudent.user_id}` : ''}`
+        : 'public_referral';
+      const leadRes = await sbRest('POST', 'leads', {
+        id: leadId,
+        full_name: fullName,
+        phone,
+        phone_normalized: phoneNormalized,
+        source: referrerStudent ? 'student_referral' : 'public_referral',
+        source_detail: sourceDetail,
+        last_answer: note,
+        stage: 'new',
       });
+      if (!leadRes.ok) {
+        return res.status(500).json({ ok: false, error: leadRes.errorText || 'Referal lead saqlash xatosi' });
+      }
 
       let referralId: string | null = null;
       if (referrerStudent) {
         referralId = crypto.randomUUID();
-        await sbRest('student_referrals', {
-          method: 'POST',
-          body: {
-            id: referralId,
-            referrer_student_id: referrerStudent.user_id,
-            referral_code: referralCode,
-            referred_name: fullName,
-            referred_phone: phone,
-            lead_id: leadId,
-            status: 'trial',
-            bonus_coins: 150,
-            bonus_awarded: false,
-          },
+        await sbRest('POST', 'student_referrals', {
+          id: referralId,
+          referrer_student_id: referrerStudent.user_id,
+          referral_code: referralCode,
+          referred_name: fullName,
+          referred_phone: phone,
+          lead_id: leadId,
+          status: 'trial',
+          bonus_coins: 150,
+          bonus_awarded: false,
         }).catch(() => {});
       }
 
@@ -882,14 +895,14 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
       const bonusCoins = numVal(ref.bonus_coins, 150);
       const alreadyAwarded = boolVal(ref.bonus_awarded, false);
 
-      await sbRest(`student_referrals?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH',
-        body: {
-          status: 'active',
-          bonus_awarded: true,
-          converted_at: new Date().toISOString(),
-        },
+      const refUpd = await sbRest('PATCH', `student_referrals?id=eq.${encodeURIComponent(id)}`, {
+        status: 'active',
+        bonus_awarded: true,
+        converted_at: new Date().toISOString(),
       });
+      if (!refUpd.ok) {
+        return res.status(500).json({ ok: false, error: refUpd.errorText || 'Referal yangilash xatosi' });
+      }
 
       if (!alreadyAwarded && bonusCoins > 0) {
         const userRows = await sbOptionalGet(
@@ -897,17 +910,13 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         );
         const curCoins = numVal(userRows[0]?.total_coins, 0);
         await Promise.all([
-          sbRest('coins_ledger', {
-            method: 'POST',
-            body: {
-              student_id: ref.referrer_student_id,
-              delta_coins: bonusCoins,
-              reason_text: `Referal bonusi: ${strVal(ref.referred_name)} faol o'quvchi bo'ldi`,
-            },
+          sbRest('POST', 'coins_ledger', {
+            student_id: ref.referrer_student_id,
+            delta_coins: bonusCoins,
+            reason_text: `Referal bonusi: ${strVal(ref.referred_name)} faol o'quvchi bo'ldi`,
           }),
-          sbRest(`users?user_id=eq.${encodeURIComponent(strVal(ref.referrer_student_id))}`, {
-            method: 'PATCH',
-            body: { total_coins: curCoins + bonusCoins },
+          sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(strVal(ref.referrer_student_id))}`, {
+            total_coins: curCoins + bonusCoins,
           }),
         ]).catch(() => {});
       }

@@ -12,8 +12,21 @@ import {
   Clock,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_STUDENT_AUDIT } from '../student/studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
+
+const EMPTY_STUDENT_AUDIT = {
+  studentName: '',
+  groupName: '',
+  currentUnit: null,
+  unitProgressPct: 0,
+  crystals: 0,
+  coins: 0,
+  streakDays: 0,
+  skillScores: { vocabulary: 0, grammar: 0, listening: 0, reading: 0, speaking: 0 },
+  frequentMissedWords: [],
+  recentActivities: [],
+  redListWarning: '',
+};
 
 /**
  * Slide-over Teacher Audit Drawer showing a student's real learning activity:
@@ -28,7 +41,7 @@ export default function StudentActivityAuditDrawer({
   onClose,
 }) {
   const { isDark } = useTheme();
-  const [audit, setAudit] = useState(DEMO_STUDENT_AUDIT);
+  const [audit, setAudit] = useState(EMPTY_STUDENT_AUDIT);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -39,27 +52,27 @@ export default function StudentActivityAuditDrawer({
       .getStudentActivityAudit(studentId)
       .then((res) => {
         if (!active) return;
-        if (res && (res.currentUnit || res.skillScores)) {
+        if (res && res.ok !== false && (res.currentUnit || res.skillScores)) {
           setAudit({
-            ...DEMO_STUDENT_AUDIT,
+            ...EMPTY_STUDENT_AUDIT,
             ...res,
-            studentName: res.studentName || studentName || DEMO_STUDENT_AUDIT.studentName,
-            groupName: res.groupName || groupName || DEMO_STUDENT_AUDIT.groupName,
+            studentName: res.studentName || studentName || '',
+            groupName: res.groupName || groupName || '',
           });
         } else {
           setAudit({
-            ...DEMO_STUDENT_AUDIT,
-            studentName: studentName || DEMO_STUDENT_AUDIT.studentName,
-            groupName: groupName || DEMO_STUDENT_AUDIT.groupName,
+            ...EMPTY_STUDENT_AUDIT,
+            studentName: studentName || '',
+            groupName: groupName || '',
           });
         }
       })
       .catch(() => {
         if (!active) return;
         setAudit({
-          ...DEMO_STUDENT_AUDIT,
-          studentName: studentName || DEMO_STUDENT_AUDIT.studentName,
-          groupName: groupName || DEMO_STUDENT_AUDIT.groupName,
+          ...EMPTY_STUDENT_AUDIT,
+          studentName: studentName || '',
+          groupName: groupName || '',
         });
       })
       .finally(() => {

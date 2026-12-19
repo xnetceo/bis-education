@@ -11,8 +11,9 @@
  */
 
 import express, { type Express, type Request, type Response } from 'express';
-import { firstNonEmpty, getTashkentTimeMeta, strVal } from './supabaseFallbackHelpers.ts';
-import { isReceptionOrAdminRole } from './supabaseFallback.ts';
+import { firstNonEmpty, getTashkentTimeMeta, isUUID, strVal } from './supabaseFallbackHelpers.ts';
+import { isReceptionOrAdminRole, persistAIMessagePairDirect } from './supabaseFallback.ts';
+import { getPgPool } from './pgFallback.ts';
 import { getNvidiaApiKey, runNvidiaToolLoop, sanitizeUzbekAiReply } from './nvidiaClient.ts';
 import {
   buildParentCallScriptUz,
@@ -114,6 +115,103 @@ async function runDeterministicReceptionFallback(
 export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDeps): void {
   const jsonParser = express.json({ limit: '2mb' });
 
+  app.get('/api/reception/ai/sessions', async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const user = await deps.verifyBearerWithGo(authHeader);
+      if (!user) return res.status(401).json({ ok: false, error: 'Sessiya muddati tugagan.' });
+      const role = firstNonEmpty(user.dbRole, user.role);
+      if (!isReceptionOrAdminRole(role)) {
+        return res.status(403).json({ ok: false, error: 'Ruxsat yo‘q.' });
+      }
+      const actorId = strVal(user.uuid || user.user_id);
+      const pool = getPgPool();
+      if (!pool || !isUUID(actorId)) return res.json({ ok: true, items: [] });
+      const rows = await pool.query(
+        `SELECT conversation_id, title, updated_at FROM public.ai_conversations
+         WHERE user_id = $1::uuid ORDER BY updated_at DESC LIMIT 30`,
+        [actorId]
+      );
+      return res.json({
+        ok: true,
+        items: (rows.rows || []).map((r: any) => ({
+          id: String(r.conversation_id),
+          title: String(r.title || 'Reception AI'),
+          updatedAt: r.updated_at,
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Tarixni yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.get('/api/reception/ai/history', async (req: Request, res: Response) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const user = await deps.verifyBearerWithGo(authHeader);
+      if (!user) {
+        return res.status(401).json({ ok: false, error: 'Sessiya muddati tugagan.' });
+      }
+      const role = firstNonEmpty(user.dbRole, user.role);
+      if (!isReceptionOrAdminRole(role)) {
+        return res.status(403).json({
+          ok: false,
+          error: "Blue Reception AI faqat Reception va rahbariyat uchun ochiq.",
+        });
+      }
+      const actorId = strVal(user.uuid || user.user_id);
+      const requestedConvId = strVal(req.query.conversationId);
+      const pool = getPgPool();
+      if (!pool || !isUUID(actorId)) {
+        return res.json({ ok: true, conversationId: '', messages: [] });
+      }
+
+      let convRes = requestedConvId && isUUID(requestedConvId)
+        ? await pool.query(
+            `SELECT conversation_id, title, updated_at FROM public.ai_conversations
+             WHERE conversation_id = $1::uuid AND user_id = $2::uuid LIMIT 1`,
+            [requestedConvId, actorId]
+          )
+        : null;
+      if (!convRes || !convRes.rows?.[0]) {
+        convRes = await pool.query(
+          `SELECT conversation_id, title, updated_at FROM public.ai_conversations
+           WHERE user_id = $1::uuid ORDER BY updated_at DESC LIMIT 1`,
+          [actorId]
+        );
+      }
+
+      const conv = convRes.rows?.[0];
+      if (!conv?.conversation_id) {
+        return res.json({ ok: true, conversationId: '', messages: [] });
+      }
+
+      const msgRes = await pool.query(
+        `SELECT ai_message_id, sender_role, content_text, created_at
+         FROM public.ai_messages
+         WHERE conversation_id = $1::uuid
+         ORDER BY created_at ASC
+         LIMIT 120`,
+        [conv.conversation_id]
+      );
+
+      return res.json({
+        ok: true,
+        conversationId: String(conv.conversation_id),
+        title: String(conv.title || 'Reception AI'),
+        messages: (msgRes.rows || []).map((m: any) => ({
+          id: String(m.ai_message_id),
+          role: m.sender_role === 'assistant' ? 'assistant' : 'user',
+          content: String(m.content_text || ''),
+          createdAt: m.created_at,
+        })),
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/ai/history]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: 'AI suhbat tarixini yuklab bo‘lmadi.' });
+    }
+  });
+
   app.post('/api/reception/ai/chat', jsonParser, async (req: Request, res: Response) => {
     try {
       const authHeader = String(req.headers.authorization || '').trim();
@@ -164,6 +262,7 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
         actorName: firstNonEmpty(user.name, 'Reception'),
         studentCards: [],
         actionCard: null,
+        clientActions: [],
         toolsUsed: [],
       };
 
@@ -176,16 +275,16 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
         .filter((m: any) => m.content);
 
       let reply = '';
-      if (getNvidiaApiKey()) {
+      if (getNvidiaApiKey() || process.env.EXPLABS_API_KEY || process.env.GROQ_API_KEY) {
         const result = await runNvidiaToolLoop({
-          task: 'chat',
+          task: 'reasoning',
           messages: [
             { role: 'system', content: buildReceptionSystemPrompt(ctx.actorName) },
             ...historyMessages,
             { role: 'user', content: message },
           ],
           tools: getReceptionAiToolDefinitions(),
-          maxRounds: 3,
+          maxRounds: 5,
           maxTokens: 900,
           temperature: 0.2,
           onExecuteTool: async (tc) => executeReceptionTool(tc.name, tc.arguments || {}, ctx),
@@ -197,11 +296,29 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
         reply = await runDeterministicReceptionFallback(message, ctx);
       }
 
+      let conversationId = strVal(body.conversationId);
+      if (isUUID(ctx.actorId)) {
+        try {
+          const savedConvId = await persistAIMessagePairDirect({
+            teacherUUID: ctx.actorId,
+            conversationId: isUUID(conversationId) ? conversationId : '',
+            title: `[Reception] ${message}`.slice(0, 64),
+            userText: message,
+            assistantText: reply,
+          });
+          if (savedConvId) conversationId = savedConvId;
+        } catch (persistErr: any) {
+          console.warn('[Reception AI persist warning]:', persistErr?.message || persistErr);
+        }
+      }
+
       return res.json({
         ok: true,
+        conversationId,
         reply,
         studentCards: ctx.studentCards.slice(0, 8),
         actionCard: ctx.actionCard,
+        clientActions: ctx.clientActions,
         toolsUsed: ctx.toolsUsed,
       });
     } catch (err: any) {

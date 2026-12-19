@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { Request, Response } from 'express';
+import { getPgPool } from './pgFallback.ts';
 import {
   getR2PresignedUrl,
   isR2Configured,
@@ -57,7 +58,7 @@ import {
   classifyNotificationCategory,
   getNotifTagColor,
 } from './notificationScheduler.ts';
-import { broadcastWsEvent, getOnlineUserIds, getWsClientCount } from './wsHub.ts';
+import { broadcastDataChanged, broadcastWsEvent, getOnlineUserIds, getWsClientCount } from './wsHub.ts';
 import {
   computeNextUserReaction,
   isMessageHiddenForUser,
@@ -277,6 +278,36 @@ export function nextRoleDisplayCode(role: string, existingCodes: string[], roleC
   return `${prefix}${Date.now().toString().slice(-4)}`;
 }
 
+export function normalizeStoredAvatarUrl(raw: unknown): string {
+  const url = strVal(raw).trim();
+  if (!url) return '';
+  if (/images\.unsplash\.com/i.test(url)) return '';
+  if (/\.r2\.cloudflarestorage\.com\//i.test(url)) {
+    try {
+      const parsed = new URL(url);
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      const knownBuckets = new Set([
+        'chat-media',
+        'bis-chat-media',
+        'bis-avatars',
+        'avatars',
+        'library-books',
+        'course-books',
+        'catalog-books',
+        'bis-library',
+        'homework-uploads',
+      ]);
+      if (segs.length >= 2) {
+        const rel = knownBuckets.has(segs[0]) ? segs.join('/') : segs.slice(1).join('/');
+        return `/api/media/stream?path=${encodeURIComponent(decodeURIComponent(rel))}`;
+      }
+    } catch {
+      return '';
+    }
+  }
+  return url;
+}
+
 export function mapUserRowToProfile(
   row: Record<string, any>,
   fallbackCode = ''
@@ -287,7 +318,7 @@ export function mapUserRowToProfile(
   const code = formatSafeDisplayCode(rawCode, dbRole, row.phone);
   const portalType = resolvePortalType(dbRole);
   const redirectPath = resolveRoleRedirectPath(dbRole);
-  const avt = strVal(row.avatar_gcs_url);
+  const avt = normalizeStoredAvatarUrl(row.avatar_gcs_url);
   const cardNum = strVal(row.payout_card_number);
   const tg = strVal(row.telegram_handle);
   return {
@@ -743,6 +774,8 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     allDirectConvs,
     allDirectMsgs,
     allReactions,
+    allReadReceipts,
+    allOnlineStatus,
     allChatSettings,
     allMonthlyPayouts,
     allLibrary,
@@ -768,6 +801,8 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     sbOptionalGet('direct_conversations?select=*&order=last_message_at.desc'),
     sbOptionalGet('direct_messages?select=*&order=created_at.asc'),
     sbOptionalGet('message_reactions?select=*&order=created_at.asc'),
+    sbOptionalGet('message_read_receipts?select=group_message_id,direct_message_id,user_id,read_at'),
+    sbOptionalGet('user_online_status?select=user_id,is_online,last_seen_at'),
     teacherUUID
       ? sbOptionalGet(`chat_user_settings?user_id=eq.${encodeURIComponent(teacherUUID)}&select=*`)
       : sbOptionalGet('chat_user_settings?select=*'),
@@ -803,6 +838,36 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   const allEnrollments = Array.isArray(allEnrollRes.data) ? allEnrollRes.data : [];
 
   const liveOnlineSet = new Set(getOnlineUserIds());
+  const onlineStatusMap = new Map<string, { isOnline: boolean; lastSeenAt: string }>();
+  for (const os of allOnlineStatus) {
+    const ouid = strVal(os.user_id);
+    if (ouid) {
+      onlineStatusMap.set(ouid, {
+        isOnline: boolVal(os.is_online, false),
+        lastSeenAt: strVal(os.last_seen_at),
+      });
+    }
+  }
+  const formatLastSeenUz = (iso?: string): string => {
+    if (!iso) return 'yaqinda onlayn edi';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'yaqinda onlayn edi';
+    const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+    if (diffMin < 2) return 'hozirgina onlayn edi';
+    if (diffMin < 60) return `${diffMin} daqiqa oldin`;
+    const hhmm = d.toLocaleTimeString('uz-UZ', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Asia/Tashkent',
+    });
+    const datePart = d.toLocaleDateString('uz-UZ', {
+      day: '2-digit',
+      month: '2-digit',
+      timeZone: 'Asia/Tashkent',
+    });
+    return `${datePart}, ${hhmm} da`;
+  };
   const userMap = new Map<string, any>();
   const staffUsers: any[] = [];
   for (const u of allUsers) {
@@ -811,6 +876,8 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     const displayCode = strVal(u.display_code);
     const role = strVal(u.role).toLowerCase();
     const isOnlineNow = liveOnlineSet.has(uid) || (Boolean(displayCode) && liveOnlineSet.has(displayCode));
+    const statusRow = onlineStatusMap.get(uid);
+    const lastSeenIso = statusRow?.lastSeenAt || strVal(u.last_login_at);
     if (role !== 'student' && role !== 'parent') {
       staffUsers.push({
         id: firstNonEmpty(displayCode, uid),
@@ -819,10 +886,11 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
         role: mapRoleLabel(role),
         dbRole: role,
         phone: strVal(u.phone),
-        avatar: strVal(u.avatar_gcs_url),
+        avatar: normalizeStoredAvatarUrl(u.avatar_gcs_url),
         branch: firstNonEmpty(u.branch_name, 'Asosiy filial'),
         online: isOnlineNow,
-        lastSeen: isOnlineNow ? 'Hozir onlayn' : 'yaqinda onlayn edi',
+        lastSeenAt: lastSeenIso || undefined,
+        lastSeen: isOnlineNow ? 'Hozir onlayn' : formatLastSeenUz(lastSeenIso),
       });
     }
   }
@@ -956,7 +1024,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
         ? pMeta.mergedUnits.map((n: any) => Number(n)).filter((n: number) => n >= pCurr)
         : [];
       unitCode = pMerged.length > 1 ? `Unit ${pMerged[0]}–${pMerged[pMerged.length - 1]}` : `Unit ${pCurr}`;
-      mergedCodes = pMerged.length > 1 ? pMerged.map((n: number) => `Unit ${n}`) : [unitCode];
+      mergedCodes = pMerged.length > 1 ? pMerged.map((n: number) => `Unit ${n}`) : [];
     }
     const unitTitle = firstNonEmpty(progRow?.book_title ? '' : g.current_unit_title, unitObj?.title);
     const unitTopic = firstNonEmpty(g.current_unit_topic, unitObj?.ai_prompt_context, unitObj?.topic_description);
@@ -1003,7 +1071,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       unitCode,
       unitTitle,
       unitTopic,
-      mergedUnitCodes: mergedCodes.length > 0 ? mergedCodes : unitCode ? [unitCode] : [],
+      mergedUnitCodes: mergedCodes.length > 1 ? mergedCodes : [],
       rating: Math.round(numVal(g.group_rating_pct, 0)),
       avgRating: Math.round(numVal(g.group_rating_pct, 0)),
       att: 0,
@@ -1114,13 +1182,29 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     const fullName = firstNonEmpty(uRow.full_name, "O'quvchi");
     const actGrade = rec ? Math.round(numVal(rec.activity_grade_1_5, 0)) : 0;
 
+    const joinedAtIso = firstNonEmpty(enr.enrolled_at, uRow.created_at).slice(0, 10);
+    const fullStuTimeline = (studentAttTimeline.get(sid) || []).filter((e) => {
+      if (!e.lessonDate) return false;
+      if (e.lessonDate > timeMeta.tashkentDateIso) return false;
+      if (joinedAtIso && /^\d{4}-\d{2}-\d{2}$/.test(joinedAtIso) && e.lessonDate < joinedAtIso) return false;
+      return true;
+    });
+    let stuPresentCnt = 0;
+    let stuExcusedCnt = 0;
+    let stuUnexcusedCnt = 0;
+    for (const te of fullStuTimeline) {
+      const a = strVal(te.attendance).toLowerCase();
+      if (a === 'present' || a === 'late') stuPresentCnt++;
+      else if (a === 'excused' || a === 'excused_support') stuExcusedCnt++;
+      else if (a === 'absent') stuUnexcusedCnt++;
+    }
     const stuObj = {
       id: firstNonEmpty(uRow.display_code, sid),
       uuid: sid,
       enrollmentId: strVal(enr.enrollment_id),
       name: fullName,
       phone: cleanPhone,
-      avatar: strVal(uRow.avatar_gcs_url),
+      avatar: normalizeStoredAvatarUrl(uRow.avatar_gcs_url),
       group: grp.id,
       groupId: grp.id,
       groupUuid: gid,
@@ -1132,6 +1216,12 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       absenceReason: rec ? strVal(rec.attendance_reason) : '',
       attMarkedCount: rec ? Math.round(numVal(rec.attendance_change_count, 0)) : 0,
       attendanceChangeCount: rec ? Math.round(numVal(rec.attendance_change_count, 0)) : 0,
+      joinedAt: firstNonEmpty(enr.enrolled_at, uRow.created_at),
+      presentCount: stuPresentCnt,
+      absentCount: stuExcusedCnt + stuUnexcusedCnt,
+      excusedCount: stuExcusedCnt,
+      unexcusedCount: stuUnexcusedCnt,
+      attendanceHistory: fullStuTimeline.slice(0, 30),
       attPct,
       act: actGrade,
       grade: actGrade,
@@ -1198,6 +1288,11 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       parentTg,
       parentTelegram: parentTg,
       online: liveOnlineSet.has(sid) || (Boolean(strVal(uRow.display_code)) && liveOnlineSet.has(strVal(uRow.display_code))),
+      lastSeenAt: onlineStatusMap.get(sid)?.lastSeenAt || strVal(uRow.last_login_at) || undefined,
+      lastSeen:
+        liveOnlineSet.has(sid) || (Boolean(strVal(uRow.display_code)) && liveOnlineSet.has(strVal(uRow.display_code)))
+          ? 'Hozir onlayn'
+          : formatLastSeenUz(onlineStatusMap.get(sid)?.lastSeenAt || strVal(uRow.last_login_at)),
     };
     students.push(stuObj);
     studentByUUID.set(sid, stuObj);
@@ -1247,7 +1342,38 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
     grp.attendanceReminder = unmarked.reminderText;
   }
 
-  // Reactions grouped by message (exact DB column: reaction_value, fallback emoji)
+  // Reactions & Read Receipts grouped by message
+  const readByGroupMsgUsers = new Map<string, Set<string>>();
+  const readByDirectMsgUsers = new Map<string, Set<string>>();
+  for (const rr of allReadReceipts) {
+    const rUid = strVal(rr.user_id);
+    if (!rUid) continue;
+    const gmid = strVal(rr.group_message_id);
+    const dmid = strVal(rr.direct_message_id);
+    if (gmid) {
+      let s = readByGroupMsgUsers.get(gmid);
+      if (!s) {
+        s = new Set<string>();
+        readByGroupMsgUsers.set(gmid, s);
+      }
+      s.add(rUid);
+    }
+    if (dmid) {
+      let s = readByDirectMsgUsers.get(dmid);
+      if (!s) {
+        s = new Set<string>();
+        readByDirectMsgUsers.set(dmid, s);
+      }
+      s.add(rUid);
+    }
+  }
+  const hasOtherReader = (readerSet: Set<string> | undefined, senderId: string) => {
+    if (!readerSet || readerSet.size === 0) return false;
+    for (const rUid of readerSet) {
+      if (rUid !== senderId) return true;
+    }
+    return false;
+  };
   const reactionsByGroupMsg = new Map<string, any[]>();
   const reactionsByDirectMsg = new Map<string, any[]>();
   for (const rx of allReactions) {
@@ -1260,6 +1386,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       kind: firstNonEmpty(rx.reaction_kind, 'emoji'),
       userId: strVal(rx.user_id),
       userName: firstNonEmpty(userMap.get(strVal(rx.user_id))?.full_name, 'Foydalanuvchi'),
+      userAvatar: normalizeStoredAvatarUrl(userMap.get(strVal(rx.user_id))?.avatar_gcs_url),
     };
     if (gmid) {
       const list = reactionsByGroupMsg.get(gmid) || [];
@@ -1281,6 +1408,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       arr.push({
         id: item.userId,
         name: item.userName,
+        avatar: item.userAvatar || '',
         isMine: item.userId === currentTeacherUUID,
       });
       byEmoji.set(item.emoji, arr);
@@ -1328,7 +1456,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       sender: firstNonEmpty(sender.full_name, 'Foydalanuvchi'),
       senderId: senderUUID,
       role: mapRoleLabel(strVal(sender.role)),
-      avatar: strVal(sender.avatar_gcs_url),
+      avatar: normalizeStoredAvatarUrl(sender.avatar_gcs_url),
       me: isMe,
       mine: isMe,
       text: strVal(msg.message_text),
@@ -1336,12 +1464,12 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       mediaUrl,
       mediaMeta: msg.media_meta || {},
       replyToId: strVal(msg.reply_to_message_id),
-      clientMsgId: strVal(msg.client_msg_id),
+      clientMsgId: firstNonEmpty(msg.client_msg_id, msg.media_meta?.clientMsgId),
       date: extractDateIso(ts),
       time: extractHHMM(ts),
       sentAt: ts,
       createdAt: ts,
-      status: 'sent',
+      status: hasOtherReader(readByGroupMsgUsers.get(msgId), senderUUID) ? 'read' : 'sent',
       reactions: groupReactions(reactionsByGroupMsg.get(msgId)),
       edited: boolVal(msg.is_edited, false),
       editedAt: strVal(msg.edited_at),
@@ -1397,7 +1525,7 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       sender: firstNonEmpty(sender.full_name, 'Foydalanuvchi'),
       senderId: senderUUID,
       role: mapRoleLabel(strVal(sender.role)),
-      avatar: strVal(sender.avatar_gcs_url),
+      avatar: normalizeStoredAvatarUrl(sender.avatar_gcs_url),
       me: isMe,
       mine: isMe,
       text: strVal(msg.message_text),
@@ -1405,12 +1533,12 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       mediaUrl,
       mediaMeta: msg.media_meta || {},
       replyToId: strVal(msg.reply_to_message_id),
-      clientMsgId: strVal(msg.client_msg_id),
+      clientMsgId: firstNonEmpty(msg.client_msg_id, msg.media_meta?.clientMsgId),
       date: extractDateIso(ts),
       time: extractHHMM(ts),
       sentAt: ts,
       createdAt: ts,
-      status: 'sent',
+      status: hasOtherReader(readByDirectMsgUsers.get(msgId), senderUUID) ? 'read' : 'sent',
       reactions: groupReactions(reactionsByDirectMsg.get(msgId)),
       edited: boolVal(msg.is_edited, false),
       editedAt: strVal(msg.edited_at),
@@ -1537,21 +1665,97 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       note: strVal(mp.note),
     }));
 
-  // Ranking / KPI
-  const myKpi = allKPI.find((k) => strVal(k.teacher_id) === currentTeacherUUID) || {};
+  // Ranking / KPI — 100% REAL live PostgreSQL aggregate computation (zero stale/seed scores!)
+  const realTeacherRows = allUsers
+    .filter((u) => {
+      const r = strVal(u.role).toLowerCase();
+      return (r === 'main_teacher' || r === 'support_teacher') && u.is_active !== false;
+    })
+    .map((u) => {
+      const tid = strVal(u.user_id);
+      const tGroups = allGroups.filter(
+        (g) => g.is_active !== false && (strVal(g.main_teacher_id) === tid || strVal(g.support_teacher_id) === tid)
+      );
+      const tGroupIds = new Set(tGroups.map((g) => strVal(g.group_id)));
+      const tEnrollments = allEnrollments.filter((e) => {
+        if (!tGroupIds.has(strVal(e.group_id))) return false;
+        const st = firstNonEmpty(e.status_tag, 'active').toLowerCase();
+        return st !== 'black_list' && st !== 'dropped' && st !== 'archived';
+      });
+      const activeStudentIds = Array.from(new Set(tEnrollments.map((e) => strVal(e.student_id))));
+      const totalEnrCount = tEnrollments.length;
+
+      let ratingSum = 0;
+      let ratingCnt = 0;
+      let attTot = 0;
+      let attPres = 0;
+      let hwSum = 0;
+      let hwCnt = 0;
+
+      for (const e of tEnrollments) {
+        const rv = numVal(e.rolling_rating_pct, 0);
+        if (rv > 0) {
+          ratingSum += rv;
+          ratingCnt++;
+        }
+        const h = studentAttStats.get(strVal(e.student_id));
+        if (h) {
+          attTot += h.total;
+          attPres += h.attended;
+          if (h.hwCount > 0) {
+            hwSum += h.hwSum;
+            hwCnt += h.hwCount;
+          }
+        }
+      }
+
+      const avgStudentScore = ratingCnt > 0 ? Math.round(ratingSum / ratingCnt) : 0;
+      const attendancePct = attTot > 0 ? Math.round((attPres / attTot) * 100) : 0;
+      const hwPct = hwCnt > 0 ? Math.round(hwSum / hwCnt) : 0;
+      const allTeacherEnrs = allEnrollments.filter((e) => tGroupIds.has(strVal(e.group_id)));
+      const retentionRate =
+        allTeacherEnrs.length > 0 ? Math.round((totalEnrCount / allTeacherEnrs.length) * 100) : 0;
+      const hasData = totalEnrCount > 0 && (attTot > 0 || ratingCnt > 0 || hwCnt > 0);
+      const score = hasData
+        ? Math.min(100, Math.round(attendancePct * 0.4 + hwPct * 0.25 + avgStudentScore * 0.35))
+        : 0;
+
+      return {
+        id: tid,
+        name: stripRoleParentheses(firstNonEmpty(u.full_name, 'Ustoz')) || 'Ustoz',
+        role: mapRoleLabel(strVal(u.role)),
+        avatar: normalizeStoredAvatarUrl(u.avatar_gcs_url),
+        room: tGroups.map((g) => strVal(g.room_number)).filter(Boolean)[0] || '—',
+        groupsCount: tGroups.length,
+        students: activeStudentIds.length,
+        studentsCount: activeStudentIds.length,
+        attendancePct,
+        hwPct,
+        avgStudentScore,
+        retentionRate: totalEnrCount > 0 ? retentionRate : 0,
+        score,
+        hasData,
+        isMe: tid === currentTeacherUUID,
+      };
+    })
+    .sort((a, b) => {
+      if (a.hasData !== b.hasData) return a.hasData ? -1 : 1;
+      if (b.score !== a.score) return b.score - a.score;
+      return b.studentsCount - a.studentsCount;
+    })
+    .map((row, idx) => ({ ...row, rank: idx + 1 }));
+
+  const myRow = realTeacherRows.find((r) => r.isMe) || null;
   const rankingData = {
-    overallScore: numVal(myKpi.total_kpi_pct, 0),
-    rank: numVal(myKpi.ranking_position, 0),
-    retentionRate: numVal(myKpi.retention_rate_pct, 0),
-    avgStudentScore: numVal(myKpi.avg_student_score_pct, 0),
-    estimatedBonusUzs: numVal(myKpi.bonus_amount_som, 0),
-    leaderboard: allKPI.slice(0, 15).map((k, i) => ({
-      id: strVal(k.teacher_id),
-      name: firstNonEmpty(userMap.get(strVal(k.teacher_id))?.full_name, 'Ustoz'),
-      score: numVal(k.total_kpi_pct, 0),
-      rank: numVal(k.ranking_position, i + 1),
-      isMe: strVal(k.teacher_id) === currentTeacherUUID,
-    })),
+    overallScore: myRow?.score ?? 0,
+    rank: myRow?.rank ?? 0,
+    retentionRate: myRow?.retentionRate ?? 0,
+    avgStudentScore: myRow?.avgStudentScore ?? 0,
+    attendancePct: myRow?.attendancePct ?? 0,
+    hwPct: myRow?.hwPct ?? 0,
+    hasData: Boolean(myRow?.hasData),
+    estimatedBonusUzs: 0,
+    leaderboard: realTeacherRows,
   };
 
   // Extra payout cards
@@ -1797,7 +2001,7 @@ export async function persistAIMessagePairDirect(params: {
       'ai_conversations',
       {
         conversation_id: newId,
-        teacher_id: params.teacherUUID,
+        user_id: params.teacherUUID,
         title: strVal(params.title).slice(0, 80) || 'Yangi suhbat',
         created_at: nowIso,
         updated_at: nowIso,
@@ -1807,45 +2011,49 @@ export async function persistAIMessagePairDirect(params: {
     if (created.ok) {
       convId = strVal(created.data?.[0]?.conversation_id) || newId;
     } else {
+      console.warn('[persistAIMessagePairDirect] ai_conversations insert error:', created.status, created.errorText);
       return '';
     }
   } else {
     sbRest(
       'PATCH',
-      `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(params.teacherUUID)}`,
+      `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&user_id=eq.${encodeURIComponent(params.teacherUUID)}`,
       { updated_at: nowIso },
       'return=minimal'
     ).catch(() => {});
   }
 
-  await sbRest(
+  const msgIns = await sbRest(
     'POST',
     'ai_messages',
     [
       {
-        message_id: crypto.randomUUID(),
+        ai_message_id: crypto.randomUUID(),
         conversation_id: convId,
-        role: 'user',
-        content: params.userText,
+        sender_role: 'user',
+        content_text: params.userText,
         created_at: nowIso,
       },
       {
-        message_id: crypto.randomUUID(),
+        ai_message_id: crypto.randomUUID(),
         conversation_id: convId,
-        role: 'assistant',
-        content: params.assistantText,
+        sender_role: 'assistant',
+        content_text: params.assistantText,
         created_at: new Date(Date.now() + 5).toISOString(),
       },
     ],
     'return=minimal'
   );
+  if (!msgIns.ok) {
+    console.warn('[persistAIMessagePairDirect] ai_messages insert error:', msgIns.status, msgIns.errorText);
+  }
 
   return convId;
 }
 
 async function listAIConversationsDirect(teacherUUID: string): Promise<any[]> {
   const convs = await sbOptionalGet(
-    `ai_conversations?teacher_id=eq.${encodeURIComponent(teacherUUID)}&select=*&order=updated_at.desc&limit=40`
+    `ai_conversations?user_id=eq.${encodeURIComponent(teacherUUID)}&select=*&order=updated_at.desc&limit=40`
   );
   if (convs.length === 0) return [];
   const convIds = convs.map((c) => strVal(c.conversation_id)).filter(Boolean);
@@ -1856,11 +2064,13 @@ async function listAIConversationsDirect(teacherUUID: string): Promise<any[]> {
   for (const m of msgs) {
     const cid = strVal(m.conversation_id);
     const list = msgsByConv.get(cid) || [];
+    const roleStr = strVal(m.sender_role || m.role);
+    const contentStr = strVal(m.content_text ?? m.content);
     list.push({
-      id: strVal(m.message_id || m.id),
-      role: strVal(m.role) === 'user' ? 'user' : 'assistant',
-      content: strVal(m.content),
-      text: strVal(m.content),
+      id: strVal(m.ai_message_id || m.message_id || m.id),
+      role: roleStr === 'user' ? 'user' : 'assistant',
+      content: contentStr,
+      text: contentStr,
       createdAt: strVal(m.created_at),
     });
     msgsByConv.set(cid, list);
@@ -2441,11 +2651,103 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     return true;
   }
 
+  // Self-service profile endpoint for ALL roles (Reception, Director, Admin, Teacher, Student)
+  if (method === 'GET' && pathname === '/api/auth/profile') {
+    const uRes = await sbRest<any[]>(
+      'GET',
+      `users?user_id=eq.${encodeURIComponent(teacherUUID)}&select=user_id,display_code,full_name,role,phone,email,branch_name,title_badge,bio_text,telegram_handle,telegram_chat_id,avatar_gcs_url,ui_theme_mode,ui_language&limit=1`
+    );
+    const u = Array.isArray(uRes.data) ? uRes.data[0] : null;
+    if (!u) {
+      res.status(404).json({ ok: false, error: 'Foydalanuvchi topilmadi' });
+      return true;
+    }
+    res.json({
+      ok: true,
+      profile: {
+        userId: strVal(u.user_id),
+        displayCode: strVal(u.display_code),
+        fullName: strVal(u.full_name),
+        role: strVal(u.role),
+        phone: strVal(u.phone),
+        email: strVal(u.email),
+        branchName: strVal(u.branch_name),
+        titleBadge: strVal(u.title_badge),
+        bioText: strVal(u.bio_text),
+        telegramHandle: strVal(u.telegram_handle),
+        telegramChatId: strVal(u.telegram_chat_id),
+        avatar: normalizeStoredAvatarUrl(strVal(u.avatar_gcs_url)),
+        uiThemeMode: strVal(u.ui_theme_mode),
+        uiLanguage: strVal(u.ui_language),
+      },
+    });
+    return true;
+  }
+
+  if ((method === 'PUT' || method === 'PATCH') && pathname === '/api/auth/profile') {
+    const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+    const nextName = firstNonEmpty(body.fullName, body.name);
+    if (body.fullName !== undefined || body.name !== undefined) {
+      if (nextName.trim().length < 2) {
+        res.status(400).json({ ok: false, error: "Ism-familiya kamida 2 ta harfdan iborat bo'lishi kerak." });
+        return true;
+      }
+      patch.full_name = nextName.trim().slice(0, 140);
+    }
+    if (body.phone !== undefined) patch.phone = strVal(body.phone).trim().slice(0, 40);
+    if (body.email !== undefined) patch.email = strVal(body.email).trim().slice(0, 160);
+    if (body.bio !== undefined || body.bioText !== undefined) {
+      patch.bio_text = firstNonEmpty(body.bioText, body.bio).slice(0, 800);
+    }
+    if (body.telegram !== undefined || body.telegramHandle !== undefined) {
+      patch.telegram_handle = firstNonEmpty(body.telegramHandle, body.telegram).trim().slice(0, 80);
+    }
+    if (body.telegramChatId !== undefined || body.telegram_chat_id !== undefined) {
+      patch.telegram_chat_id = firstNonEmpty(body.telegramChatId, body.telegram_chat_id).trim().slice(0, 64);
+    }
+    if (body.avatar !== undefined || body.avatarUrl !== undefined) {
+      patch.avatar_gcs_url = normalizeStoredAvatarUrl(firstNonEmpty(body.avatar, body.avatarUrl));
+    }
+    const upd = await sbRest(
+      'PATCH',
+      `users?user_id=eq.${encodeURIComponent(teacherUUID)}`,
+      patch,
+      'return=representation'
+    );
+    if (!upd.ok) {
+      res.status(500).json({ ok: false, error: "Profilni saqlab bo'lmadi" });
+      return true;
+    }
+    invalidateDirectSessionCache(sha256Hex(bearer));
+    broadcastDataChanged('profile', { action: 'updated', userId: teacherUUID });
+    const row = Array.isArray(upd.data) ? upd.data[0] : null;
+    res.json({
+      ok: true,
+      message: 'Profil saqlandi',
+      profile: {
+        userId: teacherUUID,
+        fullName: strVal(row?.full_name || patch.full_name),
+        phone: strVal(row?.phone ?? patch.phone),
+        email: strVal(row?.email ?? patch.email),
+        bioText: strVal(row?.bio_text ?? patch.bio_text),
+        telegramHandle: strVal(row?.telegram_handle ?? patch.telegram_handle),
+        telegramChatId: strVal(row?.telegram_chat_id ?? patch.telegram_chat_id),
+        avatar: normalizeStoredAvatarUrl(strVal(row?.avatar_gcs_url ?? patch.avatar_gcs_url)),
+      },
+    });
+    return true;
+  }
+
   // Teacher profile update
   if ((method === 'PUT' || method === 'PATCH') && pathname === '/api/teacher') {
     const patch: Record<string, any> = { updated_at: new Date().toISOString() };
     if (body.name !== undefined || body.fullName !== undefined) {
-      patch.full_name = firstNonEmpty(body.name, body.fullName);
+      const cleanedName = firstNonEmpty(body.name, body.fullName).trim();
+      if (cleanedName.length < 2) {
+        res.status(400).json({ ok: false, error: "Ism-familiya kamida 2 ta harfdan iborat bo'lishi kerak." });
+        return true;
+      }
+      patch.full_name = cleanedName.slice(0, 140);
     }
     if (body.phone !== undefined) patch.phone = strVal(body.phone);
     if (body.email !== undefined) patch.email = strVal(body.email);
@@ -2455,11 +2757,14 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     if (body.telegram !== undefined || body.telegramHandle !== undefined) {
       patch.telegram_handle = firstNonEmpty(body.telegram, body.telegramHandle);
     }
+    if (body.telegramChatId !== undefined || body.telegram_chat_id !== undefined) {
+      patch.telegram_chat_id = firstNonEmpty(body.telegramChatId, body.telegram_chat_id).trim().slice(0, 64);
+    }
     if (body.cardNumber !== undefined || body.payoutCardNumber !== undefined) {
       patch.payout_card_number = firstNonEmpty(body.cardNumber, body.payoutCardNumber);
     }
     if (body.avatar !== undefined || body.avatarUrl !== undefined) {
-      patch.avatar_gcs_url = firstNonEmpty(body.avatar, body.avatarUrl);
+      patch.avatar_gcs_url = normalizeStoredAvatarUrl(firstNonEmpty(body.avatar, body.avatarUrl));
     }
     if (body.notificationsEnabled !== undefined) {
       patch.notifications_enabled = Boolean(body.notificationsEnabled);
@@ -2490,6 +2795,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       return true;
     }
     invalidateDirectSessionCache(sha256Hex(bearer));
+    broadcastDataChanged('profile', { action: 'updated', userId: teacherUUID });
     await respondFreshState(res, teacherUUID, { message: 'Profil saqlandi' });
     return true;
   }
@@ -2655,7 +2961,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     if (method === 'PATCH') {
       const upd = await sbRest(
         'PATCH',
-        `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherUUID)}`,
+        `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&user_id=eq.${encodeURIComponent(teacherUUID)}`,
         { title: strVal(body.title).slice(0, 80) || 'Suhbat', updated_at: new Date().toISOString() },
         'return=minimal'
       );
@@ -2668,7 +2974,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     if (method === 'DELETE') {
       const del = await sbRest(
         'DELETE',
-        `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherUUID)}`,
+        `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&user_id=eq.${encodeURIComponent(teacherUUID)}`,
         undefined,
         'return=minimal'
       );
@@ -2753,7 +3059,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
         sender: firstNonEmpty(sender.full_name, 'Foydalanuvchi'),
         senderId: senderUUID,
         role: mapRoleLabel(strVal(sender.role)),
-        avatar: strVal(sender.avatar_gcs_url),
+        avatar: normalizeStoredAvatarUrl(sender.avatar_gcs_url),
         me: isMe,
         mine: isMe,
         text: strVal(msg.message_text),
@@ -3419,7 +3725,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       const userInfoMap = new Map<string, { full_name?: string; avatar_gcs_url?: string }>();
       userInfoMap.set(teacherUUID, {
         full_name: firstNonEmpty(user.name, "O'qituvchi"),
-        avatar_gcs_url: strVal(user.avatar),
+        avatar_gcs_url: normalizeStoredAvatarUrl(user.avatar),
       });
       if (reactorIds.length > 0) {
         const uRows = await sbOptionalGet(
@@ -3429,7 +3735,7 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
           if (u?.user_id) {
             userInfoMap.set(strVal(u.user_id), {
               full_name: firstNonEmpty(u.full_name, 'Foydalanuvchi'),
-              avatar_gcs_url: strVal(u.avatar_gcs_url),
+              avatar_gcs_url: normalizeStoredAvatarUrl(u.avatar_gcs_url),
             });
           }
         }
@@ -3481,17 +3787,113 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
 
   const chatReadMatch = pathname.match(/^\/api\/chat\/([^/]+)\/read$/);
   if (method === 'POST' && chatReadMatch) {
-    const chatKey = decodeURIComponent(chatReadMatch[1]);
+    const rawChatKey = decodeURIComponent(chatReadMatch[1]);
+    const cleanChatKey = rawChatKey.replace(/^(group|grp|dm):/i, '').trim();
+    const readNowIso = new Date().toISOString();
     const readRes = await sbRest(
       'POST',
       'chat_user_settings?on_conflict=user_id,chat_key',
-      { user_id: teacherUUID, chat_key: chatKey, last_read_at: new Date().toISOString() },
+      { user_id: teacherUUID, chat_key: cleanChatKey || rawChatKey, last_read_at: readNowIso },
       'resolution=merge-duplicates,return=minimal'
     );
     if (!sbWriteOrFail(res, readRes, 'POST /api/chat/read', "O'qilganlik holatini saqlab bo'lmadi")) {
       return true;
     }
-    res.json({ ok: true, markedCount: Array.isArray(body.messageIds) ? body.messageIds.length : 1 });
+
+    const rawIds: string[] = Array.isArray(body.messageIds)
+      ? Array.from(new Set(body.messageIds.map((x: any) => String(x || '').trim()).filter(isUUID))).slice(0, 100)
+      : [];
+    const readerCode = strVal(user.id || user.display_code || teacherUUID);
+    const pool = getPgPool();
+    let markedCount = 0;
+    const participantUuids = new Set<string>([teacherUUID]);
+    let peerChatKeyForBroadcast = cleanChatKey || rawChatKey;
+
+    if (pool && isUUID(teacherUUID) && rawIds.length > 0) {
+      try {
+        const [grpFound, dmFound] = await Promise.all([
+          pool.query(
+            `SELECT message_id, sender_user_id, group_id FROM public.group_contextual_messages WHERE message_id = ANY($1::uuid[])`,
+            [rawIds]
+          ),
+          pool.query(
+            `SELECT message_id, sender_user_id, recipient_user_id, chat_key FROM public.direct_messages WHERE message_id = ANY($1::uuid[])`,
+            [rawIds]
+          ),
+        ]);
+
+        const grpMsgIds: string[] = [];
+        for (const r of grpFound.rows || []) {
+          if (r.sender_user_id && String(r.sender_user_id) !== teacherUUID) {
+            grpMsgIds.push(String(r.message_id));
+            participantUuids.add(String(r.sender_user_id));
+          }
+        }
+        const dmMsgIds: string[] = [];
+        for (const r of dmFound.rows || []) {
+          if (r.sender_user_id && String(r.sender_user_id) !== teacherUUID) {
+            dmMsgIds.push(String(r.message_id));
+            participantUuids.add(String(r.sender_user_id));
+          }
+          if (r.recipient_user_id) participantUuids.add(String(r.recipient_user_id));
+        }
+
+        if (grpMsgIds.length > 0) {
+          const insGrp = await pool.query(
+            `INSERT INTO public.message_read_receipts (group_message_id, user_id, delivered_at, read_at)
+             SELECT unnest($1::uuid[]), $2::uuid, $3::timestamptz, $3::timestamptz
+             ON CONFLICT (group_message_id, user_id) WHERE group_message_id IS NOT NULL
+             DO UPDATE SET read_at = COALESCE(public.message_read_receipts.read_at, EXCLUDED.read_at)`,
+            [grpMsgIds, teacherUUID, readNowIso]
+          );
+          markedCount += insGrp.rowCount || grpMsgIds.length;
+          const gRowId = grpFound.rows?.[0]?.group_id;
+          if (gRowId) {
+            const gCodeRes = await pool.query(
+              `SELECT group_code FROM public.groups WHERE group_id = $1::uuid LIMIT 1`,
+              [gRowId]
+            );
+            if (gCodeRes.rows?.[0]?.group_code) {
+              peerChatKeyForBroadcast = String(gCodeRes.rows[0].group_code);
+            }
+          }
+        }
+        if (dmMsgIds.length > 0) {
+          const insDm = await pool.query(
+            `INSERT INTO public.message_read_receipts (direct_message_id, user_id, delivered_at, read_at)
+             SELECT unnest($1::uuid[]), $2::uuid, $3::timestamptz, $3::timestamptz
+             ON CONFLICT (direct_message_id, user_id) WHERE direct_message_id IS NOT NULL
+             DO UPDATE SET read_at = COALESCE(public.message_read_receipts.read_at, EXCLUDED.read_at)`,
+            [dmMsgIds, teacherUUID, readNowIso]
+          );
+          markedCount += insDm.rowCount || dmMsgIds.length;
+          peerChatKeyForBroadcast = readerCode;
+        }
+        const confirmedReadIds = [...grpMsgIds, ...dmMsgIds];
+        if (confirmedReadIds.length > 0) {
+          broadcastWsEvent(
+            'chat:read',
+            {
+              chatKey: peerChatKeyForBroadcast,
+              originChatKey: cleanChatKey || rawChatKey,
+              readerId: teacherUUID,
+              readerCode,
+              readAt: readNowIso,
+              messageIds: confirmedReadIds,
+            },
+            Array.from(participantUuids)
+          );
+        }
+        res.json({ ok: true, markedCount, messageIds: confirmedReadIds });
+        return true;
+      } catch (err: any) {
+        console.error('[POST /api/chat/read PG Error]:', err?.message || err);
+        res.status(500).json({ ok: false, error: "O'qilganlik holatini bazaga yozib bo'lmadi" });
+        return true;
+      }
+    }
+
+    res.json({ ok: true, markedCount: 0, messageIds: [] });
     return true;
   }
 
@@ -3739,6 +4141,18 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     }
     if (method === 'PUT' || method === 'PATCH') {
       const patch: Record<string, any> = {};
+      if (body.startDate !== undefined || body.start_date !== undefined) {
+        const requestedStart = strVal(body.startDate ?? body.start_date).slice(0, 10);
+        const curGrp = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(resolved.groupUUID)}&select=start_date&limit=1`);
+        const existingStart = strVal(curGrp[0]?.start_date).slice(0, 10);
+        if (existingStart && requestedStart && requestedStart !== existingStart) {
+          res.status(400).json({
+            ok: false,
+            error: "Guruh boshlangan sanasi hisob-kitob aniqligi uchun o'zgartirilmaydi.",
+          });
+          return true;
+        }
+      }
       if (body.name || body.code) patch.group_code = firstNonEmpty(body.code, body.name);
       if (body.level) patch.level = mapLevelInputToDB(strVal(body.level)).dbEnum;
       if (body.room !== undefined) patch.room_number = strVal(body.room);

@@ -238,8 +238,9 @@ export const receptionApi = {
     });
   },
 
-  deleteLibraryBook(id) {
-    return request(`/api/reception/library/${encodeURIComponent(id)}`, {
+  deleteLibraryBook(id, source = '') {
+    const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+    return request(`/api/reception/library/${encodeURIComponent(id)}${qs}`, {
       method: 'DELETE',
     });
   },
@@ -295,6 +296,11 @@ export const receptionApi = {
     });
   },
 
+  getAiHistory(conversationId = '') {
+    const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+    return request(`/api/reception/ai/history${qs}`);
+  },
+
   executeActionCard(endpoint, method, payload) {
     return request(endpoint, {
       method: method || 'POST',
@@ -331,21 +337,54 @@ export const receptionApi = {
     });
   },
 
-  testChannel(id) {
+  resetUserPassword(userId, payload = {}) {
+    return request(`/api/reception/users/${encodeURIComponent(userId)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  testChannel(id, payload = {}) {
     return request(`/api/reception/channels/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  syncTelegramChannel(id) {
+    return request(`/api/reception/channels/${encodeURIComponent(id)}/sync-telegram`, {
       method: 'POST',
       body: JSON.stringify({}),
     });
   },
 
-  getLeads(params = {}) {
+  getInstagramThreads(options = {}) {
+    return request('/api/reception/instagram/threads', options.signal ? { signal: options.signal } : {});
+  },
+
+  getInstagramThreadMessages(threadId, options = {}) {
+    return request(
+      `/api/reception/instagram/threads/${encodeURIComponent(threadId)}/messages`,
+      options.signal ? { signal: options.signal } : {}
+    );
+  },
+
+  replyInstagramThread(threadId, payload) {
+    return request(`/api/reception/instagram/threads/${encodeURIComponent(threadId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getLeads(params = {}, options = {}) {
     const qs = new URLSearchParams();
     if (params.source && params.source !== 'all') qs.set('source', params.source);
+    if (params.channelType && params.channelType !== 'all') qs.set('channelType', params.channelType);
     if (params.stage && params.stage !== 'all') qs.set('stage', params.stage);
     if (params.q) qs.set('q', params.q);
     if (params.branch) qs.set('branch', params.branch);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request(`/api/reception/leads${suffix}`);
+    return request(`/api/reception/leads${suffix}`, options.signal ? { signal: options.signal } : {});
   },
 
   createLead(payload) {

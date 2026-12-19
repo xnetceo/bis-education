@@ -23,7 +23,8 @@ import {
 import { isUUID, sbRest as sbUnifiedRest } from './server/supabaseFallbackHelpers.ts';
 import { ensureAuxiliaryTablesOnce } from './server/pgFallback.ts';
 import { startNotificationScheduler } from './server/notificationScheduler.ts';
-import { closeNodeWsHub, handleNodeWsUpgrade } from './server/wsHub.ts';
+import { closeNodeWsHub, closeStaleActivitySessions, handleNodeWsUpgrade, queryUserActivityReport } from './server/wsHub.ts';
+import { startTelegramBotPollingLoop } from './server/parentTelegramBot.ts';
 import {
   getR2PresignedUrl,
   isR2Configured,
@@ -662,9 +663,12 @@ async function startServer() {
   // Primary file storage is Cloudflare R2; do NOT call POST /storage/v1/bucket on every boot
   // (buckets are provisioned once via SQL migrations, avoiding 400 "already exists" noise in Supabase logs).
   refreshNvidiaCatalog().catch(() => {});
-  ensureAuxiliaryTablesOnce().catch((err) => {
-    console.warn('[pgFallback] Auxiliary tables ensure warning:', err?.message || err);
-  });
+  ensureAuxiliaryTablesOnce()
+    .then(() => closeStaleActivitySessions())
+    .then(() => startTelegramBotPollingLoop())
+    .catch((err) => {
+      console.warn('[pgFallback] Auxiliary tables ensure warning:', err?.message || err);
+    });
 
   // Authenticated Storage Buckets status endpoint (never exposes secrets)
   app.get('/api/storage/buckets', async (req, res) => {
@@ -1244,7 +1248,7 @@ async function startServer() {
               : Promise.resolve({ ok: false, rows: [] }),
             teacherUuid
               ? querySupabaseRest(
-                  `groups?teacher_id=eq.${encUid}&select=group_id,group_code,level,schedule_type,lesson_start_time,room,current_unit&limit=25`
+                  `groups?main_teacher_id=eq.${encUid}&select=group_id,group_code,level,schedule_type,lesson_start_time,room_number,current_unit_code&limit=25`
                 ).catch(() => ({ ok: false, rows: [] }))
               : Promise.resolve({ ok: false, rows: [] }),
             teacherUuid
@@ -1583,15 +1587,22 @@ async function startServer() {
                 : shouldUseReasoningTask(effectivePrompt, mode)
                   ? 'reasoning'
                   : 'chat';
-            const tools = (needsGlobalAgentTools || (adaptiveMode !== 'casual_short' && canonicalRole !== 'student')) ? getBisToolDefinitions() : undefined;
+            const wantsActionTools =
+              needsGlobalAgentTools ||
+              mode === 'agent' ||
+              /\b(yarat|tuz|qo'sh|qosh|o'zgartir|ozgartir|belgila|davomat|yubor|saqla|o'chir|ochir|xabar|hisobot|ro'yxat|royxat|tekshir|qayta|ball|coin|tanga|guruh|o'quvchi|oquvchi)\b/i.test(effectivePrompt);
+            const tools =
+              adaptiveMode !== 'casual_short' && canonicalRole !== 'student' && wantsActionTools
+                ? getBisToolDefinitions()
+                : undefined;
 
             const loopResult = await runNvidiaToolLoop({
               task,
               messages: nimMessages,
-              maxTokens: adaptiveMode === 'casual_short' ? 260 : task === 'reasoning' ? 1400 : 950,
+              maxTokens: adaptiveMode === 'casual_short' ? 260 : task === 'reasoning' ? 1200 : 900,
               temperature: adaptiveMode === 'casual_short' ? 0.35 : 0.2,
               tools,
-              maxRounds: tools ? 5 : 1,
+              maxRounds: tools ? 3 : 1,
               onExecuteTool: async (tc) => {
                 const execRes = await executeGlobalChatTool(tc, {
                   teacherId: teacherUuid,
@@ -2072,6 +2083,26 @@ async function startServer() {
   // Register Reception Portal, Blue Reception AI Copilot, Student Portal, and Support Teacher routes
   registerReceptionRoutes(app, { verifyBearerWithGo });
   registerReceptionAiRoutes(app, { verifyBearerWithGo });
+
+  app.get('/api/admin/user-activity', async (req, res) => {
+    const actor = await verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!actor) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const role = String(actor.dbRole || actor.role || '').toLowerCase();
+    if (!['admin', 'director', 'super_admin', 'owner', 'reception'].includes(role)) {
+      res.status(403).json({ ok: false, error: 'Faqat Direktor, Admin yoki Reception ko\'ra oladi' });
+      return;
+    }
+    try {
+      const items = await queryUserActivityReport();
+      res.json({ ok: true, items });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || 'Faollik hisobotini olishda xato' });
+    }
+  });
+
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
   registerStudentAiRoutes(app, { verifyBearerWithGo });

@@ -4,6 +4,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from './PlatformContext';
 import Select from '../../shared/components/ui/Select';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
 import {
   STATUS_CARDS_META,
   GROUP_SYLLABUS_MAP,
@@ -3177,13 +3178,52 @@ export default function PlatformOverlays() {
         </div>
       );
     } else if (type === 'imagePreview') {
-      title = payload.title || 'Media';
-      body = (
-        <div style={{ textAlign: 'center', padding: 10 }}>
+      const previewTitle = payload.title || 'Rasm';
+      const previewSrc = payload.src || '';
+      return (
+        <div
+          className="fixed inset-0 z-[12500] flex flex-col items-center justify-center bg-[#090D16]/95 p-4"
+          onClick={closeModal}
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewTitle}
+        >
+          <div
+            className="mb-3 flex w-full max-w-5xl items-center justify-between gap-3 text-white"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="truncate text-sm font-semibold">{previewTitle}</div>
+            <div className="flex items-center gap-2 shrink-0">
+              {previewSrc ? (
+                <a
+                  href={previewSrc}
+                  download={previewTitle}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25 transition"
+                >
+                  Yuklab olish
+                </a>
+              ) : null}
+              <button
+                type="button"
+                onClick={closeModal}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white/15 text-white hover:bg-white/25 transition cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X size={18} />
+              </button>
+            </div>
+          </div>
           <img
-            src={payload.src}
-            alt={title}
-            style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: 16, margin: '0 auto', objectFit: 'cover' }}
+            src={previewSrc}
+            alt={previewTitle}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '94vw',
+              maxHeight: '84vh',
+              borderRadius: 12,
+              objectFit: 'contain',
+              background: '#000',
+            }}
           />
         </div>
       );
@@ -3286,33 +3326,7 @@ export default function PlatformOverlays() {
 
     useEffect(() => {
       if (type === 'miniChat') {
-        const s = students.find((x) => x.id === payload.targetId);
-        const titleName = payload.customTitle || (s ? s.name : payload.targetId);
-        if (s) {
-          setMiniMessages([
-            {
-              mine: false,
-              sender: s.name,
-              time: '13:42',
-              text: "Ustoz, bugungi Unit 12.3 dagi Past Continuous va Past Simple qachon bir gapda kelishini tushuntirib bera olasizmi?",
-            },
-            {
-              mine: true,
-              sender: teacher.name,
-              time: '13:45',
-              text: `Albatta, ${s.name.split(' ')[0]}! Uzoq davom etayotgan ish Past Continuous (was/were + V-ing), uni bo'lib qo'ygan qisqa harakat esa Past Simple (V2) bo'ladi.`,
-            },
-          ]);
-        } else {
-          setMiniMessages([
-            {
-              mine: false,
-              sender: titleName,
-              time: '12:20',
-              text: "Assalomu alaykum Javohir ustoz! Savol yoki topshiriq bo'lsa shu yerga yozishingiz mumkin.",
-            },
-          ]);
-        }
+        setMiniMessages([]);
       }
     }, [type, payload, students, teacher.name]);
 
@@ -3525,6 +3539,40 @@ export default function PlatformOverlays() {
                   </span>
                 </div>
               </div>
+            </div>
+
+            <div className="card-box" style={{ marginTop: 12, padding: '12px 14px', background: 'var(--bg-subtle)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span style={{ fontWeight: 700, fontSize: 13.5, color: 'var(--text-main)' }}>
+                  Davomat tarixi
+                </span>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                  Qo&apos;shilgan: {s.joinedAt ? String(s.joinedAt).slice(0, 10) : '—'}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, textAlign: 'center' }}>
+                <div style={{ padding: '7px 4px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#15803d' }}>{Number(s.presentCount ?? 0)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Keldi</div>
+                </div>
+                <div style={{ padding: '7px 4px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: 'var(--text-main)' }}>{Number(s.absentCount ?? 0)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Kelmadi</div>
+                </div>
+                <div style={{ padding: '7px 4px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#b45309' }}>{Number(s.excusedCount ?? 0)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Sababli</div>
+                </div>
+                <div style={{ padding: '7px 4px', borderRadius: 8, background: 'var(--bg-card)', border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#dc2626' }}>{Number(s.unexcusedCount ?? 0)}</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Besabab</div>
+                </div>
+              </div>
+              {(s.xavfReasons?.length > 0 || s.nazoratReasons?.length > 0) && (
+                <div style={{ marginTop: 8, fontSize: 12, color: '#b45309', lineHeight: 1.4 }}>
+                  {[...(s.xavfReasons || []), ...(s.nazoratReasons || [])].join(' • ')}
+                </div>
+              )}
             </div>
 
             <div id="drawerAloqaCard" className="card-box aloqa-card" style={{ marginTop: 14, background: 'var(--bg-subtle)' }}>
@@ -3862,14 +3910,7 @@ export default function PlatformOverlays() {
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
               <div style={{ position: 'relative', flexShrink: 0 }}>
-                <img
-                  src={
-                    s?.avatar ||
-                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'
-                  }
-                  alt={titleName}
-                  style={{ width: 42, height: 42, borderRadius: '50%', objectFit: 'cover' }}
-                />
+                <UserAvatar src={s?.avatar || ''} name={titleName} size={42} />
                 <span
                   style={{
                     position: 'absolute',

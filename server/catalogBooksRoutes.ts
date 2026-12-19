@@ -10,6 +10,7 @@
  *   POST   /api/catalog/books/:slug/upload-pdf — Direct authenticated R2 upload for canonical catalog-books/*.pdf
  */
 
+import { hasServerDatabaseWriteAccess as __bisHasDb } from './supabaseFallbackHelpers.ts';
 import type { Express, Request, Response } from 'express';
 import express from 'express';
 import crypto from 'node:crypto';
@@ -565,8 +566,8 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
       return;
     }
     const perm = isCatalogAdminRole(user);
-    if (!perm.isAdmin) {
-      res.status(403).json({ ok: false, error: 'Faqat admin/direktor uchun ruxsat etilgan' });
+    if (!perm.allowed) {
+      res.status(403).json({ ok: false, error: "Faqat o'qituvchi, admin yoki direktor uchun ruxsat etilgan" });
       return;
     }
     const cfg = deps.resolveSupabaseConfig();
@@ -1016,7 +1017,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     }
 
     // 2) Check Supabase book_units & book_unit_kits
-    if (isUuid(rawBookId) && cfg.url && cfg.serviceKey) {
+    if (isUuid(rawBookId) && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       const [buRes, kitRes] = await Promise.all([
         sbRest(
           'GET',
@@ -1117,7 +1118,7 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     const persistedTables: string[] = [];
 
     // 1) Persist to BOTH `book_units` and `book_unit_kits` in Supabase / PostgreSQL
-    if (isUuid(rawBookId) && cfg.url && cfg.serviceKey) {
+    if (isUuid(rawBookId) && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
       const bookUnitsRows = normalized.map((u) => ({
         book_id: rawBookId,
         unit_number: u.unitNumber,

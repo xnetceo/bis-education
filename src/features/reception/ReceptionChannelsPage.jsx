@@ -47,6 +47,7 @@ export default function ReceptionChannelsPage() {
     displayName: '',
     externalPageId: '',
     accessToken: '',
+    webhookVerifyToken: '',
   });
   const [savingIg, setSavingIg] = useState(false);
 
@@ -54,8 +55,10 @@ export default function ReceptionChannelsPage() {
   const [tgForm, setTgForm] = useState({
     displayName: '',
     accessToken: '',
+    chatId: '',
   });
   const [savingTg, setSavingTg] = useState(false);
+  const [syncingTgId, setSyncingTgId] = useState('');
 
   // Website form
   const [webName, setWebName] = useState('');
@@ -92,8 +95,8 @@ export default function ReceptionChannelsPage() {
 
   const handleConnectInstagram = async (e) => {
     e.preventDefault();
-    if (!igForm.externalPageId.trim()) {
-      toast.error('Facebook / Instagram Page ID kiriting');
+    if (!igForm.externalPageId.trim() || !igForm.accessToken.trim()) {
+      toast.error('Facebook / Instagram Page ID va Meta Page Access Token majburiy');
       return;
     }
     setSavingIg(true);
@@ -103,6 +106,7 @@ export default function ReceptionChannelsPage() {
         displayName: igForm.displayName.trim(),
         externalPageId: igForm.externalPageId.trim(),
         accessToken: igForm.accessToken.trim(),
+        webhookVerifyToken: igForm.webhookVerifyToken.trim(),
       });
       toast.success(res?.message || 'Instagram sahifasi ulandi', { force: true });
       setIgForm({
@@ -110,6 +114,7 @@ export default function ReceptionChannelsPage() {
         displayName: '',
         externalPageId: '',
         accessToken: '',
+        webhookVerifyToken: '',
       });
       await loadChannels();
     } catch (err) {
@@ -131,14 +136,28 @@ export default function ReceptionChannelsPage() {
         channelType: 'telegram_bot',
         displayName: tgForm.displayName.trim(),
         accessToken: tgForm.accessToken.trim(),
+        chatId: tgForm.chatId.trim(),
       });
       toast.success(res?.message || 'Telegram bot ulandi', { force: true });
-      setTgForm({ displayName: '', accessToken: '' });
+      setTgForm({ displayName: '', accessToken: '', chatId: '' });
       await loadChannels();
     } catch (err) {
       toast.error(err?.message || "Telegram botni ulab bo'lmadi");
     } finally {
       setSavingTg(false);
+    }
+  };
+
+  const handleSyncTelegram = async (id) => {
+    setSyncingTgId(id);
+    try {
+      const res = await receptionApi.syncTelegramChannel(id);
+      toast.success(res?.message || 'Telegram xabarlari tekshirildi', { force: true });
+      await loadChannels();
+    } catch (err) {
+      toast.error(err?.message || "Telegramdan yangilab bo'lmadi");
+    } finally {
+      setSyncingTgId('');
     }
   };
 
@@ -382,12 +401,24 @@ export default function ReceptionChannelsPage() {
                   color: 'var(--text-primary)',
                 }}
               />
-              <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={igForm.webhookVerifyToken}
+                onChange={(e) => setIgForm((p) => ({ ...p, webhookVerifyToken: e.target.value }))}
+                placeholder="Webhook Verify Token (ixtiyoriy)"
+                className="h-9 px-3 rounded-lg text-xs outline-none sm:col-span-2"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <div className="flex items-center gap-2 sm:col-span-2">
                 <input
                   type="password"
                   value={igForm.accessToken}
                   onChange={(e) => setIgForm((p) => ({ ...p, accessToken: e.target.value }))}
-                  placeholder="Page Access Token"
+                  placeholder="Meta Page Access Token (majburiy)"
                   className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
                   style={{
                     background: 'var(--bg-secondary)',
@@ -398,10 +429,10 @@ export default function ReceptionChannelsPage() {
                 <button
                   type="submit"
                   disabled={savingIg}
-                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white shrink-0 disabled:opacity-60"
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white shrink-0 disabled:opacity-60 cursor-pointer"
                   style={{ background: 'var(--accent-primary)' }}
                 >
-                  {savingIg ? 'Ulanmoqda...' : 'Ulash'}
+                  {savingIg ? 'Tekshirilmoqda...' : 'Ulash'}
                 </button>
               </div>
             </form>
@@ -453,14 +484,29 @@ export default function ReceptionChannelsPage() {
                       </div>
                       <div className="text-[11px] tabular-nums flex flex-wrap items-center gap-x-3 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
                         {ch.maskedToken && <span>Token: {ch.maskedToken}</span>}
+                        {ch.chatId && <span>Chat ID: {ch.chatId}</span>}
                         <span>Oxirgi hodisa: {formatLastEvent(ch.lastEventAt)}</span>
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={syncingTgId === ch.id}
+                        onClick={() => handleSyncTelegram(ch.id)}
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                        style={{
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-primary)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        {syncingTgId === ch.id ? <Loader2 size={12.5} className="animate-spin" /> : <Send size={12} />}
+                        <span>Yangilash</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => copyText(ch.webhookUrl, ch.id)}
-                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                        className="h-8 px-2.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                         style={{
                           background: 'var(--bg-card)',
                           border: '1px solid var(--border-primary)',
@@ -504,13 +550,25 @@ export default function ReceptionChannelsPage() {
               </div>
             )}
 
-            <form onSubmit={handleConnectTelegram} className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <form onSubmit={handleConnectTelegram} className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <input
                 type="text"
                 value={tgForm.displayName}
                 onChange={(e) => setTgForm((p) => ({ ...p, displayName: e.target.value }))}
                 placeholder="Bot nomi (ixtiyoriy)"
                 className="h-9 px-3 rounded-lg text-xs outline-none"
+                style={{
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <input
+                type="text"
+                value={tgForm.chatId}
+                onChange={(e) => setTgForm((p) => ({ ...p, chatId: e.target.value }))}
+                placeholder="Admin / Guruh Chat ID (xabarnoma uchun)"
+                className="h-9 px-3 rounded-lg text-xs outline-none tabular-nums"
                 style={{
                   background: 'var(--bg-secondary)',
                   border: '1px solid var(--border-primary)',

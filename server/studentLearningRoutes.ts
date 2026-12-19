@@ -269,13 +269,11 @@ export async function enforceStudentRedListIfOverdue(params: {
   if (evalRes.shouldRedList) {
     if (!wasRedList || prevReason !== evalRes.reason) {
       await sbRest(
+        'PATCH',
         `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&group_id=eq.${encodeURIComponent(groupId)}`,
         {
-          method: 'PATCH',
-          body: {
-            is_red_list: true,
-            red_list_reason: evalRes.reason,
-          },
+          is_red_list: true,
+          red_list_reason: evalRes.reason,
         }
       ).catch(() => {});
 
@@ -291,27 +289,21 @@ export async function enforceStudentRedListIfOverdue(params: {
       if (params.autoNotify !== false) {
         const studentLabel = params.studentName || "O'quvchi";
         if (params.teacherId) {
-          await sbRest('teacher_notifications', {
-            method: 'POST',
-            body: {
-              teacher_id: params.teacherId,
-              student_id: studentId,
-              group_id: groupId,
-              category_tag: 'Qizil ro‘yxat',
-              title_text: `${studentLabel} qizil ro'yxatga tushdi`,
-              body_text: evalRes.reason,
-            },
+          await sbRest('POST', 'teacher_notifications', {
+            teacher_id: params.teacherId,
+            student_id: studentId,
+            group_id: groupId,
+            category_tag: 'Qizil ro‘yxat',
+            title_text: `${studentLabel} qizil ro'yxatga tushdi`,
+            body_text: evalRes.reason,
           }).catch(() => {});
 
-          await sbRest('notifications', {
-            method: 'POST',
-            body: {
-              user_id: params.teacherId,
-              group_id: groupId,
-              type: 'red_list_alert',
-              title: `${studentLabel} — Qizil ro'yxat`,
-              body: evalRes.reason,
-            },
+          await sbRest('POST', 'notifications', {
+            user_id: params.teacherId,
+            group_id: groupId,
+            type: 'red_list_alert',
+            title: `${studentLabel} — Qizil ro'yxat`,
+            body: evalRes.reason,
           }).catch(() => {});
         }
 
@@ -320,22 +312,20 @@ export async function enforceStudentRedListIfOverdue(params: {
         );
         for (const ru of receptionUsers) {
           if (!ru?.user_id) continue;
-          await sbRest('notifications', {
-            method: 'POST',
-            body: {
-              user_id: ru.user_id,
-              group_id: groupId,
-              type: 'red_list_alert',
-              title: `${studentLabel} — Qizil ro'yxat`,
-              body: evalRes.reason,
-            },
+          await sbRest('POST', 'notifications', {
+            user_id: ru.user_id,
+            group_id: groupId,
+            type: 'red_list_alert',
+            title: `${studentLabel} — Qizil ro'yxat`,
+            body: evalRes.reason,
           }).catch(() => {});
         }
 
-        broadcastWsEvent({
-          type: 'student.red_list.updated',
+        broadcastWsEvent('student.red_list.updated', {
           groupId,
-          payload: { studentId, isRedList: true, reason: evalRes.reason },
+          studentId,
+          isRedList: true,
+          reason: evalRes.reason,
         });
       }
     }
@@ -353,16 +343,13 @@ export async function enforceStudentRedListIfOverdue(params: {
       details: { previousReason: prevReason },
     });
     if (params.teacherId && params.autoNotify !== false) {
-      await sbRest('teacher_notifications', {
-        method: 'POST',
-        body: {
-          teacher_id: params.teacherId,
-          student_id: studentId,
-          group_id: groupId,
-          category_tag: 'Qizil ro‘yxat tasdiq',
-          title_text: `${params.studentName || "O'quvchi"} qarzdor vazifalarni bajardi`,
-          body_text: "Muddati o'tgan qo'shimcha dars va vazifalar to'liq bajarildi. Qizil ro'yxatdan chiqarishni tasdiqlashingiz mumkin.",
-        },
+      await sbRest('POST', 'teacher_notifications', {
+        teacher_id: params.teacherId,
+        student_id: studentId,
+        group_id: groupId,
+        category_tag: 'Qizil ro‘yxat tasdiq',
+        title_text: `${params.studentName || "O'quvchi"} qarzdor vazifalarni bajardi`,
+        body_text: "Muddati o'tgan qo'shimcha dars va vazifalar to'liq bajarildi. Qizil ro'yxatdan chiqarishni tasdiqlashingiz mumkin.",
       }).catch(() => {});
     }
   }
@@ -391,25 +378,19 @@ async function awardStudentRewards(params: {
   const nextStars = Math.max(0, numVal(current.total_stars, 0) + starsDelta);
 
   if (coinsDelta !== 0) {
-    await sbRest('coins_ledger', {
-      method: 'POST',
-      body: {
-        student_id: params.studentId,
-        group_id: params.groupId || null,
-        delta_coins: coinsDelta,
-        reason_text: params.reason.slice(0, 220),
-      },
+    await sbRest('POST', 'coins_ledger', {
+      student_id: params.studentId,
+      group_id: params.groupId || null,
+      delta_coins: coinsDelta,
+      reason_text: params.reason.slice(0, 220),
     }).catch(() => {});
   }
 
   if (coinsDelta !== 0 || crystalsDelta !== 0 || starsDelta !== 0) {
-    await sbRest(`users?user_id=eq.${encodeURIComponent(params.studentId)}`, {
-      method: 'PATCH',
-      body: {
-        total_coins: nextCoins,
-        total_crystals: nextCrystals,
-        total_stars: nextStars,
-      },
+    await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(params.studentId)}`, {
+      total_coins: nextCoins,
+      total_crystals: nextCrystals,
+      total_stars: nextStars,
     }).catch(() => {});
   }
 
@@ -726,10 +707,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const coinsDelta = isCorrect ? 3 : 0;
       const crystalsDelta = isCorrect ? 1 : 0;
 
-      await sbRest('student_unit_progress?on_conflict=student_id,book_id,unit_number', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'student_unit_progress?on_conflict=student_id,book_id,unit_number',
+        {
           student_id: ctx.studentId,
           group_id: activeGroup?.id || null,
           book_id: bookId,
@@ -742,7 +723,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           coins_earned: numVal(existing?.coins_earned, 0) + coinsDelta,
           updated_at: new Date().toISOString(),
         },
-      }).catch(() => {});
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
 
       const wallet = isCorrect
         ? await awardStudentRewards({
@@ -830,10 +812,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const crystalsDelta = examPassed ? 15 : 2;
       const starsDelta = examPassed ? 1 : 0;
 
-      await sbRest('student_unit_progress?on_conflict=student_id,book_id,unit_number', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'student_unit_progress?on_conflict=student_id,book_id,unit_number',
+        {
           student_id: ctx.studentId,
           group_id: activeGroup?.id || null,
           book_id: bookId,
@@ -849,16 +831,17 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           completed_at: examPassed ? new Date().toISOString() : null,
           updated_at: new Date().toISOString(),
         },
-      }).catch(() => {});
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
 
       // Strictly unlock Unit N+1 only when Unit N exam passed >= 70%
       let nextUnitUnlocked = false;
       if (examPassed) {
         const nextUnitNum = unitNumber + 1;
-        await sbRest('student_unit_progress?on_conflict=student_id,book_id,unit_number', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=minimal',
-          body: {
+        await sbRest(
+          'POST',
+          'student_unit_progress?on_conflict=student_id,book_id,unit_number',
+          {
             student_id: ctx.studentId,
             group_id: activeGroup?.id || null,
             book_id: bookId,
@@ -869,7 +852,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
             exercises_total: 24,
             updated_at: new Date().toISOString(),
           },
-        }).catch(() => {});
+          'resolution=merge-duplicates,return=minimal'
+        ).catch(() => {});
         nextUnitUnlocked = true;
       }
 
@@ -942,10 +926,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           unitTitle: unitMeta?.unitTitle || `Unit ${unitNumber}`,
         });
         for (const v of pack.vocabItems.slice(0, 15)) {
-          await sbRest('student_vocab_mastery?on_conflict=student_id,book_id,unit_number,word', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates,return=minimal',
-            body: {
+          await sbRest(
+            'POST',
+            'student_vocab_mastery?on_conflict=student_id,book_id,unit_number,word',
+            {
               student_id: ctx.studentId,
               book_id: bookId,
               unit_number: unitNumber,
@@ -956,7 +940,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
               wrong_count: 0,
               next_review_at: new Date().toISOString(),
             },
-          }).catch(() => {});
+            'resolution=merge-duplicates,return=minimal'
+          ).catch(() => {});
         }
         masteryRows = await sbOptionalGet(
           `student_vocab_mastery?student_id=eq.${encodeURIComponent(ctx.studentId)}&book_id=eq.${encodeURIComponent(bookId)}&unit_number=eq.${unitNumber}&select=*&order=srs_box.asc,next_review_at.asc`
@@ -1034,10 +1019,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const currentBox = numVal(existing?.srs_box, 0);
       const srs = computeNextSrsState(currentBox, evalRes.passed);
 
-      await sbRest('student_vocab_mastery?on_conflict=student_id,book_id,unit_number,word', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'student_vocab_mastery?on_conflict=student_id,book_id,unit_number,word',
+        {
           student_id: ctx.studentId,
           book_id: bookId,
           unit_number: unitNumber,
@@ -1052,7 +1037,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           next_review_at: srs.nextReviewIso,
           updated_at: new Date().toISOString(),
         },
-      }).catch(() => {});
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
 
       const coinsDelta = evalRes.passed ? 4 : 0;
       const crystalsDelta = evalRes.passed ? 2 : 0;
@@ -1251,10 +1237,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       }
 
       const avgScore = Math.max(numVal(prog?.score_pct, 0), comparison.accuracyPct);
-      await sbRest('student_media_progress?on_conflict=student_id,media_id', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'student_media_progress?on_conflict=student_id,media_id',
+        {
           student_id: ctx.studentId,
           media_id: mediaId,
           unlocked_segment_index: nextState.unlockedSegmentIndex,
@@ -1264,7 +1250,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           is_completed: nextState.isCompleted,
           updated_at: new Date().toISOString(),
         },
-      }).catch(() => {});
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
 
       const core = await loadStudentCoreContext(ctx.studentId);
       const activeGroup = core.enrolledGroups.find((g) => g.id === strVal(item.group_id)) || core.enrolledGroups[0];
@@ -1360,10 +1347,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
         targetWords,
       });
 
-      await sbRest('student_media_progress?on_conflict=student_id,media_id', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'student_media_progress?on_conflict=student_id,media_id',
+        {
           student_id: ctx.studentId,
           media_id: mediaId,
           completed_segments: evaluation.passed ? 1 : 0,
@@ -1373,7 +1360,8 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           is_completed: evaluation.passed,
           updated_at: new Date().toISOString(),
         },
-      }).catch(() => {});
+        'resolution=merge-duplicates,return=minimal'
+      ).catch(() => {});
 
       const core = await loadStudentCoreContext(ctx.studentId);
       const activeGroup = core.enrolledGroups.find((g) => g.id === strVal(item.group_id)) || core.enrolledGroups[0];
@@ -1483,10 +1471,10 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       }
 
       const id = crypto.randomUUID();
-      const created = await sbRest('learning_media_items', {
-        method: 'POST',
-        prefer: 'return=representation',
-        body: {
+      const created = await sbRest(
+        'POST',
+        'learning_media_items',
+        {
           id,
           branch_name: strVal(body.branchName || body.branch_name).slice(0, 120),
           group_id: groupId,
@@ -1503,11 +1491,15 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           due_at: strVal(body.dueAt || body.due_at) || null,
           created_by: auth.userId,
         },
-      });
+        'return=representation'
+      );
+      if (!created.ok) {
+        return res.status(500).json({ ok: false, error: created.errorText || 'Media yaratish xatosi' });
+      }
 
       return res.status(201).json({
         ok: true,
-        item: Array.isArray(created) ? created[0] : created,
+        item: Array.isArray(created.data) ? created.data[0] : created.data,
         segmentsCount: Array.isArray(segmentsJson) ? segmentsJson.length : 1,
       });
     } catch (err: any) {

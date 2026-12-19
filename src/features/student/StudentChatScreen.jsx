@@ -9,12 +9,7 @@ import { useAuth } from '../auth/AuthContext';
 
 const PIN_STORAGE_KEY = 'blue_student_pinned_chats';
 
-const FALLBACK_CHATS = [
-  { chatKey: 'group-main', title: 'Pre-Intermediate B1 (Guruh)', subtitle: 'Guruh chati · 14 a’zo', type: 'group' },
-  { chatKey: 'teacher-main', title: 'Asosiy ustoz', subtitle: 'Dars va vazifa savollari', type: 'direct' },
-  { chatKey: 'support-main', title: 'Support ustoz', subtitle: 'Qo‘shimcha individual yordam', type: 'direct' },
-  { chatKey: 'admin-main', title: 'Administrator · Reception', subtitle: 'To‘lov va jadval masalalari', type: 'direct' },
-];
+const FALLBACK_CHATS = [];
 
 export default function StudentChatScreen() {
   const { isDark } = useTheme();
@@ -45,7 +40,7 @@ export default function StudentChatScreen() {
       .getChats()
       .then((res) => {
         if (!alive) return;
-        const list = Array.isArray(res.items) && res.items.length ? res.items : FALLBACK_CHATS;
+        const list = Array.isArray(res.items) ? res.items : FALLBACK_CHATS;
         setChats(list);
         if (list.length > 0 && window.innerWidth >= 768) {
           setSelectedChat(list[0]);
@@ -95,12 +90,61 @@ export default function StudentChatScreen() {
           ? res.items
           : [];
       setMessages(list);
+      const unreadIds = list
+        .filter((m) => !(m.mine ?? m.me) && m.id && !String(m.id).startsWith('tmp-'))
+        .map((m) => m.id);
+      if (unreadIds.length > 0) {
+        const token = localStorage.getItem('bis_access_token') || '';
+        fetch(`/api/chat/${encodeURIComponent(chatKey)}/read`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ messageIds: unreadIds }),
+        }).catch(() => {});
+      }
     } catch {
       setMessages([]);
     } finally {
       setLoadingMessages(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!selectedChat?.chatKey) return undefined;
+    const rawKey = String(selectedChat.chatKey).replace(/^(group|grp|dm):/i, '').toLowerCase();
+    const unsub = socketService.onPlatformEvent((evt) => {
+      if (evt.type === 'chat:message' && evt.payload?.message) {
+        const evtKey = String(evt.payload.chatKey || evt.room || '').replace(/^(group|grp|dm):/i, '').toLowerCase();
+        const peerKey = String(evt.payload.peerChatKey || '').replace(/^(group|grp|dm):/i, '').toLowerCase();
+        if (evtKey === rawKey || peerKey === rawKey) {
+          const incoming = evt.payload.message;
+          setMessages((prev) => {
+            const exists = prev.some(
+              (m) =>
+                (incoming.id && String(m.id) === String(incoming.id)) ||
+                (incoming.clientMsgId &&
+                  (String(m.id) === String(incoming.clientMsgId) ||
+                    String(m.clientMsgId || '') === String(incoming.clientMsgId)))
+            );
+            if (exists) {
+              return prev.map((m) =>
+                (incoming.id && String(m.id) === String(incoming.id)) ||
+                (incoming.clientMsgId &&
+                  (String(m.id) === String(incoming.clientMsgId) ||
+                    String(m.clientMsgId || '') === String(incoming.clientMsgId)))
+                  ? { ...m, ...incoming, mine: Boolean(m.mine ?? incoming.mine) }
+                  : m
+              );
+            }
+            return [...prev, incoming];
+          });
+        }
+      }
+    });
+    return () => unsub();
+  }, [selectedChat?.chatKey]);
 
   useEffect(() => {
     if (selectedChat?.chatKey) {
@@ -118,19 +162,57 @@ export default function StudentChatScreen() {
     if (!clean || !selectedChat || sending) return;
     setSending(true);
     setText('');
+    const clientMsgId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const optimistic = {
-      id: `tmp_${Date.now()}`,
+      id: clientMsgId,
+      clientMsgId,
       text: clean,
       content: clean,
       mine: true,
+      status: 'sending',
       senderName: user?.name || 'Men',
       createdAt: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
     try {
-      await studentApi.sendChatMessage(selectedChat.chatKey, clean);
+      const token = localStorage.getItem('bis_access_token') || '';
+      const resp = await fetch(`/api/chat/${encodeURIComponent(selectedChat.chatKey)}/messages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ text: clean, type: 'text', clientMsgId }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.ok === false) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === clientMsgId ? { ...m, status: 'failed' } : m))
+        );
+      } else if (data?.sentMessage?.id) {
+        setMessages((prev) => {
+          const updated = prev.map((m) =>
+            m.id === clientMsgId || m.clientMsgId === clientMsgId || m.id === data.sentMessage.id
+              ? { ...m, ...data.sentMessage, mine: true, status: data.sentMessage.status || 'sent' }
+              : m
+          );
+          const seen = new Set();
+          return updated.filter((m) => {
+            const k = String(m.id || '');
+            if (!k) return true;
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+        });
+      }
     } catch {
-      // keep optimistic message visible
+      setMessages((prev) =>
+        prev.map((m) => (m.id === clientMsgId ? { ...m, status: 'failed' } : m))
+      );
     } finally {
       setSending(false);
     }

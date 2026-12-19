@@ -393,22 +393,19 @@ export async function logStudentActivity(entry: {
   details?: Record<string, any>;
 }): Promise<void> {
   try {
-    await sbRest('student_activity_logs', {
-      method: 'POST',
-      body: {
-        id: crypto.randomUUID(),
-        student_id: entry.studentId,
-        group_id: entry.groupId || null,
-        activity_type: strVal(entry.activityType).slice(0, 48) || 'general',
-        ref_id: strVal(entry.refId).slice(0, 160),
-        title: strVal(entry.title).slice(0, 240),
-        score_pct: typeof entry.scorePct === 'number' ? Math.round(entry.scorePct) : null,
-        accuracy_pct: typeof entry.accuracyPct === 'number' ? Math.round(entry.accuracyPct) : null,
-        time_spent_sec: Math.max(0, Math.round(Number(entry.timeSpentSec || 0))),
-        coins_delta: Math.round(Number(entry.coinsDelta || 0)),
-        crystals_delta: Math.round(Number(entry.crystalsDelta || 0)),
-        details_json: entry.details && typeof entry.details === 'object' ? entry.details : {},
-      },
+    await sbRest('POST', 'student_activity_logs', {
+      id: crypto.randomUUID(),
+      student_id: entry.studentId,
+      group_id: entry.groupId || null,
+      activity_type: strVal(entry.activityType).slice(0, 48) || 'general',
+      ref_id: strVal(entry.refId).slice(0, 160),
+      title: strVal(entry.title).slice(0, 240),
+      score_pct: typeof entry.scorePct === 'number' ? Math.round(entry.scorePct) : null,
+      accuracy_pct: typeof entry.accuracyPct === 'number' ? Math.round(entry.accuracyPct) : null,
+      time_spent_sec: Math.max(0, Math.round(Number(entry.timeSpentSec || 0))),
+      coins_delta: Math.round(Number(entry.coinsDelta || 0)),
+      crystals_delta: Math.round(Number(entry.crystalsDelta || 0)),
+      details_json: entry.details && typeof entry.details === 'object' ? entry.details : {},
     });
   } catch {
     // Never break student flow if optional audit insert encounters transient DB issue

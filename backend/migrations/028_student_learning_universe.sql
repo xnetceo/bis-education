@@ -233,6 +233,11 @@ CREATE TABLE IF NOT EXISTS public.leads (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Compatibility when public.leads already exists from migration 027
+ALTER TABLE public.leads
+  ADD COLUMN IF NOT EXISTS referral_code VARCHAR(32) NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS referrer_student_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL;
+
 CREATE INDEX IF NOT EXISTS idx_leads_referral_code
   ON public.leads (referral_code, created_at DESC);
 

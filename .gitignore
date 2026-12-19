@@ -129,3 +129,5 @@ public/assets/aistudio/
 backend/bin/
 public/assets/aistudio/
 .bis-*.json
+.env.selfhost
+backups/

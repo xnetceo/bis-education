@@ -513,7 +513,18 @@ export function PlatformProvider({ children }) {
       const syncedNowForPick = new Date(Date.now() + serverTimeOffsetMsRef.current);
 
       if (Array.isArray(stateObj.students)) {
-        setStudents(stateObj.students);
+        const liveSet = onlineUserIdsRef.current;
+        setStudents(
+          liveSet.size > 0
+            ? stateObj.students.map((s) => {
+                const isOn =
+                  Boolean(s.online) || liveSet.has(s.uuid) || liveSet.has(s.id);
+                return isOn !== Boolean(s.online)
+                  ? { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : s.lastSeen }
+                  : s;
+              })
+            : stateObj.students
+        );
       }
       if (Array.isArray(stateObj.groups)) {
         setRawGroups(stateObj.groups);
@@ -539,7 +550,18 @@ export function PlatformProvider({ children }) {
         }
       }
       if (Array.isArray(stateObj.staffUsers)) {
-        setStaffUsers(stateObj.staffUsers);
+        const liveSet = onlineUserIdsRef.current;
+        const myUuid = String(stateObj.teacher?.uuid || teacherRef.current?.uuid || '').trim();
+        setStaffUsers(
+          stateObj.staffUsers.map((u) => {
+            const isSelf = Boolean(myUuid && u.uuid === myUuid);
+            const isOn =
+              isSelf || Boolean(u.online) || liveSet.has(u.uuid) || liveSet.has(u.id);
+            return isOn !== Boolean(u.online)
+              ? { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : u.lastSeen }
+              : u;
+          })
+        );
       }
       if (Array.isArray(stateObj.curriculumUnits)) {
         setCurriculumUnits(stateObj.curriculumUnits);
@@ -769,6 +791,7 @@ export function PlatformProvider({ children }) {
         if (data) {
           setPlatformLoadError('');
           applyBackendState(data);
+          socketService.requestPresence();
         }
         fetchAllGroupsUnitProgress()
           .then((byGroup) => {
@@ -894,8 +917,11 @@ export function PlatformProvider({ children }) {
   chatMutedMapRef.current = chatMutedMap;
   const chatHistoryRef = useRef(chatHistory);
   chatHistoryRef.current = chatHistory;
+  const onlineUserIdsRef = useRef(new Set());
+  const markedReadIdsRef = useRef(new Set());
   const realtimeStatusRef = useRef({ wsConnected: false, supabaseRealtimeConnected: false });
   const pendingTmpReactionsRef = useRef(new Map());
+  const reactionSeqRef = useRef(new Map());
 
   // Wire Dual Real-Time: Go WebSocket Hub (/api/ws) + Supabase Realtime (postgres_changes)
   useEffect(() => {
@@ -966,31 +992,49 @@ export function PlatformProvider({ children }) {
       }
 
       if (
+        evt.type === 'data:changed' ||
         evt.type === 'lesson:live_changed' ||
         evt.type === 'library:updated' ||
-        evt.type === 'reception:data_changed'
+        evt.type === 'reception:data_changed' ||
+        evt.type === 'homework:submitted' ||
+        evt.type === 'student.red_list.updated' ||
+        evt.type === 'student.shop.order_created' ||
+        evt.type === 'support:booked' ||
+        evt.type === 'group:live_toggled' ||
+        evt.type === 'reception:call_logged'
       ) {
+        if (evt.type === 'data:changed' && evt.payload?.domain === 'messages') {
+          return;
+        }
+        try {
+          window.dispatchEvent(new CustomEvent('bis:data-changed', { detail: evt.payload || { domain: 'all' } }));
+        } catch {
+          // ignore
+        }
         scheduleSilentSync();
         return;
       }
 
       if (evt.type === 'connected' || evt.type === 'presence:sync') {
         const onlineList = Array.isArray(evt.payload?.onlineUserIds) ? evt.payload.onlineUserIds : [];
-        if (onlineList.length > 0) {
-          const onlineSet = new Set(onlineList);
-          setStaffUsers((prev) =>
-            prev.map((u) => {
-              const isOn = onlineSet.has(u.uuid) || onlineSet.has(u.id);
-              return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
-            })
-          );
-          setStudents((prev) =>
-            prev.map((s) => {
-              const isOn = onlineSet.has(s.uuid) || onlineSet.has(s.id);
-              return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
-            })
-          );
-        }
+        const myUuid = String(teacherRef.current?.uuid || '').trim();
+        const myCode = String(teacherRef.current?.id || '').trim();
+        const onlineSet = new Set(onlineList);
+        if (myUuid) onlineSet.add(myUuid);
+        if (myCode) onlineSet.add(myCode);
+        onlineUserIdsRef.current = onlineSet;
+        setStaffUsers((prev) =>
+          prev.map((u) => {
+            const isOn = onlineSet.has(u.uuid) || onlineSet.has(u.id);
+            return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : (u.lastSeen && u.lastSeen !== 'Hozir onlayn' ? u.lastSeen : 'yaqinda onlayn edi') };
+          })
+        );
+        setStudents((prev) =>
+          prev.map((s) => {
+            const isOn = onlineSet.has(s.uuid) || onlineSet.has(s.id);
+            return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : (s.lastSeen && s.lastSeen !== 'Hozir onlayn' ? s.lastSeen : 'yaqinda onlayn edi') };
+          })
+        );
         return;
       }
 
@@ -1131,7 +1175,7 @@ export function PlatformProvider({ children }) {
             senderUuid === curTeacher.uuid &&
             recipientUuid === curTeacher.uuid
         );
-        const chatKey =
+        const rawResolvedKey =
           resolvedChatKey ||
           (isSavedSelf
             ? 'saved'
@@ -1140,6 +1184,10 @@ export function PlatformProvider({ children }) {
               : isDirectEvt
                 ? senderCode || evt.payload?.chatKey || senderUuid || evt.room || rawMsg?.chatKey
                 : evt.payload?.chatKey || evt.room || rawMsg?.chatKey);
+        const cleanRawKey = String(rawResolvedKey || '').trim().replace(/^(group|grp|dm):/i, '');
+        const existingKeys = Object.keys(chatHistoryRef.current || {});
+        const chatKey =
+          existingKeys.find((k) => k.toLowerCase() === cleanRawKey.toLowerCase()) || cleanRawKey;
 
         if (chatKey && rawMsg) {
           const incoming = {
@@ -1163,27 +1211,44 @@ export function PlatformProvider({ children }) {
             : [];
           const wasBrandNew = !existingListSnapshot.some(
             (m) =>
-              (incoming.id && m.id === incoming.id) ||
+              (incoming.id && String(m.id) === String(incoming.id)) ||
               (incoming.clientMsgId &&
-                (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+                (String(m.id) === String(incoming.clientMsgId) ||
+                  String(m.clientMsgId || '') === String(incoming.clientMsgId)))
           );
           setChatHistory((prev) => {
             const list = prev[chatKey] || [];
             const existingIdx = list.findIndex(
               (m) =>
-                (incoming.id && m.id === incoming.id) ||
+                (incoming.id && String(m.id) === String(incoming.id)) ||
                 (incoming.clientMsgId &&
-                  (m.id === incoming.clientMsgId || m.clientMsgId === incoming.clientMsgId))
+                  (String(m.id) === String(incoming.clientMsgId) ||
+                    String(m.clientMsgId || '') === String(incoming.clientMsgId)))
             );
             if (existingIdx !== -1) {
-              const updated = [...list];
-              updated[existingIdx] = {
-                ...updated[existingIdx],
-                ...incoming,
-                mine: updated[existingIdx].mine ?? incoming.mine,
-                me: updated[existingIdx].me ?? incoming.me,
-              };
-              return { ...prev, [chatKey]: updated };
+              const updated = list.map((m, i) =>
+                i === existingIdx
+                  ? {
+                      ...m,
+                      ...incoming,
+                      mine: Boolean(m.mine ?? incoming.mine),
+                      me: Boolean(m.me ?? incoming.me),
+                      status: incoming.status === 'read' || m.status === 'read' ? 'read' : (incoming.status || 'sent'),
+                      _retryPayload: undefined,
+                      _errorText: undefined,
+                    }
+                  : m
+              );
+              // Drop any extra stray duplicate sharing the same server id or clientMsgId
+              const seenIds = new Set();
+              const deduped = updated.filter((m) => {
+                const keyId = String(m.id || m.clientMsgId || '');
+                if (!keyId) return true;
+                if (seenIds.has(keyId)) return false;
+                seenIds.add(keyId);
+                return true;
+              });
+              return { ...prev, [chatKey]: deduped };
             }
             return { ...prev, [chatKey]: [...list, incoming] };
           });
@@ -1314,8 +1379,10 @@ export function PlatformProvider({ children }) {
 
       if (evt.type === 'chat:read') {
         const p = evt.payload || {};
+        const myUuid = String(teacherRef.current?.uuid || '').trim();
+        if (p.readerId && myUuid && String(p.readerId) === myUuid) return;
         const rRow = p.newRow || {};
-        const chatKey = p.chatKey || evt.room || '';
+        const rawKey = String(p.chatKey || evt.room || '').replace(/^(group|grp|dm):/i, '').trim();
         const rowMsgId = String(
           rRow.direct_message_id || rRow.group_message_id || rRow.message_id || ''
         ).trim();
@@ -1327,6 +1394,8 @@ export function PlatformProvider({ children }) {
         if (readIds.length > 0) {
           const idSet = new Set(readIds);
           setChatHistory((prev) => {
+            const chatKey =
+              Object.keys(prev).find((k) => k.toLowerCase() === rawKey.toLowerCase()) || '';
             if (chatKey && Array.isArray(prev[chatKey])) {
               let changed = false;
               const updated = prev[chatKey].map((m) => {
@@ -1472,22 +1541,36 @@ export function PlatformProvider({ children }) {
         const userUuid = evt.payload?.userUuid;
         const onlineList = Array.isArray(evt.payload?.onlineUserIds) ? evt.payload.onlineUserIds : null;
         if (onlineList) {
+          const myUuid = String(teacherRef.current?.uuid || '').trim();
+          const myCode = String(teacherRef.current?.id || '').trim();
           const onlineSet = new Set(onlineList);
+          if (myUuid) onlineSet.add(myUuid);
+          if (myCode) onlineSet.add(myCode);
+          onlineUserIdsRef.current = onlineSet;
           setStaffUsers((prev) =>
             prev.map((u) => {
               const isOn = onlineSet.has(u.uuid) || onlineSet.has(u.id);
-              return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+              return { ...u, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : (u.lastSeen && u.lastSeen !== 'Hozir onlayn' ? u.lastSeen : 'hozirgina onlayn edi') };
             })
           );
           setStudents((prev) =>
             prev.map((s) => {
               const isOn = onlineSet.has(s.uuid) || onlineSet.has(s.id);
-              return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : 'yaqinda onlayn edi' };
+              return { ...s, online: isOn, lastSeen: isOn ? 'Hozir onlayn' : (s.lastSeen && s.lastSeen !== 'Hozir onlayn' ? s.lastSeen : 'hozirgina onlayn edi') };
             })
           );
         } else if (uid || userUuid) {
           const isOnline = Boolean(evt.payload?.isOnline ?? evt.payload?.online);
-          const lastSeen = isOnline ? 'Hozir onlayn' : 'yaqinda onlayn edi';
+          const nextSet = new Set(onlineUserIdsRef.current);
+          if (isOnline) {
+            if (uid) nextSet.add(uid);
+            if (userUuid) nextSet.add(userUuid);
+          } else {
+            if (uid) nextSet.delete(uid);
+            if (userUuid) nextSet.delete(userUuid);
+          }
+          onlineUserIdsRef.current = nextSet;
+          const lastSeen = isOnline ? 'Hozir onlayn' : 'hozirgina onlayn edi';
           setStaffUsers((prev) =>
             prev.map((u) =>
               u.id === uid || u.uuid === uid || (userUuid && u.uuid === userUuid)
@@ -1663,7 +1746,12 @@ export function PlatformProvider({ children }) {
           const merged = [];
           for (const m of existing) {
             const idStr = String(m.id || '');
-            const isLocalOnly = idStr.startsWith('tmp-') || idStr.startsWith('ai-');
+            const isLocalOnly =
+              idStr.startsWith('tmp-') ||
+              idStr.startsWith('ai-') ||
+              m.status === 'sending' ||
+              m.status === 'failed' ||
+              Boolean(m.isOptimistic);
             if (!isLocalOnly && idStr && !incomingIds.has(idStr)) {
               const mTs = Date.parse(String(m.createdAt || ''));
               const withinWindow =
@@ -1817,10 +1905,23 @@ export function PlatformProvider({ children }) {
       });
       setUnitIndex(Math.max(0, nextU - 1));
       try {
-        const savedProg = await saveGroupUnitProgress(targetGroup.id, {
-          currentUnit: nextU,
-          mergedUnits: [],
-        });
+        const [savedProg] = await Promise.all([
+          saveGroupUnitProgress(targetGroup.id, {
+            currentUnit: nextU,
+            mergedUnits: [],
+          }),
+          teacherFetch(`/api/groups/${encodeURIComponent(targetGroup.id)}/curriculum`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              unitCode: nextCode,
+              currentUnit: nextU,
+              mergedUnitCodes: [],
+              mergedUnits: [],
+              totalUnits: maxU,
+            }),
+          }).catch(() => null),
+        ]);
         if (savedProg && Number(savedProg.current_unit) > 0) {
           syncGroupUnitProgressToContext(targetGroup.id, savedProg);
         }
@@ -3675,10 +3776,18 @@ export function PlatformProvider({ children }) {
   // Real-Time Messenger actions (persisted to Supabase + broadcast via Go WS Hub & Supabase Realtime)
   const sendMessageToChat = useCallback(
     async (chatId, msgPartial) => {
-      const tempId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const tempId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+              const r = (Math.random() * 16) | 0;
+              const v = c === 'x' ? r : (r & 0x3) | 0x8;
+              return v.toString(16);
+            });
       const msg = {
         id: tempId,
         clientMsgId: tempId,
+        isOptimistic: true,
         sender: teacher.name,
         senderId: teacher.uuid || teacher.id,
         role: 'Ustoz',
@@ -3840,24 +3949,38 @@ export function PlatformProvider({ children }) {
         }
         const savedMsg = d?.sentMessage || (d?.message && typeof d.message === 'object' ? d.message : null);
         if (savedMsg?.id) {
-          setChatHistory((prev) => ({
-            ...prev,
-            [chatId]: (prev[chatId] || []).map((m) =>
-              m.id === tempId || m.clientMsgId === tempId
+          setChatHistory((prev) => {
+            const list = prev[chatId] || [];
+            const mapped = list.map((m) =>
+              String(m.id) === String(tempId) ||
+              String(m.clientMsgId || '') === String(tempId) ||
+              String(m.id) === String(savedMsg.id)
                 ? {
                     ...m,
                     ...savedMsg,
+                    isOptimistic: false,
+                    _retryPayload: undefined,
+                    _errorText: undefined,
                     reactions:
                       Array.isArray(savedMsg.reactions) && savedMsg.reactions.length > 0
                         ? savedMsg.reactions
                         : m.reactions,
                     mine: true,
                     me: true,
-                    status: savedMsg.status || 'sent',
+                    status: m.status === 'read' || savedMsg.status === 'read' ? 'read' : (savedMsg.status || 'sent'),
                   }
                 : m
-            ),
-          }));
+            );
+            const seen = new Set();
+            const deduped = mapped.filter((m) => {
+              const k = String(m.id || m.clientMsgId || '');
+              if (!k) return true;
+              if (seen.has(k)) return false;
+              seen.add(k);
+              return true;
+            });
+            return { ...prev, [chatId]: deduped };
+          });
           // Flush any reaction queued while this message was still in tmp- state
           const queuedReaction = pendingTmpReactionsRef.current.get(tempId);
           if (queuedReaction) {
@@ -4141,9 +4264,13 @@ export function PlatformProvider({ children }) {
 
   const toggleReactionInChat = useCallback(
     async (chatId, idx, emoji, kind = 'emoji') => {
-      const prevList = chatHistory[chatId] || [];
+      const prevList = chatHistoryRef.current?.[chatId] || [];
       const targetMsg = prevList[idx];
       if (!targetMsg) return;
+
+      const msgIdStr = String(targetMsg.id || '');
+      const seq = (reactionSeqRef.current.get(msgIdStr) || 0) + 1;
+      reactionSeqRef.current.set(msgIdStr, seq);
 
       const currentUser = {
         id: teacher.uuid || 'me',
@@ -4151,7 +4278,7 @@ export function PlatformProvider({ children }) {
         avatar: teacher.avatar || '',
       };
 
-      // Telegram single-reaction behavior: replaces previous reaction by this user or toggles off if same
+      // Telegram-speed 0ms optimistic reaction update (NEVER resorts sidebar chatMeta!)
       setChatHistory((prev) => {
         const list = [...(prev[chatId] || [])];
         const target = list[idx];
@@ -4169,15 +4296,7 @@ export function PlatformProvider({ children }) {
         list[idx] = { ...restTarget, reactions: nextReactions };
         return { ...prev, [chatId]: list };
       });
-      setChatMeta((prev) => ({
-        ...prev,
-        [chatId]: {
-          ...(prev[chatId] || {}),
-          lastMessageTime: Date.now(),
-        },
-      }));
 
-      const msgIdStr = String(targetMsg.id || '');
       if (msgIdStr.startsWith('tmp-')) {
         // Queue reaction until server confirms the saved message ID
         pendingTmpReactionsRef.current.set(msgIdStr, { chatId, emoji, kind });
@@ -4195,6 +4314,8 @@ export function PlatformProvider({ children }) {
             }
           );
           const d = await res.json().catch(() => ({}));
+          // Ignore stale out-of-order response if user already tapped another emoji
+          if (reactionSeqRef.current.get(msgIdStr) !== seq) return;
           if (!res.ok || d?.ok === false) {
             setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
             showToast(
@@ -4210,16 +4331,15 @@ export function PlatformProvider({ children }) {
                 String(m.id) === msgIdStr ? { ...m, reactions: d.reactions } : m
               ),
             }));
-          } else if (d?.state) {
-            applyBackendState(d.state);
           }
         } catch {
+          if (reactionSeqRef.current.get(msgIdStr) !== seq) return;
           setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
           showToast("Reaksiya saqlanmadi, qayta urinib ko'ring", 'error');
         }
       }
     },
-    [chatHistory, teacher.uuid, teacher.name, teacher.avatar, teacherFetch, applyBackendState, showToast]
+    [teacher.uuid, teacher.name, teacher.avatar, teacherFetch, showToast]
   );
 
   const markChatMessagesRead = useCallback(
@@ -4227,9 +4347,17 @@ export function PlatformProvider({ children }) {
       if (!chatId || chatId === 'saved' || chatId === 'STF-5') return;
       const list = chatHistory[chatId] || [];
       const unreadIncomingIds = list
-        .filter((m) => !(m.mine ?? m.me) && m.id && !String(m.id).startsWith('tmp-') && !String(m.id).startsWith('ai-'))
-        .map((m) => m.id);
+        .filter(
+          (m) =>
+            !(m.mine ?? m.me) &&
+            m.id &&
+            !String(m.id).startsWith('tmp-') &&
+            !String(m.id).startsWith('ai-') &&
+            !markedReadIdsRef.current.has(String(m.id))
+        )
+        .map((m) => String(m.id));
       if (unreadIncomingIds.length === 0) return;
+      unreadIncomingIds.forEach((id) => markedReadIdsRef.current.add(id));
       try {
         await teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/read`, {
           method: 'POST',
@@ -4237,7 +4365,7 @@ export function PlatformProvider({ children }) {
           body: JSON.stringify({ messageIds: unreadIncomingIds }),
         });
       } catch {
-        // non-blocking read receipt sync
+        unreadIncomingIds.forEach((id) => markedReadIdsRef.current.delete(id));
       }
     },
     [chatHistory, teacherFetch]

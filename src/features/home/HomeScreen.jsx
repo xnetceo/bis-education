@@ -500,8 +500,15 @@ export default function HomeScreen() {
     MONTH_CALENDAR_COLS[fallbackMonthIdx] ||
     MONTH_CALENDAR_COLS[1];
   const isMergedActive = Boolean(
-    mergedUnitsText || (Array.isArray(currGroup?.mergedUnitCodes) && currGroup.mergedUnitCodes.length > 0)
+    mergedUnitsText || (Array.isArray(currGroup?.mergedUnitCodes) && currGroup.mergedUnitCodes.length > 1)
   );
+  const todayIso = (() => {
+    try {
+      return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  })();
 
   const getScoreForMonth = (baseVal) => Number(baseVal) || 0;
 
@@ -1296,7 +1303,7 @@ export default function HomeScreen() {
                 onClick={openMergeUnitsModal}
               >
                 <Layers size={14} strokeWidth={2.1} />
-                <span>{isMergedActive ? 'Mavzu birlashgan' : 'Mavzu biriktirish'}</span>
+                <span>{isMergedActive ? 'Mavzuni birlashtirish (faol)' : 'Mavzuni birlashtirish'}</span>
               </button>
 
               <div className="matrix-quick-actions">
@@ -1475,16 +1482,17 @@ export default function HomeScreen() {
                   </tr>
                 ) : null}
                 {matrixStudents.map((s, idx) => {
-                  const rowScores =
-                    Array.isArray(s.scores) && s.scores.length === 5
-                      ? s.scores
-                      : [
-                          Math.min(100, Math.max(40, s.rating - 6)),
-                          Math.min(100, Math.max(45, s.rating - 3)),
-                          Math.min(100, Math.max(38, s.rating - 4)),
-                          Math.min(100, Math.max(42, s.rating - 2)),
-                          s.hwDone ? s.rating : 0,
-                        ];
+                  const realScoresArr = Array.isArray(s.scores) && s.scores.length === 5
+                    ? s.scores
+                    : null;
+                  const scoreObj = s.scores && typeof s.scores === 'object' && !Array.isArray(s.scores)
+                    ? s.scores
+                    : null;
+                  const attByDate = new Map(
+                    Array.isArray(s.attendanceHistory)
+                      ? s.attendanceHistory.map((h) => [String(h.lessonDate || '').slice(0, 10), h])
+                      : []
+                  );
 
                   return (
                     <tr key={s.id}>
@@ -1724,49 +1732,76 @@ export default function HomeScreen() {
                           );
                         }
 
-                        const rawSc = rowScores[col.scoreIdx ?? 0] ?? s.rating;
+                        const colDateIso = String(col.date || '').slice(0, 10);
+                        const isFutureCol = Boolean(
+                          colDateIso && /^\d{4}-\d{2}-\d{2}$/.test(colDateIso) && colDateIso > todayIso
+                        );
+                        if (isFutureCol) {
+                          return (
+                            <td
+                              key={col.date}
+                              style={{ textAlign: 'center' }}
+                              title="Rejalashtirilgan dars"
+                            >
+                              <span
+                                className="text-[11px] font-semibold"
+                                style={{ color: 'var(--text-tertiary)' }}
+                              >
+                                —
+                              </span>
+                            </td>
+                          );
+                        }
+
+                        const colRec = attByDate.get(colDateIso);
+                        const rawSc = realScoresArr
+                          ? (realScoresArr[col.scoreIdx ?? 0] ?? 0)
+                          : col.type === 'active'
+                            ? Number(s.rating || scoreObj?.hwPct || 0)
+                            : Number(colRec ? (s.rating || 0) : 0);
                         const sc = getScoreForMonth(rawSc);
 
                         if (col.type === 'pair') {
-                          const testSc = sc > 0 ? Math.max(40, Math.min(100, sc - 4)) : 0;
+                          const testSc = scoreObj ? Number(scoreObj.quiz || 0) : (sc > 0 ? Math.max(40, Math.min(100, sc - 4)) : 0);
                           return (
                             <td key={col.date} style={{ textAlign: 'center' }}>
-                              <div className="matrix-pair-bubbles">
-                                <span
-                                  className={`score-bubble ${getBubbleCls(testSc)}`}
-                                  onClick={() => openScoreXrayModal(s.id, testSc)}
-                                >
-                                  {testSc}
-                                </span>
-                                <span
-                                  className={`score-bubble ${getBubbleCls(sc)}`}
-                                  onClick={() => openScoreXrayModal(s.id, sc)}
-                                >
-                                  {sc}
-                                </span>
-                              </div>
+                              {sc === 0 && testSc === 0 ? (
+                                <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>—</span>
+                              ) : (
+                                <div className="matrix-pair-bubbles">
+                                  <span
+                                    className={`score-bubble ${getBubbleCls(testSc)}`}
+                                    onClick={() => openScoreXrayModal(s.id, testSc)}
+                                  >
+                                    {testSc || '—'}
+                                  </span>
+                                  <span
+                                    className={`score-bubble ${getBubbleCls(sc)}`}
+                                    onClick={() => openScoreXrayModal(s.id, sc)}
+                                  >
+                                    {sc || '—'}
+                                  </span>
+                                </div>
+                              )}
                             </td>
                           );
                         }
 
                         if (col.type === 'mergeable' && isMergedActive) {
-                          const secondSc = sc > 0 ? Math.min(100, sc + 3) : 0;
                           return (
                             <td key={col.date} style={{ textAlign: 'center' }}>
-                              <div className="matrix-pair-bubbles is-merged-ring">
-                                <span
-                                  className={`score-bubble ${getBubbleCls(sc)}`}
-                                  onClick={() => openScoreXrayModal(s.id, sc)}
-                                >
-                                  {sc}
-                                </span>
-                                <span
-                                  className={`score-bubble ${getBubbleCls(secondSc)}`}
-                                  onClick={() => openScoreXrayModal(s.id, secondSc)}
-                                >
-                                  {secondSc}
-                                </span>
-                              </div>
+                              {sc === 0 ? (
+                                <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>—</span>
+                              ) : (
+                                <div className="matrix-pair-bubbles is-merged-ring">
+                                  <span
+                                    className={`score-bubble ${getBubbleCls(sc)}`}
+                                    onClick={() => openScoreXrayModal(s.id, sc)}
+                                  >
+                                    {sc}
+                                  </span>
+                                </div>
+                              )}
                             </td>
                           );
                         }
@@ -1776,14 +1811,18 @@ export default function HomeScreen() {
                           return (
                             <td key={col.date} style={{ textAlign: 'center' }}>
                               <div className="matrix-active-cell">
-                                <span
-                                  className={`score-bubble ${getBubbleCls(sc)} ${
-                                    hasRiskRing ? 'sb-ring-warn' : ''
-                                  }`}
-                                  onClick={() => openScoreXrayModal(s.id, sc)}
-                                >
-                                  {sc}
-                                </span>
+                                {sc === 0 ? (
+                                  <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>—</span>
+                                ) : (
+                                  <span
+                                    className={`score-bubble ${getBubbleCls(sc)} ${
+                                      hasRiskRing ? 'sb-ring-warn' : ''
+                                    }`}
+                                    onClick={() => openScoreXrayModal(s.id, sc)}
+                                  >
+                                    {sc}
+                                  </span>
+                                )}
                                 {s.appeal && (
                                   <span
                                     className="score-appeal-dot"
@@ -1797,12 +1836,16 @@ export default function HomeScreen() {
 
                         return (
                           <td key={col.date} style={{ textAlign: 'center' }}>
-                            <span
-                              className={`score-bubble ${getBubbleCls(sc)}`}
-                              onClick={() => openScoreXrayModal(s.id, sc)}
-                            >
-                              {sc}
-                            </span>
+                            {sc === 0 ? (
+                              <span className="text-[11px]" style={{ color: 'var(--text-tertiary)' }}>—</span>
+                            ) : (
+                              <span
+                                className={`score-bubble ${getBubbleCls(sc)}`}
+                                onClick={() => openScoreXrayModal(s.id, sc)}
+                              >
+                                {sc}
+                              </span>
+                            )}
                           </td>
                         );
                       })}

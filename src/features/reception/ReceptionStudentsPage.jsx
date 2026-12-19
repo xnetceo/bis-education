@@ -17,6 +17,7 @@ import {
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
 import {
   stripRoleParentheses,
   formatUzPhoneInput,
@@ -111,7 +112,11 @@ export default function ReceptionStudentsPage() {
   const [transferReason, setTransferReason] = useState('');
   const [transferring, setTransferring] = useState(false);
 
-  // Resend credentials modal
+  // Resend / custom password reset modal
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetCustomPwd, setResetCustomPwd] = useState('');
+  const [resetChannel, setResetChannel] = useState('both');
+  const [resetSaving, setResetSaving] = useState(false);
   const [resetResult, setResetResult] = useState(null);
 
   useEffect(() => {
@@ -135,22 +140,33 @@ export default function ReceptionStudentsPage() {
     }
   }, [searchParams]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadMeta = useCallback(async () => {
     try {
-      const [stuRes, grpRes, teaRes] = await Promise.all([
-        receptionApi.getStudents({
-          status: statusFilter,
-          groupId: groupFilter || undefined,
-          q: query.trim() || undefined,
-        }),
+      const [grpRes, teaRes] = await Promise.all([
         receptionApi.getGroups(),
         receptionApi.getTeachers().catch(() => ({ items: [] })),
       ]);
-      setStudents(Array.isArray(stuRes.items) ? stuRes.items : []);
-      setCounts(stuRes.counts || {});
       setGroups(Array.isArray(grpRes.items) ? grpRes.items : []);
       setTeachers(Array.isArray(teaRes.items) ? teaRes.items : []);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta, outlet.refreshTick]);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const stuRes = await receptionApi.getStudents({
+        status: statusFilter,
+        groupId: groupFilter || undefined,
+        q: query.trim() || undefined,
+      });
+      setStudents(Array.isArray(stuRes.items) ? stuRes.items : []);
+      setCounts(stuRes.counts || {});
     } catch (err) {
       toast.error(err?.message || "O'quvchilarni yuklab bo'lmadi.");
     } finally {
@@ -331,13 +347,32 @@ export default function ReceptionStudentsPage() {
     }
   };
 
-  const handleResendCredentials = async (stu) => {
+  const handleResendCredentials = (stu) => {
+    setResetCustomPwd('');
+    setResetChannel('both');
+    setResetTarget(stu);
+  };
+
+  const executePasswordReset = async () => {
+    if (!resetTarget) return;
+    if (resetCustomPwd.trim() && resetCustomPwd.trim().length < 6) {
+      toast.error("Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak.");
+      return;
+    }
+    setResetSaving(true);
     try {
-      const res = await receptionApi.resendCredentials(stu.id);
-      setResetResult({ studentName: stripRoleParentheses(stu.fullName), ...res });
-      toast.success(res.message || 'Yangi parol yaratildi', { force: true });
+      const res = await receptionApi.resetUserPassword(resetTarget.id, {
+        customPassword: resetCustomPwd.trim() || undefined,
+        channel: resetChannel,
+      });
+      setResetResult({ studentName: stripRoleParentheses(resetTarget.fullName), ...res });
+      setResetTarget(null);
+      setResetCustomPwd('');
+      toast.success(res.message || 'Yangi parol saqlandi', { force: true });
     } catch (err) {
       toast.error(err?.message || 'Parol tiklashda xatolik.');
+    } finally {
+      setResetSaving(false);
     }
   };
 
@@ -465,9 +500,10 @@ export default function ReceptionStudentsPage() {
 
       {/* Students Table */}
       <div className="rounded-2xl overflow-hidden" style={cardStyle}>
-        {loading ? (
-          <div className="p-10 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
-            Yuklanmoqda...
+        {loading && students.length === 0 ? (
+          <div className="p-10 text-center text-sm flex items-center justify-center gap-2" style={{ color: 'var(--text-secondary)' }}>
+            <Loader2 size={16} className="animate-spin" />
+            <span>Yuklanmoqda...</span>
           </div>
         ) : students.length === 0 ? (
           <div className="p-10 text-center">
@@ -532,9 +568,19 @@ export default function ReceptionStudentsPage() {
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
-                        <div className="font-medium">{fmtShortDate(stu.joinedAt)}</div>
-                        <div style={{ color: 'var(--text-secondary)' }}>
-                          {stu.totalLessonsAttended > 0 ? `${stu.totalLessonsAttended} dars` : '—'}
+                        <div className="font-semibold">{fmtShortDate(stu.joinedAt)}</div>
+                        <div className="flex items-center gap-1.5 flex-wrap mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          <span title="Keldi">{stu.presentCount ?? stu.totalLessonsAttended ?? 0}✓</span>
+                          {(stu.excusedCount ?? 0) > 0 && (
+                            <span style={{ color: 'var(--warning)' }} title="Sababli">
+                              {stu.excusedCount}s
+                            </span>
+                          )}
+                          {(stu.unexcusedCount ?? 0) > 0 && (
+                            <span style={{ color: 'var(--danger)' }} title="Besabab">
+                              {stu.unexcusedCount}✗
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs tabular-nums">
@@ -571,9 +617,15 @@ export default function ReceptionStudentsPage() {
                         <span
                           className="inline-flex px-2 py-0.5 rounded-md text-xs font-semibold"
                           style={badgeStyle}
+                          title={stu.riskExplanation || (stu.riskReasons || []).join(' • ') || stu.statusLabel}
                         >
                           {stu.statusLabel}
                         </span>
+                        {Array.isArray(stu.riskReasons) && stu.riskReasons.length > 0 && (
+                          <div className="text-[11px] mt-0.5 max-w-[190px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
+                            {stu.riskReasons[0]}
+                          </div>
+                        )}
                         {stu.debtAmountSom > 0 && (
                           <div className="text-[11px] mt-0.5 tabular-nums" style={{ color: 'var(--danger)' }}>
                             {stu.debtAmountSom.toLocaleString('uz-UZ')} so&apos;m
@@ -1246,21 +1298,35 @@ export default function ReceptionStudentsPage() {
                 <span style={{ color: 'var(--text-secondary)' }}>Yangi parol:</span>
                 <span className="font-mono font-bold">{resetResult.credentials?.password}</span>
               </div>
+              <div className="pt-2 border-t text-[11.5px] space-y-1" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}>
+                <div>
+                  SMS holati:{' '}
+                  <strong style={{ color: resetResult.sms?.deliveredLive ? '#15803d' : 'var(--warning)' }}>
+                    {resetResult.sms?.deliveredLive ? 'Yuborildi' : 'Yuborilmadi (provayder ulanmagan yoki telefon yo‘q)'}
+                  </strong>
+                </div>
+                <div>
+                  Telegram holati:{' '}
+                  <strong style={{ color: resetResult.telegram?.deliveredLive ? '#15803d' : 'var(--warning)' }}>
+                    {resetResult.telegram?.deliveredLive ? 'Yuborildi' : (resetResult.telegram?.error || 'Ulanmagan')}
+                  </strong>
+                </div>
+              </div>
             </div>
             <div className="flex justify-between gap-2">
               <button
                 type="button"
                 onClick={() => copyCredentials(resetResult.credentials)}
-                className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 style={inputStyle(false)}
               >
                 <Copy size={13} />
-                <span>Nusxalash</span>
+                <span>{copiedCreds ? 'Nusxalandi' : 'Nusxalash'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => setResetResult(null)}
-                className="h-9 px-4 rounded-xl text-white text-xs font-semibold"
+                className="h-9 px-4 rounded-xl text-white text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--accent-primary)' }}
               >
                 Yopish
@@ -1269,6 +1335,64 @@ export default function ReceptionStudentsPage() {
           </div>
         </div>
       )}
+
+      {/* Password Reset Confirmation Modal (Custom or Auto-Generated) */}
+      <ConfirmModal
+        open={Boolean(resetTarget)}
+        title="Parolni yangilashni tasdiqlaysizmi?"
+        description={
+          resetTarget
+            ? `${stripRoleParentheses(resetTarget.fullName)} uchun yangi parol o'rnatiladi. Bo'sh qoldirsangiz, kuchli parol avtomatik yaratiladi.`
+            : ''
+        }
+        confirmLabel="Parolni yangilash"
+        variant="warning"
+        loading={resetSaving}
+        onConfirm={executePasswordReset}
+        onCancel={() => setResetTarget(null)}
+      >
+        <div className="space-y-3">
+          <div>
+            <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+              Ixtiyoriy yangi parol (kamida 6 belgi)
+            </label>
+            <input
+              type="text"
+              value={resetCustomPwd}
+              onChange={(e) => setResetCustomPwd(e.target.value)}
+              placeholder="Bo'sh qoldirilsa avtomatik yaratiladi"
+              className="w-full h-9 px-3 rounded-lg text-sm"
+              style={inputStyle(false)}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
+              Yuborish kanali
+            </label>
+            <div className="flex gap-2">
+              {[
+                { id: 'both', label: 'SMS + Telegram' },
+                { id: 'sms', label: 'Faqat SMS' },
+                { id: 'telegram', label: 'Faqat Telegram' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setResetChannel(opt.id)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer"
+                  style={{
+                    background: resetChannel === opt.id ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                    color: resetChannel === opt.id ? '#fff' : 'var(--text-primary)',
+                    border: '1px solid var(--border-primary)',
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </ConfirmModal>
     </div>
   );
 }

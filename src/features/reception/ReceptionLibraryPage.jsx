@@ -12,18 +12,36 @@ import {
   Edit3,
   Trash2,
   Loader2,
+  Eye,
+  Play,
+  FileCheck2,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import LibraryUploadModal from '../lessons/LibraryUploadModal';
+import LibraryMaterialViewer from '../lessons/LibraryMaterialViewer';
+import { usePlatform } from '../platform/PlatformContext';
 import Select from '../../shared/components/ui/Select';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../../shared/hooks/useToast';
 import { stripRoleParentheses } from '../../shared/utils/validation';
+import { getStoredAccessToken } from '../../shared/utils/avatar';
+
+const LEVEL_GRADIENTS = {
+  Starter: 'linear-gradient(145deg, #0284C7 0%, #075985 100%)',
+  Beginner: 'linear-gradient(145deg, #0369A1 0%, #0C4A6E 100%)',
+  Elementary: 'linear-gradient(145deg, #0F766E 0%, #115E59 100%)',
+  'Pre-Intermediate': 'linear-gradient(145deg, #1D4ED8 0%, #1E3A8A 100%)',
+  Intermediate: 'linear-gradient(145deg, #312E81 0%, #1E1B4B 100%)',
+  'Upper-Intermediate': 'linear-gradient(145deg, #334155 0%, #0F172A 100%)',
+  IELTS: 'linear-gradient(145deg, #B45309 0%, #78350F 100%)',
+};
+
+const LEVEL_FILTER_PILLS = ['Barchasi', 'Beginner', 'Elementary', 'Pre-Intermediate', 'Intermediate', 'Upper-Intermediate', 'IELTS'];
 
 const TABS = [
-  { key: 'coursebook', label: 'Darsliklar (Ustozlar)' },
-  { key: 'library', label: 'Kutubxona (Qo\'shimcha)' },
-  { key: 'all', label: 'Barchasi' },
+  { key: 'catalog', label: 'Markaz darsliklari' },
+  { key: 'uploaded', label: 'Yuklangan darsliklar' },
+  { key: 'library', label: 'Kutubxona' },
 ];
 
 const CATEGORY_OPTIONS = [
@@ -48,13 +66,17 @@ export default function ReceptionLibraryPage() {
   const outlet = useOutletContext() || {};
   const { user } = useAuth();
   const { toast } = useToast();
+  const { openClassroomReader } = usePlatform();
 
-  const [tab, setTab] = useState('coursebook');
+  const [tab, setTab] = useState('catalog');
+  const [levelFilter, setLevelFilter] = useState('Barchasi');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [uploadedBooks, setUploadedBooks] = useState([]);
   const [catalogBooks, setCatalogBooks] = useState([]);
+  const [libraryItems, setLibraryItems] = useState([]);
   const [groups, setGroups] = useState([]);
+  const [viewingItem, setViewingItem] = useState(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [assignBook, setAssignBook] = useState(null);
@@ -85,6 +107,7 @@ export default function ReceptionLibraryPage() {
       ]);
       setUploadedBooks(libRes.uploadedBooks || []);
       setCatalogBooks(libRes.catalogBooks || []);
+      setLibraryItems(libRes.libraryMaterials || []);
       setGroups(grpRes.items || []);
     } catch (err) {
       toast.error(err.message || "Kutubxonani yuklab bo'lmadi.");
@@ -97,39 +120,69 @@ export default function ReceptionLibraryPage() {
     loadData();
   }, [loadData, outlet.refreshTick]);
 
-  const allBooks = useMemo(
-    () =>
-      [...uploadedBooks, ...catalogBooks].map((b) => ({
-        ...b,
-        bookCategory: b.bookCategory === 'library' ? 'library' : 'coursebook',
-      })),
-    [uploadedBooks, catalogBooks]
-  );
-
   const displayedBooks = useMemo(() => {
     const base =
-      tab === 'coursebook'
-        ? allBooks.filter((b) => b.bookCategory === 'coursebook')
+      tab === 'catalog'
+        ? catalogBooks.map((b) => ({ ...b, bookCategory: 'coursebook' }))
         : tab === 'library'
-          ? allBooks.filter((b) => b.bookCategory === 'library')
-          : allBooks;
+          ? libraryItems.map((b) => ({ ...b, bookCategory: 'library' }))
+          : uploadedBooks.map((b) => ({ ...b, bookCategory: 'coursebook' }));
+    const filteredByLevel =
+      levelFilter === 'Barchasi'
+        ? base
+        : base.filter((b) => String(b.level || '').toLowerCase() === levelFilter.toLowerCase());
     const q = search.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((b) =>
-      [b.title, b.level, ...(b.assignedGroups || []).map((g) => g.groupCode)]
+    if (!q) return filteredByLevel;
+    return filteredByLevel.filter((b) =>
+      [b.title, b.level, b.authorName, ...(b.assignedGroups || []).map((g) => g.groupCode)]
         .join(' ')
         .toLowerCase()
         .includes(q)
     );
-  }, [tab, allBooks, search]);
+  }, [tab, levelFilter, catalogBooks, uploadedBooks, libraryItems, search]);
+
+  const handleCreateMaterial = useCallback(async (payload) => {
+    try {
+      const token = getStoredAccessToken();
+      const resp = await fetch('/api/library/materials', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify(payload),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok || d?.ok === false) {
+        toast.error(d?.error || d?.message || "Material saqlanmadi, qayta urinib ko'ring");
+        return null;
+      }
+      toast.success('Material kutubxonaga yuklandi', { force: true });
+      await loadData();
+      outlet.triggerRefresh?.();
+      return d?.material || true;
+    } catch (err) {
+      toast.error(err?.message || "Material yuklashda xatolik");
+      return null;
+    }
+  }, [loadData, outlet, toast]);
+
+  const toViewerItem = (book) => ({
+    ...book,
+    kind: book.kind || (book.source === 'catalog' || book.source === 'uploaded' ? 'book' : (book.type || 'book')),
+    author: book.authorName || book.author || 'Blue Markaz',
+    storagePath: book.storagePath || book.storage_path || '',
+    pdfUrl: book.pdfUrl || book.fileUrl || book.url || '',
+    totalUnits: book.totalUnits || 12,
+  });
 
   const tabCounts = useMemo(
     () => ({
-      coursebook: allBooks.filter((b) => b.bookCategory === 'coursebook').length,
-      library: allBooks.filter((b) => b.bookCategory === 'library').length,
-      all: allBooks.length,
+      catalog: catalogBooks.length,
+      uploaded: uploadedBooks.length,
+      library: libraryItems.length,
     }),
-    [allBooks]
+    [catalogBooks, uploadedBooks, libraryItems]
   );
 
   const uploadModalGroups = useMemo(
@@ -225,7 +278,7 @@ export default function ReceptionLibraryPage() {
     if (!deleteBook?.id) return;
     setDeleting(true);
     try {
-      await receptionApi.deleteLibraryBook(deleteBook.id);
+      await receptionApi.deleteLibraryBook(deleteBook.id, deleteBook.source || '');
       toast.success(`${deleteBook.title} o'chirildi`, { force: true });
       setDeleteBook(null);
       await loadData();
@@ -294,8 +347,30 @@ export default function ReceptionLibraryPage() {
         </div>
       </div>
 
+      {/* CEFR Level Filter Pills */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        {LEVEL_FILTER_PILLS.map((lvl) => {
+          const active = levelFilter === lvl;
+          return (
+            <button
+              key={lvl}
+              type="button"
+              onClick={() => setLevelFilter(lvl)}
+              className="px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+              style={{
+                background: active ? 'var(--accent-primary)' : 'var(--bg-card)',
+                color: active ? '#ffffff' : 'var(--text-secondary)',
+                border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
+              }}
+            >
+              {lvl}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Books Grid */}
-      {loading ? (
+      {loading && displayedBooks.length === 0 ? (
         <div className="py-16 flex items-center justify-center bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-xl">
           <div className="animate-spin rounded-full h-7 w-7 border-2 border-[var(--accent-primary)] border-t-transparent" />
         </div>
@@ -306,59 +381,86 @@ export default function ReceptionLibraryPage() {
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {displayedBooks.map((book) => (
+          {displayedBooks.map((book) => {
+            const coverGrad = LEVEL_GRADIENTS[book.level] || LEVEL_GRADIENTS['Pre-Intermediate'];
+            const isVideo = book.kind === 'video' || book.type === 'video';
+            const isTest = book.kind === 'test' || book.type === 'test';
+            const IconBadge = isVideo ? Play : isTest ? FileCheck2 : BookOpen;
+            return (
             <div
               key={`${book.source}-${book.id}`}
-              className="bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-xl p-4 flex flex-col justify-between gap-3"
+              className="bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-xl overflow-hidden flex flex-col justify-between transition-colors hover:border-[var(--accent-primary)]"
             >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] flex items-center justify-center shrink-0 text-[var(--accent-primary)]">
-                      <BookOpen size={17} strokeWidth={1.65} />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="text-[14px] font-bold text-[var(--text-primary)] leading-snug line-clamp-2">
-                        {book.title}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)]">
-                          {book.level}
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold tabular-nums px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)]">
-                          <Layers size={11} strokeWidth={1.65} />
-                          {book.totalUnits || 12} unit
-                        </span>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-primary)]">
-                          {book.bookCategory === 'library' ? 'Kutubxona' : 'Darslik'}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+              {/* Rich Teacher-Parity Cover Banner */}
+              <button
+                type="button"
+                onClick={() => setViewingItem(toViewerItem(book))}
+                className="relative w-full h-32 text-left p-4 flex flex-col justify-between cursor-pointer overflow-hidden"
+                style={{ background: coverGrad }}
+              >
+                <div className="flex items-center justify-between gap-2 w-full">
+                  <span className="px-2 py-0.5 rounded-md text-[10.5px] font-bold uppercase tracking-wide bg-white/20 text-white">
+                    {book.level || 'General'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-black/25 text-white">
+                    <Layers size={11} />
+                    {book.totalUnits || 12} unit
+                  </span>
+                </div>
+                <div className="flex items-end justify-between gap-2 w-full">
+                  <h3 className="text-[14.5px] font-bold text-white leading-snug line-clamp-2 drop-shadow-sm">
+                    {book.title}
+                  </h3>
+                  <span className="w-8 h-8 rounded-lg bg-white/20 text-white flex items-center justify-center shrink-0">
+                    <IconBadge size={15} />
+                  </span>
+                </div>
+              </button>
 
-                  {book.source === 'uploaded' && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(book)}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                        title="Nomini / turini o'zgartirish"
-                        aria-label={`${book.title} tahrirlash`}
-                      >
-                        <Edit3 size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteBook(book)}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
-                        style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
-                        title="Kitobni o'chirish"
-                        aria-label={`${book.title} o'chirish`}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  )}
+              <div className="p-4 flex flex-col justify-between gap-3 flex-1">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                      {book.source === 'catalog'
+                        ? 'Markaz darsligi'
+                        : book.bookCategory === 'library'
+                          ? 'Kutubxona'
+                          : 'Yuklangan darslik'}
+                    </span>
+
+                  {(book.source === 'uploaded' || book.source === 'library_material') && (() => {
+                    const userRole = String(user?.dbRole || user?.role || '').toLowerCase();
+                    const isElevated = ['admin', 'director', 'super_admin', 'owner'].includes(userRole);
+                    const isOwner = Boolean(book.ownerUserId && user?.uuid && book.ownerUserId === user.uuid);
+                    const canDeleteItem = isElevated || isOwner || !book.ownerUserId;
+                    return (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {book.source === 'uploaded' && (
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(book)}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                            title="Nomini / turini o'zgartirish"
+                            aria-label={`${book.title} tahrirlash`}
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                        )}
+                        {canDeleteItem && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteBook(book)}
+                            className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer"
+                            style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                            title="O'chirish"
+                            aria-label={`${book.title} o'chirish`}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Assigned Groups */}
@@ -384,24 +486,52 @@ export default function ReceptionLibraryPage() {
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => openAssignModal(book)}
-                className="w-full inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[12.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition cursor-pointer"
-              >
-                <Link2 size={14} strokeWidth={1.65} />
-                Guruhga biriktirish
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setViewingItem(toViewerItem(book))}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg bg-[var(--accent-primary)] text-white text-[12.5px] font-semibold hover:opacity-95 transition cursor-pointer"
+                >
+                  <Eye size={14} strokeWidth={1.7} />
+                  Ochish
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAssignModal(book)}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[12.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition cursor-pointer"
+                >
+                  <Link2 size={14} strokeWidth={1.65} />
+                  Biriktirish
+                </button>
+              </div>
+              </div>
             </div>
-          ))}
+            );
+          })}
         </div>
+      )}
+
+      {/* Rich Preview / Reader Modal (matches Teacher Library) */}
+      {viewingItem && (
+        <LibraryMaterialViewer
+          item={viewingItem}
+          currentTeacher={user}
+          onClose={() => setViewingItem(null)}
+          onOpenClassroomReader={(bookObj) => {
+            setViewingItem(null);
+            openClassroomReader?.(bookObj);
+          }}
+        />
       )}
 
       {/* Upload Modal */}
       <LibraryUploadModal
+        key={`upload-${tab}`}
         open={uploadOpen}
+        defaultBookCategory={tab === 'library' ? 'library' : 'coursebook'}
         teacherName={stripRoleParentheses(user?.name) || 'Qabulxona'}
         groups={uploadModalGroups}
+        onCreateMaterial={handleCreateMaterial}
         onClose={() => setUploadOpen(false)}
         onBookSaved={() => {
           loadData();

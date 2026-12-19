@@ -143,13 +143,13 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
             `homework_submissions?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=submitted_at.desc`
           ),
           sbOptionalGet(
-            `lesson_student_records?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=created_at.desc&limit=60`
+            `lesson_student_records?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=marked_at.desc&limit=60`
           ),
           sbOptionalGet(
             `support_slots?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=slot_date.asc,slot_time.asc&limit=20`
           ),
           sbOptionalGet(
-            `coins_ledger?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=amount,reason,created_at&order=created_at.desc&limit=40`
+            `coins_ledger?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=delta_coins,reason_text,created_at&order=created_at.desc&limit=40`
           ),
           sbOptionalGet(
             `student_tuition_payments?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=paid_at.desc&limit=10`
@@ -173,12 +173,12 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
 
       const totalAtt = attRecords.length;
       const presentAtt = attRecords.filter((r) => {
-        const st = normalizeStudentAttStatus(r.attendance_status);
+        const st = normalizeStudentAttStatus(r.attendance ?? r.attendance_status);
         return st === 'present' || st === 'late';
       }).length;
       const attendancePct = totalAtt > 0 ? Math.round((presentAtt / totalAtt) * 100) : 100;
 
-      const totalCoins = coinsLedger.reduce((sum, c) => sum + numVal(c.amount, 0), 0);
+      const totalCoins = coinsLedger.reduce((sum, c) => sum + numVal(c.delta_coins ?? c.amount, 0), 0);
 
       const upcomingSupport =
         supportSlots.find(
@@ -560,7 +560,7 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
 
       const [records, schedules, coins, peerEnrollments] = await Promise.all([
         sbOptionalGet(
-          `lesson_student_records?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=created_at.desc&limit=60`
+          `lesson_student_records?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*&order=marked_at.desc&limit=60`
         ),
         sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id,lesson_date&order=lesson_date.desc&limit=200'),
         sbOptionalGet(
@@ -576,25 +576,34 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
       const schedById = new Map<string, any>();
       for (const s of schedules) schedById.set(strVal(s.schedule_id), s);
 
-      const attendanceHistory = records.map((r) => {
-        const sched = schedById.get(strVal(r.schedule_id));
-        const grp = sched ? core.groupById.get(strVal(sched.group_id)) : null;
-        return {
-          id: strVal(r.record_id || `${r.schedule_id}_${r.student_id}`),
-          date: strVal(sched?.lesson_date || strVal(r.created_at).slice(0, 10)),
-          groupCode: strVal(grp?.group_code || primaryGroup?.groupCode || 'Guruh'),
-          status: normalizeStudentAttStatus(r.attendance_status),
-          score: r.lesson_score != null ? numVal(r.lesson_score, 0) : null,
-          homeworkDone: boolVal(r.homework_done, false),
-          comment: strVal(r.teacher_comment || ''),
-        };
-      });
+      const joinedAtIso = strVal(primaryGroup?.enrollment?.enrolled_at || core.user?.created_at).slice(0, 10);
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
+      const attendanceHistory = records
+        .map((r) => {
+          const sched = schedById.get(strVal(r.schedule_id));
+          const grp = sched ? core.groupById.get(strVal(sched.group_id)) : null;
+          return {
+            id: strVal(r.record_id || `${r.schedule_id}_${r.student_id}`),
+            date: strVal(sched?.lesson_date || strVal(r.marked_at || r.created_at).slice(0, 10)).slice(0, 10),
+            groupCode: strVal(grp?.group_code || primaryGroup?.groupCode || 'Guruh'),
+            status: normalizeStudentAttStatus(r.attendance ?? r.attendance_status),
+            score: (r.activity_grade_1_5 ?? r.lesson_score) != null ? numVal(r.activity_grade_1_5 ?? r.lesson_score, 0) : null,
+            homeworkDone: boolVal(r.homework_done, false),
+            comment: strVal(r.attendance_reason || r.teacher_comment || ''),
+          };
+        })
+        .filter((item) => {
+          if (!item.date) return false;
+          if (item.date > todayIso) return false;
+          if (joinedAtIso && /^\d{4}-\d{2}-\d{2}$/.test(joinedAtIso) && item.date < joinedAtIso) return false;
+          return true;
+        });
 
       const presentCount = attendanceHistory.filter((a) => a.status === 'present' || a.status === 'late').length;
       const excusedCount = attendanceHistory.filter((a) => a.status === 'excused').length;
       const absentCount = attendanceHistory.filter((a) => a.status === 'absent').length;
       const attendancePct =
-        attendanceHistory.length > 0 ? Math.round((presentCount / attendanceHistory.length) * 100) : 100;
+        attendanceHistory.length > 0 ? Math.round((presentCount / attendanceHistory.length) * 100) : 0;
 
       const leaderboard = peerEnrollments
         .map((e) => {
@@ -610,7 +619,7 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
         .sort((a, b) => b.ratingPct - a.ratingPct)
         .map((row, idx) => ({ ...row, rank: idx + 1 }));
 
-      const totalCoins = coins.reduce((sum, c) => sum + numVal(c.amount, 0), 0);
+      const totalCoins = coins.reduce((sum, c) => sum + numVal(c.delta_coins ?? c.amount, 0), 0);
 
       return res.json({
         ok: true,
@@ -626,8 +635,8 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
         attendanceHistory,
         coinsHistory: coins.map((c) => ({
           id: strVal(c.id || c.ledger_id || crypto.randomUUID()),
-          amount: numVal(c.amount, 0),
-          reason: firstNonEmpty(c.reason, c.note, 'Faollik uchun'),
+          amount: numVal(c.delta_coins ?? c.amount, 0),
+          reason: firstNonEmpty(c.reason_text, c.reason, c.note, 'Faollik uchun'),
           createdAt: strVal(c.created_at),
         })),
         leaderboard: leaderboard.slice(0, 20),

@@ -54,13 +54,17 @@ export function isPgFallbackAvailable(env: NodeJS.ProcessEnv = process.env): boo
   return Boolean(resolveDatabaseUrl(env));
 }
 
+export function getPgPool(): Pool | null {
+  return getPool();
+}
+
 function getPool(): Pool | null {
   const url = resolveDatabaseUrl();
   if (!url) return null;
   if (sharedPool && sharedPoolUrl === url) return sharedPool;
 
   if (sharedPool) {
-    sharedPool.end().catch(() => {});
+    sharedPool.end().catch(() => { });
     sharedPool = null;
     columnTypeCache.clear();
   }
@@ -68,7 +72,7 @@ function getPool(): Pool | null {
   const isLocal = /@(localhost|127\.0\.0\.1|::1)(:|\/)/i.test(url);
   sharedPool = new Pool({
     connectionString: url,
-    max: 6,
+    max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 6_000,
     ssl: (isLocal || process.env.PGSSLMODE === "disable" || process.env.DATABASE_SSL === "false") ? undefined : { rejectUnauthorized: false },
@@ -538,7 +542,19 @@ export async function executePgRest<T = any>(
       }
       const returningSql = wantsRepresentation ? ' RETURNING *' : '';
       const sql = `UPDATE public.${safeTable} SET ${setClauses.join(', ')} WHERE ${finalWhereClauses.join(' AND ')}${returningSql}`;
-      const result = await pool.query(sql, finalParams);
+      const client = await pool.connect();
+      let result: any;
+      try {
+        await client.query('BEGIN');
+        await client.query(`SELECT set_config('request.jwt.claim.role', 'service_role', true)`);
+        result = await client.query(sql, finalParams);
+        await client.query('COMMIT');
+      } catch (txErr) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw txErr;
+      } finally {
+        client.release();
+      }
       return {
         ok: true,
         status: wantsRepresentation ? 200 : 204,
@@ -978,6 +994,16 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         ADD COLUMN IF NOT EXISTS max_capacity INT DEFAULT 14`,
       `ALTER TABLE public.users
         ADD COLUMN IF NOT EXISTS branch_name TEXT NOT NULL DEFAULT 'Asosiy filial'`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS telegram_chat_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS total_crystals INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS total_stars INT NOT NULL DEFAULT 0`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS referral_code VARCHAR(32)`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS streak_days INT NOT NULL DEFAULT 0`,
       `CREATE TABLE IF NOT EXISTS public.lead_channels (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         branch_name TEXT NOT NULL DEFAULT 'Asosiy filial',
@@ -985,6 +1011,9 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         display_name TEXT NOT NULL DEFAULT '',
         external_page_id TEXT DEFAULT '',
         access_token TEXT DEFAULT '',
+        chat_id TEXT NOT NULL DEFAULT '',
+        webhook_verify_token TEXT NOT NULL DEFAULT '',
+        meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
         webhook_key TEXT NOT NULL UNIQUE,
         is_active BOOLEAN NOT NULL DEFAULT TRUE,
         last_event_at TIMESTAMPTZ,
@@ -992,6 +1021,10 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `ALTER TABLE public.lead_channels
+        ADD COLUMN IF NOT EXISTS chat_id TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS webhook_verify_token TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS meta_json JSONB NOT NULL DEFAULT '{}'::jsonb`,
       `CREATE TABLE IF NOT EXISTS public.leads (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         branch_name TEXT NOT NULL DEFAULT 'Asosiy filial',
@@ -1003,6 +1036,7 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         external_user_id TEXT DEFAULT '',
         external_lead_id TEXT DEFAULT '',
         source VARCHAR(32) NOT NULL DEFAULT 'phone',
+        channel_type VARCHAR(32) NOT NULL DEFAULT '',
         source_detail TEXT DEFAULT '',
         interested_course TEXT DEFAULT '',
         preferred_time TEXT DEFAULT '',
@@ -1016,6 +1050,102 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         call_count INT NOT NULL DEFAULT 0,
         first_called_at TIMESTAMPTZ,
         last_called_at TIMESTAMPTZ,
+        referral_code VARCHAR(32) NOT NULL DEFAULT '',
+        referrer_student_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.leads
+        ADD COLUMN IF NOT EXISTS channel_type VARCHAR(32) NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS referral_code VARCHAR(32) NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS referrer_student_id UUID`,
+      `CREATE TABLE IF NOT EXISTS public.channel_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        channel_id UUID REFERENCES public.lead_channels(id) ON DELETE SET NULL,
+        lead_id UUID REFERENCES public.leads(id) ON DELETE SET NULL,
+        platform VARCHAR(32) NOT NULL DEFAULT 'instagram_dm',
+        external_thread_id TEXT NOT NULL DEFAULT '',
+        external_message_id TEXT NOT NULL DEFAULT '',
+        sender_id TEXT NOT NULL DEFAULT '',
+        sender_username TEXT NOT NULL DEFAULT '',
+        sender_name TEXT NOT NULL DEFAULT '',
+        direction VARCHAR(16) NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+        message_text TEXT NOT NULL DEFAULT '',
+        media_url TEXT NOT NULL DEFAULT '',
+        delivery_status VARCHAR(24) NOT NULL DEFAULT 'received',
+        raw_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_channel_messages_thread
+        ON public.channel_messages (platform, external_thread_id, created_at ASC)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_messages_ext_msg
+        ON public.channel_messages (platform, external_message_id) WHERE external_message_id <> ''`,
+      `ALTER TABLE public.teacher_chat_messages
+        ADD COLUMN IF NOT EXISTS metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE public.student_parent_contacts
+        ADD COLUMN IF NOT EXISTS extra_phones JSONB NOT NULL DEFAULT '[]'::jsonb`,
+      `ALTER TABLE public.groups
+        ADD COLUMN IF NOT EXISTS third_teacher_id UUID`,
+      `CREATE TABLE IF NOT EXISTS public.center_payment_settings (
+        id VARCHAR(40) PRIMARY KEY DEFAULT 'default',
+        branch_name TEXT NOT NULL DEFAULT 'Asosiy filial',
+        card_number TEXT NOT NULL DEFAULT '',
+        card_holder TEXT NOT NULL DEFAULT '',
+        bank_name TEXT NOT NULL DEFAULT '',
+        instructions_uz TEXT NOT NULL DEFAULT 'To''lovni amalga oshirgach, chek suratini shu botga yuboring.',
+        monthly_due_day INT NOT NULL DEFAULT 5,
+        updated_by UUID,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `INSERT INTO public.center_payment_settings (id) VALUES ('default') ON CONFLICT (id) DO NOTHING`,
+      `CREATE TABLE IF NOT EXISTS public.payment_receipt_submissions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        group_id UUID REFERENCES public.groups(group_id) ON DELETE SET NULL,
+        teacher_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        parent_telegram_chat_id TEXT NOT NULL DEFAULT '',
+        parent_name TEXT NOT NULL DEFAULT '',
+        parent_phone TEXT NOT NULL DEFAULT '',
+        amount_uzs BIGINT NOT NULL DEFAULT 0,
+        billing_month VARCHAR(7) NOT NULL DEFAULT '',
+        months_covered INT NOT NULL DEFAULT 1,
+        is_prepayment BOOLEAN NOT NULL DEFAULT FALSE,
+        receipt_url TEXT NOT NULL DEFAULT '',
+        receipt_storage_path TEXT NOT NULL DEFAULT '',
+        telegram_file_id TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+        reviewed_by UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        reviewed_at TIMESTAMPTZ,
+        review_note TEXT NOT NULL DEFAULT '',
+        linked_payment_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_payment_receipts_status ON public.payment_receipt_submissions (status, created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS public.telegram_bot_sessions (
+        chat_id TEXT PRIMARY KEY,
+        channel_id UUID REFERENCES public.lead_channels(id) ON DELETE SET NULL,
+        linked_phone TEXT NOT NULL DEFAULT '',
+        parent_name TEXT NOT NULL DEFAULT '',
+        linked_student_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+        active_student_id UUID,
+        active_teacher_id UUID,
+        state VARCHAR(64) NOT NULL DEFAULT 'idle',
+        state_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.parent_change_requests (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        group_id UUID REFERENCES public.groups(group_id) ON DELETE SET NULL,
+        parent_telegram_chat_id TEXT NOT NULL DEFAULT '',
+        parent_name TEXT NOT NULL DEFAULT '',
+        parent_phone TEXT NOT NULL DEFAULT '',
+        request_type VARCHAR(32) NOT NULL DEFAULT 'schedule_change',
+        message_text TEXT NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved', 'rejected')),
+        handled_by UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        reply_text TEXT NOT NULL DEFAULT '',
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
@@ -1030,6 +1160,31 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         next_call_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.user_activity_sessions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+        user_name TEXT NOT NULL DEFAULT '',
+        connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        disconnected_at TIMESTAMPTZ,
+        duration_seconds INT NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_user_activity_sessions_user_conn
+        ON public.user_activity_sessions (user_id, connected_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_user_activity_sessions_open
+        ON public.user_activity_sessions (user_id) WHERE disconnected_at IS NULL`,
+      `CREATE TABLE IF NOT EXISTS public.homework_submissions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        assignment_id UUID NOT NULL REFERENCES public.homework_assignments(id) ON DELETE CASCADE,
+        student_id TEXT NOT NULL,
+        submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        answer_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        audio_path TEXT NOT NULL DEFAULT '',
+        file_path TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted', 'grading', 'reviewed', 'returned'))
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_homework_submissions_assignment_id
+        ON public.homework_submissions (assignment_id, submitted_at DESC)`,
     ];
     for (const stmt of statements) {
       try {

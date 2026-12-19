@@ -58,13 +58,12 @@ export function resolveMessageDeletePermission(params: {
   userRole?: string | null;
   requestedScope?: string | null;
 }): DeletePermissionResult {
-  const role = normalizeRole(params.userRole);
-  const isPrivilegedMod = PRIVILEGED_GROUP_MOD_ROLES.has(role);
   const reqScope: DeleteScope =
     String(params.requestedScope || '').trim().toLowerCase() === 'me'
       ? 'me'
       : 'everyone';
 
+  // Strict author-only rule: only the user who wrote a message can delete it for everyone.
   if (params.isAuthor) {
     return {
       allowed: true,
@@ -74,16 +73,7 @@ export function resolveMessageDeletePermission(params: {
     };
   }
 
-  if (params.isGroupChat && isPrivilegedMod) {
-    return {
-      allowed: true,
-      effectiveScope: reqScope,
-      canChooseScope: true,
-      requiresAuditArchive: reqScope === 'everyone',
-    };
-  }
-
-  // Non-author in DM or non-privileged non-author in Group: strictly 'me' only
+  // Non-authors (even in groups or DMs) can ONLY delete messages for themselves ('me').
   return {
     allowed: true,
     effectiveScope: 'me',

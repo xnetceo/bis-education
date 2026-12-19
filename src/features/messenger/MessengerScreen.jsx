@@ -30,13 +30,19 @@ import {
   Smile,
   GraduationCap,
   Trash2,
+import {
   Undo2,
   X,
 } from 'lucide-react';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
 import { usePlatform } from '../platform/PlatformContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { uploadMediaToStorage } from '../../services/nvidiaAiService';
-import { isTemporaryLocalUrl, putMediaInCache } from '../../services/chatMediaCache';
+import {
+  isTemporaryLocalUrl,
+  putMediaInCache,
+  resolveAuthenticatedMediaUrl,
+} from '../../services/chatMediaCache';
 import MessengerBubble from './components/MessengerBubble';
 import { ChatSettingsSubview, FolderEditSubview } from './components/MessengerLeftSubviews';
 import {
@@ -78,6 +84,7 @@ function buildChatDirectory({
   chatHistory,
   chatMeta,
   groupPhotosMap,
+  currentTeacher,
 }) {
   const map = {};
 
@@ -104,7 +111,58 @@ function buildChatDirectory({
     const msgs = chatHistory[g.id] || [];
     const lastMsg = msgs[msgs.length - 1];
     const meta = chatMeta[g.id] || {};
-    const combinedRoster = (allChatStudents || []).filter((s) => s.group === g.id);
+    const studentRoster = (allChatStudents || []).filter((s) => s.group === g.id);
+    const seenMemberKeys = new Set();
+    const combinedRoster = [];
+    const pushUniqueMember = (m) => {
+      if (!m) return;
+      const key = String(m.uuid || m.id || '').trim();
+      if (!key || seenMemberKeys.has(key)) return;
+      seenMemberKeys.add(key);
+      combinedRoster.push(m);
+    };
+    studentRoster.forEach(pushUniqueMember);
+    // Include assigned main/support teachers and active logged-in user (so group never falsely shows 0 onlayn)
+    (staffList || []).forEach((stf) => {
+      if (stf.id === 'STF-5') return;
+      if (
+        (g.mainTeacherId && (stf.uuid === g.mainTeacherId || stf.id === g.mainTeacherId)) ||
+        (g.supportTeacherId && (stf.uuid === g.supportTeacherId || stf.id === g.supportTeacherId)) ||
+        (g.teacherId && (stf.uuid === g.teacherId || stf.id === g.teacherId))
+      ) {
+        pushUniqueMember(stf);
+      }
+    });
+    if (currentTeacher?.uuid || currentTeacher?.id) {
+      const meKey = String(currentTeacher.uuid || currentTeacher.id);
+      if (!seenMemberKeys.has(meKey)) {
+        const isGroupOwnerOrAdmin =
+          currentTeacher.uuid === g.mainTeacherId ||
+          currentTeacher.uuid === g.supportTeacherId ||
+          ['admin', 'director', 'reception', 'super_admin', 'owner'].includes(
+            String(currentTeacher.dbRole || currentTeacher.role || '').toLowerCase()
+          );
+        if (isGroupOwnerOrAdmin || combinedRoster.length === 0) {
+          pushUniqueMember({
+            id: currentTeacher.id || currentTeacher.uuid,
+            uuid: currentTeacher.uuid,
+            name: currentTeacher.name || "Men",
+            role: currentTeacher.role || "Ustoz",
+            avatar: currentTeacher.avatar || '',
+            online: true,
+            lastSeen: 'Hozir onlayn',
+          });
+        }
+      } else {
+        // Ensure logged-in user is marked online
+        const myIdx = combinedRoster.findIndex(
+          (m) => (currentTeacher.uuid && m.uuid === currentTeacher.uuid) || m.id === currentTeacher.id
+        );
+        if (myIdx !== -1 && !combinedRoster[myIdx].online) {
+          combinedRoster[myIdx] = { ...combinedRoster[myIdx], online: true, lastSeen: 'Hozir onlayn' };
+        }
+      }
+    }
     const rosterCount = combinedRoster.length;
     const onlineCount = combinedRoster.filter((m) => m.online).length;
 
@@ -486,15 +544,17 @@ export default function MessengerScreen() {
         chatHistory,
         chatMeta,
         groupPhotosMap,
+        currentTeacher: teacher,
       }),
-    [groups, allChatStudents, resolvedStaffList, customPeers, chatHistory, chatMeta, groupPhotosMap]
+    [groups, allChatStudents, resolvedStaffList, customPeers, chatHistory, chatMeta, groupPhotosMap, teacher]
   );
 
+  const activeMsgCount = activeChatId ? (chatHistory[activeChatId]?.length || 0) : 0;
   useEffect(() => {
     if (activeChatId && typeof markChatMessagesRead === 'function') {
       markChatMessagesRead(activeChatId);
     }
-  }, [activeChatId, markChatMessagesRead]);
+  }, [activeChatId, activeMsgCount, markChatMessagesRead]);
 
   const folderRawLists = useMemo(() => {
     const customDirectList = Object.values(customPeers).filter((p) => p.folder === 'direct');
@@ -856,19 +916,21 @@ export default function MessengerScreen() {
         'owner',
         'ceo',
       ].includes(roleNorm);
-      const canChooseScope = allMine || (isGroup && isPrivilegedMod);
+      const canChooseScope = allMine;
+      const peerName = chatObj.type === 'group' ? '' : String(chatObj.title || '').trim();
 
       setConfirmDialog({
         type: 'deleteMsgs',
         chatId: chatObj.id,
         indices,
         allowScopeChoice: canChooseScope,
-        defaultScope: canChooseScope ? 'everyone' : 'me',
+        peerName,
+        defaultScope: 'me',
         title: indices.length > 1 ? "Xabarlarni o'chirish" : "Xabarni o'chirish",
         message: canChooseScope
           ? indices.length > 1
-            ? `${indices.length} ta xabarni faqat o'zingizdan yoki hamma uchun o'chirishni tanlang.`
-            : "Ushbu xabarni faqat o'zingizdan yoki hamma uchun o'chirishni tanlang."
+            ? `${indices.length} ta tanlangan xabarni o'chirmoqchimisiz?`
+            : "Ushbu xabarni o'chirmoqchimisiz?"
           : "Boshqa foydalanuvchining xabari faqat sizning oynangizdan o'chiriladi.",
         confirmLabel: canChooseScope ? "O'chirish" : "Faqat mendan o'chirish",
       });
@@ -1012,8 +1074,8 @@ export default function MessengerScreen() {
           audio: {
             sampleRate: 48000,
             channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
+            echoCancellation: false,
+            noiseSuppression: false,
             autoGainControl: true,
           },
         });
@@ -1022,6 +1084,7 @@ export default function MessengerScreen() {
         const preferredMimeTypes = [
           'audio/webm;codecs=opus',
           'audio/webm',
+          'audio/mp4;codecs=mp4a.40.2',
           'audio/mp4',
           'audio/ogg;codecs=opus',
           '',
@@ -1035,8 +1098,8 @@ export default function MessengerScreen() {
           ) || '';
 
         const recorderOptions = supportedMime
-          ? { mimeType: supportedMime, audioBitsPerSecond: 128000 }
-          : { audioBitsPerSecond: 128000 };
+          ? { mimeType: supportedMime, audioBitsPerSecond: 192000 }
+          : { audioBitsPerSecond: 192000 };
         let recorder;
         try {
           recorder = new MediaRecorder(stream, recorderOptions);
@@ -1055,7 +1118,7 @@ export default function MessengerScreen() {
         };
 
         mediaRecorderRef.current = recorder;
-        recorder.start(1000);
+        recorder.start(250);
       } catch {
         emitActiveChatTyping('idle');
         showToast("Mikrofonga ruxsat berilmadi — brauzerda mikrofon ruxsatini yoqing");
@@ -1191,8 +1254,47 @@ export default function MessengerScreen() {
     const durStr = formatVoiceClock(elapsedRealSec);
     const chatTargetId = activeChat.id;
 
+    const extractVoicePeaksAndDuration = async (blob) => {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx || !(blob instanceof Blob) || blob.size === 0) {
+          return { peaks: null, durationSec: elapsedRealSec };
+        }
+        const ctx = new AudioCtx();
+        const arrBuf = await blob.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arrBuf);
+        ctx.close?.().catch(() => {});
+        const ch = decoded.getChannelData(0);
+        const barCount = 28;
+        const step = Math.max(1, Math.floor(ch.length / barCount));
+        const raw = [];
+        let maxAmp = 0.001;
+        for (let i = 0; i < barCount; i++) {
+          let sum = 0;
+          const start = i * step;
+          const end = Math.min(ch.length, start + step);
+          for (let j = start; j < end; j++) {
+            const v = Math.abs(ch[j]);
+            if (v > sum) sum = v;
+          }
+          if (sum > maxAmp) maxAmp = sum;
+          raw.push(sum);
+        }
+        const peaks = raw.map((v) => Math.max(4, Math.min(22, Math.round((v / maxAmp) * 20) + 2)));
+        const decodedDur = Number.isFinite(decoded.duration) && decoded.duration > 0
+          ? Math.max(1, Math.round(decoded.duration))
+          : elapsedRealSec;
+        return { peaks, durationSec: decodedDur };
+      } catch {
+        return { peaks: null, durationSec: elapsedRealSec };
+      }
+    };
+
     const finalizeVoiceMessage = async (voiceBlobOrUrl, mimeType = 'audio/webm') => {
-      if (!voiceBlobOrUrl) return;
+      if (!voiceBlobOrUrl) {
+        showToast("Ovoz yozilmadi — mikrofonga qisqa gapirib qayta urinib ko'ring", 'warning');
+        return;
+      }
       const uploadId = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const localPreviewUrl =
         typeof voiceBlobOrUrl === 'string'
@@ -1200,6 +1302,12 @@ export default function MessengerScreen() {
           : URL.createObjectURL(voiceBlobOrUrl);
       const controller = new AbortController();
       uploadControllersRef.current[uploadId] = controller;
+      const voiceMeta =
+        voiceBlobOrUrl instanceof Blob
+          ? await extractVoicePeaksAndDuration(voiceBlobOrUrl)
+          : { peaks: null, durationSec: elapsedRealSec };
+      const finalVoiceSeconds = Math.max(1, voiceMeta.durationSec || elapsedRealSec);
+      const finalDurStr = formatVoiceClock(finalVoiceSeconds);
 
       const startUpload = async () => {
         setPendingUploads((prev) => [
@@ -1216,9 +1324,10 @@ export default function MessengerScreen() {
               sender: teacher.name,
               time: getNowTimeStr(),
               isVoice: true,
-              voiceDur: durStr,
-              voiceSeconds: elapsedRealSec,
+              voiceDur: finalDurStr,
+              voiceSeconds: finalVoiceSeconds,
               voiceSrc: localPreviewUrl,
+              ...(voiceMeta.peaks ? { voicePeaks: voiceMeta.peaks } : {}),
             },
           },
         ]);
@@ -1243,8 +1352,21 @@ export default function MessengerScreen() {
             if (!resolvedUrl || isTemporaryLocalUrl(resolvedUrl)) {
               throw new Error("Ovozli xabarni xotiraga saqlab bo'lmadi");
             }
+            // Immediately persist sender's voice blob in local Cache API under its canonical key
+            const canonicalKey = resolveAuthenticatedMediaUrl(resolvedUrl, voiceStoragePath);
+            if (canonicalKey) {
+              putMediaInCache(canonicalKey, voiceBlobOrUrl, mimeType).catch(() => {});
+            }
+            if (resolvedUrl && resolvedUrl !== canonicalKey) {
+              putMediaInCache(resolvedUrl, voiceBlobOrUrl, mimeType).catch(() => {});
+            }
           } catch (err) {
-            if (err?.name === 'AbortError') return;
+            if (err?.name === 'AbortError') {
+              if (typeof voiceBlobOrUrl !== 'string') {
+                try { URL.revokeObjectURL(localPreviewUrl); } catch {}
+              }
+              return;
+            }
             setPendingUploads((prev) =>
               prev.map((u) =>
                 u.uploadId === uploadId
@@ -1258,20 +1380,26 @@ export default function MessengerScreen() {
           }
         }
         setPendingUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
+        if (typeof voiceBlobOrUrl !== 'string') {
+          setTimeout(() => {
+            try { URL.revokeObjectURL(localPreviewUrl); } catch {}
+          }, 5000);
+        }
         sendMessageToChat(chatTargetId, {
           isVoice: true,
-          voiceDur: durStr,
-          voiceSeconds: elapsedRealSec,
+          voiceDur: finalDurStr,
+          voiceSeconds: finalVoiceSeconds,
           voiceSrc: resolvedUrl,
           mediaUrl: resolvedUrl,
           storagePath: voiceStoragePath || undefined,
           storage_path: voiceStoragePath || undefined,
+          ...(voiceMeta.peaks ? { voicePeaks: voiceMeta.peaks } : {}),
         });
         setChatSharedMedia((prev) => [
           {
             type: 'voice',
-            title: `${teacher.name} — Ovozli xabar (${durStr})`,
-            size: `${Math.max(48, elapsedRealSec * 16)} KB`,
+            title: `${teacher.name} — Ovozli xabar (${finalDurStr})`,
+            size: `${Math.max(48, finalVoiceSeconds * 16)} KB`,
             date: `Bugun, ${getNowTimeStr()}`,
           },
           ...(Array.isArray(prev) ? prev : []),
@@ -1488,8 +1616,14 @@ export default function MessengerScreen() {
         if (!mediaUrl || isTemporaryLocalUrl(mediaUrl)) {
           throw new Error("Faylni serverga saqlab bo'lmadi");
         }
-        if (uploadItem.file instanceof Blob && mediaUrl) {
-          putMediaInCache(mediaUrl, uploadItem.file, uploadItem.file.type).catch(() => {});
+        if (uploadItem.file instanceof Blob && (mediaUrl || storagePath)) {
+          const canonicalKey = resolveAuthenticatedMediaUrl(mediaUrl, storagePath);
+          if (canonicalKey) {
+            putMediaInCache(canonicalKey, uploadItem.file, uploadItem.file.type).catch(() => {});
+          }
+          if (mediaUrl && mediaUrl !== canonicalKey) {
+            putMediaInCache(mediaUrl, uploadItem.file, uploadItem.file.type).catch(() => {});
+          }
         }
         setPendingUploads((prev) => prev.filter((u) => u.uploadId !== uploadId));
 
@@ -1920,13 +2054,11 @@ export default function MessengerScreen() {
                         isActive ? 'active' : ''
                       }`}
                     >
-                      <div className="chat-avatar-circle">
+                      <div className="chat-avatar-circle" style={{ overflow: 'hidden' }}>
                         {item.id === 'saved' ? (
                           <Bookmark size={18} />
-                        ) : item.avatar ? (
-                          <img src={item.avatar} alt={item.title} />
                         ) : (
-                          getInitials(item.title)
+                          <UserAvatar src={item.avatar} name={item.title} size={44} />
                         )}
                         {item.online && item.id !== 'saved' && <span className="chat-online-dot" />}
                       </div>
@@ -2023,13 +2155,12 @@ export default function MessengerScreen() {
                       <div
                         id="activeChatAvatarBox"
                         className="chat-avatar-circle !h-9 !w-9 !text-[12px]"
+                        style={{ overflow: 'hidden' }}
                       >
                         {activeChat.id === 'saved' ? (
                           <Bookmark size={17} />
-                        ) : activeChat.avatar ? (
-                          <img src={activeChat.avatar} alt={activeChat.title} />
                         ) : (
-                          getInitials(activeChat.title)
+                          <UserAvatar src={activeChat.avatar} name={activeChat.title} size={36} />
                         )}
                         {activeChat.online && activeChat.id !== 'saved' && (
                           <span className="chat-online-dot !h-2.5 !w-2.5" />

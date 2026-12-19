@@ -79,6 +79,7 @@ export default function CabinetScreen() {
     setSelectedFinanceGroupId,
   } = usePlatform();
 
+  const [fullName, setFullName] = useState(teacher.name || '');
   const [phone, setPhone] = useState(teacher.phone || '');
   const [telegram, setTelegram] = useState(teacher.telegram || '');
   const [cardModalMode, setCardModalMode] = useState(null); // null | 'select' | 'add'
@@ -154,6 +155,7 @@ export default function CabinetScreen() {
         : '0 MB';
 
   useEffect(() => {
+    setFullName(teacher.name || '');
     setPhone(teacher.phone || '');
     setTelegram(teacher.telegram || '');
     setAvatarLoadError(false);
@@ -209,10 +211,6 @@ export default function CabinetScreen() {
     }
   };
 
-  const handleLockedNameNotice = () => {
-    showToast("Ism-familiyani o'zgartirib bo'lmaydi. O'zgartirish uchun ma'muriyatga murojaat qiling.", 'error');
-  };
-
   const normalizeTelegramInput = (raw) => {
     const cleaned = String(raw || '').trim();
     if (!cleaned) return '';
@@ -222,30 +220,40 @@ export default function CabinetScreen() {
     return `@${cleaned.replace(/^@+/, '')}`;
   };
 
+  const isNameDirty =
+    fullName.trim().length >= 2 &&
+    fullName.trim() !== String(teacher.name || '').trim();
   const isPhoneDirty = phone.trim() !== String(teacher.phone || '').trim();
   const isTelegramDirty =
     normalizeTelegramInput(telegram) !== normalizeTelegramInput(teacher.telegram || '');
-  const isProfileDirty = isPhoneDirty || isTelegramDirty;
+  const isProfileDirty = isNameDirty || isPhoneDirty || isTelegramDirty;
 
   const handleSaveChanges = async () => {
     if (profileSaving || !isProfileDirty) return;
+    if (fullName.trim().length < 2) {
+      showToast("Ism-familiya kamida 2 ta harfdan iborat bo'lishi kerak.", 'error');
+      return;
+    }
     const normalizedTg = normalizeTelegramInput(telegram);
     setTelegram(normalizedTg);
     setProfileSaving(true);
     try {
       await saveTeacherProfile(
         {
+          name: fullName.trim(),
           phone: phone.trim() || teacher.phone,
           telegram: normalizedTg,
         },
         { silent: true }
       );
+      showToast("Profil ma'lumotlari saqlandi", 'success');
     } finally {
       setProfileSaving(false);
     }
   };
 
   const handleResetProfileDraft = () => {
+    setFullName(teacher.name || '');
     setPhone(teacher.phone || '');
     setTelegram(teacher.telegram || '');
   };
@@ -311,14 +319,20 @@ export default function CabinetScreen() {
 
   const handleSaveMobilePersonal = async (e) => {
     e.preventDefault();
+    if (fullName.trim().length < 2) {
+      showToast("Ism-familiya kamida 2 ta harfdan iborat bo'lishi kerak.", 'error');
+      return;
+    }
     setProfileSaving(true);
     try {
       await saveTeacherProfile(
         {
+          name: fullName.trim(),
           phone: phone.trim() || teacher.phone,
         },
         { silent: true }
       );
+      showToast("Profil ma'lumotlari saqlandi", 'success');
       setActiveSheet(null);
     } finally {
       setProfileSaving(false);
@@ -549,16 +563,14 @@ export default function CabinetScreen() {
                         fontWeight: 600,
                       }}
                     >
-                      <Lock size={11} />
-                      <span>Ma&apos;muriyat belgilaydi</span>
+                      <span>Tahrirlash mumkin</span>
                     </span>
                   </div>
                   <input
                     type="text"
-                    value={teacher.name || ''}
-                    readOnly
-                    onClick={handleLockedNameNotice}
-                    title="Ism-familiyani o'zgartirish uchun ma'muriyatga murojaat qiling"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Ism va familiya"
                     style={{
                       width: '100%',
                       padding: '9px 12px',
@@ -566,9 +578,8 @@ export default function CabinetScreen() {
                       borderRadius: 10,
                       marginTop: 4,
                       fontWeight: 600,
-                      background: 'var(--bg-subtle)',
-                      color: 'var(--text-secondary)',
-                      cursor: 'not-allowed',
+                      background: 'var(--bg-card)',
+                      color: 'var(--text-primary)',
                     }}
                   />
                 </div>
@@ -1421,10 +1432,9 @@ export default function CabinetScreen() {
                   </span>
                   <input
                     type="text"
-                    value={teacher.name || ''}
-                    readOnly
-                    onClick={handleLockedNameNotice}
-                    style={{ background: 'var(--bg-subtle)', color: 'var(--text-secondary)', cursor: 'not-allowed' }}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Ism va familiya"
                   />
                 </label>
                 <label className="mob-sheet-field">
@@ -1436,7 +1446,7 @@ export default function CabinetScreen() {
                     placeholder="+998 (90) 380-01-30"
                   />
                 </label>
-                {isPhoneDirty && (
+                {(isPhoneDirty || isNameDirty) && (
                   <button type="submit" className="mob-sheet-primary-btn" disabled={profileSaving}>
                     {profileSaving ? 'Saqlanmoqda...' : 'Saqlash'}
                   </button>

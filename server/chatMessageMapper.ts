@@ -115,6 +115,7 @@ export function formatChatMessageRow(
     senderAvatar?: string;
     senderRole?: string;
     isMine: boolean;
+    isRead?: boolean;
     dbTable?: 'direct_messages' | 'group_contextual_messages';
     reactions?: GroupedReactionEntry[];
     replyTo?: ReplyPreview | null;
@@ -134,11 +135,12 @@ export function formatChatMessageRow(
   const createdAt = String(row.created_at || row.sent_at || new Date().toISOString());
   const text = String(row.message_text ?? row.body_text ?? row.content ?? '');
   const replyToId = String(row.reply_to_message_id || row.reply_to_id || '').trim();
+  const resolvedClientMsgId = String(row.client_msg_id || meta.clientMsgId || '').trim();
 
   const out: Record<string, any> = {
     id: msgId,
     ...(opts.dbTable ? { dbTable: opts.dbTable } : {}),
-    ...(row.client_msg_id ? { clientMsgId: String(row.client_msg_id) } : {}),
+    ...(resolvedClientMsgId ? { clientMsgId: resolvedClientMsgId } : {}),
     sender: opts.senderName || 'Foydalanuvchi',
     senderId,
     ...(opts.senderRole ? { role: opts.senderRole } : {}),
@@ -151,7 +153,7 @@ export function formatChatMessageRow(
     createdAt,
     mine: opts.isMine,
     me: opts.isMine,
-    status: row.is_read ? 'read' : 'sent',
+    status: opts.isRead || row.is_read ? 'read' : 'sent',
     edited: Boolean(row.is_edited || row.edited_at),
     ...(row.edited_at ? { editedAt: String(row.edited_at) } : {}),
     ...(mediaUrl ? { mediaUrl } : {}),

@@ -376,6 +376,10 @@ class RealtimeService {
     this.sendRaw({ type: 'leave_room', room: chatId });
   }
 
+  requestPresence() {
+    this.sendRaw({ type: 'presence:request' });
+  }
+
   setTyping(
     chatId: string,
     statusOrTyping: boolean | 'typing' | 'recording_voice' | 'idle',

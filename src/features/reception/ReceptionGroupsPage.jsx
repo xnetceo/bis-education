@@ -899,14 +899,30 @@ export default function ReceptionGroupsPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">Boshlanish sanasi</label>
+                  <label className="block text-xs font-medium mb-1">
+                    Boshlanish sanasi {editingId ? '(qulflangan)' : ''}
+                  </label>
                   <input
                     type="date"
                     value={form.startDate}
-                    onChange={(e) => setForm({ ...form, startDate: e.target.value })}
+                    disabled={Boolean(editingId && form.startDate)}
+                    readOnly={Boolean(editingId && form.startDate)}
+                    onChange={(e) => {
+                      if (!editingId) setForm({ ...form, startDate: e.target.value });
+                    }}
                     className="w-full h-10 px-3 rounded-xl text-sm"
-                    style={inputStyle}
+                    style={{
+                      ...inputStyle,
+                      ...(editingId && form.startDate
+                        ? { opacity: 0.72, cursor: 'not-allowed' }
+                        : {}),
+                    }}
                   />
+                  {editingId ? (
+                    <p className="text-[11px] mt-1" style={{ color: 'var(--text-secondary)' }}>
+                      Guruh boshlangan sanasi hisob-kitob aniqligi uchun o&apos;zgartirilmaydi.
+                    </p>
+                  ) : null}
                 </div>
               </div>
 

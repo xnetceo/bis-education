@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import {
   Search,
   Plus,
@@ -28,7 +28,8 @@ import {
 
 const SOURCE_TABS = [
   { id: 'all', label: 'Barchasi' },
-  { id: 'instagram', label: 'Instagram' },
+  { id: 'instagram_ads', label: 'Target (Reklama)' },
+  { id: 'instagram_dm', label: 'Instagram Direct' },
   { id: 'telegram', label: 'Telegram' },
   { id: 'website', label: 'Sayt' },
   { id: 'phone', label: "Qo'ng'iroq" },
@@ -113,6 +114,7 @@ function todayIsoLocal() {
 }
 
 export default function ReceptionLeadsPage() {
+  const navigate = useNavigate();
   const outlet = useOutletContext() || {};
   const { refreshTick = 0, triggerRefresh } = outlet;
   const { toast } = useToast();
@@ -177,13 +179,47 @@ export default function ReceptionLeadsPage() {
   const [convertingStudent, setConvertingStudent] = useState(false);
   const [createdCredentials, setCreatedCredentials] = useState(null);
 
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [igState, setIgState] = useState({ connected: false, setupHint: '', threads: [], loaded: false });
+  const [igThreadId, setIgThreadId] = useState('');
+  const [igMessages, setIgMessages] = useState([]);
+  const [igReplyText, setIgReplyText] = useState('');
+  const [igSending, setIgSending] = useState(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
+
+  const loadIgThreads = useCallback(async (signal) => {
+    try {
+      const res = await receptionApi.getInstagramThreads({ signal });
+      const threads = Array.isArray(res?.threads) ? res.threads : [];
+      setIgState({
+        connected: Boolean(res?.connected),
+        setupHint: res?.setupHint || '',
+        threads,
+        loaded: true,
+      });
+      setIgThreadId((prev) => (prev && threads.some((th) => th.threadId === prev) ? prev : threads[0]?.threadId || ''));
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setIgState((prev) => ({ ...prev, loaded: true, setupHint: err?.message || "Instagram Direct holatini yuklab bo'lmadi." }));
+    }
+  }, []);
+
   const loadLeads = useCallback(async () => {
+    if (sourceTab === 'instagram_dm') {
+      await loadIgThreads();
+      setLoadingList(false);
+      return;
+    }
     setLoadingList(true);
     try {
       const res = await receptionApi.getLeads({
         source: sourceTab,
         stage: stageFilter,
-        q: searchQuery.trim() || undefined,
+        q: debouncedQuery || undefined,
       });
       const items = Array.isArray(res?.items) ? res.items : [];
       setLeads(items);
@@ -197,7 +233,35 @@ export default function ReceptionLeadsPage() {
     } finally {
       setLoadingList(false);
     }
-  }, [sourceTab, stageFilter, searchQuery, toast]);
+  }, [sourceTab, stageFilter, debouncedQuery, loadIgThreads, toast]);
+
+  useEffect(() => {
+    if (sourceTab !== 'instagram_dm' || !igThreadId) {
+      setIgMessages([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    receptionApi.getInstagramThreadMessages(igThreadId, { signal: ctrl.signal })
+      .then((res) => setIgMessages(Array.isArray(res?.items) ? res.items : []))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [sourceTab, igThreadId, refreshTick]);
+
+  const handleSendIgReply = async (e) => {
+    e.preventDefault();
+    if (!igThreadId || !igReplyText.trim()) return;
+    setIgSending(true);
+    try {
+      const res = await receptionApi.replyInstagramThread(igThreadId, { text: igReplyText.trim() });
+      setIgReplyText('');
+      if (res?.message) setIgMessages((prev) => [...prev, res.message]);
+      toast.success('Instagram Direct javobi yuborildi', { force: true });
+    } catch (err) {
+      toast.error(err?.message || "Instagram javobini yuborib bo'lmadi");
+    } finally {
+      setIgSending(false);
+    }
+  };
 
   const loadDetail = useCallback(
     async (id) => {
@@ -474,7 +538,108 @@ export default function ReceptionLeadsPage() {
         </div>
       </div>
 
-      {/* 2-Column Calm Master-Detail Inbox */}
+      {/* Instagram Direct Dedicated Real Inbox (or honest unconnected card!) */}
+      {sourceTab === 'instagram_dm' ? (
+        <div
+          className="rounded-2xl overflow-hidden"
+          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)' }}
+          data-testid="instagram-direct-panel"
+        >
+          {!igState.loaded ? (
+            <div className="p-10 flex items-center justify-center gap-2 text-sm" style={{ color: 'var(--text-secondary)' }}>
+              <Loader2 size={16} className="animate-spin" />
+              <span>Tekshirilmoqda...</span>
+            </div>
+          ) : !igState.connected ? (
+            <div className="p-10 text-center max-w-lg mx-auto space-y-3">
+              <Inbox size={30} style={{ color: 'var(--text-tertiary)' }} className="mx-auto" />
+              <div className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                Instagram API ulanmagan
+              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                {igState.setupHint || "Haqiqiy Instagram Direct xabarlarini shu yerda ko'rish va javob yozish uchun Kanallar bo'limida Meta Page Access Token, IG Business Account ID va Webhook ulang."}
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/reception/channels')}
+                className="inline-flex items-center gap-2 h-9 px-4 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                style={{ background: 'var(--accent-primary)' }}
+              >
+                Kanallarni sozlash
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[420px]">
+              <div className="lg:col-span-4 border-r divide-y" style={{ borderColor: 'var(--border-primary)' }}>
+                {igState.threads.length === 0 ? (
+                  <div className="p-8 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Instagram Direct ulangan, hozircha kiruvchi xabarlar yo&apos;q.
+                  </div>
+                ) : (
+                  igState.threads.map((th) => (
+                    <button
+                      key={th.threadId}
+                      type="button"
+                      onClick={() => setIgThreadId(th.threadId)}
+                      className="w-full text-left px-4 py-3 block cursor-pointer"
+                      style={{
+                        background: th.threadId === igThreadId ? 'var(--bg-secondary)' : 'transparent',
+                        borderLeft: th.threadId === igThreadId ? '2px solid var(--accent-primary)' : '2px solid transparent',
+                      }}
+                    >
+                      <div className="text-sm font-semibold truncate">{th.senderName}</div>
+                      <div className="text-xs truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                        {th.lastMessage || '—'}
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="lg:col-span-8 flex flex-col">
+                <div className="flex-1 p-4 space-y-2.5 overflow-y-auto max-h-[420px]">
+                  {igMessages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`max-w-[78%] rounded-xl px-3.5 py-2 text-xs ${m.direction === 'outbound' ? 'ml-auto text-white' : ''}`}
+                      style={{
+                        background: m.direction === 'outbound' ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                        color: m.direction === 'outbound' ? '#fff' : 'var(--text-primary)',
+                      }}
+                    >
+                      <div>{m.message_text}</div>
+                    </div>
+                  ))}
+                </div>
+                {igThreadId ? (
+                  <form onSubmit={handleSendIgReply} className="p-3 border-t flex gap-2" style={{ borderColor: 'var(--border-primary)' }}>
+                    <input
+                      type="text"
+                      value={igReplyText}
+                      onChange={(e) => setIgReplyText(e.target.value)}
+                      placeholder="Instagram Direct javob yozing..."
+                      className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={igSending || !igReplyText.trim()}
+                      className="h-9 px-4 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      {igSending ? 'Yuborilmoqda...' : 'Yuborish'}
+                    </button>
+                  </form>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+      /* 2-Column Calm Master-Detail Inbox */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Left column — Lead list */}
         <section
@@ -487,7 +652,7 @@ export default function ReceptionLeadsPage() {
           }}
         >
           <div className="max-h-[calc(100vh-220px)] overflow-y-auto divide-y" style={{ borderColor: 'var(--border-primary)' }}>
-            {loadingList ? (
+            {loadingList && leads.length === 0 ? (
               <div className="p-8 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
                 <Loader2 size={15} className="animate-spin" />
                 <span>Yuklanmoqda...</span>
@@ -854,6 +1019,7 @@ export default function ReceptionLeadsPage() {
           )}
         </section>
       </div>
+      )}
 
       {/* Modal: + Yangi lid */}
       {createOpen && (

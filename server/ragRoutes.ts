@@ -16,6 +16,7 @@ import { buildSupabaseAuthHeaders, sbRest as sbUnifiedRest } from './supabaseFal
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import { validateUploadedBuffer } from './uploadValidation.ts';
 import { ensureAutoHomeworkForGroupUnit } from './autoHomeworkService.ts';
+import { broadcastWsEvent } from './wsHub.ts';
 import {
   extractTextFromBuffer,
   detectUnitsAndChunkText,
@@ -2157,20 +2158,23 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           : `Unit ${progress.current_unit}`;
       const encGid = encodeURIComponent(groupId);
       const encTid = encodeURIComponent(teacherId);
+      const userRoleLow = String(user?.dbRole || user?.role || '').toLowerCase();
+      const canEditAnyGroup = ['admin', 'director', 'super_admin', 'owner', 'reception'].includes(userRoleLow);
       const groupFilter = isUuid(groupId)
-        ? `group_id=eq.${encGid}&main_teacher_id=eq.${encTid}`
-        : `group_code=eq.${encGid}&main_teacher_id=eq.${encTid}`;
-      void sbRest(
+        ? (canEditAnyGroup ? `group_id=eq.${encGid}` : `group_id=eq.${encGid}&main_teacher_id=eq.${encTid}`)
+        : (canEditAnyGroup ? `group_code=eq.${encGid}` : `group_code=eq.${encGid}&main_teacher_id=eq.${encTid}`);
+      await sbRest(
         cfg,
         'PATCH',
         `groups?${groupFilter}`,
         {
           current_unit_code: canonicalUnitCode,
           current_unit_title: canonicalUnitCode,
-          merged_unit_codes: mergedArr.length > 1 ? mergedArr.map((n) => `Unit ${n}`) : [canonicalUnitCode],
+          merged_unit_codes: mergedArr.length > 1 ? mergedArr.map((n) => `Unit ${n}`) : [],
         },
         'return=minimal'
       ).catch(() => {});
+      broadcastWsEvent('lesson:live_changed', { action: 'unit_updated', groupId, currentUnit: progress.current_unit });
 
       // Ensure unit homework exists automatically when currentUnit is set/advanced
       if (Number(progress.current_unit) >= 1) {
@@ -2359,12 +2363,17 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     );
     const detectedUnits = Math.max(totalUnits, initialParsed.units.length || 1);
 
+    const bookCategory =
+      String(req.body?.bookCategory || req.body?.book_category || '').trim().toLowerCase() === 'library'
+        ? 'library'
+        : 'coursebook';
     const nowIso = getTashkentNow().iso;
     const bookRecord = {
       id: bookId,
       teacher_id: teacherId,
       group_id: groupId,
-      is_center_book: isCenterBook && ['admin', 'director'].includes(String(user.dbRole || user.role || '').toLowerCase()),
+      is_center_book: isCenterBook && ['admin', 'director', 'reception'].includes(String(user.dbRole || user.role || '').toLowerCase()),
+      book_category: bookCategory,
       title: safeTitle,
       file_path: storagePath || signedUrl,
       total_units: detectedUnits,
@@ -2755,11 +2764,16 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       levelCode: String(body.level || '').trim() || undefined,
     };
 
+    const confirmBookCategory =
+      String(req.body?.bookCategory || req.body?.book_category || '').trim().toLowerCase() === 'library'
+        ? 'library'
+        : 'coursebook';
     const bookRecord = {
       id: bookId,
       teacher_id: teacherId,
       group_id: groupId,
       is_center_book: isCenterBook,
+      book_category: confirmBookCategory,
       title: safeTitle,
       file_path: canonicalStorageKey,
       total_units: initialUnitsCount,

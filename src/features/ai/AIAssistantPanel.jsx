@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { usePlatform } from '../platform/PlatformContext';
+import { runAiCursorActions } from '../../shared/components/ai/AiAgentCursor';
 import {
   X,
   Send,
@@ -185,13 +186,22 @@ export default function AIAssistantPanel({
         String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''))
       );
       setConversations(safeList);
-      // Always start a brand new chat on a fresh app launch/tab session
-      // (while preserving the active conversation in state when merely closing/reopening the drawer).
+      if (!hasAutoRestoredRef.current && !activeConvIdRef.current && !userInteractedRef.current && safeList.length > 0) {
+        let lastConvId = '';
+        try {
+          lastConvId = localStorage.getItem(LAST_CONV_STORAGE_KEY) || '';
+        } catch {}
+        const match = lastConvId ? safeList.find((c) => c.id === lastConvId) : null;
+        if (match && Array.isArray(match.messages) && match.messages.length > 0) {
+          setConversationId(match.id);
+          setMessages(mapConversationMessages(match));
+        }
+      }
       hasAutoRestoredRef.current = true;
     } finally {
       setHistoryLoading(false);
     }
-  }, []);
+  }, [mapConversationMessages]);
 
   useEffect(() => {
     if (aiModalOpen) {
@@ -466,50 +476,56 @@ export default function AIAssistantPanel({
         refreshPlatformState().catch(() => {});
       }
 
-      // Execute autonomous UI clientActions cleanly
-      for (const act of clientActions) {
-        if (!act || !act.type) continue;
-        if (act.type === 'open_book_reader' && typeof openClassroomReader === 'function') {
-          openClassroomReader(
-            {
-              id: act.bookId || act.catalogSlug || 'catalog-book',
-              title: act.bookTitle || 'Darslik',
-              catalogSlug: act.catalogSlug || '',
-              catalog_slug: act.catalogSlug || '',
-              storagePath: act.storagePath || '',
-              r2_key: act.storagePath || '',
-              fileUrl: act.fileUrl || '',
-              pageOffset: Number(act.pageOffset || 0),
-            },
-            {
-              initialPage: Math.max(1, Number(act.page) || 1),
-              initialPrintedPage: act.printedPage || null,
-              initialPageOffset: Number(act.pageOffset || 0),
-              catalogSlug: act.catalogSlug || '',
-              initialUnit: act.unitNumber || null,
-              initialUnitTitle: act.unitTitle || '',
-              initialUnitContext: act.unitContext || null,
+      // Execute autonomous UI clientActions with animated visual AI Cursor ("AI mishkasi")
+      if (clientActions.length > 0) {
+        runAiCursorActions(clientActions, {
+          navigate: (path) => {
+            const grpAct = clientActions.find((a) => a.type === 'navigate_route' && a.path === path && a.groupQuery);
+            if (grpAct?.groupQuery && Array.isArray(groups) && typeof setActiveGroupId === 'function') {
+              const qLow = String(grpAct.groupQuery).toLowerCase();
+              const matchedGrp = groups.find(
+                (g) =>
+                  String(g.id || '').toLowerCase() === qLow ||
+                  String(g.name || '').toLowerCase().includes(qLow)
+              );
+              if (matchedGrp) setActiveGroupId(matchedGrp.id);
             }
-          );
-          setAiModalOpen(false);
-        } else if (act.type === 'open_chat') {
-          if (typeof openChatInMessenger === 'function' && act.targetId) {
-            openChatInMessenger(act.targetId, act.tab || 'groups');
-          } else {
-            navigate('/app/messages');
-          }
-        } else if (act.type === 'navigate_route' && act.path) {
-          if (act.groupQuery && Array.isArray(groups) && typeof setActiveGroupId === 'function') {
-            const qLow = String(act.groupQuery).toLowerCase();
-            const matchedGrp = groups.find(
-              (g) =>
-                String(g.id || '').toLowerCase() === qLow ||
-                String(g.name || '').toLowerCase().includes(qLow)
-            );
-            if (matchedGrp) setActiveGroupId(matchedGrp.id);
-          }
-          navigate(act.path);
-        }
+            navigate(path);
+          },
+          onOpenChat: (targetId, tab) => {
+            if (typeof openChatInMessenger === 'function' && targetId) {
+              openChatInMessenger(targetId, tab);
+            } else {
+              navigate('/app/messages');
+            }
+          },
+          onOpenBook: (act) => {
+            if (typeof openClassroomReader === 'function') {
+              openClassroomReader(
+                {
+                  id: act.bookId || act.catalogSlug || 'catalog-book',
+                  title: act.bookTitle || 'Darslik',
+                  catalogSlug: act.catalogSlug || '',
+                  catalog_slug: act.catalogSlug || '',
+                  storagePath: act.storagePath || '',
+                  r2_key: act.storagePath || '',
+                  fileUrl: act.fileUrl || '',
+                  pageOffset: Number(act.pageOffset || 0),
+                },
+                {
+                  initialPage: Math.max(1, Number(act.page) || 1),
+                  initialPrintedPage: act.printedPage || null,
+                  initialPageOffset: Number(act.pageOffset || 0),
+                  catalogSlug: act.catalogSlug || '',
+                  initialUnit: act.unitNumber || null,
+                  initialUnitTitle: act.unitTitle || '',
+                  initialUnitContext: act.unitContext || null,
+                }
+              );
+              setAiModalOpen(false);
+            }
+          },
+        }).catch(() => {});
       }
 
       if (sessionTokenRef.current === requestToken) {

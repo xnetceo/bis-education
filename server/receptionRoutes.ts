@@ -34,8 +34,9 @@ import {
   normalizeUzPhone,
   retrySmsLog,
   sendSms,
+  sendTelegramBotMessage,
 } from './smsService.ts';
-import { broadcastWsEvent } from './wsHub.ts';
+import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
 import {
@@ -84,8 +85,8 @@ export function parseTimeToMinutes(raw: unknown): number | null {
 
 export function resolveScheduleIsoDays(scheduleType: unknown): number[] {
   const low = String(scheduleType || '').trim().toLowerCase();
-  if (low === 'even' || low === 'juft' || low.includes('sesh')) return [2, 4, 6];
-  if (low === 'daily' || low === 'har_kuni' || low.includes('har kuni') || low.includes('dush-shan')) {
+  if (low.includes('even') || low.includes('juft') || low.includes('sesh')) return [2, 4, 6];
+  if (low.includes('daily') || low.includes('har') || low.includes('dush-shan')) {
     return [1, 2, 3, 4, 5, 6];
   }
   return [1, 3, 5];
@@ -521,8 +522,12 @@ export async function loadReceptionScheduleSnapshot(requestedDate?: string) {
   if (scheduleIds.length > 0) {
     const inClause = scheduleIds.map((id) => encodeURIComponent(id)).join(',');
     attendanceRecords = await sbOptionalGet(
-      `lesson_student_records?schedule_id=in.(${inClause})&select=schedule_id,student_id,attendance_status`
+      `lesson_student_records?schedule_id=in.(${inClause})&select=schedule_id,student_id,attendance`
     );
+    attendanceRecords = attendanceRecords.map((r: any) => ({
+      ...r,
+      attendance_status: r.attendance_status ?? r.attendance,
+    }));
   }
 
   return computeReceptionScheduleSnapshot({
@@ -1052,13 +1057,13 @@ export async function loadReceptionAttendanceCalls(dateIso?: string, filter?: st
         `group_lesson_schedule?lesson_date=eq.${encodeURIComponent(today)}&select=schedule_id,group_id,lesson_date,lesson_status`
       ),
       sbOptionalGet(
-        'lesson_student_records?select=schedule_id,student_id,attendance_status,lesson_score,homework_done,teacher_comment'
+        'lesson_student_records?select=record_id,schedule_id,group_id,student_id,attendance,activity_grade_1_5,vocab_dictation_score_10,daily_composite_circle_score,attendance_reason,marked_at'
       ),
       sbOptionalGet(
         'student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone,primary_parent_relation,parent_telegram'
       ),
       sbOptionalGet(
-        'parent_call_logs?select=id,student_id,group_id,lesson_date,called_by_user_id,called_phone,parent_name,call_outcome,excuse_reason,notes,sms_sent,created_at&order=created_at.desc&limit=300'
+        'parent_call_logs?select=id,student_id,group_id,lesson_date,called_by,parent_phone,parent_name,outcome,note,created_at&order=created_at.desc&limit=300'
       ),
       sbOptionalGet(
         `reception_alerts?lesson_date=eq.${encodeURIComponent(today)}&select=id,teacher_id,group_id,group_name,student_id,student_name,attendance_status,reason,is_resolved,created_at&order=created_at.desc`
@@ -1089,7 +1094,11 @@ export async function loadReceptionAttendanceCalls(dateIso?: string, filter?: st
     if (!schedIdsToday.has(sid)) continue;
     const sched = schedById.get(sid);
     if (!sched) continue;
-    attMap.set(`${strVal(sched.group_id)}:${strVal(r.student_id)}`, r);
+    attMap.set(`${strVal(sched.group_id)}:${strVal(r.student_id)}`, {
+      ...r,
+      attendance_status: r.attendance_status ?? r.attendance,
+      teacher_comment: r.teacher_comment ?? r.attendance_reason,
+    });
   }
 
   // Merge reception_alerts for today in case teacher alerted without a schedule record
@@ -1115,13 +1124,13 @@ export async function loadReceptionAttendanceCalls(dateIso?: string, filter?: st
     list.push({
       id: strVal(c.id),
       lessonDate: strVal(c.lesson_date),
-      calledPhone: strVal(c.called_phone),
+      calledPhone: strVal(c.parent_phone || c.called_phone),
       parentName: strVal(c.parent_name),
-      outcome: strVal(c.call_outcome),
-      excuseReason: strVal(c.excuse_reason),
-      notes: strVal(c.notes),
+      outcome: strVal(c.outcome || c.call_outcome),
+      excuseReason: strVal(c.excuse_reason || c.note),
+      notes: strVal(c.note || c.notes),
       smsSent: boolVal(c.sms_sent, false),
-      calledByName: strVal(userById.get(strVal(c.called_by_user_id))?.full_name || 'Reception'),
+      calledByName: strVal(userById.get(strVal(c.called_by || c.called_by_user_id))?.full_name || 'Reception'),
       createdAt: strVal(c.created_at),
     });
     callsByStudent.set(sid, list);
@@ -1415,14 +1424,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,current_unit_code'
         ),
         sbOptionalGet('group_enrollments?select=*'),
-        sbOptionalGet('ceo_escalations?select=id,status,summary,urgency,created_at&order=created_at.desc&limit=50'),
+        sbOptionalGet('ceo_escalations?select=escalation_id,status,summary,urgency,created_at&order=created_at.desc&limit=50'),
         sbOptionalGet('support_slots?select=slot_id,status,slot_date,slot_time,student_id,support_teacher_name&order=slot_date.asc&limit=100'),
         sbOptionalGet('reception_alerts?select=id,is_resolved,lesson_date,student_name,group_name,attendance_status,reason&order=created_at.desc&limit=100'),
         sbOptionalGet('sms_delivery_logs?select=id,status,created_at&order=created_at.desc&limit=100'),
         sbOptionalGet('live_lesson_sessions?select=id,group_id,teacher_id,status,started_at&limit=100'),
         sbOptionalGet('trial_lessons?select=id,status,trial_date,contacted&limit=300'),
-        sbOptionalGet('lesson_student_records?select=student_id,attendance_status,lesson_score,homework_done,created_at&order=created_at.desc&limit=1200'),
-        sbOptionalGet('homework_assignments?select=id,group_id,title,due_date,created_at&order=created_at.desc&limit=120'),
+        sbOptionalGet('lesson_student_records?select=student_id,attendance,activity_grade_1_5,daily_composite_circle_score,marked_at&order=marked_at.desc&limit=1200'),
+        sbOptionalGet('homework_assignments?select=id,group_id,title,due_at,created_at&order=created_at.desc&limit=120'),
         sbOptionalGet('homework_submissions?select=id,assignment_id,student_id,status,submitted_at&limit=1200'),
         sbOptionalGet('student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone'),
       ]);
@@ -1529,15 +1538,15 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const scoreHistory: number[] = [];
 
         for (const r of stuRecs) {
-          const att = strVal(r.attendance_status).toLowerCase();
+          const att = strVal(r.attendance ?? r.attendance_status).toLowerCase();
           if (att === 'absent' || att === 'unexcused') {
             absentCount++;
           }
-          const sc = numVal(r.lesson_score, 0);
+          const sc = numVal(r.activity_grade_1_5 ?? r.lesson_score, 0);
           if (sc > 0) scoreHistory.push(sc);
         }
         for (const r of stuRecs) {
-          const att = strVal(r.attendance_status).toLowerCase();
+          const att = strVal(r.attendance ?? r.attendance_status).toLowerCase();
           if (att === 'absent' || att === 'unexcused') consecutiveAbsences++;
           else break;
         }
@@ -1619,24 +1628,26 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
 
         const ratingPct = numVal(enr.rolling_rating_pct, 0);
+        const overviewHwTotal = studentHwDone + studentHwMissing;
+        const overviewHwPct = overviewHwTotal > 0 ? Math.round((studentHwDone / overviewHwTotal) * 100) : 100;
         const riskEval = evaluateStudentRiskFlags({
-          score: ratingPct,
-          scoreHistory,
-          consecutiveAbsences,
-          absentCount,
-          homeworkMissedStreak: hwMissedStreak,
-          homeworkCompleted: studentHwMissing === 0,
-          debt: debt > 0,
-          debtAmountSom: debt,
-          paidUntilDate: strVal(enr.paid_until_date),
-          todayIso: today,
-          isManualRisk: boolVal(enr.is_xavf_flagged, false),
-          isManualWatchlist: boolVal(enr.is_nazorat_flagged, false),
-          weakTopic: strVal(enr.main_weak_topic),
+          attendanceHistory: stuRecs.map((r) => ({
+            lessonDate: strVal(r.lesson_date || r.marked_at || r.created_at).slice(0, 10),
+            attendance: normalizeAttendanceForDB(r.attendance ?? r.attendance_status),
+          })),
+          todayDateIso: today,
+          hwPct: overviewHwPct,
+          hasHomeworkData: overviewHwTotal > 0,
+          rating: ratingPct,
+          isPaid: debt <= 0 && strVal(enr.payment_status).toLowerCase() !== 'debtor',
+          isTrial: strVal(enr.status_tag).toLowerCase() === 'trial',
+          paidUntilIso: strVal(enr.paid_until_date),
+          manualXavf: boolVal(enr.is_xavf_flagged, false),
+          manualNazorat: boolVal(enr.is_nazorat_flagged, false),
         });
 
-        if (riskEval.isWatchlist) watchlistCount++;
-        if (riskEval.isRisk || boolVal(enr.is_xavf_flagged, false)) {
+        if (riskEval.isNazorat) watchlistCount++;
+        if (riskEval.isXavf) {
           riskStudentsCount++;
           churnRiskStudents.push({
             studentId: sid,
@@ -1648,15 +1659,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             ratingPct,
             debtAmountUzs: debt,
             isRedList,
-            isWatchlist: riskEval.isWatchlist,
-            xavfReasons:
-              riskEval.riskReasons.length > 0
-                ? riskEval.riskReasons
-                : ['Nazorat ostida (xavf belgisi)'],
+            isWatchlist: riskEval.isNazorat,
+            xavfReasons: riskEval.xavfReasons,
+            nazoratReasons: riskEval.nazoratReasons,
+            riskExplanation: riskEval.riskExplanation,
             parentName: firstNonEmpty(parent.father_name, parent.mother_name, 'Ota-ona'),
             parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone, stu.phone),
           });
-        } else if (ratingPct >= 85 && !isRedList && debt <= 0) {
+        } else if (ratingPct >= 85 && !isRedList && !riskEval.isNazorat && debt <= 0) {
           excellentCount++;
         }
       }
@@ -1705,8 +1715,12 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         .filter((l) => l.isLiveNow)
         .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
+      const todayWeekday = getIsoWeekdayForDate(today);
       const todayScheduledLessons = allMappedLessons
-        .slice()
+        .filter((l) => {
+          const g = activeGroups.find((ag) => strVal(ag.group_id) === l.groupId);
+          return l.isLiveNow || resolveScheduleIsoDays(g?.schedule_type).includes(todayWeekday);
+        })
         .sort((a, b) => {
           if (a.isLiveNow !== b.isLiveNow) return a.isLiveNow ? -1 : 1;
           return a.startTime.localeCompare(b.startTime);
@@ -1874,6 +1888,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const logId = crypto.randomUUID();
+      const combinedNote = [excuseReason ? `Sabab: ${excuseReason}` : '', notes].filter(Boolean).join(' — ');
       const logIns = await sbRest<any[]>(
         'POST',
         'parent_call_logs',
@@ -1882,13 +1897,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           student_id: studentId,
           group_id: nullIfEmpty(groupId),
           lesson_date: lessonDate,
-          called_by_user_id: nullIfEmpty(actor.uuid),
-          called_phone: calledPhone || null,
+          called_by: nullIfEmpty(actor.uuid),
+          parent_phone: calledPhone || '',
           parent_name: parentName,
-          call_outcome: callOutcome,
-          excuse_reason: excuseReason || null,
-          notes: notes || null,
-          sms_sent: Boolean(smsResult?.ok),
+          outcome: callOutcome,
+          note: combinedNote,
         },
         'return=representation'
       );
@@ -1913,7 +1926,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             await sbRest(
               'PATCH',
               `lesson_student_records?schedule_id=eq.${encodeURIComponent(scheduleId)}&student_id=eq.${encodeURIComponent(studentId)}`,
-              { attendance_status: dbStatus, teacher_comment: commentText },
+              { attendance: dbStatus, attendance_reason: commentText },
               'return=minimal'
             ).catch(() => {});
           } else {
@@ -1922,9 +1935,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
               'lesson_student_records',
               {
                 schedule_id: scheduleId,
+                group_id: groupId,
                 student_id: studentId,
-                attendance_status: dbStatus,
-                teacher_comment: commentText,
+                attendance: dbStatus,
+                attendance_reason: commentText,
               },
               'return=minimal'
             ).catch(() => {});
@@ -2011,7 +2025,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           sbOptionalGet('groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,monthly_price_som,is_active'),
           sbOptionalGet('group_enrollments?select=*'),
           sbOptionalGet('student_parent_contacts?select=*'),
-          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance_status,lesson_score,homework_done,created_at&order=created_at.desc&limit=2000'),
+          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance,activity_grade_1_5,marked_at&order=marked_at.desc&limit=2000'),
           sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id,lesson_date&limit=1000'),
           sbOptionalGet('homework_assignments?select=id,group_id,created_at&order=created_at.desc&limit=200'),
           sbOptionalGet('homework_submissions?select=assignment_id,student_id,status&limit=2000'),
@@ -2102,22 +2116,22 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const scoreHistory: number[] = [];
 
         for (const r of stuRecs) {
-          const att = strVal(r.attendance_status).toLowerCase();
+          const att = strVal(r.attendance ?? r.attendance_status).toLowerCase();
           if (att === 'present' || att === 'late') {
             totalLessonsAttended++;
             const sch = scheduleById.get(strVal(r.schedule_id));
-            const dt = firstNonEmpty(sch?.lesson_date, strVal(r.created_at).slice(0, 10));
+            const dt = firstNonEmpty(sch?.lesson_date, strVal(r.marked_at || r.created_at).slice(0, 10));
             if (dt && (!firstAttendedAt || dt < firstAttendedAt)) {
               firstAttendedAt = dt;
             }
           } else if (att === 'absent' || att === 'unexcused') {
             absentCount++;
           }
-          const sc = numVal(r.lesson_score, 0);
+          const sc = numVal(r.activity_grade_1_5 ?? r.lesson_score, 0);
           if (sc > 0) scoreHistory.push(sc);
         }
         for (const r of stuRecs) {
-          const att = strVal(r.attendance_status).toLowerCase();
+          const att = strVal(r.attendance ?? r.attendance_status).toLowerCase();
           if (att === 'absent' || att === 'unexcused') consecutiveAbsences++;
           else break;
         }
@@ -2151,24 +2165,38 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           (isHwMissing ? `Uyga vazifa topshirilmagan (${homeworkTotalCount - homeworkDoneCount} ta)` : '');
 
         const riskEval = evaluateStudentRiskFlags({
-          score: ratingPct,
-          scoreHistory,
-          consecutiveAbsences,
-          absentCount,
-          homeworkMissedStreak: hwMissedStreak,
-          homeworkCompleted: homeworkTotalCount === 0 || homeworkDoneCount >= homeworkTotalCount,
-          debt: debt > 0,
-          debtAmountSom: debt,
-          paidUntilDate: strVal(primaryEnr?.paid_until_date),
-          todayIso: todayIso,
-          isManualRisk: boolVal(primaryEnr?.is_xavf_flagged, false),
-          isManualWatchlist: boolVal(primaryEnr?.is_nazorat_flagged, false),
-          weakTopic: strVal(primaryEnr?.main_weak_topic),
+          attendanceHistory: stuRecs.map((r) => {
+            const sch = scheduleById.get(strVal(r.schedule_id));
+            return {
+              lessonDate: firstNonEmpty(sch?.lesson_date, strVal(r.marked_at || r.created_at).slice(0, 10)),
+              attendance: normalizeAttendanceForDB(r.attendance ?? r.attendance_status),
+            };
+          }),
+          todayDateIso: todayIso,
+          hwPct: homeworkPct ?? 100,
+          hasHomeworkData: homeworkTotalCount > 0,
+          rating: ratingPct,
+          isPaid: debt <= 0 && strVal(primaryEnr?.payment_status).toLowerCase() !== 'debtor',
+          isTrial: strVal(primaryEnr?.status_tag).toLowerCase() === 'trial',
+          paidUntilIso: strVal(primaryEnr?.paid_until_date),
+          manualXavf: boolVal(primaryEnr?.is_xavf_flagged, false),
+          manualNazorat: boolVal(primaryEnr?.is_nazorat_flagged, false),
         });
 
-        const isChurnRisk = riskEval.isRisk || boolVal(primaryEnr?.is_xavf_flagged, false);
-        const isWatchlist = riskEval.isWatchlist || boolVal(primaryEnr?.is_nazorat_flagged, false);
+        const isChurnRisk = riskEval.isXavf;
+        const isWatchlist = riskEval.isNazorat;
+        const combinedRiskReasons = [...riskEval.xavfReasons, ...riskEval.nazoratReasons];
         const totalGroupLessons = (groupDatesMap.get(primaryGroupId)?.size) || stuRecs.length;
+
+        let presentTotal = 0;
+        let excusedTotal = 0;
+        let unexcusedTotal = 0;
+        for (const r of stuRecs) {
+          const norm = normalizeAttendanceForDB(r.attendance ?? r.attendance_status);
+          if (norm === 'present' || norm === 'late') presentTotal++;
+          else if (norm === 'excused' || norm === 'excused_support') excusedTotal++;
+          else if (norm === 'absent') unexcusedTotal++;
+        }
 
         return {
           id: sid,
@@ -2182,6 +2210,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           firstAttendedAt,
           totalLessonsAttended,
           totalGroupLessons,
+          presentCount: presentTotal,
+          absentCount: excusedTotal + unexcusedTotal,
+          excusedCount: excusedTotal,
+          unexcusedCount: unexcusedTotal,
           description: firstNonEmpty(u.student_description, primaryEnr?.student_note),
           groupId: primaryGroupId,
           groupCode: strVal(primaryGroup?.group_code || 'Guruhsiz'),
@@ -2205,7 +2237,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           redListReason,
           isWatchlist,
           isChurnRisk,
-          riskReasons: riskEval.riskReasons,
+          riskReasons: combinedRiskReasons,
+          xavfReasons: riskEval.xavfReasons,
+          nazoratReasons: riskEval.nazoratReasons,
+          riskExplanation: riskEval.riskExplanation,
           statusCategory: isRedList
             ? 'red_list'
             : isChurnRisk
@@ -2776,16 +2811,18 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
   });
 
   // ============================================================================
-  // 8. POST /api/reception/users/:id/resend-credentials
+  // 8. POST /api/reception/users/:id/resend-credentials & /reset-password
+  //    Supports custom password (min 6 chars) or generated strong password,
+  //    and dispatches honestly via SMS gateway and/or configured Telegram Bot.
   // ============================================================================
-  app.post('/api/reception/users/:id/resend-credentials', jsonParser, async (req: Request, res: Response) => {
+  const handleResetUserPassword = async (req: Request, res: Response) => {
     try {
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
       const targetUserId = strVal(req.params.id);
       const uRows = await sbOptionalGet(
-        `users?user_id=eq.${encodeURIComponent(targetUserId)}&select=user_id,display_code,full_name,role,phone&limit=1`
+        `users?user_id=eq.${encodeURIComponent(targetUserId)}&select=user_id,display_code,full_name,role,phone,telegram_chat_id&limit=1`
       );
       const target = uRows[0];
       if (!target) {
@@ -2793,13 +2830,31 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const body = req.body && typeof req.body === 'object' ? req.body : {};
-      const newPassword = generateStrongTempPassword('Blue');
-      const passwordHash = await hashPasswordBcrypt(newPassword);
+      const rawCustomPassword = strVal(body.customPassword ?? body.newPassword ?? body.password);
+      let newPassword = '';
+      if (rawCustomPassword) {
+        if (rawCustomPassword.length < 6) {
+          return res.status(400).json({
+            ok: false,
+            error: "Yangi parol kamida 6 ta belgidan iborat bo'lishi kerak.",
+          });
+        }
+        if (rawCustomPassword.length > 72) {
+          return res.status(400).json({
+            ok: false,
+            error: "Parol 72 ta belgidan oshmasligi kerak.",
+          });
+        }
+        newPassword = rawCustomPassword;
+      } else {
+        newPassword = generateStrongTempPassword('Blue');
+      }
 
+      const passwordHash = await hashPasswordBcrypt(newPassword);
       const upd = await sbRest(
         'PATCH',
         `users?user_id=eq.${encodeURIComponent(targetUserId)}`,
-        { password_hash: passwordHash },
+        { password_hash: passwordHash, updated_at: new Date().toISOString() },
         'return=minimal'
       );
       if (!upd.ok) {
@@ -2815,26 +2870,62 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const role = strVal(target.role).toLowerCase();
-      const smsText = buildSmsTemplate(
-        role === 'student' ? 'student_credentials' : 'teacher_credentials',
-        {
-          fullName: strVal(target.full_name),
-          displayCode: strVal(target.display_code),
-          password: newPassword,
-          roleLabel: role === 'support_teacher' ? 'Support ustoz' : "O'qituvchi",
-        }
-      );
+      const smsText = buildSmsTemplate('password_reset', {
+        displayCode: strVal(target.display_code),
+        tempPassword: newPassword,
+      });
 
+      const sendVia = strVal(body.channel || 'both').toLowerCase();
       let smsResult: any = null;
-      if (phone) {
+      if (phone && (sendVia === 'sms' || sendVia === 'both')) {
         smsResult = await sendSms({
           phone,
           message: smsText,
           recipientUserId: targetUserId,
           smsType: 'password_reset',
-          sentByUserId: strVal(actor.uuid),
+          createdBy: strVal(actor.uuid),
         });
       }
+
+      let telegramResult: { ok: boolean; status: string; messageId?: number; error?: string } = {
+        ok: false,
+        status: 'skipped',
+      };
+      if (sendVia === 'telegram' || sendVia === 'both') {
+        const targetChatId = strVal(body.telegramChatId || target.telegram_chat_id);
+        const tgChannels = await sbOptionalGet(
+          `lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=access_token,chat_id&order=updated_at.desc&limit=1`
+        );
+        const botToken = strVal(tgChannels[0]?.access_token);
+        if (!botToken) {
+          telegramResult = { ok: false, status: 'not_configured', error: 'Telegram Bot ulanmagan.' };
+        } else if (!targetChatId) {
+          telegramResult = { ok: false, status: 'missing_chat_id', error: 'Foydalanuvchi Telegram Chat ID ulanmagan.' };
+        } else {
+          const tgText = `🔐 Blue Platforma — Yangi parol\n👤 ${strVal(target.full_name)}\n🆔 ID: ${strVal(target.display_code)}\n🔑 Yangi parol: ${newPassword}`;
+          telegramResult = await sendTelegramBotMessage({
+            botToken,
+            chatId: targetChatId,
+            text: tgText,
+          });
+        }
+      }
+
+      const smsDelivered = Boolean(smsResult && smsResult.ok && smsResult.provider !== 'console' && smsResult.status !== 'simulated_queued');
+      const tgDelivered = Boolean(telegramResult.ok);
+
+      let honestMessage = 'Yangi parol saqlandi.';
+      if (smsDelivered && tgDelivered) {
+        honestMessage = `Yangi parol saqlandi va SMS (${phone}) hamda Telegram orqali yuborildi.`;
+      } else if (smsDelivered) {
+        honestMessage = `Yangi parol saqlandi va ${phone} raqamiga SMS yuborildi.`;
+      } else if (tgDelivered) {
+        honestMessage = `Yangi parol saqlandi va Telegram bot orqali yuborildi.`;
+      } else {
+        honestMessage = `Yangi parol saqlandi, lekin tashqi xabar (SMS/Telegram) yuborilmadi — provayder yoki chat ID ulanmagan. Parolni foydalanuvchiga qo'lda yetkazing.`;
+      }
+
+      broadcastDataChanged('profile', { action: 'password_reset', userId: targetUserId });
 
       return res.json({
         ok: true,
@@ -2843,16 +2934,19 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           password: newPassword,
           loginPath: role === 'student' ? '/login/student' : '/login/staff',
         },
-        sms: smsResult,
-        message: phone
-          ? `Yangi parol yaratildi va ${phone} raqamiga SMS yuborildi.`
-          : 'Yangi parol yaratildi (telefon raqami kiritilmagan).',
+        sms: smsResult
+          ? { ...smsResult, deliveredLive: smsDelivered }
+          : { ok: false, deliveredLive: false, status: phone ? 'skipped' : 'no_phone' },
+        telegram: { ...telegramResult, deliveredLive: tgDelivered },
+        message: honestMessage,
       });
     } catch (err: any) {
-      console.error('[POST /api/reception/users/:id/resend-credentials]:', err?.message || err);
+      console.error('[POST /api/reception/users/:id/reset-password]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Parolni qayta yuborishda xatolik." });
     }
-  });
+  };
+  app.post('/api/reception/users/:id/resend-credentials', jsonParser, handleResetUserPassword);
+  app.post('/api/reception/users/:id/reset-password', jsonParser, handleResetUserPassword);
 
   // ============================================================================
   // 9. GET / POST / PATCH /api/reception/teachers
@@ -2867,11 +2961,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           sbOptionalGet('users?select=*&order=created_at.asc'),
           sbOptionalGet('groups?select=*'),
           sbOptionalGet('group_enrollments?select=*'),
-          sbOptionalGet('ceo_escalations?select=id,reported_by_user_id,group_id,status'),
+          sbOptionalGet('ceo_escalations?select=escalation_id,reported_by_user_id,group_id,status'),
           sbOptionalGet('support_slots?select=slot_id,support_teacher_id,status'),
           sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
           sbOptionalGet('library_books?select=id,group_id,title,total_units,is_center_book&limit=400'),
-          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance_status,lesson_score&limit=2000'),
+          sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance,activity_grade_1_5&limit=2000'),
           sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id&limit=1000'),
         ]);
 
@@ -2941,7 +3035,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         for (const rec of lessonRecords) {
           const gid = scheduleGroupMap.get(strVal(rec.schedule_id)) || '';
           if (!gid || !groupIdSet.has(gid)) continue;
-          const att = strVal(rec.attendance_status).toLowerCase();
+          const att = strVal(rec.attendance ?? rec.attendance_status).toLowerCase();
           if (att === 'present' || att === 'late') {
             attPresent++;
             attTotal++;
@@ -3626,7 +3720,23 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch.max_students = cap;
         patch.max_capacity = cap;
       }
-      if (body.startDate !== undefined) patch.start_date = nullIfEmpty(body.startDate);
+      // Strict immutable start_date lock once a group already has a start_date
+      if (body.startDate !== undefined) {
+        const curRows = await sbOptionalGet(
+          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=start_date&limit=1`
+        );
+        const existingStart = strVal(curRows[0]?.start_date).slice(0, 10);
+        const requestedStart = strVal(nullIfEmpty(body.startDate)).slice(0, 10);
+        if (existingStart && requestedStart && requestedStart !== existingStart) {
+          return res.status(400).json({
+            ok: false,
+            error: "Guruh boshlangan sanasi hisob-kitob aniqligi uchun o'zgartirilmaydi.",
+          });
+        }
+        if (!existingStart && requestedStart) {
+          patch.start_date = requestedStart;
+        }
+      }
       if (body.isActive !== undefined) patch.is_active = Boolean(body.isActive);
 
       // Strict teacher-only role validation on PATCH
@@ -3911,7 +4021,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const upd = await sbRest<any[]>(
         'PATCH',
-        `ceo_escalations?id=eq.${encodeURIComponent(id)}`,
+        `ceo_escalations?escalation_id=eq.${encodeURIComponent(id)}`,
         patch,
         'return=representation'
       );
@@ -5300,7 +5410,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
       }
 
-      const uploadedItems = libraryBooks.map((b) => {
+      const uploadedCoursebooks: any[] = [];
+      const librarySectionBooks: any[] = [];
+      for (const b of libraryBooks) {
         const gid = strVal(b.group_id);
         const grp = groupById.get(gid) || groupByCode.get(gid);
         const assigned = [
@@ -5315,37 +5427,45 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           });
         }
         const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
-        const bookCategory = firstNonEmpty(
-          b.book_category,
-          boolVal(b.is_center_book, false) ? 'library' : 'coursebook'
-        );
-        return {
+        const explicitCategory = strVal(b.book_category).toLowerCase();
+        const isLibraryItem = explicitCategory === 'library';
+        const isCatalogCopy = Boolean(strVal(b.catalog_slug)) && !isLibraryItem;
+        const itemObj = {
           id: strVal(b.id),
           source: 'uploaded',
           title: strVal(b.title),
-          level: strVal(b.level || 'Markaz kitobi'),
+          level: strVal(b.level || (isLibraryItem ? 'Kutubxona' : 'Darslik')),
           totalUnits: numVal(b.total_units, 12) || 12,
           filePath: strVal(b.file_path),
+          catalogSlug: strVal(b.catalog_slug),
           isCenterBook: boolVal(b.is_center_book, false),
-          bookCategory: bookCategory === 'library' ? 'library' : 'coursebook',
+          bookCategory: isLibraryItem ? 'library' : 'coursebook',
+          ownerUserId: strVal(b.teacher_id),
           createdAt: strVal(b.created_at),
           assignedGroups: uniqueAssigned,
         };
-      });
+        if (isLibraryItem) {
+          librarySectionBooks.push(itemObj);
+        } else if (!isCatalogCopy) {
+          // Exclude duplicate group-attached copies of canonical catalog books from "Yuklangan darsliklar"
+          uploadedCoursebooks.push(itemObj);
+        }
+      }
 
       const catalogItems = (CATALOG_BOOKS || []).map((cb: any) => {
         const assigned = [
+          ...(assignedGroupsByTitle.get(strVal(cb.slug)) || []),
           ...(assignedGroupsByTitle.get(strVal(cb.id)) || []),
           ...(assignedGroupsByTitle.get(strVal(cb.title).toLowerCase()) || []),
         ];
         const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
         return {
-          id: strVal(cb.id),
+          id: strVal(cb.slug || cb.id),
           source: 'catalog',
           title: strVal(cb.title),
           level: strVal(cb.level || cb.category || 'Katalog'),
           totalUnits: Array.isArray(cb.units) && cb.units.length > 0 ? cb.units.length : 12,
-          filePath: strVal(cb.fileName || ''),
+          filePath: strVal(cb.r2Key || cb.fileName || ''),
           isCenterBook: true,
           bookCategory: 'coursebook',
           createdAt: '',
@@ -5360,6 +5480,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         title: strVal(m.title),
         level: firstNonEmpty(m.level_label, 'Kutubxona'),
         authorName: firstNonEmpty(m.author_name, 'Ustoz'),
+        ownerUserId: strVal(m.author_user_id),
         totalUnits: numVal(m.pages_count, 1) || 1,
         filePath: strVal(m.file_url),
         coverUrl: strVal(m.cover_url),
@@ -5369,12 +5490,13 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         assignedGroups: [],
       }));
 
+      const allLibraryItems = [...librarySectionBooks, ...materialItems];
       return res.json({
         ok: true,
-        uploadedBooks: [...uploadedItems, ...materialItems],
         catalogBooks: catalogItems,
-        libraryMaterials: materialItems,
-        items: [...uploadedItems, ...materialItems, ...catalogItems],
+        uploadedBooks: uploadedCoursebooks,
+        libraryMaterials: allLibraryItems,
+        items: [...catalogItems, ...uploadedCoursebooks, ...allLibraryItems],
       });
     } catch (err: any) {
       console.error('[GET /api/reception/library]:', err?.message || err);
@@ -5404,7 +5526,6 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (body.bookCategory !== undefined) {
         const cat = strVal(body.bookCategory).toLowerCase() === 'library' ? 'library' : 'coursebook';
         patch.book_category = cat;
-        patch.is_center_book = cat === 'library';
       }
 
       let upd = await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, patch, 'return=minimal');
@@ -5432,7 +5553,52 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (!actor) return;
 
       const bookId = strVal(req.params.id);
+      const source = strVal(req.query.source || '');
       if (!bookId) return res.status(400).json({ ok: false, error: 'Kitob ID kerak.' });
+
+      const actorRole = strVal(actor.dbRole || actor.role).toLowerCase();
+      const isElevatedAdmin = ['admin', 'director', 'super_admin', 'owner'].includes(actorRole);
+
+      if (source === 'library_material') {
+        const matRows = await sbOptionalGet(
+          `library_materials?material_id=eq.${encodeURIComponent(bookId)}&select=material_id,author_user_id&limit=1`
+        );
+        const mat = matRows[0];
+        if (!mat) return res.status(404).json({ ok: false, error: 'Material topilmadi.' });
+        const ownerId = strVal(mat.author_user_id);
+        if (!isElevatedAdmin && (!ownerId || ownerId !== strVal(actor.uuid))) {
+          return res.status(403).json({
+            ok: false,
+            error: "Faqat ushbu material egasi yoki direktor/admin o'chira oladi.",
+          });
+        }
+        const delMat = await sbRest(
+          'DELETE',
+          `library_materials?material_id=eq.${encodeURIComponent(bookId)}`,
+          undefined,
+          'return=minimal'
+        );
+        if (!delMat.ok) {
+          const { httpStatus, message } = formatSupabaseError(delMat, "Materialni o'chirib bo'lmadi");
+          return res.status(httpStatus).json({ ok: false, error: message });
+        }
+        broadcastWsEvent('library:updated', { action: 'deleted', bookId, ts: new Date().toISOString() });
+        broadcastReceptionChange('library');
+        return res.json({ ok: true, message: "Material kutubxonadan o'chirildi." });
+      }
+
+      const bkRows = await sbOptionalGet(
+        `library_books?id=eq.${encodeURIComponent(bookId)}&select=id,teacher_id&limit=1`
+      );
+      if (bkRows[0]) {
+        const ownerId = strVal(bkRows[0].teacher_id);
+        if (!isElevatedAdmin && ownerId && ownerId !== strVal(actor.uuid)) {
+          return res.status(403).json({
+            ok: false,
+            error: "Faqat ushbu kitob egasi yoki direktor/admin o'chira oladi.",
+          });
+        }
+      }
 
       const del = await sbRest(
         'DELETE',

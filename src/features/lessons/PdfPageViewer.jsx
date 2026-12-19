@@ -1521,7 +1521,12 @@ export default function PdfPageViewer({
           className="fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-xl border border-white/15 bg-[#161B22] px-3 py-1.5 text-[12px] font-semibold text-slate-200"
         >
           <Loader2 size={13} className="animate-spin text-indigo-400" />
-          <span>{page}-bet...</span>
+          <span>
+            {printedPage && printedPage !== page
+              ? `${printedPage}-bet (PDF ${page})`
+              : `${printedPage || page}-bet`}
+            ...
+          </span>
         </div>
       )}
 
@@ -1661,7 +1666,7 @@ export default function PdfPageViewer({
               {leftImageUrl && (
                 <img
                   src={leftImageUrl}
-                  alt={`${material?.title || 'Kitob'} — ${page}-bet`}
+                  alt={`${material?.title || 'Kitob'} — ${printedPage || page}-bet`}
                   data-testid="pdf-hd-page-left"
                   draggable={false}
                   onLoad={redrawAnnotations}
@@ -1672,7 +1677,7 @@ export default function PdfPageViewer({
               {pageMode === 'double' && rightImageUrl && (
                 <img
                   src={rightImageUrl}
-                  alt={`${material?.title || 'Kitob'} — ${page + 1}-bet`}
+                  alt={`${material?.title || 'Kitob'} — ${(printedPage || page) + 1}-bet`}
                   data-testid="pdf-hd-page-right"
                   draggable={false}
                   onLoad={redrawAnnotations}

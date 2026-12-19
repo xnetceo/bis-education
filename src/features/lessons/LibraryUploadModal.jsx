@@ -71,7 +71,7 @@ function createEmptyQuestion() {
   };
 }
 
-function createInitialDrafts(defaultLevel = 'Pre-Intermediate') {
+function createInitialDrafts(defaultLevel = 'Pre-Intermediate', defaultBookCategory = 'coursebook') {
   return {
     book: {
       title: '',
@@ -80,6 +80,7 @@ function createInitialDrafts(defaultLevel = 'Pre-Intermediate') {
       groupId: '',
       sourceType: 'center',
       isCenterBook: true,
+      bookCategory: defaultBookCategory === 'library' ? 'library' : 'coursebook',
       desc: '',
       fileUrl: '',
       storagePath: '',
@@ -137,6 +138,7 @@ const PRIMARY_BTN_CLS =
 export default function LibraryUploadModal({
   open,
   defaultLevel = 'Pre-Intermediate',
+  defaultBookCategory = 'coursebook',
   teacherName = "O'qituvchi",
   groups = [],
   activeGroupId = '',
@@ -145,7 +147,7 @@ export default function LibraryUploadModal({
   onBookSaved,
 }) {
   const [activeKind, setActiveKind] = useState('book'); // 'book' | 'video' | 'test'
-  const [drafts, setDrafts] = useState(() => createInitialDrafts(defaultLevel, activeGroupId));
+  const [drafts, setDrafts] = useState(() => createInitialDrafts(defaultLevel, defaultBookCategory));
   const [uploadingState, setUploadingState] = useState({
     book: false,
     video: false,
@@ -247,7 +249,7 @@ export default function LibraryUploadModal({
     ]
       .filter(Boolean)
       .forEach((sp) => deleteMediaObject(sp).catch(() => {}));
-    setDrafts(createInitialDrafts(defaultLevel));
+    setDrafts(createInitialDrafts(defaultLevel, defaultBookCategory));
     setActiveKind('book');
     setUploadingState({
       book: false,
@@ -701,6 +703,7 @@ export default function LibraryUploadModal({
             subject: payload.subject,
             groupId: '',
             isCenterBook: true,
+            bookCategory: d.bookCategory === 'library' ? 'library' : 'coursebook',
             bookType: 'main_textbook',
             fileName: payload.fileName,
             mimeType: d.mimeType || 'application/pdf',
@@ -721,6 +724,7 @@ export default function LibraryUploadModal({
             groupId: '',
             sourceType: 'center',
             isCenterBook: true,
+            bookCategory: d.bookCategory === 'library' ? 'library' : 'coursebook',
             fileUrl: payload.fileUrl,
             storagePath: payload.storagePath,
             fileName: payload.fileName,
@@ -735,10 +739,12 @@ export default function LibraryUploadModal({
         }
       }
 
-      if (!created) {
-        created = await onCreateMaterial(payload);
-      } else {
-        onCreateMaterial(payload).catch(() => {});
+      if (typeof onCreateMaterial === 'function') {
+        if (!created) {
+          created = await onCreateMaterial(payload);
+        } else {
+          Promise.resolve(onCreateMaterial(payload)).catch(() => {});
+        }
       }
 
       if (created) {
@@ -882,6 +888,31 @@ export default function LibraryUploadModal({
               );
             })}
           </div>
+
+          {activeKind === 'book' && (
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-100/80 dark:bg-white/[0.03] p-1">
+              {[
+                { id: 'coursebook', label: 'Darslik (Markaz darsligi)' },
+                { id: 'library', label: "Kutubxona (Qo'shimcha kitob)" },
+              ].map((cat) => {
+                const active = (drafts.book?.bookCategory || 'coursebook') === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => updateDraft('book', { bookCategory: cat.id })}
+                    className={`h-8 rounded-lg text-[12px] font-semibold transition cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-white/[0.1] text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Core Fields */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">

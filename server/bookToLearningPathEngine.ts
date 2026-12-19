@@ -832,10 +832,10 @@ export async function buildUnitLearningPack(params: {
   // 4) Persist once in `book_unit_kits` for future 0-token reuse
   if (!params.skipDbCache) {
     try {
-      await sbRest('book_unit_kits?on_conflict=book_id,unit_number', {
-        method: 'POST',
-        prefer: 'resolution=merge-duplicates,return=minimal',
-        body: {
+      await sbRest(
+        'POST',
+        'book_unit_kits?on_conflict=book_id,unit_number',
+        {
           book_id: bookId,
           unit_number: unitNumber,
           unit_title: unitTitle.slice(0, 240),
@@ -853,7 +853,8 @@ export async function buildUnitLearningPack(params: {
           frozen_homework_json: { learningPack: pack },
           frozen_vocab_json: vocabItems,
         },
-      });
+        'resolution=merge-duplicates,return=minimal'
+      );
     } catch {
       // Non-fatal if parent book_id is not in library_books FK (e.g., catalog_books)
     }

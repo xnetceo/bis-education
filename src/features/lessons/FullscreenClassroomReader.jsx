@@ -262,24 +262,30 @@ export default function FullscreenClassroomReader({
   const handleAdjustPageOffset = useCallback(
     async (delta) => {
       if (!catalogDef || savingOffset) return;
+      const prevOffset = pageOffset;
       const nextOffset = clampCatalogPageOffset(pageOffset + delta);
-      if (nextOffset === pageOffset) return;
-      const keepPrinted = computePrintedPage(page, pageOffset);
-      const nextPdfPage = computePdfPage(keepPrinted, nextOffset);
+      if (nextOffset === prevOffset) return;
+      // PDF sahifa joyidan jilmaydi — faqat bosma bet raqami to'g'rilanadi va bazaga abadiy saqlanadi
       setOffsetBySlug((prev) => ({ ...prev, [catalogDef.slug]: nextOffset }));
-      setPage(nextPdfPage);
-      setPageInput(String(nextPdfPage));
-      setTotalPages((prev) => Math.max(prev, nextPdfPage));
       setSavingOffset(true);
       try {
-        await updateCatalogBookOffset(catalogDef.slug, nextOffset);
-      } catch {
-        // local state remains usable even if network fails transiently
+        const res = await updateCatalogBookOffset(catalogDef.slug, nextOffset);
+        if (res && res.ok === false) {
+          throw new Error(res.error || "Moslash saqlanmadi");
+        }
+        window.dispatchEvent(
+          new CustomEvent('bis:catalog-offset-updated', {
+            detail: { slug: catalogDef.slug, pageOffset: nextOffset },
+          })
+        );
+      } catch (err) {
+        setOffsetBySlug((prev) => ({ ...prev, [catalogDef.slug]: prevOffset }));
+        window.alert?.(err?.message || "Sahifa moslashini saqlab bo'lmadi. Qayta urinib ko'ring.");
       } finally {
         setSavingOffset(false);
       }
     },
-    [catalogDef, savingOffset, pageOffset, page]
+    [catalogDef, savingOffset, pageOffset]
   );
 
   const handleSwitchPairedBook = useCallback(
@@ -464,8 +470,8 @@ export default function FullscreenClassroomReader({
   }, [onClose, pageMode, totalPages, activeArtifact, handleZoomIn, handleZoomOut, handleZoomReset]);
 
   useEffect(() => {
-    setPageInput(String(page));
-  }, [page]);
+    setPageInput(String(catalogDef ? printedPage : page));
+  }, [page, printedPage, catalogDef]);
 
   useEffect(() => {
     if (!timerRunning) return undefined;
@@ -614,10 +620,21 @@ export default function FullscreenClassroomReader({
     todaysUnit?.unitLabel,
   ]);
 
+  const maxDisplayedPrintedPage = useMemo(() => {
+    if (!catalogDef) return totalPages;
+    return Math.max(1, totalPages - pageOffset);
+  }, [catalogDef, totalPages, pageOffset]);
+
   const handlePageSubmit = (e) => {
     e.preventDefault();
-    const parsed = Math.min(totalPages, Math.max(1, parseInt(pageInput, 10) || 1));
-    setPage(parsed);
+    const rawNum = parseInt(pageInput, 10) || 1;
+    if (catalogDef) {
+      const targetPdf = computePdfPage(rawNum, pageOffset);
+      setPage(Math.min(totalPages, Math.max(1, targetPdf)));
+    } else {
+      const parsed = Math.min(totalPages, Math.max(1, rawNum));
+      setPage(parsed);
+    }
   };
 
   if (!material) return null;
@@ -698,6 +715,12 @@ export default function FullscreenClassroomReader({
                       <span className="text-emerald-300 font-semibold truncate max-w-[140px]">
                         {activeUnitBadge}
                       </span>
+                      <span aria-hidden="true" className="shrink-0">
+                        ·
+                      </span>
+                      <span className="text-sky-300 font-semibold tabular-nums shrink-0">
+                        {catalogDef ? `${printedPage}-bet` : `${page}-bet`}
+                      </span>
                     </>
                   ) : (
                     <>
@@ -705,7 +728,7 @@ export default function FullscreenClassroomReader({
                         ·
                       </span>
                       <span className="text-sky-300 font-semibold tabular-nums shrink-0">
-                        {page}-bet
+                        {catalogDef ? `${printedPage}-bet` : `${page}-bet`}
                       </span>
                     </>
                   )}
@@ -920,7 +943,8 @@ export default function FullscreenClassroomReader({
                 className="w-10 h-6 rounded bg-white/[0.09] text-center text-[12px] font-semibold text-white outline-none focus:ring-1 focus:ring-indigo-400 tabular-nums"
               />
               <span className="ml-1 text-[12px] text-slate-400 tabular-nums whitespace-nowrap">
-                / {totalPages}
+                / {catalogDef ? maxDisplayedPrintedPage : totalPages}
+                {catalogDef && pageOffset !== 0 ? ` (PDF ${page})` : ''}
               </span>
             </form>
             <button

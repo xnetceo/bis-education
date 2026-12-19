@@ -1093,18 +1093,9 @@ async function __tryExternalAiProviders(params: {
         signal: AbortSignal.timeout(c.timeoutMs),
       });
       if ((resp.status === 400 || resp.status === 422) && reqPayload.tools) {
-        delete reqPayload.tools;
-        delete reqPayload.tool_choice;
-        resp = await fetch(`${c.baseUrl}/chat/completions`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${c.apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify(reqPayload),
-          signal: AbortSignal.timeout(c.timeoutMs),
-        });
+        __markModelCooldown(c.id, 429);
+        console.warn(`[AI Router] ${c.id} tool-calling rad etdi (${resp.status}) -> keyingi agent modeliga o'tilmoqda`);
+        continue;
       }
       if (resp.ok) {
         const data: any = await resp.json().catch(() => ({}));
@@ -1177,9 +1168,7 @@ export async function callNvidiaChat(params: {
         signal: AbortSignal.timeout(idx === 0 ? 14000 : 10000),
       });
 
-      if ((resp.status === 400 || resp.status === 422) && (reqPayload.tools || reqPayload.chat_template_kwargs)) {
-        delete reqPayload.tools;
-        delete reqPayload.tool_choice;
+      if ((resp.status === 400 || resp.status === 422) && reqPayload.chat_template_kwargs) {
         delete reqPayload.chat_template_kwargs;
         resp = await fetch(`${baseUrl}/chat/completions`, {
           method: 'POST',
@@ -1191,6 +1180,11 @@ export async function callNvidiaChat(params: {
           body: JSON.stringify(reqPayload),
           signal: AbortSignal.timeout(10000),
         });
+      }
+      if ((resp.status === 400 || resp.status === 422) && reqPayload.tools) {
+        // NEVER strip tools and silently retry without tools (prevents hallucinated "done" replies).
+        console.warn(`[NVIDIA Router] ${model} tool-calling rad etdi (${resp.status}) -> keyingi tool-capable modelga o'tilmoqda`);
+        continue;
       }
 
       if (resp.ok) {
@@ -1264,26 +1258,33 @@ export async function runNvidiaToolLoop(params: {
     if (calls.length > 0 && !isFinalRound) {
       toolRounds += 1;
       const roundSummaries: string[] = [];
+      let hadToolFailure = false;
       for (const tc of calls.slice(0, 4)) {
         try {
           const out = await params.onExecuteTool(tc);
-          if (out) roundSummaries.push(out);
+          if (out) roundSummaries.push(`[${tc.name}] ${out}`);
         } catch (err: any) {
-          roundSummaries.push(`${tc.name}: bajarishda xatolik (${String(err?.message || 'error').slice(0, 80)})`);
+          hadToolFailure = true;
+          roundSummaries.push(
+            `[${tc.name}] XATO — amal bajarilmadi: ${String(err?.message || 'error').slice(0, 120)}`
+          );
         }
       }
       lastToolSummaries = roundSummaries;
 
       workingMessages.push({
         role: 'assistant',
-        content: 'Kerakli ma’lumotlar tekshirildi va amallar bajarildi.',
+        content: hadToolFailure
+          ? "Vosita chaqirildi, ayrim amallarni bajarishda xatolik yuz berdi."
+          : "Vosita chaqirildi. Quyida bazadan olingan real natijalar berilgan.",
       });
       workingMessages.push({
         role: 'user',
         content: [
-          "Quyidagi bajarilgan amal va topilgan manba natijalari asosida ustozga toza adabiy o'zbek tilida, texnik teglarsiz va aniq javob yoz.",
+          "Quyidagi REAL vosita (tool) natijalari asosida foydalanuvchiga toza adabiy o'zbek tilida, texnik teglarsiz va rostgo'y javob yoz.",
+          "MUHIM: Agar biror vosita XATO qaytargan bo'lsa yoki bazaga saqlanmagan bo'lsa, HECH QACHON 'bajarildi / qilindi / saqlandi' deb aldamang — haqiqiy holat va sababni ochiq ayting.",
           "Agar kitob manbalari topilgan bo'lsa, har bir fakt yonida [Kitob nomi, X-bet] havolasini keltir.",
-          "Agar davomat belgilangan va Reception xabardor qilingan bo'lsa, buni qisqa va aniq tasdiqla.",
+          "Agar davomat bazaga saqlangan va Reception xabardor qilingan bo'lsa, buni qisqa va aniq tasdiqla.",
           '',
           roundSummaries.join('\n\n'),
         ].join('\n'),

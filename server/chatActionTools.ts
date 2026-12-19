@@ -726,9 +726,15 @@ export async function searchAllBooksRag(params: {
 
 async function defaultLoadTeacherGroups(teacherId: string): Promise<ChatToolGroupRow[]> {
   if (!teacherId || !isUUID(teacherId)) return [];
-  const rows = await sbOptionalGet(
-    `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&is_active=eq.true&select=group_id,group_code,level,schedule_type,lesson_start_time,room_number&limit=50`
+  const uRows = await sbOptionalGet(
+    `users?user_id=eq.${encodeURIComponent(teacherId)}&select=role&limit=1`
   );
+  const role = strVal(uRows[0]?.role).toLowerCase();
+  const isElevated = ['admin', 'director', 'reception', 'super_admin', 'owner'].includes(role);
+  const path = isElevated
+    ? `groups?is_active=neq.false&select=group_id,group_code,level,schedule_type,lesson_start_time,room_number&limit=100`
+    : `groups?or=(main_teacher_id.eq.${encodeURIComponent(teacherId)},support_teacher_id.eq.${encodeURIComponent(teacherId)},third_teacher_id.eq.${encodeURIComponent(teacherId)})&is_active=neq.false&select=group_id,group_code,level,schedule_type,lesson_start_time,room_number&limit=50`;
+  const rows = await sbOptionalGet(path);
   return rows.map((r) => ({
     group_id: strVal(r.group_id),
     group_code: firstNonEmpty(r.group_code, r.group_id),
@@ -829,8 +835,8 @@ async function defaultUpsertAttendanceRow(params: {
       'PATCH',
       `lesson_student_records?record_id=eq.${encodeURIComponent(strVal(existingRec[0].record_id))}`,
       {
-        attendance_status: dbStatus,
-        teacher_comment: params.reason || null,
+        attendance: dbStatus,
+        attendance_reason: params.reason || null,
         updated_at: new Date().toISOString(),
       },
       'return=minimal'
@@ -844,9 +850,10 @@ async function defaultUpsertAttendanceRow(params: {
     {
       record_id: crypto.randomUUID(),
       schedule_id: scheduleId,
+      group_id: params.groupId,
       student_id: params.studentId,
-      attendance_status: dbStatus,
-      teacher_comment: params.reason || null,
+      attendance: dbStatus,
+      attendance_reason: params.reason || null,
     },
     'return=minimal'
   );
@@ -1882,21 +1889,35 @@ export async function sendMessageToChat(
     deps?.insertGroupMessage ||
     (async ({ groupId, senderId, content }) => {
       if (!isUUID(groupId) || !isUUID(senderId)) return null;
-      const res = await sbRest(
-        'POST',
-        'group_contextual_messages',
+      const payloads = [
         {
           group_id: groupId,
           sender_user_id: senderId,
           message_type: 'text',
           message_text: content,
         },
-        'return=representation'
-      );
-      const row = Array.isArray(res.data) ? res.data[0] : res.data;
-      const msgId = strVal(row?.message_id || row?.id);
-      if (!res.ok || !msgId) return null;
-      return { id: msgId, createdAt: strVal(row?.created_at) || new Date().toISOString() };
+        {
+          group_id: groupId,
+          sender_user_id: senderId,
+          message_text: content,
+        },
+        {
+          group_id: groupId,
+          sender_id: senderId,
+          message_type: 'text',
+          content,
+        },
+      ];
+      for (const pl of payloads) {
+        const res = await sbRest('POST', 'group_contextual_messages', pl, 'return=representation');
+        const row = Array.isArray(res.data) ? res.data[0] : res.data;
+        const msgId = strVal(row?.message_id || row?.id);
+        if (res.ok && msgId) {
+          return { id: msgId, createdAt: strVal(row?.created_at) || new Date().toISOString() };
+        }
+        console.warn('[chatActionTools.insertGroupMessage] attempt failed:', res.status, res.errorText?.slice(0, 140));
+      }
+      return null;
     });
 
   const insertDirectMessage = deps?.insertDirectMessage || ensureAndInsertDirectMessageDefault;
@@ -1944,8 +1965,31 @@ export async function sendMessageToChat(
       senderId: params.teacherId,
       content: cleanText,
     });
-    const msgId = inserted?.id || crypto.randomUUID();
-    const createdAt = inserted?.createdAt || new Date().toISOString();
+    if (!inserted || !inserted.id) {
+      return {
+        ok: false,
+        targetType: 'group',
+        targetLabel: matchedGroup.group_code,
+        messageId: '',
+        groupId: matchedGroup.group_id,
+        summaryText: `${matchedGroup.group_code} guruh chatiga xabar bazaga saqlanmadi — iltimos qayta urinib ko'ring.`,
+        actionCard: {
+          tool: 'send_message_to_chat',
+          ok: false,
+          title: `Xabar yuborilmadi · ${matchedGroup.group_code}`,
+          detail: 'Baza xatosi sababli xabar saqlanmadi.',
+          groupId: matchedGroup.group_id,
+        },
+        thinkingStep: {
+          label: `${matchedGroup.group_code} guruhiga yuborish muvaffaqiyatsiz`,
+          detail: 'Baza xatosi',
+          kind: 'tool',
+          status: 'done',
+        },
+      };
+    }
+    const msgId = inserted.id;
+    const createdAt = inserted.createdAt || new Date().toISOString();
     const nowParts = getTashkentNow();
 
     broadcast('chat:message', {
@@ -2490,7 +2534,7 @@ export async function analyzeGroupRisksAndDebtors(
       const validIds = groupIds.filter((id) => isUUID(id));
       if (validIds.length === 0) return [];
       return await sbOptionalGet(
-        `group_enrollments?group_id=in.(${validIds.join(',')})&select=group_id,student_id,status_tag,balance_uzs,tuition_debt_uzs&limit=350`
+        `group_enrollments?group_id=in.(${validIds.join(',')})&select=group_id,student_id,status_tag,debt_amount_som,payment_status,rolling_rating_pct,is_xavf_flagged,is_nazorat_flagged,is_red_list&limit=350`
       );
     });
   const loadUsers =
@@ -2508,7 +2552,7 @@ export async function analyzeGroupRisksAndDebtors(
       const validIds = studentIds.filter((id) => isUUID(id)).slice(0, 200);
       if (validIds.length === 0) return [];
       return await sbOptionalGet(
-        `student_tuition_payments?student_id=in.(${validIds.join(',')})&status=in.(overdue,unpaid,debt,pending)&select=student_id,group_id,amount_due,amount_paid,status&limit=250`
+        `student_tuition_payments?student_id=in.(${validIds.join(',')})&payment_status=in.(overdue,unpaid,debt,pending)&select=student_id,group_id,expected_amount_som,paid_amount_som,payment_status&limit=250`
       );
     });
 
@@ -2678,25 +2722,55 @@ export async function createHomeworkAssignmentTool(
     ? String(params.dueDate)
     : getTashkentNow().date;
 
-  // Strictly canonical `homework_assignments` columns (no invalid `status`/`due_date` columns)
+  // Strictly canonical `public.homework_assignments` schema columns
+  const dueAtIso = new Date(`${dueDate}T23:59:00+05:00`).toISOString();
   const payload = {
-    assignment_id: assignmentId,
-    group_id: matchedGroup.group_id,
+    id: assignmentId,
+    group_id: String(matchedGroup.group_id),
     teacher_id: isUUID(params.teacherId) ? params.teacherId : null,
+    unit_number: params.unitNumber && params.unitNumber >= 1 ? Math.floor(params.unitNumber) : null,
     title: cleanTitle,
-    description: cleanDesc,
+    type: 'exercise',
+    category: 'course_lesson',
+    questions_json: cleanTasks.map((t, i) => ({ index: i + 1, question: t })),
     content_json: {
       source: 'blue_ai_agent',
+      description: cleanDesc,
       unit_number: params.unitNumber && params.unitNumber >= 1 ? Math.floor(params.unitNumber) : null,
       due_date: dueDate,
       tasks: cleanTasks,
       status: 'active',
     },
-    is_published: true,
+    due_at: dueAtIso,
     created_at: new Date().toISOString(),
   };
 
-  const persisted = await insertHomeworkRow(payload).catch(() => false);
+  let persistErr = '';
+  const persisted = await insertHomeworkRow(payload).catch((err: any) => {
+    persistErr = String(err?.message || err || '');
+    return false;
+  });
+
+  if (!persisted) {
+    return {
+      ok: false,
+      assignmentId: '',
+      groupName: matchedGroup.group_code,
+      summaryText: `"${cleanTitle}" uyga vazifasini ${matchedGroup.group_code} guruhi uchun bazaga saqlab bo'lmadi${persistErr ? `: ${persistErr.slice(0, 120)}` : ''}.`,
+      actionCard: {
+        tool: 'create_homework_assignment_draft',
+        ok: false,
+        title: 'Uyga vazifa saqlanmadi',
+        detail: `${matchedGroup.group_code} • Bazaga yozishda xatolik`,
+      },
+      thinkingStep: {
+        label: 'Uyga vazifani saqlashda xatolik',
+        detail: `${matchedGroup.group_code} • saqlanmadi`,
+        kind: 'tool',
+        status: 'done',
+      },
+    };
+  }
 
   broadcast('homework:created', {
     assignmentId,
@@ -2709,7 +2783,7 @@ export async function createHomeworkAssignmentTool(
     ok: true,
     assignmentId,
     groupName: matchedGroup.group_code,
-    summaryText: `"${cleanTitle}" uyga vazifasi ${matchedGroup.group_code} guruhi uchun ${persisted ? 'saqlandi' : 'tayyorlandi'}.`,
+    summaryText: `"${cleanTitle}" uyga vazifasi ${matchedGroup.group_code} guruhi uchun bazaga saqlandi.`,
     actionCard: {
       tool: 'create_homework_assignment_draft',
       ok: true,

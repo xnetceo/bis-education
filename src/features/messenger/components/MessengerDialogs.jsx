@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { QUICK_REACTIONS, getInitials } from '../messengerConstants';
+import UserAvatar from '../../../shared/components/ui/UserAvatar';
 
 const TELEGRAM_QUICK_REACTIONS =
   Array.isArray(QUICK_REACTIONS) && QUICK_REACTIONS.length >= 7
@@ -469,12 +470,8 @@ export function ForwardModal({
               className="tg-forward-item w-full text-left"
               onClick={() => onConfirmForward(item.id, item.title)}
             >
-              <span className="tg-forward-item-avatar">
-                {item.avatar ? (
-                  <img src={item.avatar} alt={item.title} />
-                ) : (
-                  getInitials(item.title)
-                )}
+              <span className="tg-forward-item-avatar" style={{ overflow: 'hidden' }}>
+                <UserAvatar src={item.avatar} name={item.title} size={36} />
               </span>
               <span className="tg-forward-item-info">
                 <span className="tg-forward-item-name block">{item.title}</span>
@@ -494,9 +491,18 @@ export function ForwardModal({
 }
 
 export function ConfirmDialog({ dialog, onCancel, onConfirm }) {
+  const [deleteForEveryone, setDeleteForEveryone] = useState(false);
+
+  useEffect(() => {
+    setDeleteForEveryone(Boolean(dialog?.defaultScope === 'everyone' && dialog?.allowScopeChoice));
+  }, [dialog?.type, dialog?.chatId, dialog?.defaultScope, dialog?.allowScopeChoice]);
+
   if (!dialog) return null;
   const allowScopeChoice = Boolean(dialog.allowScopeChoice);
-  const defaultScope = dialog.defaultScope || 'everyone';
+  const defaultScope = dialog.defaultScope || 'me';
+  const checkboxLabel = dialog.peerName
+    ? `${dialog.peerName} uchun ham o'chirish`
+    : "Barcha ishtirokchilar uchun ham o'chirish";
 
   return (
     <div id="tgConfirmDialogBackdrop" className="tg-confirm-backdrop" onClick={onCancel}>
@@ -505,41 +511,41 @@ export function ConfirmDialog({ dialog, onCancel, onConfirm }) {
         <p className="mt-2 text-[13.5px] leading-relaxed text-slate-300">
           {dialog.message}
         </p>
+
         {allowScopeChoice ? (
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:justify-end">
-            <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
-              Bekor qilish
-            </button>
-            <button
-              type="button"
-              className="tg-confirm-btn"
-              style={{ color: '#A5B4FC' }}
-              onClick={() => onConfirm('me')}
-            >
-              Faqat mendan
-            </button>
-            <button
-              type="button"
-              className="tg-confirm-btn danger"
-              onClick={() => onConfirm('everyone')}
-            >
-              Hamma uchun
-            </button>
-          </div>
-        ) : (
-          <div className="mt-4 flex justify-end gap-2">
-            <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
-              Bekor qilish
-            </button>
-            <button
-              type="button"
-              className="tg-confirm-btn danger"
-              onClick={() => onConfirm(defaultScope)}
-            >
-              {dialog.confirmLabel || "O'chirish"}
-            </button>
-          </div>
-        )}
+          <label
+            className="mt-3.5 flex items-center gap-2.5 rounded-xl px-3 py-2.5 cursor-pointer select-none"
+            style={{
+              background: 'rgba(148, 163, 184, 0.1)',
+              border: '1px solid rgba(148, 163, 184, 0.22)',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={deleteForEveryone}
+              onChange={(e) => setDeleteForEveryone(e.target.checked)}
+              className="h-4 w-4 accent-rose-500 cursor-pointer"
+            />
+            <span className="text-[13px] font-medium text-slate-100">
+              {checkboxLabel}
+            </span>
+          </label>
+        ) : null}
+
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className="tg-confirm-btn cancel" onClick={onCancel}>
+            Bekor qilish
+          </button>
+          <button
+            type="button"
+            className="tg-confirm-btn danger"
+            onClick={() =>
+              onConfirm(allowScopeChoice ? (deleteForEveryone ? 'everyone' : 'me') : defaultScope)
+            }
+          >
+            {dialog.confirmLabel || "O'chirish"}
+          </button>
+        </div>
       </div>
     </div>
   );

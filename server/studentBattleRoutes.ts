@@ -696,11 +696,11 @@ async function resolveCommonQuestionsForParticipants(
         )
       : Promise.resolve([]),
     groupId
-      ? sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,current_unit_code,book_id&limit=1`)
+      ? sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,current_unit_code&limit=1`)
       : Promise.resolve([]),
     sbOptionalGet('book_unit_kits?select=book_id,unit_number,unit_title,frozen_homework_json,frozen_vocab_json&limit=40'),
     groupId
-      ? sbOptionalGet(`homework_assignments?group_id=eq.${encodeURIComponent(groupId)}&select=id,title,unit_code,questions_json&limit=20`)
+      ? sbOptionalGet(`homework_assignments?group_id=eq.${encodeURIComponent(groupId)}&select=id,title,unit_number,questions_json&limit=20`)
       : Promise.resolve([]),
   ]);
 

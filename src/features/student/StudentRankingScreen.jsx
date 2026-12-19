@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Trophy, Gem, Star, Flame, Medal, Clock, Zap } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_RANKING } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 
 const SCOPES = [
@@ -28,8 +27,8 @@ export default function StudentRankingScreen() {
   const { isDark } = useTheme();
   const [scope, setScope] = useState('group');
   const [metric, setMetric] = useState('crystals');
-  const [rows, setRows] = useState(DEMO_RANKING.scopes.group);
-  const [loading, setLoading] = useState(false);
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [countdown, setCountdown] = useState(() => computeWeeklySprintCountdown());
 
   useEffect(() => {
@@ -46,12 +45,12 @@ export default function StudentRankingScreen() {
       .getRanking({ scope, metric })
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.items) && res.items.length ? res.items : null;
-        setRows(list || DEMO_RANKING.scopes[scope] || DEMO_RANKING.scopes.group);
+        const list = Array.isArray(res?.items) ? res.items : [];
+        setRows(list);
       })
       .catch(() => {
         if (!active) return;
-        setRows(DEMO_RANKING.scopes[scope] || DEMO_RANKING.scopes.group);
+        setRows([]);
       })
       .finally(() => {
         if (active) setLoading(false);

@@ -541,7 +541,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     try {
-      const chatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
+      const rawChatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
+      const chatKey = rawChatKey.replace(/^(group|grp|dm):/i, '').trim();
+      const forceDirect = /^dm:/i.test(rawChatKey);
+      const forceGroup = /^(group|grp):/i.test(rawChatKey);
       const rawLimit = Number(req.query.limit || 50);
       const limit = Number.isFinite(rawLimit) ? Math.max(5, Math.min(100, Math.floor(rawLimit))) : 50;
       if (!chatKey) {
@@ -571,9 +574,13 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
 
         // Batch load reactions for all returned messages
         const reactionsByMsgId = new Map<string, any[]>();
+        const readByOthersSet = new Set<string>();
+        const senderByMsgId = new Map<string, string>();
         const extraUserIds = new Set<string>();
         visibleRows.forEach((r: any) => {
+          const mid = String(r.message_id || r.id || '').trim();
           const sId = String(r.sender_user_id || r.sender_id || '').trim();
+          if (mid && sId) senderByMsgId.set(mid, sId);
           if (isUUID(sId)) extraUserIds.add(sId);
         });
 
@@ -592,6 +599,19 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
               reactionsByMsgId.set(mid, list);
               const uid = String(rx?.user_id || '').trim();
               if (isUUID(uid)) extraUserIds.add(uid);
+            }
+          }
+          const rrRes = await sbRest(
+            cfg,
+            'GET',
+            `message_read_receipts?select=${targetCol},user_id,read_at&${targetCol}=in.(${msgIds.join(',')})`
+          );
+          if (rrRes.ok && Array.isArray(rrRes.data)) {
+            for (const rr of rrRes.data) {
+              const rMid = String(rr?.[targetCol] || '').trim();
+              const rUid = String(rr?.user_id || '').trim();
+              const msgSender = senderByMsgId.get(rMid) || teacherUUID;
+              if (rMid && rUid && rUid !== msgSender) readByOthersSet.add(rMid);
             }
           }
         }
@@ -647,7 +667,9 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
               if (u?.user_id) {
                 userInfoMap.set(String(u.user_id), {
                   full_name: String(u.full_name || 'Foydalanuvchi'),
-                  avatar_gcs_url: String(u.avatar_gcs_url || ''),
+                  avatar_gcs_url: String(u.avatar_gcs_url || '').includes('r2.cloudflarestorage.com')
+                    ? `/api/media/stream?path=${encodeURIComponent(decodeURIComponent(new URL(String(u.avatar_gcs_url)).pathname.split('/').filter(Boolean).slice(1).join('/')))}`
+                    : String(u.avatar_gcs_url || ''),
                   role: String(u.role || ''),
                 });
               }
@@ -681,6 +703,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
             senderName: isMine ? String(user.name || 'Ustoz') : sInfo?.full_name || 'Foydalanuvchi',
             senderAvatar: sInfo?.avatar_gcs_url || '',
             isMine,
+            isRead: readByOthersSet.has(mid),
             dbTable,
             reactions: groupReactionRowsForMessage(reactionsByMsgId.get(mid) || [], teacherUUID, userInfoMap),
             replyTo,
@@ -710,8 +733,8 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         return [];
       };
 
-      // 1) Check if chatKey is a group first (when not self/saved)
-      if (!isSelfCode) {
+      // 1) Check if chatKey is a group first (when not self/saved and not explicitly dm:)
+      if (!isSelfCode && !forceDirect) {
         const gFilter = isUUID(chatKey)
           ? `group_id=eq.${encodeURIComponent(chatKey)}`
           : `group_code=ilike.${encodeURIComponent(chatKey)}`;
@@ -723,7 +746,11 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
             `group_id=eq.${encodeURIComponent(String(gRow.group_id))}`
           );
           const messages = await hydrateMessages(rows, 'group_contextual_messages');
-          res.json({ ok: true, chatKey: gRow.group_code || chatKey, messages });
+          res.json({ ok: true, chatKey: gRow.group_code || rawChatKey, messages });
+          return;
+        }
+        if (forceGroup) {
+          res.json({ ok: true, chatKey: rawChatKey, messages: [] });
           return;
         }
       }
@@ -813,7 +840,9 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     try {
-      const chatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
+      const rawPostChatKey = decodeURIComponent(String(req.params.chatKey || '')).trim();
+      const chatKey = rawPostChatKey.replace(/^(group|grp|dm):/i, '').trim();
+      const postForceDirect = /^dm:/i.test(rawPostChatKey);
       if (!chatKey) {
         res.status(400).json({ ok: false, error: 'Chat identifikatori ko‘rsatilmagan' });
         return;
@@ -853,11 +882,13 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const groupFilter = isUUID(chatKey)
         ? `group_id=eq.${encodeURIComponent(chatKey)}`
         : `group_code=ilike.${encodeURIComponent(chatKey)}`;
-      const grpLookup = await sbRest(
-        cfg,
-        'GET',
-        `groups?${groupFilter}&select=group_id,group_code,main_teacher_id,support_teacher_id&limit=1`
-      );
+      const grpLookup = postForceDirect
+        ? { ok: true, data: [] }
+        : await sbRest(
+            cfg,
+            'GET',
+            `groups?${groupFilter}&select=group_id,group_code,main_teacher_id,support_teacher_id&limit=1`
+          );
       const matchedGroup = Array.isArray(grpLookup.data) && grpLookup.data[0] ? grpLookup.data[0] : null;
 
       if (matchedGroup?.group_id) {
@@ -1232,6 +1263,21 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
             dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
             continue;
           }
+        }
+        // 23505: duplicate client_msg_id -> idempotent lookup (never fail or create duplicate)
+        if ((errTxt.includes('23505') || /duplicate key/i.test(errTxt)) && dmPayload.client_msg_id) {
+          const existingDm = await sbRest(
+            cfg,
+            'GET',
+            `direct_messages?sender_user_id=eq.${encodeURIComponent(teacherUUID)}&client_msg_id=eq.${encodeURIComponent(String(dmPayload.client_msg_id))}&limit=1`
+          );
+          if (existingDm.ok && Array.isArray(existingDm.data) && existingDm.data[0]) {
+            dmIns = existingDm;
+            break;
+          }
+          delete dmPayload.client_msg_id;
+          dmIns = await sbRest(cfg, 'POST', 'direct_messages', dmPayload, 'return=representation');
+          continue;
         }
         // Handle NOT NULL constraints on legacy schemas (sender_id / recipient_id / chat_key)
         if (errTxt.includes('23502')) {
@@ -2247,25 +2293,45 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     if ((__bisHasDb() || (cfg.url && cfg.serviceKey)) && isUUID(teacherId)) {
       const legacyRes = await sbDirectRest(
         'GET',
-        `ai_conversations?teacher_id=eq.${encodeURIComponent(teacherId)}&order=updated_at.desc&limit=30`
+        `ai_conversations?user_id=eq.${encodeURIComponent(teacherId)}&order=updated_at.desc&limit=30`
       ).catch(() => ({ ok: false, data: [] }));
-      if (legacyRes.ok && Array.isArray(legacyRes.data)) {
+      if (legacyRes.ok && Array.isArray(legacyRes.data) && legacyRes.data.length > 0) {
+        const missingIds = legacyRes.data
+          .map((r: any) => String(r.conversation_id || r.id || '').trim())
+          .filter((cid: string) => cid && !byId.has(cid));
+        const msgsByConv = new Map<string, any[]>();
+        if (missingIds.length > 0) {
+          const legMsgsRes = await sbDirectRest(
+            'GET',
+            `ai_messages?conversation_id=in.(${missingIds.map(encodeURIComponent).join(',')})&order=created_at.asc&limit=500`
+          ).catch(() => ({ ok: false, data: [] }));
+          if (legMsgsRes.ok && Array.isArray(legMsgsRes.data)) {
+            for (const lm of legMsgsRes.data) {
+              const lcid = String(lm?.conversation_id || '').trim();
+              if (!lcid) continue;
+              const arr = msgsByConv.get(lcid) || [];
+              arr.push(lm);
+              msgsByConv.set(lcid, arr);
+            }
+          }
+        }
         for (const r of legacyRes.data) {
           const cid = String(r.conversation_id || r.id || '').trim();
           if (!cid || byId.has(cid)) continue;
-          const rawMsgs = Array.isArray(r.messages) ? r.messages : [];
+          const rawMsgs = Array.isArray(r.messages) ? r.messages : (msgsByConv.get(cid) || []);
           const normalizedMsgs = rawMsgs
             .map((m: any, idx: number) => {
-              const txt = String(m?.text || m?.content || '').trim();
+              const txt = String(m?.content_text ?? m?.text ?? m?.content ?? '').trim();
               if (!txt) return null;
+              const roleVal = String(m?.sender_role || m?.role || '');
               return {
-                id: String(m?.id || `${cid}-${idx}`),
-                role: m?.role === 'assistant' || m?.role === 'model' ? 'assistant' : 'user',
+                id: String(m?.ai_message_id || m?.message_id || m?.id || `${cid}-${idx}`),
+                role: roleVal === 'assistant' || roleVal === 'model' ? 'assistant' : 'user',
                 text: txt,
                 content: txt,
                 thinkingSteps: Array.isArray(m?.thinkingSteps) ? m.thinkingSteps : undefined,
                 durationSec: typeof m?.durationSec === 'number' ? m.durationSec : undefined,
-                createdAt: String(m?.createdAt || m?.timestamp || r.updated_at || ''),
+                createdAt: String(m?.created_at || m?.createdAt || m?.timestamp || r.updated_at || ''),
               };
             })
             .filter(Boolean);
@@ -2308,7 +2374,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       isUUID(teacherId) && isUUID(convId)
         ? sbDirectRest(
             'PATCH',
-            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&user_id=eq.${encodeURIComponent(teacherId)}`,
             { title, updated_at: new Date().toISOString() },
             'return=minimal'
           ).catch(() => {})
@@ -2335,7 +2401,7 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       isUUID(teacherId) && isUUID(convId)
         ? sbDirectRest(
             'DELETE',
-            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&teacher_id=eq.${encodeURIComponent(teacherId)}`,
+            `ai_conversations?conversation_id=eq.${encodeURIComponent(convId)}&user_id=eq.${encodeURIComponent(teacherId)}`,
             undefined,
             'return=minimal'
           ).catch(() => {})

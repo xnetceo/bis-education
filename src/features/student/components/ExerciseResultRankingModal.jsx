@@ -13,13 +13,7 @@ import { studentApi } from '../../../services/studentApi';
 import { useAuth } from '../../auth/AuthContext';
 import { TactileButton } from './StudentPrimitives';
 
-const FALLBACK_WINDOW = [
-  { rank: 9, name: 'Azizbek S.', crystals: 420, isMe: false },
-  { rank: 10, name: 'Nilufar M.', crystals: 395, isMe: false },
-  { rank: 11, name: 'Siz', crystals: 378, isMe: true },
-  { rank: 12, name: 'Javohir R.', crystals: 350, isMe: false },
-  { rank: 13, name: 'Sevara K.', crystals: 332, isMe: false },
-];
+const FALLBACK_WINDOW = [];
 
 function formatDuration(sec) {
   const s = Math.max(0, Math.round(Number(sec || 0)));
@@ -44,8 +38,8 @@ export default function ExerciseResultRankingModal({
   const navigate = useNavigate();
   const { user } = useAuth();
   const [rankingRows, setRankingRows] = useState(FALLBACK_WINDOW);
-  const [top10Remaining, setTop10Remaining] = useState(17);
-  const [top10ProgressPct, setTop10ProgressPct] = useState(82);
+  const [top10Remaining, setTop10Remaining] = useState(0);
+  const [top10ProgressPct, setTop10ProgressPct] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -56,9 +50,7 @@ export default function ExerciseResultRankingModal({
         if (!active) return;
         const list = Array.isArray(res?.leaders) ? res.leaders : [];
         if (list.length === 0) {
-          setRankingRows(
-            FALLBACK_WINDOW.map((row) => (row.isMe ? { ...row, name: myName } : row))
-          );
+          setRankingRows([]);
           return;
         }
         const myIdx = Math.max(

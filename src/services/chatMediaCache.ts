@@ -284,6 +284,11 @@ export async function downloadMediaWithProgress(
     xhr.onload = () => {
       cleanup();
       if (xhr.status >= 200 && xhr.status < 300 && xhr.response instanceof Blob) {
+        const respType = String(xhr.response.type || '').toLowerCase();
+        if (xhr.response.size === 0 || respType.includes('text/html')) {
+          reject(new Error('Yaroqsiz fayl javobi'));
+          return;
+        }
         options.onProgress?.({
           loaded: xhr.response.size,
           total: xhr.response.size,
@@ -428,6 +433,24 @@ export function extractStoragePath(
       pathQuery
     ) {
       return decodeURIComponent(pathQuery).replace(/^\/+/, '');
+    }
+    if (/\.r2\.cloudflarestorage\.com$/i.test(parsed.hostname)) {
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      const knownBuckets = new Set([
+        'chat-media',
+        'bis-chat-media',
+        'bis-avatars',
+        'avatars',
+        'library-books',
+        'course-books',
+        'catalog-books',
+        'bis-library',
+        'homework-uploads',
+      ]);
+      if (segs.length >= 2) {
+        const rel = knownBuckets.has(segs[0]) ? segs.join('/') : segs.slice(1).join('/');
+        return decodeURIComponent(rel).replace(/^\/+/, '');
+      }
     }
     const match = parsed.pathname.match(
       /\/storage\/v1\/object\/(?:sign|public|authenticated)\/([^/]+)\/(.+)$/i

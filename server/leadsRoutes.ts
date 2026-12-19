@@ -36,7 +36,9 @@ import {
   normalizeUzPhone,
   sendSms,
 } from './smsService.ts';
-import { broadcastWsEvent } from './wsHub.ts';
+import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
+import { sendTelegramBotMessage } from './smsService.ts';
+import { processParentTelegramUpdate } from './parentTelegramBot.ts';
 import { stripRoleParentheses } from '../src/shared/utils/validation.js';
 
 export interface LeadsRoutesDeps {
@@ -201,7 +203,9 @@ function sanitizeChannelForClient(ch: Record<string, any>, baseUrl: string) {
     channelType: type,
     displayName: strVal(ch.display_name),
     externalPageId: strVal(ch.external_page_id),
+    chatId: strVal(ch.chat_id),
     hasToken: Boolean(strVal(ch.access_token)),
+    hasVerifyToken: Boolean(strVal(ch.webhook_verify_token)),
     maskedToken: maskSecretToken(ch.access_token),
     webhookKey,
     webhookUrl,
@@ -224,6 +228,7 @@ function formatLeadForClient(row: Record<string, any>) {
     externalUserId: strVal(row.external_user_id),
     externalLeadId: strVal(row.external_lead_id),
     source: firstNonEmpty(row.source, 'phone'),
+    channelType: strVal(row.channel_type || ''),
     sourceDetail: strVal(row.source_detail),
     interestedCourse: strVal(row.interested_course),
     preferredTime: strVal(row.preferred_time),
@@ -351,6 +356,7 @@ export async function ingestIncomingLead(params: {
   externalUserId?: string;
   externalLeadId?: string;
   source: string;
+  channelType?: string;
   sourceDetail?: string;
   interestedCourse?: string;
   preferredTime?: string;
@@ -365,6 +371,7 @@ export async function ingestIncomingLead(params: {
   const externalUserId = strVal(params.externalUserId).slice(0, 120);
   const externalLeadId = strVal(params.externalLeadId).slice(0, 120);
   const source = VALID_LEAD_SOURCES.has(strVal(params.source)) ? strVal(params.source) : 'phone';
+  const channelType = strVal(params.channelType || '').toLowerCase().slice(0, 32);
   const sourceDetail = strVal(params.sourceDetail).slice(0, 160);
   const interestedCourse = strVal(params.interestedCourse).slice(0, 160);
   const preferredTime = strVal(params.preferredTime).slice(0, 120);
@@ -447,6 +454,7 @@ export async function ingestIncomingLead(params: {
     external_user_id: externalUserId,
     external_lead_id: externalLeadId,
     source,
+    channel_type: channelType,
     source_detail: sourceDetail,
     interested_course: interestedCourse,
     preferred_time: preferredTime,
@@ -499,18 +507,31 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
   // ============================================================================
   // 1. UNIFIED META WEBHOOK (Instagram Lead Ads & Direct — Multi-Center)
   // ============================================================================
-  app.get('/api/webhooks/meta', (req: Request, res: Response) => {
+  app.get('/api/webhooks/meta', async (req: Request, res: Response) => {
     const mode = strVal(req.query['hub.mode']);
     const token = strVal(req.query['hub.verify_token']);
     const challenge = strVal(req.query['hub.challenge']);
-    const expected = strVal(process.env.META_WEBHOOK_VERIFY_TOKEN);
-
-    if (mode !== 'subscribe' || !expected || !token) {
+    if (mode !== 'subscribe' || !token) {
       return res.status(403).send('Forbidden');
     }
+
+    const candidates: string[] = [];
+    const envTok = strVal(process.env.META_WEBHOOK_VERIFY_TOKEN);
+    if (envTok) candidates.push(envTok);
+    const chRows = await sbOptionalGet(
+      'lead_channels?is_active=eq.true&channel_type=in.(instagram_ads,instagram_dm)&select=webhook_verify_token'
+    );
+    for (const r of chRows) {
+      const vt = strVal(r?.webhook_verify_token);
+      if (vt) candidates.push(vt);
+    }
+
     const a = Buffer.from(token, 'utf8');
-    const b = Buffer.from(expected, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    const matched = candidates.some((expected) => {
+      const b = Buffer.from(expected, 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    });
+    if (!matched) {
       return res.status(403).send('Forbidden');
     }
     return res.status(200).type('text/plain').send(challenge);
@@ -617,30 +638,72 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
             phone,
             externalLeadId: leadgenId,
             source: 'instagram',
+            channelType: 'instagram_ads',
             sourceDetail,
             interestedCourse,
           });
           processed += 1;
         }
 
-        // (B) Instagram Direct messaging
+        // (B) Instagram Direct messaging (persisted into channel_messages inbox!)
         const messaging = Array.isArray(entry?.messaging) ? entry.messaging : [];
         for (const ev of messaging) {
           const senderId = strVal(ev?.sender?.id);
           const msgText = strVal(ev?.message?.text);
+          const extMsgId = strVal(ev?.message?.mid);
           if (!senderId || ev?.message?.is_echo) continue;
           const extractedPhone = extractUzPhoneFromText(msgText);
-          await ingestIncomingLead({
+          let senderName = firstNonEmpty(ev?.sender?.name, ev?.sender?.username);
+          let senderUsername = strVal(ev?.sender?.username);
+          if (!senderName && pageToken) {
+            try {
+              const profRes = await fetch(
+                `https://graph.facebook.com/v21.0/${encodeURIComponent(senderId)}?fields=name,username&access_token=${encodeURIComponent(pageToken)}`,
+                { signal: AbortSignal.timeout(5000) }
+              );
+              if (profRes.ok) {
+                const prof: any = await profRes.json().catch(() => null);
+                senderName = firstNonEmpty(prof?.name, prof?.username);
+                senderUsername = strVal(prof?.username);
+              }
+            } catch {
+              // ignore optional Graph profile lookup error
+            }
+          }
+          const finalName = senderName || `Instagram #${senderId.slice(-4)}`;
+          const ingested = await ingestIncomingLead({
             branchName,
             channelId,
-            fullName: firstNonEmpty(ev?.sender?.name, ev?.sender?.username, `Instagram #${senderId.slice(-4)}`),
-            username: strVal(ev?.sender?.username),
+            fullName: finalName,
+            username: senderUsername,
             phone: extractedPhone,
             externalUserId: senderId,
             source: 'instagram',
+            channelType: 'instagram_dm',
             sourceDetail: firstNonEmpty(channel.display_name ? `Instagram Direct (${channel.display_name})` : '', 'Instagram Direct'),
             incomingMessageText: msgText,
           });
+          await sbRest(
+            'POST',
+            'channel_messages',
+            {
+              id: crypto.randomUUID(),
+              channel_id: channelId || null,
+              lead_id: ingested.lead?.id || null,
+              platform: 'instagram_dm',
+              external_thread_id: senderId,
+              external_message_id: extMsgId,
+              sender_id: senderId,
+              sender_username: senderUsername,
+              sender_name: finalName,
+              direction: 'inbound',
+              message_text: msgText,
+              delivery_status: 'received',
+              raw_payload: ev,
+            },
+            'return=minimal'
+          ).catch(() => {});
+          broadcastDataChanged('leads', { action: 'ig_dm', threadId: senderId });
           processed += 1;
         }
       }
@@ -662,7 +725,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         return res.status(404).json({ ok: false, error: 'Kanal topilmadi' });
       }
       const channels = await sbOptionalGet(
-        `lead_channels?webhook_key=eq.${encodeURIComponent(webhookKey)}&is_active=eq.true&select=id,branch_name,channel_type,display_name,access_token&limit=1`
+        `lead_channels?webhook_key=eq.${encodeURIComponent(webhookKey)}&is_active=eq.true&select=id,branch_name,channel_type,display_name,access_token,chat_id&limit=1`
       );
       const channel = channels[0];
       if (!channel) {
@@ -670,6 +733,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       }
 
       const update = req.body && typeof req.body === 'object' ? req.body : {};
+      const botToken = strVal(channel.access_token);
+      if (botToken && (update.message || update.edited_message || update.callback_query)) {
+        await processParentTelegramUpdate({
+          botToken,
+          channelId: strVal(channel.id),
+          branchName: firstNonEmpty(channel.branch_name, 'Asosiy filial'),
+          update,
+        });
+        return res.status(200).json({ ok: true });
+      }
       const msg = update.message || update.edited_message;
       if (!msg || !msg.from) {
         return res.status(200).json({ ok: true });
@@ -694,9 +767,20 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
           username,
           externalUserId: chatId,
           source: 'telegram',
+          channelType: 'telegram_bot',
           sourceDetail: firstNonEmpty(channel.display_name, 'Telegram bot'),
           incomingMessageText: text === '/start' ? '' : text,
         });
+        // Forward alert to center's configured Telegram Chat ID
+        const adminChatId = strVal(channel.chat_id);
+        const botTokenFwd = strVal(channel.access_token);
+        if (adminChatId && botTokenFwd && adminChatId !== chatId) {
+          void sendTelegramBotMessage({
+            botToken: botTokenFwd,
+            chatId: adminChatId,
+            text: `📩 Yangi Telegram lid\n👤 ${fullName}${username ? ` (@${username})` : ''}\n📞 ${phone || 'Telefon kiritilmagan'}\n💬 ${text || '/start'}`,
+          });
+        }
       }
 
       // Send Uzbek confirmation via official Telegram Bot API
@@ -815,11 +899,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       let displayName = strVal(body.displayName);
       const externalPageId = strVal(body.externalPageId);
       const accessToken = strVal(body.accessToken);
+      const chatId = strVal(body.chatId);
+      const webhookVerifyToken = strVal(body.webhookVerifyToken);
       const webhookKey = crypto.randomBytes(18).toString('hex');
       const baseUrl = resolveAppBaseUrl(req);
 
-      if ((channelType === 'instagram_ads' || channelType === 'instagram_dm') && !externalPageId) {
-        return res.status(400).json({ ok: false, error: 'Facebook / Instagram Page ID kiriting.' });
+      if ((channelType === 'instagram_ads' || channelType === 'instagram_dm') && (!externalPageId || !accessToken)) {
+        return res.status(400).json({
+          ok: false,
+          error: "Instagram ulash uchun ham Page / IG Business Account ID, ham Meta Page Access Token majburiy (soxta ulanish ruxsat etilmaydi).",
+        });
       }
 
       let telegramWebhookStatus = '';
@@ -827,16 +916,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         if (!accessToken) {
           return res.status(400).json({ ok: false, error: 'Telegram Bot tokenini kiriting.' });
         }
-        // Verify bot via Telegram getMe & configure setWebhook automatically
         try {
           const meRes = await fetch(
-            `https://api.telegram.org/bot${encodeURIComponent(accessToken)}/getMe`
+            `https://api.telegram.org/bot${encodeURIComponent(accessToken)}/getMe`,
+            { signal: AbortSignal.timeout(8000) }
           );
           const meJson: any = await meRes.json().catch(() => null);
           if (!meRes.ok || !meJson?.ok) {
             return res.status(400).json({
               ok: false,
-              error: "Telegram bot tokeni noto'g'ri yoki faol emas.",
+              error: `Telegram bot tokeni noto'g'ri yoki faol emas${meJson?.description ? `: ${meJson.description}` : '.'}`,
             });
           }
           if (!displayName) {
@@ -852,15 +941,18 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ url: whUrl }),
+                signal: AbortSignal.timeout(8000),
               }
             );
             const setJson: any = await setRes.json().catch(() => null);
             telegramWebhookStatus = setJson?.ok ? 'connected' : 'manual_needed';
+          } else {
+            telegramWebhookStatus = 'polling_ready';
           }
-        } catch {
+        } catch (err: any) {
           return res.status(400).json({
             ok: false,
-            error: "Telegram API bilan bog'lanib bo'lmadi. Tokenni tekshiring.",
+            error: `Telegram API bilan bog'lanib bo'lmadi: ${strVal(err?.message || 'timeout')}`,
           });
         }
       }
@@ -883,6 +975,8 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         display_name: displayName,
         external_page_id: externalPageId,
         access_token: accessToken,
+        chat_id: chatId,
+        webhook_verify_token: webhookVerifyToken,
         webhook_key: webhookKey,
         is_active: true,
         created_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
@@ -895,12 +989,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         const { httpStatus, message } = formatSupabaseError(ins, "Kanalni ulab bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastDataChanged('channels', { action: 'created', channelId: id });
 
       return res.status(201).json({
         ok: true,
         channel: sanitizeChannelForClient(ins.data?.[0] || record, baseUrl),
         telegramWebhookStatus,
-        message: `${displayName} kanali ulandi.`,
+        message:
+          telegramWebhookStatus === 'polling_ready'
+            ? `${displayName} saqlandi va tasdiqlandi. HTTPS webhook yo'qligi sababli "Telegramdan yangilash" tugmasi bilan xabarlarni olishingiz mumkin.`
+            : `${displayName} kanali ulandi va tekshirildi.`,
       });
     } catch (err: any) {
       console.error('[POST /api/reception/channels]:', err?.message || err);
@@ -918,6 +1016,8 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const patch: Record<string, any> = { updated_at: new Date().toISOString() };
       if (body.displayName !== undefined) patch.display_name = strVal(body.displayName);
       if (body.externalPageId !== undefined) patch.external_page_id = strVal(body.externalPageId);
+      if (body.chatId !== undefined) patch.chat_id = strVal(body.chatId);
+      if (body.webhookVerifyToken !== undefined) patch.webhook_verify_token = strVal(body.webhookVerifyToken);
       if (body.accessToken !== undefined && strVal(body.accessToken)) {
         patch.access_token = strVal(body.accessToken);
       }
@@ -961,6 +1061,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         const { httpStatus, message } = formatSupabaseError(del, "Kanalni o'chirib bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastDataChanged('channels', { action: 'deleted', channelId: id });
       return res.json({ ok: true, message: "Kanal o'chirildi." });
     } catch (err: any) {
       console.error('[DELETE /api/reception/channels/:id]:', err?.message || err);
@@ -968,6 +1069,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
     }
   });
 
+  // Real connection test (ZERO fake/synthetic leads!)
   app.post('/api/reception/channels/:id/test', jsonParser, async (req: Request, res: Response) => {
     try {
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
@@ -981,31 +1083,252 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       if (!ch) return res.status(404).json({ ok: false, error: 'Kanal topilmadi.' });
 
       const type = strVal(ch.channel_type);
-      const source =
-        type === 'telegram_bot' ? 'telegram' : type === 'website' ? 'website' : 'instagram';
-      const suffix = String(Date.now()).slice(-4);
-      const result = await ingestIncomingLead({
-        branchName: firstNonEmpty(ch.branch_name, 'Asosiy filial'),
-        channelId: strVal(ch.id),
-        fullName: `Sinov mijoz #${suffix}`,
-        phone: `+99890${String(1000000 + Math.floor(Math.random() * 8999999))}`,
-        source,
-        sourceDetail: `${firstNonEmpty(ch.display_name, type)} (Sinov)`,
-        interestedCourse: 'General English',
-        incomingMessageText: "Assalomu alaykum, kurs narxi va jadvali haqida ma'lumot bersangiz.",
-      });
+      const token = strVal(ch.access_token);
+      const targetChatId = strVal(req.body?.chatId || ch.chat_id);
 
-      if (!result.ok) {
-        return res.status(500).json({ ok: false, error: result.error });
+      if (type === 'telegram_bot') {
+        if (!token) {
+          return res.status(400).json({ ok: false, error: 'Telegram Bot Token kiritilmagan.' });
+        }
+        if (targetChatId) {
+          const sent = await sendTelegramBotMessage({
+            botToken: token,
+            chatId: targetChatId,
+            text: `✅ Blue CRM test xabari!\nKanal: ${firstNonEmpty(ch.display_name, 'Telegram Bot')}\nVaqt: ${new Date().toLocaleString('uz-UZ')}`,
+          });
+          if (!sent.ok) {
+            return res.status(400).json({ ok: false, error: `Telegram xato: ${sent.error}` });
+          }
+          return res.json({ ok: true, message: `Haqiqiy test xabar Chat ID (${targetChatId}) ga yuborildi.` });
+        }
+        const meRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/getMe`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        const meJson: any = await meRes.json().catch(() => null);
+        if (!meRes.ok || !meJson?.ok) {
+          return res.status(400).json({ ok: false, error: `Telegram bot javob bermadi: ${strVal(meJson?.description || meRes.status)}` });
+        }
+        return res.json({
+          ok: true,
+          botUsername: meJson.result?.username ? `@${meJson.result.username}` : '',
+          message: `Bot faol (@${meJson.result?.username || 'bot'}). Test xabar yuborish uchun Chat ID kiriting.`,
+        });
       }
+
+      if (type === 'instagram_ads' || type === 'instagram_dm') {
+        const pageId = strVal(ch.external_page_id);
+        if (!token || !pageId) {
+          return res.status(400).json({ ok: false, error: 'Instagram API ulanmagan: Page ID va Meta Access Token kiriting.' });
+        }
+        const gRes = await fetch(
+          `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=id,name&access_token=${encodeURIComponent(token)}`,
+          { signal: AbortSignal.timeout(8000) }
+        );
+        const gJson: any = await gRes.json().catch(() => null);
+        if (!gRes.ok || !gJson?.id) {
+          return res.status(400).json({
+            ok: false,
+            error: `Meta Graph API rad etdi: ${strVal(gJson?.error?.message || `HTTP ${gRes.status}`)}`,
+          });
+        }
+        return res.json({
+          ok: true,
+          message: `Meta API tasdiqlandi: ${firstNonEmpty(gJson.name, gJson.id)}`,
+        });
+      }
+
       return res.json({
         ok: true,
-        lead: result.lead ? formatLeadForClient(result.lead) : null,
-        message: "Sinov lidi muvaffaqiyatli yaratildi. Lidlar bo'limida ko'rishingiz mumkin.",
+        message: 'Sayt webhook manzili tayyor. Tashqi formadan POST yuborishingiz mumkin.',
       });
     } catch (err: any) {
       console.error('[POST /api/reception/channels/:id/test]:', err?.message || err);
-      return res.status(500).json({ ok: false, error: "Sinov lidini yuborishda xatolik." });
+      return res.status(500).json({ ok: false, error: "Kanalni tekshirishda xatolik." });
+    }
+  });
+
+  // Real Telegram getUpdates polling sync (works on HTTP/local deployments without HTTPS webhook!)
+  app.post('/api/reception/channels/:id/sync-telegram', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const id = strVal(req.params.id);
+      const rows = await sbOptionalGet(
+        `lead_channels?id=eq.${encodeURIComponent(id)}&channel_type=eq.telegram_bot&select=*&limit=1`
+      );
+      const ch = rows[0];
+      if (!ch) return res.status(404).json({ ok: false, error: 'Telegram bot kanali topilmadi.' });
+      const token = strVal(ch.access_token);
+      if (!token) return res.status(400).json({ ok: false, error: 'Telegram Bot Token kiritilmagan.' });
+
+      const updRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/getUpdates?limit=30`, {
+        signal: AbortSignal.timeout(10000),
+      });
+      const updJson: any = await updRes.json().catch(() => null);
+      if (!updRes.ok || !updJson?.ok) {
+        return res.status(400).json({
+          ok: false,
+          error: `Telegram getUpdates xatosi: ${strVal(updJson?.description || updRes.status)}`,
+        });
+      }
+      const updates = Array.isArray(updJson.result) ? updJson.result : [];
+      let imported = 0;
+      for (const u of updates) {
+        const msg = u.message || u.edited_message;
+        if (!msg || !msg.from) continue;
+        const chatId = strVal(msg.chat?.id || msg.from?.id);
+        const text = strVal(msg.text || msg.caption);
+        const phone = msg.contact?.phone_number
+          ? normalizeUzPhone(msg.contact.phone_number)
+          : extractUzPhoneFromText(text);
+        const fullName = [strVal(msg.from.first_name), strVal(msg.from.last_name)].filter(Boolean).join(' ')
+          || strVal(msg.from.username) || 'Telegram foydalanuvchi';
+        if (text === '/start' && !phone) continue;
+        await ingestIncomingLead({
+          branchName: firstNonEmpty(ch.branch_name, 'Asosiy filial'),
+          channelId: strVal(ch.id),
+          fullName,
+          phone,
+          username: strVal(msg.from.username),
+          externalUserId: chatId,
+          source: 'telegram',
+          channelType: 'telegram_bot',
+          sourceDetail: firstNonEmpty(ch.display_name, 'Telegram bot'),
+          incomingMessageText: text,
+        });
+        imported += 1;
+      }
+      broadcastDataChanged('leads', { action: 'telegram_sync', imported });
+      return res.json({
+        ok: true,
+        imported,
+        message: imported > 0 ? `${imported} ta Telegram xabari yuklandi.` : 'Yangi xabarlar topilmadi.',
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Telegram sinxronizatsiya xatosi.' });
+    }
+  });
+
+  // Real Meta Instagram Direct Threads & Replies (ZERO fake chats!)
+  app.get('/api/reception/instagram/threads', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const igChannels = await sbOptionalGet(
+        'lead_channels?channel_type=eq.instagram_dm&is_active=eq.true&select=id,display_name,external_page_id,access_token,last_event_at'
+      );
+      const connectedChannel = igChannels.find((c) => strVal(c.access_token) && strVal(c.external_page_id)) || null;
+      const messages = await sbOptionalGet(
+        'channel_messages?platform=eq.instagram_dm&select=*&order=created_at.desc&limit=300'
+      );
+
+      const threadMap = new Map<string, any>();
+      for (const m of messages) {
+        const tid = strVal(m.external_thread_id);
+        if (!tid) continue;
+        if (!threadMap.has(tid)) {
+          threadMap.set(tid, {
+            threadId: tid,
+            channelId: strVal(m.channel_id),
+            leadId: strVal(m.lead_id),
+            senderName: firstNonEmpty(m.sender_name, m.sender_username, `Instagram #${tid.slice(-4)}`),
+            senderUsername: strVal(m.sender_username),
+            lastMessage: strVal(m.message_text),
+            lastDirection: strVal(m.direction),
+            lastAt: m.created_at,
+            messagesCount: 1,
+          });
+        } else {
+          threadMap.get(tid).messagesCount += 1;
+        }
+      }
+
+      return res.json({
+        ok: true,
+        connected: Boolean(connectedChannel),
+        channelName: connectedChannel ? strVal(connectedChannel.display_name) : '',
+        setupHint: connectedChannel
+          ? ''
+          : "Instagram API ulanmagan — Kanallar bo'limida Meta Page Access Token, IG Business Account ID va Webhook Verify Token ulang.",
+        threads: Array.from(threadMap.values()),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Instagram Direct xabarlarini yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.get('/api/reception/instagram/threads/:threadId/messages', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const threadId = strVal(req.params.threadId);
+      const msgs = await sbOptionalGet(
+        `channel_messages?platform=eq.instagram_dm&external_thread_id=eq.${encodeURIComponent(threadId)}&select=*&order=created_at.asc&limit=200`
+      );
+      return res.json({ ok: true, items: msgs });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xabarlarni yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.post('/api/reception/instagram/threads/:threadId/reply', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const threadId = strVal(req.params.threadId);
+      const text = strVal(req.body?.text).trim();
+      if (!text) return res.status(400).json({ ok: false, error: 'Javob matnini kiriting.' });
+
+      const igChannels = await sbOptionalGet(
+        'lead_channels?channel_type=eq.instagram_dm&is_active=eq.true&select=*&order=updated_at.desc'
+      );
+      const ch = igChannels.find((c) => strVal(c.access_token) && strVal(c.external_page_id));
+      if (!ch) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Instagram API ulanmagan — Meta Page Access Token ulang.',
+        });
+      }
+
+      const sendResp = await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(strVal(ch.access_token))}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipient: { id: threadId },
+            message: { text },
+          }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const sendJson: any = await sendResp.json().catch(() => null);
+      if (!sendResp.ok || sendJson?.error) {
+        return res.status(400).json({
+          ok: false,
+          error: `Meta API javob bermadi: ${strVal(sendJson?.error?.message || `HTTP ${sendResp.status}`)}`,
+        });
+      }
+
+      const row = {
+        id: crypto.randomUUID(),
+        channel_id: strVal(ch.id),
+        platform: 'instagram_dm',
+        external_thread_id: threadId,
+        external_message_id: strVal(sendJson?.message_id),
+        sender_id: strVal(ch.external_page_id),
+        sender_name: stripRoleParentheses(strVal(actor.name || 'Reception')),
+        direction: 'outbound',
+        message_text: text,
+        delivery_status: 'sent',
+      };
+      await sbRest('POST', 'channel_messages', row, 'return=minimal').catch(() => {});
+      broadcastDataChanged('leads', { action: 'ig_dm_reply', threadId });
+      return res.json({ ok: true, message: row });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Instagram javob yuborishda xatolik.' });
     }
   });
 
@@ -1019,6 +1342,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const { branchName, isGlobalAdmin } = await resolveActorBranch(actor);
       const sourceFilter = strVal(req.query.source || 'all').toLowerCase();
+      const channelTypeFilter = strVal(req.query.channelType || 'all').toLowerCase();
       const stageFilter = strVal(req.query.stage || 'all').toLowerCase();
       const q = strVal(req.query.q).toLowerCase();
       const branchFilter = strVal(req.query.branch);
@@ -1034,6 +1358,8 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const countsBySource = {
         all: allRows.length,
         instagram: 0,
+        instagram_ads: 0,
+        instagram_dm: 0,
         telegram: 0,
         website: 0,
         phone: 0,
@@ -1051,8 +1377,13 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       for (const r of allRows) {
         const src = strVal(r.source).toLowerCase();
-        if (src === 'instagram') countsBySource.instagram += 1;
-        else if (src === 'telegram') countsBySource.telegram += 1;
+        const ct = strVal(r.channel_type).toLowerCase();
+        const detail = strVal(r.source_detail).toLowerCase();
+        if (src === 'instagram') {
+          countsBySource.instagram += 1;
+          if (ct === 'instagram_dm' || detail.includes('direct')) countsBySource.instagram_dm += 1;
+          else countsBySource.instagram_ads += 1;
+        } else if (src === 'telegram') countsBySource.telegram += 1;
         else if (src === 'website') countsBySource.website += 1;
         else countsBySource.phone += 1;
 
@@ -1067,10 +1398,25 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const filtered = allRows
         .filter((r) => {
+          const src = strVal(r.source).toLowerCase();
+          const ct = strVal(r.channel_type).toLowerCase();
+          const detail = strVal(r.source_detail).toLowerCase();
+          if (channelTypeFilter && channelTypeFilter !== 'all') {
+            if (channelTypeFilter === 'instagram_dm') {
+              if (ct !== 'instagram_dm' && !detail.includes('direct')) return false;
+            } else if (channelTypeFilter === 'instagram_ads') {
+              if (src !== 'instagram' || ct === 'instagram_dm' || detail.includes('direct')) return false;
+            } else if (ct !== channelTypeFilter) {
+              return false;
+            }
+          }
           if (sourceFilter && sourceFilter !== 'all') {
-            const src = strVal(r.source).toLowerCase();
             if (sourceFilter === 'phone') {
               if (src !== 'phone' && src !== 'walk_in') return false;
+            } else if (sourceFilter === 'instagram_ads') {
+              if (src !== 'instagram' || ct === 'instagram_dm' || detail.includes('direct')) return false;
+            } else if (sourceFilter === 'instagram_dm') {
+              if (ct !== 'instagram_dm' && !detail.includes('direct')) return false;
             } else if (src !== sourceFilter) {
               return false;
             }

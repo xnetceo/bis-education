@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   X,
   Send,
@@ -9,9 +10,11 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  SquarePen,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
+import { runAiCursorActions } from '../../shared/components/ai/AiAgentCursor';
 
 const QUICK_CHIPS = [
   'Javobsiz lidlar',
@@ -22,6 +25,17 @@ const QUICK_CHIPS = [
   'Support navbati',
 ];
 
+const WELCOME_MESSAGE = {
+  id: 'welcome',
+  role: 'assistant',
+  content:
+    "Assalomu alaykum! Bugungi holat, besabab kelmaganlar, Red List va ota-onaga qo'ng'iroq/SMS matnlari bo'yicha yordam beraman.",
+  studentCards: [],
+  actionCard: null,
+};
+
+const RECEPTION_AI_CONV_KEY = 'bis_reception_ai_conv_id';
+
 export default function ReceptionAiPanel({
   open,
   onClose,
@@ -30,21 +44,57 @@ export default function ReceptionAiPanel({
   sidebarExpanded = false,
 }) {
   const { toast } = useToast();
-  const [messages, setMessages] = useState([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      content:
-        "Assalomu alaykum! Bugungi holat, besabab kelmaganlar, Red List va ota-onaga qo'ng'iroq/SMS matnlari bo'yicha yordam beraman.",
-      studentCards: [],
-      actionCard: null,
-    },
-  ]);
+  const navigate = useNavigate();
+  const [conversationId, setConversationId] = useState(() => {
+    try {
+      return localStorage.getItem(RECEPTION_AI_CONV_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [executingCardId, setExecutingCardId] = useState('');
   const listRef = useRef(null);
+
+  useEffect(() => {
+    if (!open || historyLoaded) return;
+    let alive = true;
+    receptionApi
+      .getAiHistory(conversationId)
+      .then((res) => {
+        if (!alive) return;
+        const rows = Array.isArray(res?.messages) ? res.messages : [];
+        if (res?.conversationId) {
+          setConversationId(res.conversationId);
+          try {
+            localStorage.setItem(RECEPTION_AI_CONV_KEY, res.conversationId);
+          } catch {}
+        }
+        if (rows.length > 0) {
+          setMessages(rows.map((m) => ({ ...m, studentCards: [], actionCard: null })));
+        }
+        setHistoryLoaded(true);
+      })
+      .catch(() => {
+        if (alive) setHistoryLoaded(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, historyLoaded, conversationId]);
+
+  const handleNewConversation = () => {
+    setConversationId('');
+    setMessages([WELCOME_MESSAGE]);
+    setHistoryLoaded(true);
+    try {
+      localStorage.removeItem(RECEPTION_AI_CONV_KEY);
+    } catch {}
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -79,10 +129,13 @@ export default function ReceptionAiPanel({
     if (!prompt || sending) return;
 
     const userMsg = { id: `u_${Date.now()}`, role: 'user', content: prompt };
-    const nextHistory = [...messages, userMsg].slice(-12).map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const nextHistory = [...messages, userMsg]
+      .filter((m) => m.id !== 'welcome')
+      .slice(-12)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
     setMessages((prev) => [...prev, userMsg]);
     if (textOverride === undefined) setInput('');
@@ -91,8 +144,23 @@ export default function ReceptionAiPanel({
     try {
       const res = await receptionApi.chatAi({
         message: prompt,
+        conversationId: conversationId || undefined,
         history: nextHistory.slice(0, -1),
       });
+      if (res?.conversationId) {
+        setConversationId(res.conversationId);
+        try {
+          localStorage.setItem(RECEPTION_AI_CONV_KEY, res.conversationId);
+        } catch {}
+      }
+      if (Array.isArray(res?.clientActions) && res.clientActions.length > 0) {
+        runAiCursorActions(res.clientActions, {
+          navigate,
+          onOpenChat: (targetId) => {
+            navigate(targetId ? `/reception/messages?chat=${encodeURIComponent(targetId)}` : '/reception/messages');
+          },
+        }).catch(() => {});
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -105,6 +173,14 @@ export default function ReceptionAiPanel({
         },
       ]);
     } catch (err) {
+      if (Array.isArray(res?.clientActions) && res.clientActions.length > 0) {
+        runAiCursorActions(res.clientActions, {
+          navigate,
+          onOpenChat: (targetId) => {
+            navigate(targetId ? `/reception/messages?chat=${encodeURIComponent(targetId)}` : '/reception/messages');
+          },
+        }).catch(() => {});
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -193,19 +269,35 @@ export default function ReceptionAiPanel({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Yopish"
-            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
-            style={{
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-primary)',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <X size={16} strokeWidth={1.8} />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleNewConversation}
+              title="Yangi suhbat"
+              aria-label="Yangi suhbat"
+              className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <SquarePen size={15} strokeWidth={1.8} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Yopish"
+              className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <X size={16} strokeWidth={1.8} />
+            </button>
+          </div>
         </div>
 
         {/* Quick chips */}

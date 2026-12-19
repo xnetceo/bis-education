@@ -317,34 +317,46 @@ export default function ReceptionDashboard() {
         </div>
 
         {liveLessonsNow.length > 0 && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {liveLessonsNow.map((lesson) => (
               <button
                 key={`live-${lesson.groupId}`}
                 type="button"
                 onClick={() => navigate(`/reception/groups?group=${encodeURIComponent(lesson.groupId)}`)}
-                className="rounded-xl p-3.5 text-left flex items-center justify-between gap-3 transition-colors"
+                className="rounded-xl p-4 text-left flex flex-col justify-between gap-2.5 transition-all cursor-pointer hover:opacity-95"
                 style={{
                   background: 'var(--accent-soft)',
                   border: '1px solid var(--accent-primary)',
                 }}
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold">{lesson.groupCode}</span>
-                    <span
-                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase"
-                      style={{ background: 'var(--accent-primary)', color: '#fff' }}
-                    >
-                      Jonli
-                    </span>
+                <div className="flex items-start justify-between gap-2 w-full">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                        {lesson.groupCode}
+                      </span>
+                      <span
+                        className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wide"
+                        style={{ background: 'var(--accent-primary)', color: '#fff' }}
+                      >
+                        Jonli
+                      </span>
+                    </div>
+                    <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
+                      {stripRoleParentheses(lesson.teacherName)}
+                    </div>
                   </div>
-                  <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
-                    {stripRoleParentheses(lesson.teacherName)} · Xona {lesson.roomNumber || '—'} · {lesson.startTime}–{lesson.endTime}
-                  </div>
+                  <span className="text-[11px] font-semibold tabular-nums shrink-0 px-2 py-0.5 rounded-md" style={{ background: 'var(--bg-card)', color: 'var(--text-primary)', border: '1px solid var(--border-primary)' }}>
+                    {lesson.startTime}–{lesson.endTime}
+                  </span>
                 </div>
-                <div className="text-right shrink-0 text-xs font-semibold tabular-nums">
-                  {lesson.studentsCount} talaba
+                <div className="flex items-center justify-between gap-2 text-[11.5px] pt-2 border-t w-full" style={{ borderColor: 'rgba(37, 99, 235, 0.22)', color: 'var(--text-secondary)' }}>
+                  <span className="truncate">
+                    Xona {lesson.roomNumber || '—'}{lesson.currentUnitCode ? ` · ${lesson.currentUnitCode}` : ''}
+                  </span>
+                  <span className="font-semibold tabular-nums shrink-0" style={{ color: 'var(--text-primary)' }}>
+                    {lesson.studentsCount} talaba
+                  </span>
                 </div>
               </button>
             ))}
@@ -364,28 +376,34 @@ export default function ReceptionDashboard() {
               Bugungi jadvalda guruhlar topilmadi.
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
-              {todayScheduledLessons.slice(0, 8).map((lesson) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+              {todayScheduledLessons.slice(0, 9).map((lesson) => (
                 <button
                   key={lesson.groupId}
                   type="button"
                   onClick={() => navigate(`/reception/groups?group=${encodeURIComponent(lesson.groupId)}`)}
-                  className="rounded-xl p-3 text-left transition-colors"
+                  className="rounded-xl p-3.5 text-left transition-all cursor-pointer hover:border-[var(--accent-primary)]"
                   style={subRowStyle}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold truncate">{lesson.groupCode}</span>
-                    <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    <span className="text-sm font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                      {lesson.groupCode}
+                    </span>
+                    <span className="text-[11px] font-semibold tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
                       {lesson.startTime}–{lesson.endTime}
                     </span>
                   </div>
                   <div className="text-xs mt-1 truncate" style={{ color: 'var(--text-secondary)' }}>
                     {stripRoleParentheses(lesson.teacherName)}
                     {lesson.roomNumber && lesson.roomNumber !== '—' ? ` · Xona ${lesson.roomNumber}` : ''}
+                    {lesson.currentUnitCode ? ` · ${lesson.currentUnitCode}` : ''}
                   </div>
-                  <div className="flex items-center justify-between mt-2 text-[11px]">
-                    <span className="tabular-nums font-medium">{lesson.studentsCount} talaba</span>
+                  <div className="flex items-center justify-between mt-2.5 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border-primary)' }}>
+                    <span className="tabular-nums font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      {lesson.studentsCount} talaba
+                    </span>
                     <span
+                      className="font-semibold"
                       style={{
                         color:
                           lesson.absentCount > 0

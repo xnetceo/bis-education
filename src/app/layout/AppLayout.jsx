@@ -8,6 +8,8 @@ import { socketService } from '../../services/socket';
 import AIAssistantPanel from '../../features/ai/AIAssistantPanel';
 import LiveLessonBanner from '../../components/LiveLessonBanner';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
+import AiAgentCursor from '../../shared/components/ai/AiAgentCursor';
 import {
   LayoutDashboard,
   ClipboardCheck,
@@ -1228,15 +1230,7 @@ export default function AppLayout() {
                   title="Shaxsiy kabinet"
                 >
                   <span className="bis-rail-avatar-wrap">
-                    {teacher?.avatar ? (
-                      <img
-                        src={teacher.avatar}
-                        alt={teacher.name}
-                        className="bis-rail-avatar-img"
-                      />
-                    ) : (
-                      <span className="bis-rail-avatar-initials">{teacherInitials}</span>
-                    )}
+                    <UserAvatar src={teacher?.avatar} name={teacher?.name} size={32} className="bis-rail-avatar-img" />
                     <span className="bis-rail-online-dot" aria-hidden="true" />
                   </span>
                   <span className="bis-rail-profile-meta">
@@ -1303,15 +1297,7 @@ export default function AppLayout() {
                   aria-label="Profil menyusi"
                 >
                   <span className="bis-rail-avatar-wrap">
-                    {teacher?.avatar ? (
-                      <img
-                        src={teacher.avatar}
-                        alt={teacher.name}
-                        className="bis-rail-avatar-img"
-                      />
-                    ) : (
-                      <span className="bis-rail-avatar-initials">{teacherInitials}</span>
-                    )}
+                    <UserAvatar src={teacher?.avatar} name={teacher?.name} size={32} className="bis-rail-avatar-img" />
                     <span className="bis-rail-online-dot" aria-hidden="true" />
                   </span>
                 </button>
@@ -1440,22 +1426,6 @@ export default function AppLayout() {
           <div className="header-actions">
             <button
               type="button"
-              className="theme-switch-pill"
-              id="btnHeaderThemeToggle"
-              aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
-              onClick={handleToggleTheme}
-              title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
-            >
-              {isDark ? (
-                <Sun size={16} strokeWidth={1.75} />
-              ) : (
-                <Moon size={16} strokeWidth={1.75} />
-              )}
-              <span id="headerThemeLabelText">{isDark ? 'Kun' : 'Tun'}</span>
-            </button>
-
-            <button
-              type="button"
               className={`icon-action-btn ${privacyMode ? 'privacy-active' : ''}`}
               id="btnHeaderPrivacyToggle"
               aria-label="Summani yashirish"
@@ -1551,17 +1521,7 @@ export default function AppLayout() {
                 onClick={() => navigate('/app/cabinet')}
                 title="Shaxsiy kabinet"
               >
-                {teacher?.avatar ? (
-                  <img
-                    src={teacher.avatar}
-                    alt={teacher.name}
-                    className="js-teacher-avatar"
-                    width="30"
-                    height="30"
-                  />
-                ) : (
-                  <span className="header-teacher-initials">{teacherInitials}</span>
-                )}
+                <UserAvatar src={teacher?.avatar} name={teacher?.name} size={30} className="js-teacher-avatar" />
                 <div className="header-teacher-meta">
                   <span className="header-teacher-name js-teacher-name">{teacher?.name}</span>
                   <span className="header-teacher-role tabular-nums">
@@ -1788,6 +1748,7 @@ export default function AppLayout() {
 
       {/* Left-Docked Rounded Autonomous AI Agent Workspace */}
       <AIAssistantPanel hideFloatingTrigger sidebarExpanded={sidebarExpanded} />
+      <AiAgentCursor />
     </div>
   );
 }

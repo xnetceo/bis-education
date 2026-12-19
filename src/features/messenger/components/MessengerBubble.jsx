@@ -10,6 +10,7 @@ import {
   RotateCw,
   Trash2,
   X,
+  Loader2,
 } from 'lucide-react';
 import { formatVoiceClock } from '../messengerConstants';
 import {
@@ -361,6 +362,44 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
   const [elapsed, setElapsed] = useState(0);
   const [speedIdx, setSpeedIdx] = useState(0);
   const [audioFailed, setAudioFailed] = useState(false);
+  const sp = extractStoragePath(msg);
+  const rawVoiceSrc = msg.voiceSrc || msg.audioUrl || msg.mediaUrl || '';
+  const canonicalVoiceUrl = resolveAuthenticatedMediaUrl(rawVoiceSrc, sp);
+  const isLocalVoice = isTemporaryLocalUrl(rawVoiceSrc);
+  const [voiceCached, setVoiceCached] = useState(() => Boolean(isLocalVoice || isMine));
+  const [voiceDownloading, setVoiceDownloading] = useState(false);
+  const [voiceLocalBlobUrl, setVoiceLocalBlobUrl] = useState(() =>
+    isLocalVoice ? rawVoiceSrc : ''
+  );
+
+  useEffect(() => {
+    let alive = true;
+    if (isLocalVoice) {
+      setVoiceLocalBlobUrl(rawVoiceSrc);
+      setVoiceCached(true);
+      return () => {
+        alive = false;
+      };
+    }
+    setVoiceLocalBlobUrl('');
+    setVoiceCached(false);
+    if (!canonicalVoiceUrl) {
+      return () => {
+        alive = false;
+      };
+    }
+    getCachedMediaObjectUrl(canonicalVoiceUrl)
+      .then((hit) => {
+        if (!alive || !hit) return;
+        setVoiceLocalBlobUrl(hit.objectUrl);
+        setVoiceCached(true);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [canonicalVoiceUrl, isLocalVoice, rawVoiceSrc]);
+
   const [actualDuration, setActualDuration] = useState(() =>
     Math.max(1, Number(msg.voiceSeconds) || 5)
   );
@@ -440,11 +479,70 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
       return;
     }
 
-    const sp = extractStoragePath(msg);
-    const rawVoiceSrc = msg.voiceSrc || msg.audioUrl || msg.mediaUrl || '';
-    const resolvedSrc = resolveAuthenticatedMediaUrl(rawVoiceSrc, sp);
+    if (voiceDownloading) return;
 
-    if (resolvedSrc || sp) {
+    const activeStoragePath = extractStoragePath(msg);
+    const activeRawVoice = msg.voiceSrc || msg.audioUrl || msg.mediaUrl || '';
+    const resolvedSrc = voiceLocalBlobUrl || resolveAuthenticatedMediaUrl(activeRawVoice, activeStoragePath);
+
+    if ((!voiceCached || audioFailed) && !voiceLocalBlobUrl && (resolvedSrc || activeStoragePath)) {
+      setVoiceDownloading(true);
+      setAudioFailed(false);
+      (async () => {
+        try {
+          let targetUrl = resolvedSrc;
+          if (!targetUrl && activeStoragePath) {
+            targetUrl = await refreshSignedMediaUrl(activeStoragePath, { force: true });
+          }
+          if (!targetUrl) throw new Error('no-url');
+          let dlRes;
+          try {
+            dlRes = await downloadMediaWithProgress(targetUrl);
+          } catch {
+            if (activeStoragePath) {
+              const fresh = await refreshSignedMediaUrl(activeStoragePath, { force: true });
+              if (fresh) dlRes = await downloadMediaWithProgress(fresh);
+            }
+          }
+          if (!dlRes?.objectUrl) throw new Error('download-failed');
+          setVoiceLocalBlobUrl(dlRes.objectUrl);
+          setVoiceCached(true);
+          setVoiceDownloading(false);
+          stopAllPlayback();
+          const audio = new Audio(dlRes.objectUrl);
+          audio.preload = 'auto';
+          audio.playbackRate = playbackRate;
+          audioRef.current = audio;
+          audio.onloadedmetadata = () => {
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+              setActualDuration(Math.max(1, Math.round(audio.duration)));
+            }
+          };
+          audio.ontimeupdate = () => {
+            if (Number.isFinite(audio.currentTime)) setElapsed(audio.currentTime);
+          };
+          audio.onended = () => {
+            stopAllPlayback();
+            setPlaying(false);
+            setElapsed(0);
+          };
+          audio.onerror = () => {
+            stopAllPlayback();
+            setPlaying(false);
+            setAudioFailed(true);
+          };
+          setPlaying(true);
+          setElapsed(0);
+          await audio.play();
+        } catch {
+          setVoiceDownloading(false);
+          setAudioFailed(true);
+        }
+      })();
+      return;
+    }
+
+    if (resolvedSrc || activeStoragePath) {
       const startAudioFromUrl = (srcUrl, allowFallback) => {
         stopAllPlayback();
         const audio = new Audio(srcUrl);
@@ -471,8 +569,8 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
         };
 
         audio.onerror = async () => {
-          if (allowFallback && sp) {
-            const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+          if (allowFallback && activeStoragePath) {
+            const freshUrl = await refreshSignedMediaUrl(activeStoragePath, { force: true });
             if (freshUrl && freshUrl !== srcUrl) {
               startAudioFromUrl(freshUrl, false);
               return;
@@ -486,8 +584,8 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
         setPlaying(true);
         setElapsed(0);
         audio.play().catch(async () => {
-          if (allowFallback && sp) {
-            const freshUrl = await refreshSignedMediaUrl(sp, { force: true });
+          if (allowFallback && activeStoragePath) {
+            const freshUrl = await refreshSignedMediaUrl(activeStoragePath, { force: true });
             if (freshUrl && freshUrl !== srcUrl) {
               startAudioFromUrl(freshUrl, false);
               return;
@@ -503,8 +601,8 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
         startAudioFromUrl(resolvedSrc, true);
         return;
       }
-      if (sp) {
-        refreshSignedMediaUrl(sp, { force: true })
+      if (activeStoragePath) {
+        refreshSignedMediaUrl(activeStoragePath, { force: true })
           .then((fresh) => {
             if (fresh) startAudioFromUrl(fresh, false);
             else setAudioFailed(true);
@@ -555,11 +653,35 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
           type="button"
           onClick={startPlayback}
           className={`tg-voice-play-circle ${isMine ? 'mine' : ''}`}
-          aria-label={audioFailed ? 'Qayta urinish' : playing ? "To'xtatish" : 'Tinglash'}
-          title={audioFailed ? 'Qayta yuklash' : playing ? "To'xtatish" : 'Tinglash'}
+          aria-label={
+            voiceDownloading
+              ? 'Yuklanmoqda'
+              : !voiceCached
+                ? 'Yuklab olish'
+                : audioFailed
+                  ? 'Qayta urinish'
+                  : playing
+                    ? "To'xtatish"
+                    : 'Tinglash'
+          }
+          title={
+            voiceDownloading
+              ? 'Yuklanmoqda...'
+              : !voiceCached
+                ? 'Ovozli xabarni yuklab olish'
+                : audioFailed
+                  ? 'Qayta yuklash'
+                  : playing
+                    ? "To'xtatish"
+                    : 'Tinglash'
+          }
         >
-          {audioFailed ? (
+          {voiceDownloading ? (
+            <Loader2 size={18} className="animate-spin" />
+          ) : audioFailed ? (
             <RotateCw size={17} strokeWidth={2.5} />
+          ) : !voiceCached ? (
+            <Download size={18} strokeWidth={2.4} />
           ) : playing ? (
             <Pause size={18} strokeWidth={2.6} />
           ) : (
@@ -661,7 +783,7 @@ function getNormalizedReactions(msg) {
 /**
  * Bitta chat xabari qatori (.chat-msg-row + .chat-bubble-card)
  */
-export default function MessengerBubble({
+function MessengerBubbleImpl({
   idx,
   msg,
   prevDate,
@@ -736,6 +858,8 @@ export default function MessengerBubble({
   // Reset refresh state & hydrate from Browser Cache API on mount/change
   useEffect(() => {
     let alive = true;
+    setCachedObjectUrl('');
+    setIsCachedLocally(Boolean(isMine || isLocalData));
     setRefreshedMediaUrl('');
     setImgBroken(false);
     refreshAttemptedRef.current = false;
@@ -1069,29 +1193,48 @@ export default function MessengerBubble({
                   )}
                 </div>
               ) : isPhotoReady ? (
-                <img
-                  src={resolvedPhotoSrc}
-                  alt={msg.photoTitle || 'Foto'}
-                  onError={async () => {
-                    const fresh = await tryRefreshExpiredMedia();
-                    if (!fresh) setImgBroken(true);
-                  }}
-                  className={`chat-photo-msg ${
-                    msg.isUploading ? 'scale-[1.02] blur-[3px] brightness-75' : ''
-                  }`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (msg.isUploading) return;
-                    onOpenImage(msg.photoTitle || 'Rasm', resolvedPhotoSrc);
-                  }}
-                />
+                <div className="relative group">
+                  <img
+                    src={resolvedPhotoSrc}
+                    alt={msg.photoTitle || 'Foto'}
+                    onError={async () => {
+                      const fresh = await tryRefreshExpiredMedia();
+                      if (!fresh) setImgBroken(true);
+                    }}
+                    className={`chat-photo-msg cursor-pointer ${
+                      msg.isUploading ? 'scale-[1.02] blur-[3px] brightness-75' : ''
+                    }`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (msg.isUploading) return;
+                      onOpenImage(msg.photoTitle || 'Rasm', resolvedPhotoSrc);
+                    }}
+                  />
+                  {!msg.isUploading && (
+                    <button
+                      type="button"
+                      title="Rasmni yuklab olish"
+                      aria-label="Rasmni yuklab olish"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startLazyMediaDownload(resolvedPhotoSrc, {
+                          saveToDevice: true,
+                          fileName: msg.photoTitle || 'rasm.jpg',
+                        });
+                      }}
+                      className="absolute left-2 top-2 inline-flex h-8 w-8 items-center justify-center rounded-full bg-slate-950/65 text-white opacity-90 hover:opacity-100 transition cursor-pointer"
+                    >
+                      <Download size={14} strokeWidth={2.2} />
+                    </button>
+                  )}
+                </div>
               ) : (
                 <div
                   className="relative flex h-52 w-64 cursor-pointer items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950"
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!downloadState.active) {
-                      startLazyMediaDownload(msg.photoUrl);
+                      startLazyMediaDownload(resolvedPhotoSrc || msg.photoUrl);
                     }
                   }}
                 >
@@ -1105,14 +1248,14 @@ export default function MessengerBubble({
                       progress={downloadState.progress}
                       failed={downloadState.failed}
                       onCancel={cancelActiveDownload}
-                      onRetry={() => startLazyMediaDownload(msg.photoUrl)}
+                      onRetry={() => startLazyMediaDownload(resolvedPhotoSrc || msg.photoUrl)}
                     />
                   ) : (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        startLazyMediaDownload(msg.photoUrl);
+                        startLazyMediaDownload(resolvedPhotoSrc || msg.photoUrl);
                       }}
                       title="Rasmni yuklab olish"
                       aria-label="Rasmni yuklab olish"
@@ -1167,7 +1310,7 @@ export default function MessengerBubble({
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!downloadState.active) {
-                      startLazyMediaDownload(msg.videoUrl);
+                      startLazyMediaDownload(resolvedVideoSrc || msg.videoUrl);
                     }
                   }}
                 >
@@ -1177,14 +1320,14 @@ export default function MessengerBubble({
                       progress={downloadState.progress}
                       failed={downloadState.failed}
                       onCancel={cancelActiveDownload}
-                      onRetry={() => startLazyMediaDownload(msg.videoUrl)}
+                      onRetry={() => startLazyMediaDownload(resolvedVideoSrc || msg.videoUrl)}
                     />
                   ) : (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        startLazyMediaDownload(msg.videoUrl);
+                        startLazyMediaDownload(resolvedVideoSrc || msg.videoUrl);
                       }}
                       title="Videoni yuklab olish"
                       aria-label="Videoni yuklab olish"
@@ -1367,28 +1510,34 @@ export default function MessengerBubble({
                         title={reactorNames || r.emoji}
                       >
                         <span className="react-emoji">{r.emoji}</span>
-                        {isGroupChat ? (
-                          <span className="text-[11px] font-bold tabular-nums leading-none px-0.5">
-                            {r.users.length}
+                        {r.users.length <= 3 ? (
+                          <span className="react-avatars-stack">
+                            {r.users.map((u, uIdx) => (
+                              <SafeChatAvatar
+                                key={`${u.id || uIdx}`}
+                                src={u.avatar}
+                                name={u.name || 'F'}
+                                className="react-avatar"
+                                textSizeClass="text-[9px]"
+                              />
+                            ))}
                           </span>
                         ) : (
                           <>
                             <span className="react-avatars-stack">
-                              {r.users.slice(0, 3).map((u, uIdx) => (
+                              {r.users.slice(0, 2).map((u, uIdx) => (
                                 <SafeChatAvatar
                                   key={`${u.id || uIdx}`}
                                   src={u.avatar}
-                                  name={u.name || 'U'}
+                                  name={u.name || 'F'}
                                   className="react-avatar"
                                   textSizeClass="text-[9px]"
                                 />
                               ))}
                             </span>
-                            {r.users.length > 1 && (
-                              <span className="text-[11px] font-bold tabular-nums opacity-85">
-                                {r.users.length}
-                              </span>
-                            )}
+                            <span className="text-[11px] font-bold tabular-nums leading-none px-0.5">
+                              {r.users.length}
+                            </span>
                           </>
                         )}
                       </button>
@@ -1428,3 +1577,6 @@ export default function MessengerBubble({
     </>
   );
 }
+
+const MessengerBubble = React.memo(MessengerBubbleImpl);
+export default MessengerBubble;

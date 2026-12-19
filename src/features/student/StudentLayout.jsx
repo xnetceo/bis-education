@@ -22,6 +22,7 @@ import {
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { socketService } from '../../services/socket';
 import { FloatingDock } from './components/StudentPrimitives';
 import '../../styles/student-app.css';
 
@@ -92,6 +93,42 @@ export default function StudentLayout() {
   const { isDark } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const [refreshTick, setRefreshTick] = React.useState(0);
+
+  React.useEffect(() => {
+    socketService.connect().catch(() => {});
+    let timer = null;
+    const unsub = socketService.onPlatformEvent((evt) => {
+      if (!evt?.type) return;
+      if (
+        evt.type === 'data:changed' ||
+        evt.type === 'homework:submitted' ||
+        evt.type === 'student.red_list.updated' ||
+        evt.type === 'student.shop.order_created' ||
+        evt.type === 'support:booked' ||
+        evt.type === 'library:updated' ||
+        evt.type === 'lesson:live_changed' ||
+        evt.type === 'lesson:auto_started' ||
+        evt.type === 'lesson:auto_ended'
+      ) {
+        if (evt.type === 'data:changed' && evt.payload?.domain === 'messages') return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          setRefreshTick((t) => t + 1);
+          try {
+            window.dispatchEvent(new CustomEvent('bis:data-changed', { detail: evt.payload || { domain: 'all' } }));
+          } catch {
+            // ignore
+          }
+        }, 300);
+      }
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub?.();
+    };
+  }, []);
 
   const handleLogout = async () => {
     await logout();
@@ -303,7 +340,7 @@ export default function StudentLayout() {
               : 'max-w-5xl px-4 lg:px-8 py-6 lg:py-8 pb-28 lg:pb-10'
           }`}
         >
-          <Outlet />
+          <Outlet context={{ refreshTick }} />
         </main>
       </div>
 
