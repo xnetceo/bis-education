@@ -329,7 +329,7 @@ async function notifyBranchReceptionOnNewLead(params: {
         'POST',
         'notifications',
         {
-          notification_id: crypto.randomUUID(),
+          id: crypto.randomUUID(),
           user_id: uid,
           type: 'lead_new',
           title,
@@ -784,7 +784,6 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       }
 
       // Send Uzbek confirmation via official Telegram Bot API
-      const botToken = strVal(channel.access_token);
       if (botToken && chatId) {
         const replyText =
           text === '/start'
@@ -1175,6 +1174,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const updates = Array.isArray(updJson.result) ? updJson.result : [];
       let imported = 0;
       for (const u of updates) {
+        const handled = await processParentTelegramUpdate({
+          botToken: token,
+          channelId: strVal(ch.id),
+          branchName: firstNonEmpty(ch.branch_name, 'Asosiy filial'),
+          update: u,
+        }).catch(() => false);
+        if (handled) {
+          imported += 1;
+          continue;
+        }
         const msg = u.message || u.edited_message;
         if (!msg || !msg.from) continue;
         const chatId = strVal(msg.chat?.id || msg.from?.id);
@@ -1425,8 +1434,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
             return false;
           }
           if (q) {
+            const qDigits = digitsOnly(q);
             const hay = `${strVal(r.full_name)} ${strVal(r.phone)} ${strVal(r.username)} ${strVal(r.interested_course)} ${strVal(r.source_detail)} ${strVal(r.last_answer)}`.toLowerCase();
-            if (!hay.includes(q)) return false;
+            const phoneDigits = digitsOnly(`${strVal(r.phone)} ${strVal(r.phone_normalized)}`);
+            const matchedText = hay.includes(q);
+            const matchedPhone = qDigits.length >= 3 && phoneDigits.includes(qDigits);
+            if (!matchedText && !matchedPhone) return false;
           }
           return true;
         })
@@ -1731,7 +1744,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
           'POST',
           'notifications',
           {
-            notification_id: crypto.randomUUID(),
+            id: crypto.randomUUID(),
             user_id: teacherId,
             group_id: groupId,
             type: 'trial_scheduled',
@@ -1776,7 +1789,8 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const allUsers = await sbOptionalGet('users?select=user_id,display_code,role');
       const existingCodes = allUsers.map((u) => strVal(u.display_code)).filter(Boolean);
-      const studentCode = nextRoleDisplayCode('student', existingCodes, allUsers.length);
+      const studentCount = allUsers.filter((u) => strVal(u.role).toLowerCase() === 'student').length;
+      const studentCode = nextRoleDisplayCode('student', existingCodes, studentCount);
       const tempPassword = generateStrongTempPassword(8);
       const passwordHash = await hashPasswordBcrypt(tempPassword);
       const studentId = crypto.randomUUID();
@@ -1805,18 +1819,21 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const groupId = nullIfEmpty(body.groupId);
       if (groupId) {
-        await sbRest(
+        const enrRes = await sbRest(
           'POST',
           'group_enrollments',
           {
             enrollment_id: crypto.randomUUID(),
             group_id: groupId,
             student_id: studentId,
-            payment_status: 'unpaid',
+            payment_status: 'debtor',
             enrolled_at: nowIso,
           },
           'return=minimal'
-        ).catch(() => {});
+        );
+        if (!enrRes.ok) {
+          console.warn('[convert-student] enrollment insert failed:', enrRes.status, enrRes.errorText);
+        }
       }
 
       await sbRest(
@@ -1875,6 +1892,176 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
     } catch (err: any) {
       console.error('[POST /api/reception/leads/:id/convert-student]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "O'quvchiga aylantirishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // 6. UNIFIED CALLER LOOKUP (last digits or full phone or name across ALL tables)
+  //    + Save Additional Phone Number to Student Profile
+  // ============================================================================
+  app.get('/api/reception/caller-lookup', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const rawQ = strVal(req.query.q).trim();
+      if (rawQ.length < 2) {
+        return res.json({ ok: true, query: rawQ, leads: [], students: [], trials: [] });
+      }
+      const qLow = rawQ.toLowerCase();
+      const qDigits = digitsOnly(rawQ);
+      const matchPhoneOrName = (name: string, phones: string[]) => {
+        if (name && name.toLowerCase().includes(qLow)) return true;
+        if (qDigits.length >= 3) {
+          return phones.some((p) => {
+            const pd = digitsOnly(p);
+            return pd && pd.includes(qDigits);
+          });
+        }
+        return phones.some((p) => strVal(p).toLowerCase().includes(qLow));
+      };
+
+      const [leadsRows, usersRows, contactsRows, enrollRows, groupsRows, trialsRows] = await Promise.all([
+        sbOptionalGet('leads?select=*&order=updated_at.desc&limit=500'),
+        sbOptionalGet('users?role=eq.student&select=user_id,display_code,full_name,phone,is_active,created_at'),
+        sbOptionalGet('student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone,guardian_phone,extra_phones,parent_telegram,parent_telegram_chat_id'),
+        sbOptionalGet('group_enrollments?select=student_id,group_id,status_tag,debt_amount_som,paid_until_date,last_payment_date,enrolled_at,left_at'),
+        sbOptionalGet('groups?select=group_id,group_code,level'),
+        sbOptionalGet('trial_lessons?select=id,student_name,student_phone,parent_name,parent_phone,trial_date,trial_time,status,group_id&order=trial_date.desc&limit=200'),
+      ]);
+
+      const groupMap = new Map(groupsRows.map((g) => [strVal(g.group_id), g]));
+      const contactMap = new Map(contactsRows.map((c) => [strVal(c.student_id), c]));
+      const enrByStu = new Map<string, any[]>();
+      for (const e of enrollRows) {
+        const sid = strVal(e.student_id);
+        const list = enrByStu.get(sid) || [];
+        list.push(e);
+        enrByStu.set(sid, list);
+      }
+
+      const matchedLeads = leadsRows
+        .filter((l) =>
+          matchPhoneOrName(strVal(l.full_name), [strVal(l.phone), strVal(l.phone_normalized)])
+        )
+        .slice(0, 20)
+        .map(formatLeadForClient);
+
+      const matchedStudents = usersRows
+        .filter((u) => {
+          const sid = strVal(u.user_id);
+          const c = contactMap.get(sid) || {};
+          const extras = Array.isArray(c.extra_phones)
+            ? c.extra_phones.map((p: any) => (typeof p === 'string' ? p : strVal(p?.phone)))
+            : [];
+          return matchPhoneOrName(strVal(u.full_name) + ' ' + strVal(c.father_name) + ' ' + strVal(c.mother_name), [
+            strVal(u.phone),
+            strVal(u.display_code),
+            strVal(c.father_phone),
+            strVal(c.mother_phone),
+            strVal(c.guardian_phone),
+            ...extras,
+          ]);
+        })
+        .slice(0, 20)
+        .map((u) => {
+          const sid = strVal(u.user_id);
+          const c = contactMap.get(sid) || {};
+          const enrs = enrByStu.get(sid) || [];
+          const activeEnr = enrs.find((e) => !['black_list', 'dropped', 'archived'].includes(strVal(e.status_tag).toLowerCase())) || enrs[0] || null;
+          const grp = activeEnr ? groupMap.get(strVal(activeEnr.group_id)) : null;
+          const extras = Array.isArray(c.extra_phones)
+            ? c.extra_phones.map((p: any) => (typeof p === 'string' ? { phone: p, label: "Qo'shimcha" } : p))
+            : [];
+          const isFormer =
+            u.is_active === false ||
+            (enrs.length > 0 && enrs.every((e) => ['black_list', 'dropped', 'archived'].includes(strVal(e.status_tag).toLowerCase())));
+          return {
+            studentId: sid,
+            displayCode: strVal(u.display_code),
+            fullName: stripRoleParentheses(strVal(u.full_name)) || "O'quvchi",
+            phone: strVal(u.phone).startsWith('no-phone:') ? '' : strVal(u.phone),
+            isFormer,
+            statusLabel: isFormer ? "Oldin o'qigan (sobiq)" : "Hozir o'qiyapti",
+            groupCode: strVal(grp?.group_code || 'Guruhsiz'),
+            debtSom: numVal(activeEnr?.debt_amount_som, 0),
+            paidUntilDate: strVal(activeEnr?.paid_until_date).slice(0, 10),
+            joinedAt: firstNonEmpty(activeEnr?.enrolled_at, u.created_at),
+            extraPhones: extras,
+            hasTelegram: Boolean(strVal(c.parent_telegram_chat_id)),
+          };
+        });
+
+      const matchedTrials = trialsRows
+        .filter((t) =>
+          matchPhoneOrName(`${strVal(t.student_name)} ${strVal(t.parent_name)}`, [
+            strVal(t.student_phone),
+            strVal(t.parent_phone),
+          ])
+        )
+        .slice(0, 15)
+        .map((t) => ({
+          id: strVal(t.id),
+          studentName: strVal(t.student_name),
+          phone: firstNonEmpty(t.student_phone, t.parent_phone),
+          trialDate: strVal(t.trial_date),
+          trialTime: strVal(t.trial_time),
+          status: strVal(t.status),
+          groupCode: strVal(groupMap.get(strVal(t.group_id))?.group_code || '—'),
+        }));
+
+      return res.json({
+        ok: true,
+        query: rawQ,
+        leads: matchedLeads,
+        students: matchedStudents,
+        trials: matchedTrials,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Qidirishda xatolik.' });
+    }
+  });
+
+  app.post('/api/reception/students/:id/extra-phone', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const studentId = strVal(req.params.id);
+      const phone = strVal(req.body?.phone).trim();
+      const label = firstNonEmpty(req.body?.label, "Qo'shimcha raqam").slice(0, 60);
+      if (!phone || digitsOnly(phone).length < 7) {
+        return res.status(400).json({ ok: false, error: "To'g'ri telefon raqamini kiriting." });
+      }
+      const rows = await sbOptionalGet(
+        `student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      if (rows[0]) {
+        const extras = Array.isArray(rows[0].extra_phones) ? [...rows[0].extra_phones] : [];
+        const d = digitsOnly(phone).slice(-9);
+        if (!extras.some((p: any) => digitsOnly(typeof p === 'string' ? p : strVal(p?.phone)).slice(-9) === d)) {
+          extras.push({ phone, label, addedAt: new Date().toISOString() });
+        }
+        await sbRest(
+          'PATCH',
+          `student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}`,
+          { extra_phones: extras, updated_at: new Date().toISOString() },
+          'return=minimal'
+        );
+      } else {
+        await sbRest(
+          'POST',
+          'student_parent_contacts',
+          {
+            student_id: studentId,
+            extra_phones: [{ phone, label, addedAt: new Date().toISOString() }],
+          },
+          'return=minimal'
+        );
+      }
+      broadcastDataChanged('students', { action: 'extra_phone_added', studentId });
+      return res.json({ ok: true, message: "Qo'shimcha raqam saqlandi." });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Qo'shimcha raqam saqlanmadi." });
     }
   });
 }

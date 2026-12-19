@@ -1754,9 +1754,11 @@ export function PlatformProvider({ children }) {
               Boolean(m.isOptimistic);
             if (!isLocalOnly && idStr && !incomingIds.has(idStr)) {
               const mTs = Date.parse(String(m.createdAt || ''));
+              const isVeryFresh = Number.isFinite(mTs) && Date.now() - mTs < 15000;
               const withinWindow =
-                rows.length < 50 ||
-                (Number.isFinite(mTs) && Number.isFinite(minIncomingMs) && mTs >= minIncomingMs);
+                !isVeryFresh &&
+                (rows.length < 50 ||
+                  (Number.isFinite(mTs) && Number.isFinite(minIncomingMs) && mTs >= minIncomingMs));
               if (withinWindow) {
                 changed = true;
                 continue;
@@ -1796,7 +1798,7 @@ export function PlatformProvider({ children }) {
       }
     };
 
-    timerId = setTimeout(syncActiveChatDelta, getPollIntervalMs());
+    void syncActiveChatDelta();
     return () => {
       cancelled = true;
       if (timerId) clearTimeout(timerId);
@@ -3920,6 +3922,7 @@ export function PlatformProvider({ children }) {
               ? { voicePeaks: msg.voicePeaks }
               : {}),
             replyToId: msg.replyTo?.id || '',
+            ...(msg.forwardedFrom ? { forwardedFrom: msg.forwardedFrom } : {}),
             clientMsgId: tempId,
           }),
         });
@@ -4118,7 +4121,7 @@ export function PlatformProvider({ children }) {
         },
       }));
 
-      if (target.id && !String(target.id).startsWith('tmp-')) {
+      if (target.id && !String(target.id).startsWith('tmp-') && !target.isOptimistic && target.status !== 'sending') {
         try {
           const res = await teacherFetch(
             `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(target.id)}`,
@@ -4219,7 +4222,7 @@ export function PlatformProvider({ children }) {
       let failed = false;
       let effectiveScopeUsed = normalizedScope;
       for (const item of toDelete) {
-        if (item?.id && !String(item.id).startsWith('tmp-')) {
+        if (item?.id && !String(item.id).startsWith('tmp-') && !item.isOptimistic && item.status !== 'sending') {
           try {
             const res = await teacherFetch(
               `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(item.id)}?scope=${encodeURIComponent(normalizedScope)}`,
@@ -4297,13 +4300,14 @@ export function PlatformProvider({ children }) {
         return { ...prev, [chatId]: list };
       });
 
-      if (msgIdStr.startsWith('tmp-')) {
+      if (msgIdStr.startsWith('tmp-') || targetMsg.isOptimistic || targetMsg.status === 'sending') {
         // Queue reaction until server confirms the saved message ID
         pendingTmpReactionsRef.current.set(msgIdStr, { chatId, emoji, kind });
         return;
       }
 
       if (msgIdStr && !msgIdStr.startsWith('ai-')) {
+        const previousReactions = targetMsg.reactions;
         try {
           const res = await teacherFetch(
             `/api/chat/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgIdStr)}/reactions`,
@@ -4317,7 +4321,12 @@ export function PlatformProvider({ children }) {
           // Ignore stale out-of-order response if user already tapped another emoji
           if (reactionSeqRef.current.get(msgIdStr) !== seq) return;
           if (!res.ok || d?.ok === false) {
-            setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
+            setChatHistory((prev) => ({
+              ...prev,
+              [chatId]: (prev[chatId] || []).map((m) =>
+                String(m.id) === msgIdStr ? { ...m, reactions: previousReactions } : m
+              ),
+            }));
             showToast(
               humanizeApiError(d?.error || d?.message, "Reaksiya saqlanmadi, qayta urinib ko'ring"),
               'error'
@@ -4334,7 +4343,12 @@ export function PlatformProvider({ children }) {
           }
         } catch {
           if (reactionSeqRef.current.get(msgIdStr) !== seq) return;
-          setChatHistory((prev) => ({ ...prev, [chatId]: prevList }));
+          setChatHistory((prev) => ({
+            ...prev,
+            [chatId]: (prev[chatId] || []).map((m) =>
+              String(m.id) === msgIdStr ? { ...m, reactions: previousReactions } : m
+            ),
+          }));
           showToast("Reaksiya saqlanmadi, qayta urinib ko'ring", 'error');
         }
       }
@@ -4359,11 +4373,14 @@ export function PlatformProvider({ children }) {
       if (unreadIncomingIds.length === 0) return;
       unreadIncomingIds.forEach((id) => markedReadIdsRef.current.add(id));
       try {
-        await teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/read`, {
+        const res = await teacherFetch(`/api/chat/${encodeURIComponent(chatId)}/read`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ messageIds: unreadIncomingIds }),
         });
+        if (!res.ok) {
+          unreadIncomingIds.forEach((id) => markedReadIdsRef.current.delete(id));
+        }
       } catch {
         unreadIncomingIds.forEach((id) => markedReadIdsRef.current.delete(id));
       }

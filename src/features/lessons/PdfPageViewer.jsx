@@ -148,6 +148,7 @@ export default function PdfPageViewer({
   const pdfDocRef = useRef(null);
   const activeLoadingTaskRef = useRef(null);
   const activeLoadAbortRef = useRef(null);
+  const bgCacheAbortRef = useRef(null);
   const renderTaskRef = useRef([]);
   const pageTextCacheRef = useRef({});
   const serverFallbackTriedRef = useRef(false);

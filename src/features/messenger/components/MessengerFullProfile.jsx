@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
@@ -46,6 +46,24 @@ export default function MessengerFullProfile({
   const [playingVoiceIdx, setPlayingVoiceIdx] = useState(-1);
   const voiceAudioRef = useRef(null);
   const groupPhotoInputRef = useRef(null);
+
+  useEffect(() => {
+    setActiveTab(isGroup ? 'members' : 'media');
+    setPlayingVoiceIdx(-1);
+    if (voiceAudioRef.current) {
+      voiceAudioRef.current.pause();
+      voiceAudioRef.current = null;
+    }
+  }, [chat?.id, isGroup]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceAudioRef.current) {
+        voiceAudioRef.current.pause();
+        voiceAudioRef.current = null;
+      }
+    };
+  }, []);
 
   if (!chat) return null;
 

@@ -19,6 +19,7 @@ export type SmsType =
   | 'absence_alert'
   | 'tuition_reminder'
   | 'support_booking'
+  | 'trial_invite'
   | 'custom';
 
 export type SmsDeliveryStatus = 'sent' | 'queued' | 'simulated_queued' | 'failed';
@@ -188,6 +189,8 @@ export function buildSmsTemplate(
       return `Assalomu alaykum! Blue o'quv markazi: ${strVal(vars.studentName) || "O'quvchi"} (${strVal(vars.groupCode) || ''}) uchun oylik to'lov eslatmasi${vars.amountUzs ? `: ${vars.amountUzs} so'm` : ''}.`;
     case 'support_booking':
       return `Blue Support: ${strVal(vars.studentName) || "O'quvchi"} uchun qo'shimcha dars belgilandi. Sana: ${strVal(vars.date)} ${strVal(vars.time)}, Xona: ${strVal(vars.room) || 'Support xona'}${vars.topic ? `, Mavzu: ${strVal(vars.topic)}` : ''}.`;
+    case 'trial_invite':
+      return `Blue: ${strVal(vars.studentName) || "Hurmatli mijoz"}, siz sinov darsiga taklif etildingiz. Sana: ${strVal(vars.date)} ${strVal(vars.time)}${vars.groupCode ? `, Guruh: ${strVal(vars.groupCode)}` : ''}.`;
     case 'custom':
     default:
       return strVal(vars.customMessage);

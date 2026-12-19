@@ -132,7 +132,7 @@ export function resolveNonGeminiProviderChain(
       provider: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       apiKey: openaiKey,
-      models: ['gpt-6-luna', 'gpt-4o-mini'],
+      models: [String(process.env.OPENAI_MODEL || 'gpt-4o-mini').trim(), 'gpt-4o'],
     });
   }
   if (nvidiaKey) {
@@ -271,7 +271,7 @@ async function runVisionOcrOnPageBuffer(params: {
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          model: 'nvidia/nemotron-3.5-parse',
+          model: String(process.env.NVIDIA_PARSE_MODEL || 'nvidia/nemotron-parse').trim(),
           messages: [
             {
               role: 'user',
@@ -314,7 +314,7 @@ async function runVisionOcrOnPageBuffer(params: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'gpt-6-luna',
+          model: String(process.env.OPENAI_VISION_MODEL || 'gpt-4o-mini').trim(),
           messages: [
             {
               role: 'user',

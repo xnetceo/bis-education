@@ -35,7 +35,7 @@ class AppErrorBoundary extends React.Component {
 
   handleGoHome = () => {
     this.setState({ hasError: false, errorMessage: '' });
-    window.location.href = '/app/home';
+    window.location.href = '/';
   };
 
   render() {

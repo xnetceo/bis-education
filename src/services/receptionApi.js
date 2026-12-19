@@ -301,6 +301,10 @@ export const receptionApi = {
     return request(`/api/reception/ai/history${qs}`);
   },
 
+  getAiSessions() {
+    return request('/api/reception/ai/sessions');
+  },
+
   executeActionCard(endpoint, method, payload) {
     return request(endpoint, {
       method: method || 'POST',
@@ -421,6 +425,61 @@ export const receptionApi = {
 
   convertLeadToStudent(id, payload = {}) {
     return request(`/api/reception/leads/${encodeURIComponent(id)}/convert-student`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  lookupCaller(q) {
+    return request(`/api/reception/caller-lookup?q=${encodeURIComponent(q)}`);
+  },
+
+  addStudentExtraPhone(studentId, payload) {
+    return request(`/api/reception/students/${encodeURIComponent(studentId)}/extra-phone`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPaymentSettings() {
+    return request('/api/reception/payment-settings');
+  },
+
+  savePaymentSettings(payload) {
+    return request('/api/reception/payment-settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPaymentReceipts(status = 'all') {
+    return request(`/api/reception/payment-receipts?status=${encodeURIComponent(status)}`);
+  },
+
+  decidePaymentReceipt(id, payload) {
+    return request(`/api/reception/payment-receipts/${encodeURIComponent(id)}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getParentChangeRequests() {
+    return request('/api/reception/parent-change-requests');
+  },
+
+  updateParentChangeRequest(id, payload) {
+    return request(`/api/reception/parent-change-requests/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getUserActivity() {
+    return request('/api/admin/user-activity');
+  },
+
+  linkStudentParentBot(studentId, payload) {
+    return request(`/api/reception/students/${encodeURIComponent(studentId)}/link-parent-bot`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });

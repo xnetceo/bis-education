@@ -30,6 +30,7 @@ import {
   sbRest,
   strVal,
 } from './supabaseFallbackHelpers.ts';
+import { signLocalUploadUrl } from './uploadValidation.ts';
 import { sendTelegramBotMessage } from './smsService.ts';
 import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { getPgPool } from './pgFallback.ts';
@@ -116,7 +117,7 @@ async function downloadTelegramFile(
     const fileName = `receipt_${Date.now()}_${crypto.randomUUID().slice(0, 8)}${safeExt}`;
     fs.writeFileSync(path.join(UPLOADS_DIR, fileName), buf);
     return {
-      localUrl: `/uploads/${fileName}`,
+      localUrl: signLocalUploadUrl(fileName, 30 * 24 * 3600),
       storagePath: `uploads/${fileName}`,
     };
   } catch {
@@ -653,11 +654,41 @@ export async function processParentTelegramUpdate(params: {
     const low = sess.active_student_id < teacherId ? sess.active_student_id : teacherId;
     const high = sess.active_student_id < teacherId ? teacherId : sess.active_student_id;
     const chatKey = `${low}:${high}`;
+    let convId: string | null = null;
+    try {
+      const existingConv = await sbOptionalGet(
+        `direct_conversations?user_low_id=eq.${encodeURIComponent(low)}&user_high_id=eq.${encodeURIComponent(high)}&select=conversation_id&limit=1`
+      );
+      convId = strVal(existingConv[0]?.conversation_id) || null;
+      if (!convId) {
+        const newConvId = crypto.randomUUID();
+        const convIns = await sbRest<any[]>(
+          'POST',
+          'direct_conversations',
+          {
+            conversation_id: newConvId,
+            user_low_id: low,
+            user_high_id: high,
+            last_message_at: new Date().toISOString(),
+          },
+          'return=representation'
+        );
+        if (convIns.ok) convId = strVal(convIns.data?.[0]?.conversation_id || newConvId);
+      } else {
+        await sbRest(
+          'PATCH',
+          `direct_conversations?conversation_id=eq.${encodeURIComponent(convId)}`,
+          { last_message_at: new Date().toISOString() },
+          'return=minimal'
+        ).catch(() => {});
+      }
+    } catch {}
     const prefixedText = `[TG Ota-ona • ${sess.parent_name || senderName}]: ${text}`;
     const ins = await sbRest<any[]>(
       'POST',
       'direct_messages',
       {
+        conversation_id: convId,
         sender_user_id: sess.active_student_id,
         recipient_user_id: teacherId,
         chat_key: chatKey,
@@ -674,6 +705,12 @@ export async function processParentTelegramUpdate(params: {
     );
     const row = Array.isArray(ins.data) ? ins.data[0] : ins.data;
     const nowParts = getTashkentTimeMeta();
+    const staffUsers = await sbOptionalGet('users?is_active=neq.false&select=user_id,role');
+    const monitorIds = staffUsers
+      .filter((u) => ['reception', 'admin', 'director', 'owner'].includes(strVal(u.role).toLowerCase()))
+      .map((u) => strVal(u.user_id))
+      .filter((id) => isUUID(id));
+    const wsTargets = Array.from(new Set([teacherId, ...monitorIds]));
     broadcastWsEvent(
       'chat:message',
       {
@@ -701,9 +738,18 @@ export async function processParentTelegramUpdate(params: {
           createdAt: new Date().toISOString(),
         },
       },
-      [teacherId]
+      wsTargets
     );
-    await sendMenuMessage(botToken, chatId, "✅ Xabaringiz ustozga yuborildi! Ustoz javob yozsa, shu botga keladi.");
+    await notifyStaffUsers({
+      studentId: child?.studentId || sess.active_student_id,
+      groupId: child?.group?.id || null,
+      teacherIds: [teacherId],
+      type: 'telegram_parent_msg',
+      title: `Ota-ona (TG): ${child?.fullName || senderName}`,
+      body: text.slice(0, 240),
+      actionUrl: `/app/messages?chat=${encodeURIComponent(child?.displayCode || sess.active_student_id)}&tab=direct`,
+    });
+    await sendMenuMessage(botToken, chatId, "✅ Xabaringiz ustoz va nazorat bo'limiga yuborildi! Javob shu botga keladi.");
     return true;
   }
 
@@ -751,6 +797,10 @@ export async function processParentTelegramUpdate(params: {
       await sendMenuMessage(botToken, chatId, "O'quvchi ma'lumotlari topilmadi.");
       return true;
     }
+    const dueDay = Number(c.paymentSettings?.monthly_due_day || 5);
+    const dueText = c.paidUntilDate
+      ? `To'lov amal qilish muddati: ${c.paidUntilDate}`
+      : `Oylik to'lov sanasi: har oyning ${dueDay}-kuni`;
     const report = [
       `📊 ${c.fullName}${c.group ? ` (${c.group.code})` : ''}`,
       `⭐️ Reyting: ${c.ratingPct}%`,
@@ -760,6 +810,7 @@ export async function processParentTelegramUpdate(params: {
       c.weakTopic ? `⚠️ Oqsoqlanayotgan mavzu: ${c.weakTopic}` : '',
       c.weakWords.length > 0 ? `🔍 Qayta ko'rish kerak so'zlar: ${c.weakWords.join(', ')}` : '',
       `💰 Qarzdorlik: ${c.debtSom > 0 ? `${c.debtSom.toLocaleString('uz-UZ')} so'm` : "Yo'q (to'langan)"}`,
+      `🗓 ${dueText}`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -801,10 +852,15 @@ export async function processParentTelegramUpdate(params: {
     const cardText = card
       ? `💳 Markaz kartasi:\n${card}\n${holder ? `👤 ${holder}\n` : ''}${bank ? `🏦 ${bank}\n` : ''}`
       : "⚠️ Markaz kartasi hali Reception tomonidan kiritilmagan.";
+    const dueDay = Number(s?.monthly_due_day || 5);
+    const dueInfo = c?.paidUntilDate
+      ? `Amal qilish muddati: ${c.paidUntilDate}`
+      : `Oylik to'lov sanasi: har oyning ${dueDay}-kuni`;
     const info = [
       `💰 To'lov — ${c?.fullName || ''}`,
       monthly > 0 ? `Oylik to'lov: ${monthly.toLocaleString('uz-UZ')} so'm` : '',
       c?.debtSom ? `Qarzdorlik: ${c.debtSom.toLocaleString('uz-UZ')} so'm` : '',
+      dueInfo,
       '',
       cardText,
       instr,
@@ -929,11 +985,14 @@ export async function relayTeacherReplyToParentTelegram(params: {
 }
 
 let pollingTimer: NodeJS.Timeout | null = null;
+let isPollingBusy = false;
 const lastUpdateOffsetByChannel = new Map<string, number>();
 
 export function startTelegramBotPollingLoop(): void {
   if (pollingTimer) return;
   pollingTimer = setInterval(async () => {
+    if (isPollingBusy) return;
+    isPollingBusy = true;
     try {
       const channels = await sbOptionalGet(
         'lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id,branch_name,access_token'
@@ -965,6 +1024,9 @@ export function startTelegramBotPollingLoop(): void {
       }
     } catch {
       // silent retry on next tick
+    } finally {
+      isPollingBusy = false;
     }
   }, 5000);
 }
+

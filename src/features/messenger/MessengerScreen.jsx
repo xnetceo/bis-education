@@ -30,7 +30,6 @@ import {
   Smile,
   GraduationCap,
   Trash2,
-import {
   Undo2,
   X,
 } from 'lucide-react';
@@ -63,6 +62,7 @@ import {
   loadChatSettings,
   saveChatSettings,
 } from './messengerConstants';
+import { formatGroupPresenceLabel } from './messengerUtils';
 import { getNowTimeStr } from '../../shared/utils/format';
 
 const BIS_AI_STAFF_ENTRY = {
@@ -178,8 +178,11 @@ function buildChatDirectory({
       online: true,
       memberCount: rosterCount,
       onlineCount,
+      roster: combinedRoster,
       rosterList: combinedRoster,
-      lastSeen: `${rosterCount} ta a'zo, ${onlineCount} tasi onlayn`,
+      room: g.room || '',
+      time: g.time || '',
+      lastSeen: formatGroupPresenceLabel(rosterCount, onlineCount),
       unreadCount: meta.unreadCount ?? 0,
       lastMessageTime: meta.lastMessageTime || 0,
       lastText:
@@ -207,9 +210,11 @@ function buildChatDirectory({
       title: st.name,
       sub: [st.group || st.groupId, st.level].filter(Boolean).join(' • ') || "O'quvchi",
       avatar: st.avatar,
-      phone: st.phone || '+998 90 123 45 67',
+      phone: st.phone || '',
       telegram:
-        st.telegram || `@${st.name.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 14)}`,
+        st.telegram || '',
+      username:
+        st.telegram || '',
       online: Boolean(st.online),
       lastSeen: st.online ? 'Hozir onlayn' : st.lastSeen || 'yaqinda onlayn edi',
       unreadCount: meta.unreadCount ?? 0,
@@ -447,6 +452,12 @@ export default function MessengerScreen() {
   const recMimeTypeRef = useRef('audio/webm');
   const recPreviewAudioRef = useRef(null);
   const recPreviewUrlRef = useRef(null);
+  const recAudioCtxRef = useRef(null);
+  const recAnalyserRef = useRef(null);
+  const recWaveTimerRef = useRef(null);
+  const recWaveSamplesRef = useRef(new Array(44).fill(3));
+  const [liveWaveBars, setLiveWaveBars] = useState(() => new Array(44).fill(3));
+  const [recPreviewProgress, setRecPreviewProgress] = useState(0);
 
   const clearVoicePreviewAudio = useCallback(() => {
     if (recPreviewAudioRef.current) {
@@ -528,10 +539,18 @@ export default function MessengerScreen() {
   }, [selectMode]);
 
   const resolvedStaffList = useMemo(() => {
-    const dbStaff = Array.isArray(staffUsers) ? staffUsers : [];
+    const myUuid = String(teacher?.uuid || '').trim();
+    const myId = String(teacher?.id || '').trim();
+    const dbStaff = (Array.isArray(staffUsers) ? staffUsers : []).filter((s) => {
+      const sUuid = String(s?.uuid || s?.userId || '').trim();
+      const sId = String(s?.id || '').trim();
+      if (myUuid && (sUuid === myUuid || sId === myUuid)) return false;
+      if (myId && sId === myId && myId !== 'STF-5') return false;
+      return true;
+    });
     const hasAi = dbStaff.some((s) => s.id === BIS_AI_STAFF_ENTRY.id);
     return hasAi ? dbStaff : [...dbStaff, BIS_AI_STAFF_ENTRY];
-  }, [staffUsers]);
+  }, [staffUsers, teacher?.uuid, teacher?.id]);
 
   // Directory & per-folder lists
   const chatDirectory = useMemo(
@@ -1034,12 +1053,47 @@ export default function MessengerScreen() {
     }
   };
 
-  // ==================== HAQIQIY OVOZ YOZISH (REAL MICROPHONE AUDIO) ====================
+  // ==================== HAQIQIY OVOZ YOZISH (REAL MICROPHONE AUDIO + LIVE WAVEFORM) ====================
+  const stopLiveWaveformSampler = () => {
+    if (recWaveTimerRef.current) {
+      clearInterval(recWaveTimerRef.current);
+      recWaveTimerRef.current = null;
+    }
+  };
+
+  const startLiveWaveformSampler = () => {
+    stopLiveWaveformSampler();
+    const analyser = recAnalyserRef.current;
+    if (!analyser) return;
+    const dataBuf = new Uint8Array(analyser.frequencyBinCount);
+    recWaveTimerRef.current = setInterval(() => {
+      if (!recAnalyserRef.current) return;
+      recAnalyserRef.current.getByteTimeDomainData(dataBuf);
+      let sumSq = 0;
+      for (let i = 0; i < dataBuf.length; i++) {
+        const v = (dataBuf[i] - 128) / 128;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / dataBuf.length);
+      // Map silence (<0.015) -> 3px dot, normal speech -> 6..20px, loud -> up to 28px
+      const barH = rms < 0.015 ? 3 : Math.min(28, Math.max(4, Math.round(3 + rms * 135)));
+      const next = [...recWaveSamplesRef.current.slice(1), barH];
+      recWaveSamplesRef.current = next;
+      setLiveWaveBars(next);
+    }, 65);
+  };
+
   const stopVoiceHardware = () => {
+    stopLiveWaveformSampler();
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
     }
+    if (recAudioCtxRef.current) {
+      try { recAudioCtxRef.current.close(); } catch {}
+      recAudioCtxRef.current = null;
+    }
+    recAnalyserRef.current = null;
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
@@ -1061,6 +1115,10 @@ export default function MessengerScreen() {
     mediaChunksRef.current = [];
     recAccumMsRef.current = 0;
     recStartTimeRef.current = Date.now();
+    const quietBars = new Array(44).fill(3);
+    recWaveSamplesRef.current = quietBars;
+    setLiveWaveBars(quietBars);
+    setRecPreviewProgress(0);
     setRecSeconds(0);
     setRecCentis(0);
     setIsRecPaused(false);
@@ -1080,6 +1138,24 @@ export default function MessengerScreen() {
           },
         });
         mediaStreamRef.current = stream;
+
+        // Wire live Web Audio AnalyserNode for genuine microphone-reactive scrolling bars
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const srcNode = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            analyser.smoothingTimeConstant = 0.45;
+            srcNode.connect(analyser);
+            recAudioCtxRef.current = ctx;
+            recAnalyserRef.current = analyser;
+            startLiveWaveformSampler();
+          }
+        } catch {
+          // keep quiet dots if Web Audio unavailable
+        }
 
         const preferredMimeTypes = [
           'audio/webm;codecs=opus',
@@ -1141,12 +1217,14 @@ export default function MessengerScreen() {
   const pauseVoiceRecording = () => {
     if (isRecPaused) return;
     clearVoicePreviewAudio();
+    stopLiveWaveformSampler();
     recAccumMsRef.current += Math.max(0, Date.now() - recStartTimeRef.current);
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
     }
     setIsRecPaused(true);
+    setRecPreviewProgress(0);
     emitActiveChatTyping('idle');
 
     const recorder = mediaRecorderRef.current;
@@ -1169,8 +1247,10 @@ export default function MessengerScreen() {
     if (!isRecPaused) return;
     clearVoicePreviewAudio();
     setIsRecPaused(false);
+    setRecPreviewProgress(0);
     recStartTimeRef.current = Date.now();
     startVoiceTimerLoop();
+    startLiveWaveformSampler();
     emitActiveChatTyping('recording_voice');
     if (mediaRecorderRef.current?.state === 'paused') {
       try {
@@ -1205,7 +1285,15 @@ export default function MessengerScreen() {
         }
       }
       audio = new Audio(previewUrl);
-      audio.onended = () => setIsRecPreviewPlaying(false);
+      audio.ontimeupdate = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          setRecPreviewProgress(Math.min(1, audio.currentTime / audio.duration));
+        }
+      };
+      audio.onended = () => {
+        setIsRecPreviewPlaying(false);
+        setRecPreviewProgress(0);
+      };
       audio.onerror = () => {
         setIsRecPreviewPlaying(false);
         showToast("Ovozni tinglashda xatolik yuz berdi");
@@ -1352,9 +1440,12 @@ export default function MessengerScreen() {
             if (!resolvedUrl || isTemporaryLocalUrl(resolvedUrl)) {
               throw new Error("Ovozli xabarni xotiraga saqlab bo'lmadi");
             }
-            // Immediately persist sender's voice blob in local Cache API under its canonical key
+            // Immediately persist sender's voice blob in local Cache API under its canonical storagePath key
             const canonicalKey = resolveAuthenticatedMediaUrl(resolvedUrl, voiceStoragePath);
-            if (canonicalKey) {
+            if (voiceStoragePath) {
+              putMediaInCache(voiceStoragePath, voiceBlobOrUrl, mimeType).catch(() => {});
+            }
+            if (canonicalKey && canonicalKey !== voiceStoragePath) {
               putMediaInCache(canonicalKey, voiceBlobOrUrl, mimeType).catch(() => {});
             }
             if (resolvedUrl && resolvedUrl !== canonicalKey) {
@@ -2583,26 +2674,63 @@ export default function MessengerScreen() {
                                 />
                               )}
 
-                              <div className="tg-voice-track-waveform">
-                                {[
-                                  3, 3, 3, 3, 3, 3, 4, 3, 12, 5, 24, 11, 5, 3, 3, 3, 3, 3, 3,
-                                  3, 3, 3, 12, 3, 3, 3, 3, 3, 3, 3, 11, 16, 4, 4, 11, 8, 9,
-                                  3, 3, 3, 3, 3, 3, 3,
-                                ].map((baseH, i) => (
+                              <div
+                                className="tg-voice-track-waveform"
+                                style={{
+                                  height: 30,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 2.5,
+                                  overflow: 'hidden',
+                                  position: 'relative',
+                                  flex: 1,
+                                  minWidth: 0,
+                                }}
+                              >
+                                {liveWaveBars.map((barH, i) => {
+                                  const ratio = i / Math.max(1, liveWaveBars.length - 1);
+                                  const played = isRecPaused && recPreviewProgress > 0 && ratio <= recPreviewProgress;
+                                  return (
+                                    <span
+                                      key={i}
+                                      style={{
+                                        width: 2.5,
+                                        minWidth: 2.5,
+                                        height: `${Math.max(3, Math.min(28, barH))}px`,
+                                        borderRadius: 999,
+                                        background: played
+                                          ? 'var(--accent-primary, #7C5CFA)'
+                                          : barH > 4
+                                            ? 'var(--accent-primary, #7C5CFA)'
+                                            : 'rgba(124, 92, 250, 0.48)',
+                                        opacity: isRecPaused && recPreviewProgress > 0 && !played ? 0.45 : 1,
+                                        transition: 'height 70ms linear',
+                                        flexShrink: 0,
+                                      }}
+                                    />
+                                  );
+                                })}
+                                {isRecPaused && recPreviewProgress > 0 && (
                                   <span
-                                    key={i}
-                                    className={`tg-voice-track-dot ${baseH > 4 ? 'is-peak' : ''}`}
+                                    aria-hidden="true"
                                     style={{
-                                      height: `${baseH}px`,
-                                      animationDelay: `${(i % 9) * 90}ms`,
-                                      animationPlayState:
-                                        !isRecPaused || isRecPreviewPlaying ? 'running' : 'paused',
+                                      position: 'absolute',
+                                      top: 2,
+                                      bottom: 2,
+                                      left: `${Math.round(recPreviewProgress * 100)}%`,
+                                      width: 1.5,
+                                      background: 'var(--accent-primary, #7C5CFA)',
+                                      borderRadius: 2,
+                                      pointerEvents: 'none',
                                     }}
                                   />
-                                ))}
+                                )}
                               </div>
 
-                              <span className="tg-voice-track-timer">
+                              <span
+                                className="tg-voice-track-timer"
+                                style={{ fontVariantNumeric: 'tabular-nums', minWidth: 52, textAlign: 'right' }}
+                              >
                                 {Math.floor(recSeconds / 60)}:
                                 {String(recSeconds % 60).padStart(2, '0')},
                                 {String(recCentis).padStart(2, '0')}
@@ -2911,6 +3039,7 @@ export default function MessengerScreen() {
           onReply={(idx, msg) => {
             setEditTarget(null);
             setReplyTarget({
+              id: msg.id || '',
               idx,
               sender: msg.sender || activeChat?.title || 'Xabar',
               text: msg.text || (msg.isVoice ? 'Ovozli xabar' : msg.docName || 'Media'),

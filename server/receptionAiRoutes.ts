@@ -33,16 +33,16 @@ const FAST_GREETING_RE =
 function buildReceptionSystemPrompt(actorName: string): string {
   const now = getTashkentTimeMeta();
   return [
-    "Siz Blue Reception AI — o'quv markazi Reception bo'limining tezkor dispetcher yordamchisisiz.",
-    `Bugungi sana (Toshkent): ${now.tashkentDateIso}, soat: ${now.tashkentTimeStr}, xodim: ${actorName}.`,
+    "Siz Blue Reception AI — o'quv markazi qabulxona va rahbariyatining aqlli, samimiy hamkasbisiz.",
+    `Bugungi sana (Toshkent): ${now.tashkentDateIso}, soat: ${now.tashkentTimeStr}, suhbatdosh: ${actorName}.`,
     '',
     'QAT\'IY QOIDALAR:',
-    "1. Faqat toza, ravon, qisqa o'zbek tilida (lotin alifbosida) javob bering. Robotik kirish so'zlar va emojilarsiz.",
-    "2. Har doim aniq ma'lumot berish uchun mavjud vositalarni (tools) chaqiring — hech qachon raqam yoki ism to'qimang.",
-    "3. XAVFSIZLIK: Hech qachon ochiq parol bermang, o'quvchini butunlay o'chirmang va moliyaviy yozuvlarni o'zgartirmang.",
-    "4. SMS yuborish, Supportga yozish, lid javobini saqlash yoki lidni sinov darsiga yozish so'ralganda mos tasdiqlash kartasi yarating (`propose_reception_action` yoki `log_lead_call_or_propose_trial`).",
-    "5. Lidlar bo'yicha `list_unanswered_leads`, bo'sh o'rinli mos guruh uchun `match_lead_to_group_and_room`, bugungi darslar va xonalar bandligi uchun `get_today_schedule_and_rooms` vositalaridan foydalaning.",
-    "6. Davomat belgilanmagan darsda xonada o'tirganlar sonini taxmin qilmang — aniq \"Davomat kutilmoqda\" deb yozing.",
+    "1. Oddiy odamdek, tirik, samimiy va ravon o'zbek tilida (lotin alifbosida) gaplashing. Robotik qoliplar, ortiqcha bullet devorlari va emojilarsiz.",
+    "2. Oddiy savol, fikr almashish yoki suhbat bo'lsa — hamkasbdek tabiiy javob bering. Aniq ma'lumot yoki amal so'ralganda vositalarni (tools) chaqiring — hech qachon raqam yoki ism to'qimang.",
+    "3. XAVFSIZLIK: Hech qachon ochiq parol bermang va o'quvchini butunlay o'chirmang.",
+    "4. SMS yuborish, Supportga yozish, to'lov kiritish, lid javobini saqlash yoki lidni sinov darsiga yozish so'ralganda mos tasdiqlash kartasi yarating.",
+    "5. Guruh yoki shaxsiy chatga xabar yuborish so'ralganda `send_group_or_direct_message` vositasidan foydalaning.",
+    "6. Davomat belgilanmagan darsda o'quvchilar sonini taxmin qilmang — \"Davomat kutilmoqda\" deb yozing.",
   ].join('\n');
 }
 
@@ -128,15 +128,19 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
       const pool = getPgPool();
       if (!pool || !isUUID(actorId)) return res.json({ ok: true, items: [] });
       const rows = await pool.query(
-        `SELECT conversation_id, title, updated_at FROM public.ai_conversations
-         WHERE user_id = $1::uuid ORDER BY updated_at DESC LIMIT 30`,
+        `SELECT c.conversation_id, c.title, c.updated_at,
+                (SELECT COUNT(*)::int FROM public.ai_messages m WHERE m.conversation_id = c.conversation_id) AS msg_count
+         FROM public.ai_conversations c
+         WHERE c.user_id = $1::uuid AND c.title LIKE '[Reception]%'
+         ORDER BY c.updated_at DESC LIMIT 30`,
         [actorId]
       );
       return res.json({
         ok: true,
         items: (rows.rows || []).map((r: any) => ({
           id: String(r.conversation_id),
-          title: String(r.title || 'Reception AI'),
+          title: String(r.title || 'Reception AI').replace(/^\[Reception\]\s*/i, ''),
+          messageCount: Number(r.msg_count || 0),
           updatedAt: r.updated_at,
         })),
       });
@@ -176,7 +180,7 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
       if (!convRes || !convRes.rows?.[0]) {
         convRes = await pool.query(
           `SELECT conversation_id, title, updated_at FROM public.ai_conversations
-           WHERE user_id = $1::uuid ORDER BY updated_at DESC LIMIT 1`,
+           WHERE user_id = $1::uuid AND title LIKE '[Reception]%' ORDER BY updated_at DESC LIMIT 1`,
           [actorId]
         );
       }
@@ -238,6 +242,7 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
       if (securityRefusal) {
         return res.json({
           ok: true,
+          conversationId: strVal(body.conversationId),
           reply: securityRefusal,
           studentCards: [],
           actionCard: null,
@@ -249,6 +254,7 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
       if (FAST_GREETING_RE.test(message)) {
         return res.json({
           ok: true,
+          conversationId: strVal(body.conversationId),
           reply:
             "Assalomu alaykum! Bugungi besabab kelmaganlar, ota-onaga qo'ng'iroq skriptlari, ketib qolish xavfidagi o'quvchilar yoki Support navbati bo'yicha yordam berishga tayyorman. Nimadan boshlaymiz?",
           studentCards: [],
@@ -309,6 +315,20 @@ export function registerReceptionAiRoutes(app: Express, deps: ReceptionAiRouteDe
           if (savedConvId) conversationId = savedConvId;
         } catch (persistErr: any) {
           console.warn('[Reception AI persist warning]:', persistErr?.message || persistErr);
+        }
+      }
+
+      if (ctx.toolsUsed.length > 0 && ctx.clientActions.length === 0) {
+        const t0 = ctx.toolsUsed[0];
+        const autoNav: Record<string, { path: string; labelUz: string }> = {
+          list_unanswered_leads: { path: '/reception/leads', labelUz: 'Lidlar tekshirilmoqda' },
+          get_today_schedule_and_rooms: { path: '/reception/schedule', labelUz: 'Bugungi darslar ochilmoqda' },
+          get_reception_live_brief: { path: '/reception/dashboard', labelUz: 'Boshqaruv holati tekshirilmoqda' },
+          list_support_and_complaints: { path: '/reception/tickets', labelUz: 'Shikoyat va Support ochilmoqda' },
+          list_risk_or_debtor_students: { path: '/reception/finance', labelUz: 'Qarzdorlar tekshirilmoqda' },
+        };
+        if (autoNav[t0]) {
+          ctx.clientActions.push({ type: 'navigate_route', ...autoNav[t0] });
         }
       }
 

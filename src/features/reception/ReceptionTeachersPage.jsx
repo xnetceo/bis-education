@@ -20,6 +20,7 @@ import {
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
 import {
   stripRoleParentheses,
   formatUzPhoneInput,
@@ -42,6 +43,8 @@ export default function ReceptionTeachersPage() {
   const [loading, setLoading] = useState(true);
   const [selectedTeacher, setSelectedTeacher] = useState(null);
   const [deletingGroupId, setDeletingGroupId] = useState('');
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resettingPwd, setResettingPwd] = useState(false);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(null);
 
   // Create modal
@@ -212,13 +215,18 @@ export default function ReceptionTeachersPage() {
   };
 
   const handleResendPassword = async (t) => {
+    if (!t?.id) return;
+    setResettingPwd(true);
     try {
       const res = await receptionApi.resendCredentials(t.id);
       setCreatedResult({ teacher: { ...t, fullName: stripRoleParentheses(t.fullName) }, ...res });
+      setResetTarget(null);
       setCreateOpen(true);
       toast.success(res.message || 'Yangi parol yaratildi', { force: true });
     } catch (err) {
       toast.error(err?.message || 'Parol tiklashda xatolik.');
+    } finally {
+      setResettingPwd(false);
     }
   };
 
@@ -373,7 +381,7 @@ export default function ReceptionTeachersPage() {
                       aria-label={`${cleanName} parolini tiklash`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleResendPassword(t);
+                        setResetTarget(t);
                       }}
                       className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors"
                       style={{
@@ -445,7 +453,7 @@ export default function ReceptionTeachersPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleResendPassword(selectedTeacher)}
+                  onClick={() => setResetTarget(selectedTeacher)}
                   className="w-8 h-8 rounded-lg flex items-center justify-center"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent-primary)' }}
                   title="Parolni tiklash"
@@ -909,6 +917,21 @@ export default function ReceptionTeachersPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(resetTarget)}
+        variant="warning"
+        title="Ustoz parolini tiklaysizmi?"
+        description={
+          resetTarget
+            ? `${stripRoleParentheses(resetTarget.fullName)} uchun yangi vaqtinchalik parol yaratiladi va avvalgi parol bekor qilinadi.`
+            : ''
+        }
+        confirmLabel="Ha, parolni tiklash"
+        loading={resettingPwd}
+        onConfirm={() => handleResendPassword(resetTarget)}
+        onCancel={() => setResetTarget(null)}
+      />
     </div>
   );
 }

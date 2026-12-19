@@ -200,7 +200,7 @@ export default function ReceptionLibraryPage() {
       groups.map((g) => ({
         value: g.id,
         label: g.groupCode,
-        sublabel: [g.level, stripRoleParentheses(g.mainTeacherName), g.currentUnitCode]
+        description: [g.level, stripRoleParentheses(g.mainTeacherName), g.currentUnitCode]
           .filter(Boolean)
           .join(' · '),
       })),

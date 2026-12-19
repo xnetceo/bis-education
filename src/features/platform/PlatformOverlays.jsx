@@ -49,6 +49,7 @@ import {
   BellRing,
   Trash2,
   CheckCheck,
+  X,
 } from 'lucide-react';
 
 export default function PlatformOverlays() {
@@ -139,10 +140,10 @@ export default function PlatformOverlays() {
   })();
   const todaysUnitForReader = classroomReader?.open
     ? getTodaysUnitForGroup({
-        books: (Array.isArray(libraryMaterials) ? libraryMaterials : []).map(normalizeGroupBook),
-        groupId: activeGroupForReader?.id || '',
-        scheduleDays: activeGroupForReader?.sched || '',
-      })
+      books: (Array.isArray(libraryMaterials) ? libraryMaterials : []).map(normalizeGroupBook),
+      groupId: activeGroupForReader?.id || '',
+      scheduleDays: activeGroupForReader?.sched || '',
+    })
     : null;
 
   return (
@@ -265,8 +266,8 @@ export default function PlatformOverlays() {
             1;
           const mergedFromProg = Array.isArray(prog?.merged_units || prog?.mergedUnits)
             ? (prog.merged_units || prog.mergedUnits)
-                .map((n) => Number(n))
-                .filter((n) => Number.isFinite(n) && n > primaryNum)
+              .map((n) => Number(n))
+              .filter((n) => Number.isFinite(n) && n > primaryNum)
             : [];
           const mergedFromCodes = extraMerged
             .map((c) => parseNum(c))
@@ -364,7 +365,7 @@ export default function PlatformOverlays() {
                   type="button"
                   onClick={() => {
                     if (navigator.clipboard?.writeText) {
-                      navigator.clipboard.writeText(s.phone).catch(() => {});
+                      navigator.clipboard.writeText(s.phone).catch(() => { });
                     }
                     showToast(`Nusxa olindi: ${s.phone}`);
                   }}
@@ -518,43 +519,43 @@ export default function PlatformOverlays() {
 
       const fieldMetaMap = s
         ? {
-            fatherName: {
-              label: 'Otasi ismi',
-              current: contacts.fatherName !== 'Kiritilmagan' ? contacts.fatherName : '',
-              placeholder: 'Masalan: Alisher Baxtiyorov',
-              defaultPrefix: '',
-            },
-            fatherPhone: {
-              label: 'Otasi raqami',
-              current: contacts.fatherPhone,
-              placeholder: '+998 90 987 65 43',
-              defaultPrefix: '+998 ',
-            },
-            motherName: {
-              label: 'Onasi ismi',
-              current: contacts.motherName !== 'Kiritilmagan' ? contacts.motherName : '',
-              placeholder: 'Masalan: Malika Baxtiyorova',
-              defaultPrefix: '',
-            },
-            motherPhone: {
-              label: 'Onasi raqami',
-              current: contacts.motherPhone,
-              placeholder: '+998 90 456 78 90',
-              defaultPrefix: '+998 ',
-            },
-            parentTg: {
-              label: 'Telegram',
-              current: (s.parentTg || '').trim(),
-              placeholder: '@username',
-              defaultPrefix: '@',
-            },
-            phone: {
-              label: "O'quvchi raqami",
-              current: (s.phone || '').trim(),
-              placeholder: '+998 90 123 45 67',
-              defaultPrefix: '+998 ',
-            },
-          }
+          fatherName: {
+            label: 'Otasi ismi',
+            current: contacts.fatherName !== 'Kiritilmagan' ? contacts.fatherName : '',
+            placeholder: 'Masalan: Alisher Baxtiyorov',
+            defaultPrefix: '',
+          },
+          fatherPhone: {
+            label: 'Otasi raqami',
+            current: contacts.fatherPhone,
+            placeholder: '+998 90 987 65 43',
+            defaultPrefix: '+998 ',
+          },
+          motherName: {
+            label: 'Onasi ismi',
+            current: contacts.motherName !== 'Kiritilmagan' ? contacts.motherName : '',
+            placeholder: 'Masalan: Malika Baxtiyorova',
+            defaultPrefix: '',
+          },
+          motherPhone: {
+            label: 'Onasi raqami',
+            current: contacts.motherPhone,
+            placeholder: '+998 90 456 78 90',
+            defaultPrefix: '+998 ',
+          },
+          parentTg: {
+            label: 'Telegram',
+            current: (s.parentTg || '').trim(),
+            placeholder: '@username',
+            defaultPrefix: '@',
+          },
+          phone: {
+            label: "O'quvchi raqami",
+            current: (s.phone || '').trim(),
+            placeholder: '+998 90 123 45 67',
+            defaultPrefix: '+998 ',
+          },
+        }
         : {};
 
       const activeMeta = selectedContactField ? fieldMetaMap[selectedContactField] : null;
@@ -572,7 +573,7 @@ export default function PlatformOverlays() {
         const clean = (val || '').trim();
         if (!clean) return;
         if (navigator?.clipboard?.writeText) {
-          navigator.clipboard.writeText(clean).catch(() => {});
+          navigator.clipboard.writeText(clean).catch(() => { });
         }
         showToast(`Nusxa olindi: ${clean}`);
       };
@@ -1724,15 +1725,15 @@ export default function PlatformOverlays() {
       const isLate = payload.attType === 'late';
       const presets = isLate
         ? [
-            "Yo'lda tirbandlik — 10 daqiqa kechikdi",
-            'Jamoat transporti kechikkani sababli',
-            'Maktab darsi kech tugagani sababli',
-          ]
+          "Yo'lda tirbandlik — 10 daqiqa kechikdi",
+          'Jamoat transporti kechikkani sababli',
+          'Maktab darsi kech tugagani sababli',
+        ]
         : [
-            "Shifokor ko'rigida",
-            'Ota-onasi oldindan ruxsat olgan',
-            'Oilaviy sabab bilan',
-          ];
+          "Shifokor ko'rigida",
+          'Ota-onasi oldindan ruxsat olgan',
+          'Oilaviy sabab bilan',
+        ];
       title = `${s.name} — ${isLate ? 'Kechikish sababi' : "Dars qoldirish izohi"}`;
       body = (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -2649,10 +2650,10 @@ export default function PlatformOverlays() {
       );
       const bookTitleRaw = String(
         attachedMaterial?.title ||
-          targetGrp?.bookTitle ||
-          prog?.book_title ||
-          GROUP_SYLLABUS_MAP[targetGrp?.id]?.book ||
-          ''
+        targetGrp?.bookTitle ||
+        prog?.book_title ||
+        GROUP_SYLLABUS_MAP[targetGrp?.id]?.book ||
+        ''
       ).trim();
 
       const matchedCatalogBook =
@@ -3383,7 +3384,7 @@ export default function PlatformOverlays() {
           const clean = (val || '').trim();
           if (!clean) return;
           if (navigator?.clipboard?.writeText) {
-            navigator.clipboard.writeText(clean).catch(() => {});
+            navigator.clipboard.writeText(clean).catch(() => { });
           }
           showToast(`Nusxa olindi: ${clean}`);
         };
@@ -3604,8 +3605,8 @@ export default function PlatformOverlays() {
                           aloqaEditField === 'parentTg'
                             ? '@username'
                             : aloqaEditField.includes('Name')
-                            ? 'Ism familiya...'
-                            : '+998 90 123 45 67'
+                              ? 'Ism familiya...'
+                              : '+998 90 123 45 67'
                         }
                         className="aloqa-inline-input"
                       />
@@ -3919,7 +3920,7 @@ export default function PlatformOverlays() {
                     width: 11,
                     height: 11,
                     borderRadius: '50%',
-                    background: '#10B981',
+                    background: s?.online ? '#10B981' : '#94A3B8',
                     border: '2px solid var(--bg-card)',
                   }}
                 />
@@ -3929,7 +3930,7 @@ export default function PlatformOverlays() {
                   {titleName}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
-                  {subRole} • Hozir onlayn
+                  {subRole} • {s?.online ? 'Hozir onlayn' : s?.lastSeen || 'Oflayn'}
                 </div>
               </div>
             </div>
@@ -3938,7 +3939,7 @@ export default function PlatformOverlays() {
               className="btn btn-outline btn-sm"
               onClick={() => {
                 closeDrawer();
-                openChatInMessenger(payload.targetId, 'direct');
+                openChatInMessenger(payload.targetId, payload.tabType || undefined);
               }}
               title="Asosiy Xabarlar bo'limida ochish"
             >
@@ -4309,12 +4310,40 @@ export default function PlatformOverlays() {
                   <div
                     key={n.id}
                     className={`notif-modern-card ${n.read ? '' : 'unread'}`}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (!n.read) markNotificationRead(n.id);
+                      closeDrawer();
+                      const rawUrl = String(n.actionUrl || '');
+                      if (rawUrl.includes('chat=')) {
+                        try {
+                          const parsed = new URL(rawUrl, window.location.origin);
+                          const cId = parsed.searchParams.get('chat');
+                          const cTab = parsed.searchParams.get('tab') || undefined;
+                          if (cId) {
+                            openChatInMessenger(cId, cTab);
+                            return;
+                          }
+                        } catch {}
+                      }
+                      if (hasStudent) {
+                        openChatInMessenger(n.studentId, 'direct');
+                      } else if (n.groupCode) {
+                        openChatInMessenger(n.groupCode, 'channels');
+                      } else if (rawUrl && rawUrl.startsWith('/')) {
+                        window.location.assign(rawUrl);
+                      } else if (resolvedGroupCode) {
+                        jumpToJournalGroup(resolvedGroupCode);
+                      }
+                    }}
                     style={{
                       display: 'flex',
                       alignItems: 'flex-start',
                       gap: 12,
                       padding: '12px 13px',
                       borderRadius: 12,
+                      cursor: 'pointer',
                       border: n.read ? '1px solid var(--border)' : `1px solid ${n.tagColor || '#4F46E5'}44`,
                       borderLeft: n.read ? '1px solid var(--border)' : `3.5px solid ${n.tagColor || '#4F46E5'}`,
                       background: n.read ? 'var(--bg-card)' : 'var(--bg-subtle)',

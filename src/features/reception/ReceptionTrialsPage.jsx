@@ -206,7 +206,7 @@ export default function ReceptionTrialsPage() {
       ...teachers.map((t) => ({
         value: t.id,
         label: stripRoleParentheses(t.fullName),
-        sublabel: t.displayCode || (t.role === 'support_teacher' ? 'Support' : 'Asosiy'),
+        description: t.displayCode || (t.role === 'support_teacher' ? 'Support' : 'Asosiy'),
       })),
     ],
     [teachers]
@@ -227,7 +227,7 @@ export default function ReceptionTrialsPage() {
       ...filteredGroupsForCreate.map((g) => ({
         value: g.id,
         label: g.groupCode,
-        sublabel: [g.level, g.lessonDays, g.lessonStartTime].filter(Boolean).join(' · '),
+        description: [g.level, g.scheduleLabel || g.lessonDays, g.lessonStartTime].filter(Boolean).join(' · '),
       })),
     ],
     [filteredGroupsForCreate]
@@ -239,7 +239,7 @@ export default function ReceptionTrialsPage() {
       ...groups.map((g) => ({
         value: g.id,
         label: g.groupCode,
-        sublabel: [g.level, g.mainTeacherName, g.lessonStartTime].filter(Boolean).join(' · '),
+        description: [g.level, g.mainTeacherName, g.lessonStartTime].filter(Boolean).join(' · '),
       })),
     ],
     [groups]

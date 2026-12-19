@@ -533,9 +533,14 @@ export default function AppLayout() {
             className="bis-rail-brand"
             onClick={() => {
               setSidebarMessagesOpen(false);
-              handleNavigateRoute('/app/home');
+              const isSupport = String(authUser?.dbRole || authUser?.role || '').toLowerCase().includes('support');
+              handleNavigateRoute(isSupport ? '/app/support' : '/app/home');
             }}
-            title="Blue — Bosh sahifa"
+            title={
+              String(authUser?.dbRole || authUser?.role || '').toLowerCase().includes('support')
+                ? 'Blue — Support ustoz'
+                : 'Blue — Bosh sahifa'
+            }
           >
             <BlueLogo
               size={28}

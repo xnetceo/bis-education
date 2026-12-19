@@ -13,6 +13,7 @@ import {
   Users,
   ShieldAlert,
   CalendarCheck,
+  Send,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
@@ -55,7 +56,8 @@ function fmtShortDate(iso) {
 }
 
 function getTodayIso() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 const EMPTY_CREATE_FORM = {
@@ -117,6 +119,38 @@ export default function ReceptionStudentsPage() {
   const [resetCustomPwd, setResetCustomPwd] = useState('');
   const [resetChannel, setResetChannel] = useState('both');
   const [resetSaving, setResetSaving] = useState(false);
+
+  // Parent Telegram Bot manual linking modal
+  const [botTarget, setBotTarget] = useState(null);
+  const [botForm, setBotForm] = useState({
+    parentName: '',
+    parentPhone: '+998 ',
+    parentTelegram: '',
+    telegramChatId: '',
+  });
+  const [botSaving, setBotSaving] = useState(false);
+
+  const handleLinkParentBot = async (e) => {
+    e.preventDefault();
+    if (!botTarget?.id) return;
+    setBotSaving(true);
+    try {
+      const res = await receptionApi.linkStudentParentBot(botTarget.id, {
+        parentName: botForm.parentName.trim() || 'Ota-ona',
+        parentPhone: botForm.parentPhone.trim(),
+        parentTelegram: botForm.parentTelegram.trim(),
+        telegramChatId: botForm.telegramChatId.trim(),
+      });
+      toast.success(res?.message || "Ota-ona Telegram botga ulandi.", { force: true });
+      setBotTarget(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Botga ulashda xatolik yuz berdi.");
+    } finally {
+      setBotSaving(false);
+    }
+  };
   const [resetResult, setResetResult] = useState(null);
 
   useEffect(() => {
@@ -676,6 +710,28 @@ export default function ReceptionStudentsPage() {
                             style={inputStyle(false)}
                           >
                             <ArrowRightLeft size={14} strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Telegram botga ota-ona ulash"
+                            aria-label={`${cleanStuName} ota-onasini botga ulash`}
+                            onClick={() => {
+                              setBotTarget(stu);
+                              setBotForm({
+                                parentName: stu.parentName || '',
+                                parentPhone: stu.parentPhone ? formatUzPhoneInput(stu.parentPhone) : '+998 ',
+                                parentTelegram: stu.parentTelegram || '',
+                                telegramChatId: stu.parentTelegramChatId || '',
+                              });
+                            }}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              border: '1px solid var(--border-primary)',
+                              color: 'var(--accent-primary)',
+                            }}
+                          >
+                            <Send size={13.5} strokeWidth={1.85} />
                           </button>
                           <button
                             type="button"
@@ -1393,6 +1449,116 @@ export default function ReceptionStudentsPage() {
           </div>
         </div>
       </ConfirmModal>
+
+      {/* Link Parent Telegram Bot Modal */}
+      {botTarget && (
+        <div
+          className="fixed inset-0 z-[330] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !botSaving) setBotTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <div>
+                <h3 className="text-sm font-semibold">Ota-onani Telegram botga ulash</h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {stripRoleParentheses(botTarget.fullName)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBotTarget(null)}
+                aria-label="Yopish"
+                className="cursor-pointer"
+              >
+                <X size={16} style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            </div>
+            <form onSubmit={handleLinkParentBot} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">Ota-ona ismi</label>
+                <input
+                  type="text"
+                  value={botForm.parentName}
+                  onChange={(e) => setBotForm((p) => ({ ...p, parentName: e.target.value }))}
+                  placeholder="Masalan: Karimov Dilshod"
+                  className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                  style={inputStyle(false)}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Telefon raqami *</label>
+                <input
+                  type="tel"
+                  required
+                  value={botForm.parentPhone}
+                  onChange={(e) => setBotForm((p) => ({ ...p, parentPhone: formatUzPhoneInput(e.target.value) }))}
+                  placeholder="+998 90 123 45 67"
+                  className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                  style={inputStyle(false)}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Telegram @username</label>
+                  <input
+                    type="text"
+                    value={botForm.parentTelegram}
+                    onChange={(e) => setBotForm((p) => ({ ...p, parentTelegram: e.target.value }))}
+                    placeholder="@ota_ona"
+                    className="w-full h-10 px-3 rounded-xl text-sm outline-none"
+                    style={inputStyle(false)}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Telegram Chat ID</label>
+                  <input
+                    type="text"
+                    value={botForm.telegramChatId}
+                    onChange={(e) => setBotForm((p) => ({ ...p, telegramChatId: e.target.value }))}
+                    placeholder="Ixtiyoriy (avto)"
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums outline-none"
+                    style={inputStyle(false)}
+                  />
+                </div>
+              </div>
+              <p className="text-[11.5px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                Raqam saqlangach, ota-ona botga bir marta shu raqamni yuborsa davomat, to&apos;lov muddati va ustoz xabarlari avtomatik borib turadi.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setBotTarget(null)}
+                  className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                  style={inputStyle(false)}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={botSaving}
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {botSaving && <Loader2 size={13} className="animate-spin" />}
+                  <span>Ulash</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

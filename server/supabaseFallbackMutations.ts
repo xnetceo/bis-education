@@ -106,13 +106,16 @@ export async function resolveStudentScoped(
   const enrolls = await sbOptionalGet(
     `group_enrollments?student_id=eq.${encodeURIComponent(stuUUID)}&select=*&limit=5`
   );
-  if (isCenterWideRole(userRole) || enrolls.length === 0) {
+  if (isCenterWideRole(userRole)) {
     return { studentUUID: stuUUID, enrollment: enrolls[0] };
+  }
+  if (enrolls.length === 0) {
+    return null;
   }
 
   // Verify student belongs to at least one group taught by teacherUUID
   const myGroups = await sbOptionalGet(
-    `groups?or=(main_teacher_id.eq.${encodeURIComponent(teacherUUID)},support_teacher_id.eq.${encodeURIComponent(teacherUUID)})&select=group_id`
+    `groups?or=(main_teacher_id.eq.${encodeURIComponent(teacherUUID)},support_teacher_id.eq.${encodeURIComponent(teacherUUID)},third_teacher_id.eq.${encodeURIComponent(teacherUUID)})&select=group_id`
   );
   const allowedIds = new Set(myGroups.map((g) => strVal(g.group_id)));
   const matchedEnr = enrolls.find((e) => allowedIds.has(strVal(e.group_id)));

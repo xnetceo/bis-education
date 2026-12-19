@@ -18,9 +18,15 @@ import {
   Send,
   Gift,
   Loader2,
+  Receipt,
+  History,
+  ExternalLink,
+  Download,
+  XCircle,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import Select from '../../shared/components/ui/Select';
+import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
 import { useToast } from '../../shared/hooks/useToast';
 import {
   stripRoleParentheses,
@@ -29,11 +35,36 @@ import {
 
 const TABS = [
   { key: 'payroll', label: 'Ustozlar oyligi' },
+  { key: 'receipts', label: 'Cheklar (TG)' },
+  { key: 'history', label: "To'lovlar tarixi" },
   { key: 'coins', label: 'Tangalar' },
   { key: 'paid', label: "To'laganlar" },
   { key: 'debtors', label: 'Qarzdorlar' },
   { key: 'red_list', label: 'Red List' },
 ];
+
+const MONTHS_COVERED_OPTIONS = [
+  { value: '1', label: '1 oy (joriy)' },
+  { value: '2', label: '2 oy (oldindan)' },
+  { value: '3', label: '3 oy (oldindan)' },
+  { value: '6', label: '6 oy (oldindan)' },
+  { value: '12', label: '12 oy (yillik)' },
+];
+
+const RECEIPT_FILTER_OPTIONS = [
+  { key: 'all', label: 'Barchasi' },
+  { key: 'pending', label: 'Kutilmoqda' },
+  { key: 'approved', label: 'Tasdiqlangan' },
+  { key: 'rejected', label: 'Rad etilgan' },
+];
+
+const METHOD_LABELS = {
+  cash: 'Naqd',
+  card: 'Karta',
+  click: 'Click',
+  payme: 'Payme',
+  bank: 'Bank',
+};
 
 const PAYMENT_METHODS = [
   { value: 'cash', label: 'Naqd pul' },
@@ -85,10 +116,10 @@ export default function ReceptionFinancePage() {
   });
   const [coinsData, setCoinsData] = useState({
     month: currentMonthIso(),
-    totalCoins: 1000,
-    totalStudents: 0,
-    allocations: [],
-    studentBalances: [],
+    totalBudgetCoins: 1000,
+    totalAwardedCoins: 0,
+    teacherAllocations: [],
+    studentLeaderboard: [],
     recentLedger: [],
   });
   const [coinPoolInput, setCoinPoolInput] = useState('1000');
@@ -104,7 +135,28 @@ export default function ReceptionFinancePage() {
     amountUzs: '',
     method: 'cash',
     billingMonth: currentMonthIso(),
+    monthsCovered: '1',
     note: '',
+  });
+
+  // Telegram payment receipts queue + preview + decision ConfirmModal
+  const [receipts, setReceipts] = useState([]);
+  const [receiptStatusFilter, setReceiptStatusFilter] = useState('all');
+  const [receiptPreview, setReceiptPreview] = useState(null);
+  const [receiptDecision, setReceiptDecision] = useState(null); // { receipt, decision }
+  const [decisionAmount, setDecisionAmount] = useState('');
+  const [decisionNote, setDecisionNote] = useState('');
+  const [decidingReceipt, setDecidingReceipt] = useState(false);
+
+  // Center Bank Card Settings modal (shown inside Parent Telegram Bot)
+  const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [cardSaving, setCardSaving] = useState(false);
+  const [cardForm, setCardForm] = useState({
+    cardNumber: '',
+    cardHolder: '',
+    bankName: '',
+    instructionsUz: "To'lovni amalga oshirgach, chek suratini shu botga yuboring.",
+    monthlyDueDay: '5',
   });
 
   // Teacher share edit modal
@@ -133,10 +185,11 @@ export default function ReceptionFinancePage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [finRes, stuRes, coinsRes] = await Promise.all([
+      const [finRes, stuRes, coinsRes, recRes] = await Promise.all([
         receptionApi.getFinance(month),
         receptionApi.getStudents({ status: 'all' }),
         receptionApi.getCoins(month).catch(() => null),
+        receptionApi.getPaymentReceipts('all').catch(() => null),
       ]);
       setFinance({
         summary: finRes.summary || {
@@ -156,8 +209,18 @@ export default function ReceptionFinancePage() {
       });
       setAllStudents(stuRes.items || []);
       if (coinsRes) {
-        setCoinsData(coinsRes);
-        setCoinPoolInput(String(coinsRes.totalCoins ?? 1000));
+        setCoinsData({
+          month: coinsRes.month || month,
+          totalBudgetCoins: Number(coinsRes.totalBudgetCoins ?? 1000),
+          totalAwardedCoins: Number(coinsRes.totalAwardedCoins ?? 0),
+          teacherAllocations: Array.isArray(coinsRes.teacherAllocations) ? coinsRes.teacherAllocations : [],
+          studentLeaderboard: Array.isArray(coinsRes.studentLeaderboard) ? coinsRes.studentLeaderboard : [],
+          recentLedger: Array.isArray(coinsRes.recentLedger) ? coinsRes.recentLedger : [],
+        });
+        setCoinPoolInput(String(coinsRes.totalBudgetCoins ?? 1000));
+      }
+      if (recRes?.items) {
+        setReceipts(recRes.items);
       }
     } catch (err) {
       toast.error(err.message || "Moliya ma'lumotlarini yuklab bo'lmadi.");
@@ -184,7 +247,7 @@ export default function ReceptionFinancePage() {
       allStudents.map((s) => ({
         value: s.id,
         label: stripRoleParentheses(s.fullName),
-        sublabel: [
+        description: [
           s.groupCode,
           s.debtAmountSom > 0 ? `Qarz: ${formatUzs(s.debtAmountSom)}` : "To'langan",
         ]
@@ -196,11 +259,11 @@ export default function ReceptionFinancePage() {
 
   const teacherSelectOptions = useMemo(
     () =>
-      (coinsData.allocations || []).map((t) => ({
+      (coinsData.teacherAllocations || []).map((t) => ({
         value: t.teacherId,
-        label: `${stripRoleParentheses(t.teacherName)} (${t.remainingCoins} qoldiq)`,
+        label: `${stripRoleParentheses(t.fullName || t.teacherName)} (${t.remainingCoins} qoldiq)`,
       })),
-    [coinsData.allocations]
+    [coinsData.teacherAllocations]
   );
 
   const openPaymentForStudent = (studentRow) => {
@@ -214,9 +277,94 @@ export default function ReceptionFinancePage() {
             : '',
       method: 'cash',
       billingMonth: month,
+      monthsCovered: '1',
       note: '',
     });
     setPayOpen(true);
+  };
+
+  const openCardSettings = async () => {
+    setCardModalOpen(true);
+    try {
+      const res = await receptionApi.getPaymentSettings();
+      if (res?.settings) {
+        setCardForm({
+          cardNumber: res.settings.cardNumber
+            ? formatCardNumberDisplay(res.settings.cardNumber)
+            : '',
+          cardHolder: res.settings.cardHolder || '',
+          bankName: res.settings.bankName || '',
+          instructionsUz:
+            res.settings.instructionsUz ||
+            "To'lovni amalga oshirgach, chek suratini shu botga yuboring.",
+          monthlyDueDay: String(res.settings.monthlyDueDay || 5),
+        });
+      }
+    } catch (err) {
+      toast.error(err?.message || "Karta sozlamalarini yuklab bo'lmadi.");
+    }
+  };
+
+  const handleSaveCardSettings = async (e) => {
+    e.preventDefault();
+    setCardSaving(true);
+    try {
+      const res = await receptionApi.savePaymentSettings({
+        cardNumber: cardForm.cardNumber.replace(/\D/g, '').slice(0, 16),
+        cardHolder: cardForm.cardHolder.trim(),
+        bankName: cardForm.bankName.trim(),
+        instructionsUz: cardForm.instructionsUz.trim(),
+        monthlyDueDay: Math.max(1, Math.min(28, Number(cardForm.monthlyDueDay) || 5)),
+      });
+      toast.success(res?.message || 'Markaz kartasi saqlandi.', { force: true });
+      setCardModalOpen(false);
+    } catch (err) {
+      toast.error(err?.message || "Karta sozlamalarini saqlab bo'lmadi.");
+    } finally {
+      setCardSaving(false);
+    }
+  };
+
+  const openReceiptDecision = (receipt, decision) => {
+    setReceiptDecision({ receipt, decision });
+    setDecisionAmount(receipt.amountUzs > 0 ? String(receipt.amountUzs) : '');
+    setDecisionNote('');
+  };
+
+  const handleConfirmReceiptDecision = async () => {
+    if (!receiptDecision?.receipt) return;
+    const amt = Math.round(Number(decisionAmount) || 0);
+    if (receiptDecision.decision === 'approved') {
+      if (!receiptDecision.receipt.studentId) {
+        toast.error("Bu chek o'quvchiga biriktirilmagan. Avval o'quvchini aniqlang.");
+        return;
+      }
+      if (amt <= 0) {
+        toast.error("Tasdiqlash uchun to'lov summasini (> 0) kiriting.");
+        return;
+      }
+    }
+    setDecidingReceipt(true);
+    try {
+      const amt = Math.round(Number(decisionAmount) || 0);
+      const res = await receptionApi.decidePaymentReceipt(receiptDecision.receipt.id, {
+        decision: receiptDecision.decision,
+        amountUzs: amt > 0 ? amt : undefined,
+        note: decisionNote.trim(),
+      });
+      toast.success(
+        res?.message ||
+          (receiptDecision.decision === 'approved' ? 'Chek tasdiqlandi.' : 'Chek rad etildi.'),
+        { force: true }
+      );
+      setReceiptDecision(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Chek bo'yicha qaror saqlanmadi.");
+    } finally {
+      setDecidingReceipt(false);
+    }
   };
 
   const handlePaySubmit = async (e) => {
@@ -237,6 +385,7 @@ export default function ReceptionFinancePage() {
         amountUzs: amt,
         method: payForm.method,
         billingMonth: payForm.billingMonth || month,
+        monthsCovered: Math.max(1, Math.min(12, Number(payForm.monthsCovered) || 1)),
         note: payForm.note,
       });
       toast.success(res.message || "To'lov qabul qilindi.", { force: true });
@@ -298,7 +447,7 @@ export default function ReceptionFinancePage() {
       const res = await receptionApi.recordTeacherPayout({
         teacherId: payoutTarget.teacherId,
         amountUzs: amt,
-        cardNumber: payoutCard.replace(/\D/g, '').slice(0, 16),
+        payoutCardNumber: payoutCard.replace(/\D/g, '').slice(0, 16),
         billingMonth: month,
         note: payoutNote,
       });
@@ -341,12 +490,12 @@ export default function ReceptionFinancePage() {
     }
     setAwardingCoin(true);
     try {
+      const deltaCoins = coinForm.kind === 'redeem' ? -amt : amt;
       const res = await receptionApi.awardCoins({
         month,
         teacherId: coinForm.teacherId || undefined,
         studentId: coinForm.studentId,
-        amount: amt,
-        kind: coinForm.kind,
+        deltaCoins,
         reason: coinForm.reason,
       });
       toast.success(res.message || 'Tangalar yangilandi.', { force: true });
@@ -371,9 +520,22 @@ export default function ReceptionFinancePage() {
   };
 
   const summary = finance.summary;
+  const pendingReceiptsCount = useMemo(
+    () => receipts.filter((r) => r.status === 'pending').length,
+    [receipts]
+  );
+  const filteredReceipts = useMemo(
+    () =>
+      receiptStatusFilter === 'all'
+        ? receipts
+        : receipts.filter((r) => r.status === receiptStatusFilter),
+    [receipts, receiptStatusFilter]
+  );
   const tabCounts = {
     payroll: finance.teacherPayroll.length,
-    coins: coinsData.totalCoins ?? 1000,
+    receipts: pendingReceiptsCount,
+    history: finance.recentPayments.length,
+    coins: coinsData.totalBudgetCoins ?? 1000,
     paid: finance.paidStudents.length,
     debtors: finance.debtorStudents.length,
     red_list: finance.redListStudents.length,
@@ -481,14 +643,25 @@ export default function ReceptionFinancePage() {
           onChange={(e) => setMonth(e.target.value || currentMonthIso())}
           className="h-9 px-3 rounded-lg text-[13px] font-semibold bg-[var(--bg-card)] border border-[var(--border-primary)] text-[var(--text-primary)] outline-none"
         />
-        <button
-          type="button"
-          onClick={() => openPaymentForStudent(null)}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] text-white text-[13px] font-semibold hover:opacity-95 transition cursor-pointer"
-        >
-          <Plus size={15} strokeWidth={1.8} />
-          To&apos;lov qabul qilish
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCardSettings}
+            data-testid="finance-card-settings-btn"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-primary)] text-[var(--text-primary)] text-[13px] font-semibold hover:border-[var(--accent-primary)] transition cursor-pointer"
+          >
+            <CreditCard size={15} strokeWidth={1.75} className="text-[var(--accent-primary)]" />
+            Markaz kartasi
+          </button>
+          <button
+            type="button"
+            onClick={() => openPaymentForStudent(null)}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] text-white text-[13px] font-semibold hover:opacity-95 transition cursor-pointer"
+          >
+            <Plus size={15} strokeWidth={1.8} />
+            To&apos;lov qabul qilish
+          </button>
+        </div>
       </div>
 
       {/* 4 Matte KPI Cards */}
@@ -564,10 +737,16 @@ export default function ReceptionFinancePage() {
                 }`}
               >
                 {t.key === 'coins' && <Coins size={13} />}
+                {t.key === 'receipts' && <Receipt size={13} />}
+                {t.key === 'history' && <History size={13} />}
                 <span>{t.label}</span>
                 <span
                   className={`text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
-                    active ? 'bg-white/20 text-white' : 'bg-[var(--bg-card)] text-[var(--text-primary)]'
+                    active
+                      ? 'bg-white/20 text-white'
+                      : t.key === 'receipts' && pendingReceiptsCount > 0
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        : 'bg-[var(--bg-card)] text-[var(--text-primary)]'
                   }`}
                 >
                   {tabCounts[t.key]}
@@ -683,6 +862,221 @@ export default function ReceptionFinancePage() {
               </table>
             </div>
           )
+        ) : tab === 'receipts' ? (
+          <div className="p-4 sm:p-5 space-y-4" data-testid="reception-receipts-panel">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {RECEIPT_FILTER_OPTIONS.map((opt) => {
+                  const active = receiptStatusFilter === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setReceiptStatusFilter(opt.key)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+                        active
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-[var(--accent-primary)]'
+                          : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-primary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-xs text-[var(--text-secondary)]">
+                Ota-onalar Telegram bot orqali yuborgan cheklar
+              </span>
+            </div>
+
+            {filteredReceipts.length === 0 ? (
+              <div className="py-12 text-center text-[13.5px] text-[var(--text-secondary)] bg-[var(--bg-secondary)]/50 rounded-xl border border-[var(--border-primary)]">
+                Bu holatda cheklar topilmadi.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                {filteredReceipts.map((r) => {
+                  const isPdf = /\.pdf(\?|$)/i.test(r.receiptUrl || '');
+                  const statusMeta =
+                    r.status === 'approved'
+                      ? { label: 'Tasdiqlangan', bg: 'rgba(22,163,74,0.12)', color: '#15803d' }
+                      : r.status === 'rejected'
+                        ? { label: 'Rad etilgan', bg: 'rgba(220,38,38,0.12)', color: '#dc2626' }
+                        : { label: 'Kutilmoqda', bg: 'rgba(217,119,6,0.14)', color: '#b45309' };
+                  return (
+                    <div
+                      key={r.id}
+                      className="rounded-xl border border-[var(--border-primary)] bg-[var(--bg-secondary)]/40 overflow-hidden flex flex-col"
+                    >
+                      {r.receiptUrl ? (
+                        isPdf ? (
+                          <a
+                            href={r.receiptUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="h-36 flex flex-col items-center justify-center gap-2 bg-[var(--bg-secondary)] border-b border-[var(--border-primary)] text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--bg-card)] transition"
+                          >
+                            <Receipt size={26} />
+                            <span className="inline-flex items-center gap-1">
+                              PDF chekni ochish <ExternalLink size={12} />
+                            </span>
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setReceiptPreview(r)}
+                            className="h-40 w-full bg-slate-950/90 border-b border-[var(--border-primary)] overflow-hidden cursor-pointer relative group"
+                            title="Kattalashtirib ko'rish"
+                          >
+                            <img
+                              src={r.receiptUrl}
+                              alt={`${r.studentName} cheki`}
+                              className="w-full h-full object-contain"
+                            />
+                            <span className="absolute right-2 bottom-2 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium">
+                              Kattalashtirish
+                            </span>
+                          </button>
+                        )
+                      ) : (
+                        <div className="h-28 flex items-center justify-center bg-[var(--bg-secondary)] border-b border-[var(--border-primary)] text-xs text-[var(--text-secondary)]">
+                          Chek fayli biriktirilmagan
+                        </div>
+                      )}
+
+                      <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+                        <div className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-[13.5px] font-bold text-[var(--text-primary)] truncate">
+                                {r.studentName}
+                              </div>
+                              <div className="text-[11.5px] text-[var(--text-secondary)] truncate">
+                                {r.groupCode}
+                                {r.studentCode ? ` · ${r.studentCode}` : ''}
+                                {r.parentPhone ? ` · ${r.parentPhone}` : ''}
+                              </div>
+                            </div>
+                            <span
+                              className="px-2 py-0.5 rounded text-[11px] font-semibold shrink-0"
+                              style={{ background: statusMeta.bg, color: statusMeta.color }}
+                            >
+                              {statusMeta.label}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-1">
+                            <span className="text-[15px] font-bold tabular-nums text-[var(--text-primary)]">
+                              {r.amountUzs > 0 ? formatUzs(r.amountUzs) : 'Summa kiritilmagan'}
+                            </span>
+                            {r.monthsCovered > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-primary)] text-[11px] font-semibold">
+                                Oldindan: {r.monthsCovered} oy
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                            Oy: {r.billingMonth || '—'} ·{' '}
+                            {r.createdAt ? String(r.createdAt).slice(0, 16).replace('T', ' ') : ''}
+                          </div>
+                          {r.note && (
+                            <p className="text-xs text-[var(--text-primary)] bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-lg px-2.5 py-1.5">
+                              {r.note}
+                            </p>
+                          )}
+                          {r.reviewNote && (
+                            <p className="text-[11.5px] text-[var(--text-secondary)]">
+                              Izoh: {r.reviewNote}
+                            </p>
+                          )}
+                        </div>
+
+                        {r.status === 'pending' && (
+                          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border-primary)]">
+                            <button
+                              type="button"
+                              onClick={() => openReceiptDecision(r, 'approved')}
+                              className="h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
+                            >
+                              <CheckCircle2 size={13} />
+                              Tasdiqlash
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openReceiptDecision(r, 'rejected')}
+                              className="h-8 rounded-lg border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition"
+                            >
+                              <XCircle size={13} />
+                              Rad etish
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : tab === 'history' ? (
+          finance.recentPayments.length === 0 ? (
+            <div className="py-14 text-center text-[13.5px] text-[var(--text-secondary)]">
+              {month} oyi uchun qayd etilgan to&apos;lovlar hali yo&apos;q.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[780px]">
+                <thead>
+                  <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-secondary)]/60 text-[11.5px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                    <th className="py-3 px-4">Sana</th>
+                    <th className="py-3 px-4">O&apos;quvchi</th>
+                    <th className="py-3 px-4">Guruh</th>
+                    <th className="py-3 px-4">Oy</th>
+                    <th className="py-3 px-4">Usul</th>
+                    <th className="py-3 px-4">Summa</th>
+                    <th className="py-3 px-4">Izoh</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-primary)] text-[13px]">
+                  {finance.recentPayments.map((p) => (
+                    <tr key={p.id} className="hover:bg-[var(--bg-secondary)]/40 transition-colors">
+                      <td className="py-3 px-4 tabular-nums text-[12px] text-[var(--text-secondary)] whitespace-nowrap">
+                        {p.paidAt ? String(p.paidAt).slice(0, 16).replace('T', ' ') : '—'}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          {stripRoleParentheses(p.studentName)}
+                        </div>
+                        {p.displayCode && (
+                          <div className="text-[11px] font-mono text-[var(--text-secondary)]">
+                            {p.displayCode}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-[var(--text-primary)] font-medium">
+                        {p.groupCode || '—'}
+                      </td>
+                      <td className="py-3 px-4 tabular-nums text-[var(--text-secondary)]">
+                        {p.billingMonth || month}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[11.5px] font-medium text-[var(--text-primary)]">
+                          {METHOD_LABELS[p.method] || p.method}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 tabular-nums font-bold text-[var(--accent-primary)]">
+                        {formatUzs(p.amountUzs)}
+                      </td>
+                      <td className="py-3 px-4 text-[12px] text-[var(--text-secondary)] max-w-[260px] truncate">
+                        {p.note || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         ) : tab === 'coins' ? (
           <div className="p-5 space-y-6" data-testid="reception-coins-panel">
             {/* Monthly Center Coin Pool Distributor */}
@@ -721,7 +1115,7 @@ export default function ReceptionFinancePage() {
                   type="button"
                   onClick={() => {
                     setCoinForm({
-                      teacherId: coinsData.allocations?.[0]?.teacherId || '',
+                      teacherId: coinsData.teacherAllocations?.[0]?.teacherId || '',
                       studentId: allStudents[0]?.id || '',
                       amount: '10',
                       kind: 'award',
@@ -740,8 +1134,8 @@ export default function ReceptionFinancePage() {
             {/* Teachers Proportional Split */}
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2.5">
-                Ustozlar bo&apos;yicha taqsimot ({coinsData.allocations?.length || 0} ustoz ·{' '}
-                {coinsData.totalStudents || 0} o&apos;quvchi)
+                Ustozlar bo&apos;yicha taqsimot ({coinsData.teacherAllocations?.length || 0} ustoz ·{' '}
+                {(coinsData.teacherAllocations || []).reduce((s, a) => s + (a.studentsCount || 0), 0)} o&apos;quvchi)
               </h3>
               <div className="overflow-x-auto rounded-xl border border-[var(--border-primary)]">
                 <table className="w-full text-left border-collapse min-w-[680px]">
@@ -755,10 +1149,10 @@ export default function ReceptionFinancePage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border-primary)] text-[13px]">
-                    {(coinsData.allocations || []).map((a) => (
+                    {(coinsData.teacherAllocations || []).map((a) => (
                       <tr key={a.teacherId}>
                         <td className="py-3 px-4 font-semibold text-[var(--text-primary)]">
-                          {stripRoleParentheses(a.teacherName)}
+                          {stripRoleParentheses(a.fullName || a.teacherName)}
                           {a.displayCode && (
                             <span className="ml-2 text-[11px] font-mono text-[var(--text-secondary)]">
                               {a.displayCode}
@@ -787,29 +1181,29 @@ export default function ReceptionFinancePage() {
             {/* Student Coin Balances */}
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2.5">
-                O&apos;quvchilar tanga balansi ({coinsData.studentBalances?.length || 0})
+                O&apos;quvchilar tanga balansi ({coinsData.studentLeaderboard?.length || 0})
               </h3>
-              {(coinsData.studentBalances || []).length === 0 ? (
+              {(coinsData.studentLeaderboard || []).length === 0 ? (
                 <div className="rounded-xl p-6 text-center text-xs text-[var(--text-secondary)] bg-[var(--bg-secondary)] border border-[var(--border-primary)]">
                   Hali o&apos;quvchilarga tanga berilmagan.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {coinsData.studentBalances.slice(0, 12).map((sb) => (
+                  {coinsData.studentLeaderboard.map((sb) => (
                     <div
                       key={sb.studentId}
                       className="rounded-xl p-3 bg-[var(--bg-secondary)] border border-[var(--border-primary)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
                         <div className="text-sm font-semibold truncate">
-                          {stripRoleParentheses(sb.studentName)}
+                          {stripRoleParentheses(sb.fullName || sb.studentName)}
                         </div>
                         <div className="text-[11px] tabular-nums text-[var(--text-secondary)]">
                           {sb.displayCode}
                         </div>
                       </div>
                       <span className="px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums bg-[var(--accent-soft)] text-[var(--accent-primary)] shrink-0">
-                        {sb.balance} tanga
+                        {sb.coinsBalance ?? sb.balance ?? 0} tanga
                       </span>
                     </div>
                   ))}
@@ -903,15 +1297,24 @@ export default function ReceptionFinancePage() {
                   />
                 </div>
                 <div>
-                  <label className={LABEL_CLS}>Izoh</label>
-                  <input
-                    type="text"
-                    value={payForm.note}
-                    onChange={(e) => setPayForm((p) => ({ ...p, note: e.target.value }))}
-                    placeholder="Kvitansiya yoki izoh"
-                    className={INPUT_CLS}
+                  <label className={LABEL_CLS}>Necha oy (oldindan)</label>
+                  <Select
+                    value={payForm.monthsCovered}
+                    onChange={(v) => setPayForm((p) => ({ ...p, monthsCovered: v }))}
+                    options={MONTHS_COVERED_OPTIONS}
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className={LABEL_CLS}>Izoh</label>
+                <input
+                  type="text"
+                  value={payForm.note}
+                  onChange={(e) => setPayForm((p) => ({ ...p, note: e.target.value }))}
+                  placeholder="Kvitansiya yoki izoh"
+                  className={INPUT_CLS}
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-primary)]">
@@ -1203,6 +1606,215 @@ export default function ReceptionFinancePage() {
           </div>
         </div>
       )}
+      {/* Center Bank Card Settings Modal */}
+      {cardModalOpen && (
+        <div
+          className="fixed inset-0 z-[320] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCardModalOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
+              <div>
+                <h2 className="text-[15.5px] font-bold text-[var(--text-primary)]">
+                  Markaz to&apos;lov kartasi
+                </h2>
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  Ota-onalar Telegram botda shu kartani ko&apos;radi
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCardModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X size={18} strokeWidth={1.65} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCardSettings} className="p-5 space-y-4">
+              <div>
+                <label className={LABEL_CLS}>Karta raqami (16 ta raqam)</label>
+                <input
+                  type="text"
+                  value={cardForm.cardNumber}
+                  onChange={(e) =>
+                    setCardForm((p) => ({ ...p, cardNumber: formatCardNumberDisplay(e.target.value) }))
+                  }
+                  placeholder="8600 0000 0000 0000"
+                  className={`${INPUT_CLS} font-mono tabular-nums`}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={LABEL_CLS}>Karta egasi</label>
+                  <input
+                    type="text"
+                    value={cardForm.cardHolder}
+                    onChange={(e) => setCardForm((p) => ({ ...p, cardHolder: e.target.value }))}
+                    placeholder="Masalan: ALIYEV VALI"
+                    className={INPUT_CLS}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLS}>Bank nomi</label>
+                  <input
+                    type="text"
+                    value={cardForm.bankName}
+                    onChange={(e) => setCardForm((p) => ({ ...p, bankName: e.target.value }))}
+                    placeholder="Uzcard / Humo / Agrobank"
+                    className={INPUT_CLS}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Oylik to&apos;lov kuni (1–28)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={cardForm.monthlyDueDay}
+                  onChange={(e) => setCardForm((p) => ({ ...p, monthlyDueDay: e.target.value }))}
+                  className={`${INPUT_CLS} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label className={LABEL_CLS}>Ota-onalar uchun yo&apos;riqnoma</label>
+                <textarea
+                  rows={2}
+                  value={cardForm.instructionsUz}
+                  onChange={(e) => setCardForm((p) => ({ ...p, instructionsUz: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg text-[13px] bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] outline-none resize-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border-primary)]">
+                <button
+                  type="button"
+                  onClick={() => setCardModalOpen(false)}
+                  className="h-9 px-4 rounded-lg border border-[var(--border-primary)] text-[13px] font-semibold text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={cardSaving}
+                  className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] text-white text-[13px] font-semibold hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                >
+                  {cardSaving ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Receipt Image Lightbox */}
+      {receiptPreview && (
+        <div
+          className="fixed inset-0 z-[12500] bg-black/92 flex flex-col"
+          onClick={() => setReceiptPreview(null)}
+        >
+          <div
+            className="flex items-center justify-between px-4 py-3 border-b border-white/15 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0 text-white">
+              <div className="text-sm font-semibold truncate">
+                {receiptPreview.studentName} · {formatUzs(receiptPreview.amountUzs)}
+              </div>
+              <div className="text-xs text-white/70 truncate">
+                {receiptPreview.groupCode} · {receiptPreview.billingMonth}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={receiptPreview.receiptUrl}
+                download
+                className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Download size={14} /> Yuklab olish
+              </a>
+              <button
+                type="button"
+                onClick={() => setReceiptPreview(null)}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
+            <img
+              src={receiptPreview.receiptUrl}
+              alt="To'lov cheki"
+              className="max-w-full max-h-full object-contain rounded-lg"
+              onClick={(e) => e.stopPropagation()}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Receipt Approval / Rejection */}
+      <ConfirmModal
+        open={Boolean(receiptDecision)}
+        variant={receiptDecision?.decision === 'approved' ? 'success' : 'danger'}
+        title={
+          receiptDecision?.decision === 'approved'
+            ? "Chekni tasdiqlaysizmi?"
+            : "Chekni rad etasizmi?"
+        }
+        description={
+          receiptDecision?.receipt
+            ? `${receiptDecision.receipt.studentName} (${receiptDecision.receipt.groupCode}) · ${receiptDecision.receipt.monthsCovered || 1} oy uchun to'lov. Qaror ota-onaga Telegram bot orqali darhol yuboriladi.`
+            : ''
+        }
+        confirmLabel={
+          receiptDecision?.decision === 'approved' ? 'Ha, tasdiqlash' : 'Ha, rad etish'
+        }
+        loading={decidingReceipt}
+        onConfirm={handleConfirmReceiptDecision}
+        onCancel={() => setReceiptDecision(null)}
+      >
+        {receiptDecision?.decision === 'approved' && (
+          <div className="space-y-3 mt-3">
+            <div>
+              <label className={LABEL_CLS}>Tasdiqlanayotgan summa (so&apos;m)</label>
+              <input
+                type="number"
+                min={1000}
+                step={1000}
+                value={decisionAmount}
+                onChange={(e) => setDecisionAmount(e.target.value)}
+                className={`${INPUT_CLS} tabular-nums`}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLS}>Izoh (ixtiyoriy)</label>
+              <input
+                type="text"
+                value={decisionNote}
+                onChange={(e) => setDecisionNote(e.target.value)}
+                placeholder="Chek tekshirildi"
+                className={INPUT_CLS}
+              />
+            </div>
+          </div>
+        )}
+        {receiptDecision?.decision === 'rejected' && (
+          <div className="mt-3">
+            <label className={LABEL_CLS}>Rad etish sababi (ota-onaga yuboriladi)</label>
+            <input
+              type="text"
+              value={decisionNote}
+              onChange={(e) => setDecisionNote(e.target.value)}
+              placeholder="Masalan: Chek sifatsiz yoki summa mos kelmadi"
+              className={INPUT_CLS}
+            />
+          </div>
+        )}
+      </ConfirmModal>
     </div>
   );
 }

@@ -65,6 +65,11 @@ export function formatMediaBytes(bytes: number): string {
 export function normalizeCacheKey(url: string): string {
   const raw = String(url || '').trim();
   if (!raw) return '';
+  if (raw.startsWith('blob:') || raw.startsWith('data:')) return raw;
+  const extracted = extractStoragePath(raw);
+  if (extracted) {
+    return `https://bis-media.local/path/${encodeURIComponent(extracted.replace(/^\/+/, ''))}`;
+  }
   try {
     const parsed =
       typeof window !== 'undefined' && raw.startsWith('/')
@@ -73,7 +78,7 @@ export function normalizeCacheKey(url: string): string {
     // Strip transient auth token on /api/media/stream so cache entries survive token refreshes
     if (parsed.pathname.includes('/api/media/stream') && parsed.searchParams.has('path')) {
       const sp = parsed.searchParams.get('path') || '';
-      return `${parsed.origin}/api/media/stream?path=${encodeURIComponent(sp)}`;
+      return `https://bis-media.local/path/${encodeURIComponent(sp.replace(/^\/+/, ''))}`;
     }
     return parsed.toString();
   } catch {
@@ -106,7 +111,7 @@ export function resolveAuthenticatedMediaUrl(
     options.token !== undefined
       ? String(options.token || '').trim()
       : typeof window !== 'undefined'
-        ? String(window.localStorage.getItem('bis_access_token') || '').trim()
+        ? String(window.localStorage.getItem('bis_access_token') || window.sessionStorage.getItem('bis_access_token') || '').trim()
         : '';
   const base = String(options.apiBase || '').replace(/\/$/, '');
 
@@ -221,6 +226,12 @@ export async function downloadMediaWithProgress(
   url: string,
   options: DownloadMediaOptions = {}
 ): Promise<DownloadMediaResult> {
+  const rawTrim = String(url || '').trim();
+  if (rawTrim.startsWith('blob:') || rawTrim.startsWith('data:')) {
+    const resp = await fetch(rawTrim);
+    const b = await resp.blob();
+    return { blob: b, objectUrl: rawTrim.startsWith('blob:') ? rawTrim : URL.createObjectURL(b), fromCache: true };
+  }
   const key = normalizeCacheKey(url);
   if (!key) throw new Error("Fayl manzili topilmadi");
 
@@ -232,7 +243,9 @@ export async function downloadMediaWithProgress(
 
   // Always send the authenticated URL + Bearer header so any chat member can fetch `/api/media/stream`
   const token =
-    typeof window !== 'undefined' ? String(window.localStorage.getItem('bis_access_token') || '').trim() : '';
+    typeof window !== 'undefined'
+      ? String(window.localStorage.getItem('bis_access_token') || window.sessionStorage.getItem('bis_access_token') || '').trim()
+      : '';
   const requestUrl = resolveAuthenticatedMediaUrl(url) || url || key;
 
   const blob = await new Promise<Blob>((resolve, reject) => {

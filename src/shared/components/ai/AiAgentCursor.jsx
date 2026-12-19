@@ -14,11 +14,15 @@ export function emitAiCursorAction(detail) {
   }
 }
 
+let activeCursorRunId = 0;
+
 export async function runAiCursorActions(actions = [], { navigate, onOpenChat, onOpenBook } = {}) {
   const list = Array.isArray(actions) ? actions.filter(Boolean) : [];
   if (list.length === 0) return;
+  const runId = ++activeCursorRunId;
 
   for (let i = 0; i < list.length; i++) {
+    if (runId !== activeCursorRunId) return;
     const act = list[i];
     const stepLabel =
       act.labelUz ||
@@ -40,6 +44,7 @@ export async function runAiCursorActions(actions = [], { navigate, onOpenChat, o
     });
 
     await new Promise((r) => setTimeout(r, 420));
+    if (runId !== activeCursorRunId) return;
 
     if (act.type === 'navigate_route' && act.path && typeof navigate === 'function') {
       navigate(act.path);
@@ -54,7 +59,11 @@ export async function runAiCursorActions(actions = [], { navigate, onOpenChat, o
     } else if (act.type === 'open_book_reader' && typeof onOpenBook === 'function') {
       onOpenBook(act);
     } else if (act.type === 'click_element' && act.selector) {
-      const el = document.querySelector(act.selector);
+      let el = document.querySelector(act.selector);
+      for (let retry = 0; !el && retry < 8 && runId === activeCursorRunId; retry++) {
+        await new Promise((r) => setTimeout(r, 120));
+        el = document.querySelector(act.selector);
+      }
       if (el && typeof el.click === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         el.click();
@@ -62,7 +71,8 @@ export async function runAiCursorActions(actions = [], { navigate, onOpenChat, o
     } else if (act.type === 'fill_input' && act.selector && act.value !== undefined) {
       const el = document.querySelector(act.selector);
       if (el && 'value' in el) {
-        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
         if (setter) setter.call(el, String(act.value));
         else el.value = String(act.value);
         el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -80,7 +90,9 @@ export async function runAiCursorActions(actions = [], { navigate, onOpenChat, o
     await new Promise((r) => setTimeout(r, 450));
   }
 
-  emitAiCursorAction({ phase: 'done', label: 'Bajarildi' });
+  if (runId === activeCursorRunId) {
+    emitAiCursorAction({ phase: 'done', label: 'Bajarildi' });
+  }
 }
 
 export default function AiAgentCursor() {
@@ -255,3 +267,4 @@ export default function AiAgentCursor() {
     </div>
   );
 }
+

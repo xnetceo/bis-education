@@ -837,7 +837,7 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         full_name: fullName,
         phone,
         phone_normalized: phoneNormalized,
-        source: referrerStudent ? 'student_referral' : 'public_referral',
+        source: 'website',
         source_detail: sourceDetail,
         last_answer: note,
         stage: 'new',

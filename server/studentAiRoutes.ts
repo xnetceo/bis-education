@@ -531,9 +531,9 @@ export function registerStudentAiRoutes(app: Express, deps: StudentPortalRouteDe
       let replyUzHint = "Suhbatni davom ettirish uchun qisqa va aniq inglizcha javob bering.";
       let grammarFeedbackUz = "Yaxshi harakat! Gaplaringizni to'liq tuzishda davom eting.";
       let suggestedReplies = persona.targetPhrases.slice(0, 3);
-      let fluencyScorePct = Math.min(96, Math.max(60, 58 + userMessage.split(/\s+/).length * 4));
+      let fluencyScorePct: number | null = null;
 
-      if (process.env.NVIDIA_API_KEY) {
+      if (process.env.NVIDIA_API_KEY || process.env.EXPLABS_API_KEY || process.env.GROQ_API_KEY) {
         try {
           const formattedHistory = history
             .map((h: any) => ({

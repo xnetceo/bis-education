@@ -15,7 +15,7 @@ export default function ReceptionMessagesPage() {
     if (!chatParam || handledChatRef.current === chatParam) return;
     const hasGroups = Array.isArray(groups) && groups.length > 0;
     const hasStaff = Array.isArray(staffChats) && staffChats.length > 0;
-    if (!hasGroups && !hasStaff) return;
+    if (!tabParam && !hasGroups && !hasStaff) return;
 
     const matchedGroup = (groups || []).find(
       (g) =>
@@ -29,7 +29,7 @@ export default function ReceptionMessagesPage() {
 
     const targetId = matchedGroup?.id || matchedStaff?.id || chatParam;
     const targetTab =
-      tabParam || (matchedStaff && !matchedGroup ? 'staff' : 'channels');
+      tabParam || (matchedGroup ? 'channels' : matchedStaff ? 'staff' : 'direct');
 
     handledChatRef.current = chatParam;
     if (typeof openChatInMessenger === 'function') {
@@ -40,6 +40,9 @@ export default function ReceptionMessagesPage() {
     next.delete('chat');
     next.delete('tab');
     setSearchParams(next, { replace: true });
+    setTimeout(() => {
+      if (handledChatRef.current === chatParam) handledChatRef.current = '';
+    }, 500);
   }, [chatParam, tabParam, groups, staffChats, openChatInMessenger, searchParams, setSearchParams]);
 
   return (

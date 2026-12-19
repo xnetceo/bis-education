@@ -692,7 +692,7 @@ async function resolveCommonQuestionsForParticipants(
   const [progressRows, groupRows, kits, homeworks] = await Promise.all([
     uniqueIds.length > 0
       ? sbOptionalGet(
-          `student_unit_progress?student_id=in.(${uniqueIds.map((id) => encodeURIComponent(id)).join(',')})&select=student_id,unit_number,unit_code,status,progress_pct`
+          `student_unit_progress?student_id=in.(${uniqueIds.map((id) => encodeURIComponent(id)).join(',')})&select=student_id,unit_number,status,progress_pct`
         )
       : Promise.resolve([]),
     groupId
@@ -780,17 +780,29 @@ async function persistParticipantToDb(p: BattleParticipantState): Promise<void> 
 
 async function creditBattleCoins(participant: BattleParticipantState, room: BattleRoomState): Promise<void> {
   if (participant.isAi || !participant.studentId || participant.coinsAwarded <= 0) return;
-  await sbRest(
+  const reason = `Battle #${room.id.slice(0, 6)} (${participant.rankPosition}-o'rin)`;
+  const ins = await sbRest(
     'POST',
     'coins_ledger',
     {
+      entry_id: crypto.randomUUID(),
       student_id: participant.studentId,
-      amount: participant.coinsAwarded,
-      delta: participant.coinsAwarded,
-      reason: `Battle #${room.id.slice(0, 6)} (${participant.rankPosition}-o'rin)`,
-      source: 'battle',
-      created_at: new Date().toISOString(),
+      group_id: room.groupId || null,
+      delta_coins: participant.coinsAwarded,
+      reason_text: reason,
     },
+    'return=minimal'
+  );
+  if (!ins.ok) {
+    console.warn('[creditBattleCoins] ledger insert failed:', ins.status, ins.errorText);
+    return;
+  }
+  const uRows = await sbOptionalGet(`users?user_id=eq.${encodeURIComponent(participant.studentId)}&select=total_coins&limit=1`);
+  const nextCoins = Math.max(0, Number(uRows[0]?.total_coins || 0) + participant.coinsAwarded);
+  await sbRest(
+    'PATCH',
+    `users?user_id=eq.${encodeURIComponent(participant.studentId)}`,
+    { total_coins: nextCoins },
     'return=minimal'
   ).catch(() => null);
 }

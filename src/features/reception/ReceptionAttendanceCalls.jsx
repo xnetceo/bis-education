@@ -39,6 +39,16 @@ const STATUS_BADGE = {
   unmarked: { label: 'Belgilanmagan', style: { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' } },
 };
 
+const CALL_OUTCOME_LABELS = {
+  excused: 'Sababli',
+  no_answer: "Ko'tarmadi",
+  will_come: 'Keladi',
+  risk_dropout: 'Ketish xavfi',
+  wrong_number: "Noto'g'ri raqam",
+  promised_payment: "To'lov qiladi",
+  callback: "Qayta qo'ng'iroq",
+};
+
 export default function ReceptionAttendanceCalls() {
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
@@ -64,7 +74,6 @@ export default function ReceptionAttendanceCalls() {
       const res = await receptionApi.getAttendanceCalls({ date: date || undefined, filter });
       setItems(Array.isArray(res.items) ? res.items : []);
       setCounts(res.counts || {});
-      if (!date && res.date) setDate(res.date);
     } catch (err) {
       toast.error(err?.message || "Qo'ng'iroq navbatini yuklab bo'lmadi.");
     } finally {
@@ -274,7 +283,9 @@ export default function ReceptionAttendanceCalls() {
                       <td className="py-3.5 px-4">
                         {row.lastCall ? (
                           <div className="text-xs">
-                            <div className="font-medium">{row.lastCall.outcome}</div>
+                            <div className="font-medium">
+                              {CALL_OUTCOME_LABELS[row.lastCall.outcome] || row.lastCall.outcome}
+                            </div>
                             <div style={{ color: 'var(--text-secondary)' }}>
                               {row.lastCall.excuseReason || row.lastCall.notes || row.lastCall.lessonDate}
                             </div>

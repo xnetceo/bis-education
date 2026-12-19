@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import Select from '../../shared/components/ui/Select';
+import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
 import { useToast } from '../../shared/hooks/useToast';
 
 const IG_TYPE_OPTIONS = [
@@ -40,6 +41,7 @@ export default function ReceptionChannelsPage() {
   const [copiedKey, setCopiedKey] = useState('');
   const [testingId, setTestingId] = useState('');
   const [deletingId, setDeletingId] = useState('');
+  const [deleteTargetId, setDeleteTargetId] = useState('');
 
   // Instagram form
   const [igForm, setIgForm] = useState({
@@ -193,10 +195,12 @@ export default function ReceptionChannelsPage() {
   };
 
   const handleDelete = async (id) => {
+    if (!id) return;
     setDeletingId(id);
     try {
       await receptionApi.deleteChannel(id);
       toast.success("Kanal o'chirildi");
+      setDeleteTargetId('');
       await loadChannels();
     } catch (err) {
       toast.error(err?.message || "Kanalni o'chirib bo'lmadi");
@@ -353,7 +357,7 @@ export default function ReceptionChannelsPage() {
                       <button
                         type="button"
                         disabled={deletingId === ch.id}
-                        onClick={() => handleDelete(ch.id)}
+                        onClick={() => setDeleteTargetId(ch.id)}
                         className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
                         style={{
                           background: 'var(--bg-card)',
@@ -533,7 +537,7 @@ export default function ReceptionChannelsPage() {
                       <button
                         type="button"
                         disabled={deletingId === ch.id}
-                        onClick={() => handleDelete(ch.id)}
+                        onClick={() => setDeleteTargetId(ch.id)}
                         className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
                         style={{
                           background: 'var(--bg-card)',
@@ -682,7 +686,7 @@ export default function ReceptionChannelsPage() {
                       <button
                         type="button"
                         disabled={deletingId === ch.id}
-                        onClick={() => handleDelete(ch.id)}
+                        onClick={() => setDeleteTargetId(ch.id)}
                         className="w-8 h-8 rounded-lg inline-flex items-center justify-center"
                         style={{
                           background: 'var(--bg-card)',
@@ -725,6 +729,17 @@ export default function ReceptionChannelsPage() {
           </section>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTargetId)}
+        variant="danger"
+        title="Kanalni o'chirasizmi?"
+        description="Bu kanalga ulangan webhook va bot aloqasi to'xtatiladi. Bu amalni ortga qaytarib bo'lmaydi."
+        confirmLabel="Ha, o'chirish"
+        loading={Boolean(deletingId)}
+        onConfirm={() => handleDelete(deleteTargetId)}
+        onCancel={() => setDeleteTargetId('')}
+      />
     </div>
   );
 }

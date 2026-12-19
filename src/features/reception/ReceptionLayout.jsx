@@ -29,6 +29,7 @@ import {
   Activity,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
+import PlatformOverlays from '../platform/PlatformOverlays';
 import { useTheme } from '../../shared/hooks/useTheme';
 import {
   useAuth,
@@ -133,22 +134,10 @@ export default function ReceptionLayout() {
     setActivityLoading(true);
     setActivityError('');
     try {
-      const token =
-        localStorage.getItem('bis_access_token') ||
-        sessionStorage.getItem('bis_access_token') ||
-        '';
-      const r = await fetch('/api/admin/user-activity', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok || d?.ok === false) {
-        setActivityError(d?.error || "Faollik ma'lumotlarini yuklab bo'lmadi");
-        setActivityItems([]);
-      } else {
-        setActivityItems(Array.isArray(d.items) ? d.items : []);
-      }
-    } catch {
-      setActivityError("Server bilan aloqa uzildi");
+      const d = await receptionApi.getUserActivity();
+      setActivityItems(Array.isArray(d?.items) ? d.items : []);
+    } catch (err) {
+      setActivityError(err?.message || "Faollik ma'lumotlarini yuklab bo'lmadi");
       setActivityItems([]);
     } finally {
       setActivityLoading(false);
@@ -222,7 +211,11 @@ export default function ReceptionLayout() {
   const [refreshTick, setRefreshTick] = useState(0);
 
   const isChatRoute = location.pathname === '/reception/messages';
-  const roleLabel = formatRoleLabelUz(user?.dbRole, user?.role);
+  const isDirectorRole = ['director', 'owner', 'super_admin'].includes(
+    String(user?.dbRole || user?.role || '').toLowerCase()
+  );
+  const roleLabel = isDirectorRole ? 'Direktor' : formatRoleLabelUz(user?.dbRole, user?.role);
+  const workspaceSectionTitle = isDirectorRole ? 'RAHBARIYAT' : 'QABULXONA';
   const cleanUserName = stripRoleParentheses(user?.name) || roleLabel;
   const safeDisplayId = formatSafeDisplayId(user?.id, user?.dbRole, user?.phone);
   const initials = getInitials(cleanUserName, 'B');
@@ -483,7 +476,9 @@ export default function ReceptionLayout() {
                     {railExpanded ? (
                       <>
                         {gIdx > 0 && <div className="bis-rail-divider" />}
-                        <div className="bis-rail-section-label">{group.section}</div>
+                        <div className="bis-rail-section-label">
+                          {gIdx === 0 ? workspaceSectionTitle : group.section}
+                        </div>
                       </>
                     ) : (
                       <div className="bis-rail-divider" />
@@ -1130,6 +1125,7 @@ export default function ReceptionLayout() {
         </div>
       )}
 
+      <PlatformOverlays />
       <AiAgentCursor />
     </div>
   );

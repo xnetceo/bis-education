@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   AlertCircle,
   SquarePen,
+  History,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
@@ -54,22 +55,28 @@ export default function ReceptionAiPanel({
   });
   const [messages, setMessages] = useState([WELCOME_MESSAGE]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [sessions, setSessions] = useState([]);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [executingCardId, setExecutingCardId] = useState('');
   const listRef = useRef(null);
+  const initialConvIdRef = useRef(conversationId);
+  const sessionTokenRef = useRef(0);
 
   useEffect(() => {
     if (!open || historyLoaded) return;
     let alive = true;
+    const reqTok = sessionTokenRef.current;
     receptionApi
-      .getAiHistory(conversationId)
+      .getAiHistory(initialConvIdRef.current)
       .then((res) => {
-        if (!alive) return;
+        if (!alive || reqTok !== sessionTokenRef.current) return;
         const rows = Array.isArray(res?.messages) ? res.messages : [];
         if (res?.conversationId) {
           setConversationId(res.conversationId);
+          initialConvIdRef.current = res.conversationId;
           try {
             localStorage.setItem(RECEPTION_AI_CONV_KEY, res.conversationId);
           } catch {}
@@ -82,15 +89,41 @@ export default function ReceptionAiPanel({
       .catch(() => {
         if (alive) setHistoryLoaded(true);
       });
+    receptionApi
+      .getAiSessions()
+      .then((sRes) => {
+        if (alive && Array.isArray(sRes?.items)) setSessions(sRes.items);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [open, historyLoaded, conversationId]);
+  }, [open, historyLoaded]);
+
+  const handleSelectSession = async (convId) => {
+    setSessionsOpen(false);
+    if (!convId) return;
+    const reqTok = ++sessionTokenRef.current;
+    try {
+      const res = await receptionApi.getAiHistory(convId);
+      if (reqTok !== sessionTokenRef.current) return;
+      const rows = Array.isArray(res?.messages) ? res.messages : [];
+      setConversationId(res?.conversationId || convId);
+      try {
+        localStorage.setItem(RECEPTION_AI_CONV_KEY, res?.conversationId || convId);
+      } catch {}
+      setMessages(rows.length > 0 ? rows.map((m) => ({ ...m, studentCards: [], actionCard: null })) : [WELCOME_MESSAGE]);
+    } catch {
+      toast.error("Suhbat tarixini yuklab bo'lmadi.");
+    }
+  };
 
   const handleNewConversation = () => {
+    sessionTokenRef.current += 1;
     setConversationId('');
     setMessages([WELCOME_MESSAGE]);
     setHistoryLoaded(true);
+    setSessionsOpen(false);
     try {
       localStorage.removeItem(RECEPTION_AI_CONV_KEY);
     } catch {}
@@ -130,12 +163,13 @@ export default function ReceptionAiPanel({
 
     const userMsg = { id: `u_${Date.now()}`, role: 'user', content: prompt };
     const nextHistory = [...messages, userMsg]
-      .filter((m) => m.id !== 'welcome')
+      .filter((m) => m.id !== 'welcome' && !String(m.id || '').startsWith('e_'))
       .slice(-12)
       .map((m) => ({
         role: m.role,
         content: m.content,
       }));
+    const reqTok = ++sessionTokenRef.current;
 
     setMessages((prev) => [...prev, userMsg]);
     if (textOverride === undefined) setInput('');
@@ -152,15 +186,23 @@ export default function ReceptionAiPanel({
         try {
           localStorage.setItem(RECEPTION_AI_CONV_KEY, res.conversationId);
         } catch {}
+        receptionApi.getAiSessions().then((sRes) => {
+          if (Array.isArray(sRes?.items)) setSessions(sRes.items);
+        }).catch(() => {});
       }
       if (Array.isArray(res?.clientActions) && res.clientActions.length > 0) {
         runAiCursorActions(res.clientActions, {
           navigate,
-          onOpenChat: (targetId) => {
-            navigate(targetId ? `/reception/messages?chat=${encodeURIComponent(targetId)}` : '/reception/messages');
+          onOpenChat: (targetId, tab) => {
+            const qs = new URLSearchParams();
+            if (targetId) qs.set('chat', String(targetId));
+            if (tab) qs.set('tab', String(tab));
+            const s = qs.toString();
+            navigate(s ? `/reception/messages?${s}` : '/reception/messages');
           },
         }).catch(() => {});
       }
+      if (reqTok !== sessionTokenRef.current) return;
       setMessages((prev) => [
         ...prev,
         {
@@ -173,14 +215,6 @@ export default function ReceptionAiPanel({
         },
       ]);
     } catch (err) {
-      if (Array.isArray(res?.clientActions) && res.clientActions.length > 0) {
-        runAiCursorActions(res.clientActions, {
-          navigate,
-          onOpenChat: (targetId) => {
-            navigate(targetId ? `/reception/messages?chat=${encodeURIComponent(targetId)}` : '/reception/messages');
-          },
-        }).catch(() => {});
-      }
       setMessages((prev) => [
         ...prev,
         {
@@ -269,7 +303,69 @@ export default function ReceptionAiPanel({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="relative flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSessionsOpen((v) => !v);
+                receptionApi.getAiSessions().then((sRes) => {
+                  if (Array.isArray(sRes?.items)) setSessions(sRes.items);
+                }).catch(() => {});
+              }}
+              title="Suhbatlar tarixi"
+              aria-label="Suhbatlar tarixi"
+              className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+              style={{
+                background: sessionsOpen ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                border: `1px solid ${sessionsOpen ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+                color: sessionsOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              <History size={15} strokeWidth={1.8} />
+            </button>
+            {sessionsOpen && (
+              <div
+                className="absolute right-0 top-10 z-30 w-72 max-h-72 overflow-y-auto rounded-xl p-1.5 space-y-1"
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-primary)',
+                  boxShadow: '0 14px 36px -12px rgba(2, 6, 23, 0.35)',
+                }}
+              >
+                <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+                  Saqlangan suhbatlar
+                </div>
+                {sessions.length === 0 ? (
+                  <div className="px-2.5 py-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Hozircha saqlangan suhbat yo&apos;q.
+                  </div>
+                ) : (
+                  sessions.map((s) => {
+                    const sid = s.conversationId || s.id;
+                    const active = sid === conversationId;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => handleSelectSession(sid)}
+                        className="w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer"
+                        style={{
+                          background: active ? 'var(--accent-soft)' : 'transparent',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <div className="text-xs font-semibold truncate">
+                          {s.title || s.preview || 'Suhbat'}
+                        </div>
+                        <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                          {s.messageCount ? `${s.messageCount} ta xabar` : s.updatedAt ? String(s.updatedAt).slice(0, 16).replace('T', ' ') : ''}
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
             <button
               type="button"
               onClick={handleNewConversation}

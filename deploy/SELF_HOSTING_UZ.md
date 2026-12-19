@@ -1,31 +1,25 @@
-# Blue Education — O'z serveringizda (VPS / Ofis serveri) mustaqil ishga tushirish qo'llanmasi
+# Blue Education — O'z serveringizda (Self-Host) ishga tushirish qo'llanmasi
 
-Ushbu qo'llanma yordamida **Blue** platformasini Supabase va Cloudflare R2 ga bog'lanmasdan, **100% o'z Linux serveringizda** (PostgreSQL 16 + MinIO S3 + Caddy avtomatik HTTPS) 10 daqiqa ichida ishga tushirishingiz mumkin.
+Ushbu qo'llanma **Blue** platformasini o'z Linux serveringizda (**PostgreSQL 17 + `pgvector` + MinIO S3 + Caddy HTTPS + Node.js/React**) xavfsiz ishga tushirish va saqlab turish bosqichlarini tavsiflaydi.
 
 ---
 
-## 1. Server (VPS) tanlash talablari
+## 1. Server talablari
 
 | Ko'rsatkich | Minimal (1–300 o'quvchi) | Tavsiya etiladigan (300–2000 o'quvchi) |
 |---|---|---|
-| Operatsion tizim | Ubuntu 22.04 / 24.04 LTS | Ubuntu 24.04 LTS |
+| OT | Ubuntu 22.04 / 24.04 LTS | Ubuntu 24.04 LTS |
 | CPU | 2 vCPU | 4 vCPU |
-| RAM | 2 GB (+ 2 GB swap) | 4 GB |
-| Disk (NVMe SSD) | 40 GB | 80–160 GB (PDF va media fayllar uchun) |
-| Ochiladigan portlar | `22` (SSH), `80` (HTTP), `443` (HTTPS) | `22`, `80`, `443` |
-
-> **Maslahat:** Hetzner, DigitalOcean, Contabo yoki O'zbekiston mahalliy VPS provayderlaridan (UZINFOCOM / Eskiz / Servers.uz) foydalanishingiz mumkin.
+| RAM | 2 GB (+ 2 GB swap) | 4–8 GB |
+| Disk (SSD/NVMe) | 40 GB | 80–160 GB (PDF va media) |
+| Portlar | `22` (SSH), `80` (HTTP), `443` (HTTPS/HTTP3) | `22`, `80`, `443` |
 
 ---
 
-## 2. Docker o'rnatish va DNS ulash
+## 2. Docker va DNS sozlash
 
-1. Domeningizning DNS panelida **A-yozuv** qo'shing:
-   - **Host/Name:** `app` (yoki `@`)
-   - **Value:** Serveringizning ommaviy IP manzili (masalan: `185.100.200.50`)
-   - **TTL:** Auto / 300
-
-2. Serverga SSH orqali kiring va Docker hamda Docker Compose o'rnating:
+1. Domen DNS panelida server IP manziliga **A-yozuv** yo'naltiring (`app` yoki `@`).
+2. Docker o'rnating:
 
 ```bash
 curl -fsSL https://get.docker.com | sh
@@ -36,96 +30,97 @@ docker compose version
 
 ---
 
-## 3. Loyihani sozlash va 1 buyruq bilan ishga tushirish
+## 3. Ishga tushirish
 
 ```bash
-# Loyiha papkasiga kiring
-cd /opt/blue-education
-
-# Sozlamalar shablonidan ishchi .env.selfhost faylini yarating
+cd /home/ubuntu/bis-education
 cp deploy/.env.selfhost.example .env.selfhost
 nano .env.selfhost
 ```
 
-`.env.selfhost` ichida kamida quyidagilarni to'ldiring:
-- `DOMAIN` — domeningiz (masalan: `app.blue-edu.uz`)
-- `POSTGRES_PASSWORD` — kuchli baza paroli
-- `MINIO_ROOT_PASSWORD` va `R2_SECRET_ACCESS_KEY` — bir xil kuchli parol
-- `JWT_SECRET` — kamida 32 belgili tasodifiy kalit
-- `NVIDIA_API_KEY` — AI Yordamchi uchun (ixtiyoriy)
+`.env.selfhost` ichida majburiy maydonlar:
+- `DOMAIN` — domeningiz (masalan: `app.example.uz`)
+- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
+- `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `R2_BUCKET_NAME`
+- `JWT_SECRET` — kamida 32 belgili tasodifiy sir kalit
+- AI uchun: `NVIDIA_API_KEY`, `EXPLABS_API_KEY` yoki `GROQ_API_KEY` (ixtiyoriy zaxira: `GEMINI_API_KEY`, `OPENAI_API_KEY`)
 
-So'ng butun tizimni ishga tushiring:
+Containerlarni yig'ish va ishga tushirish:
 
 ```bash
 docker compose --env-file .env.selfhost up -d --build
-```
-
-Holatni tekshiring:
-
-```bash
-docker compose ps
-curl -fsS https://app.blue-edu.uz/api/health
-```
-
-Caddy avtomatik tarzda bepul **Let's Encrypt HTTPS** sertifikatini oladi, WebSocket (`/api/ws`) ni ulaydi va `100 MB` gacha PDF/media yuklashni qo'llab-quvvatlaydi.
-
----
-
-## 4. Supabase'dan barcha ma'lumotlarni ko'chirish
-
-Agar ilgari Supabase ishlatgan bo'lsangiz, barcha jadvallar va ma'lumotlarni xavfsiz ko'chirish uchun:
-
-```bash
-chmod +x deploy/migrate-from-supabase.sh deploy/backup-postgres.sh
-
-# 1) Avval sinov (dry-run) — hech narsa o'zgarmaydi, faqat ulanish va jadvallar tekshiriladi:
-SOURCE_DATABASE_URL="postgresql://postgres.<REF>:<PAROL>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require" \
-  ./deploy/migrate-from-supabase.sh --dry-run
-
-# 2) Haqiqiy ko'chirish (avtomatik zaxira nusxa ham oladi):
-SOURCE_DATABASE_URL="postgresql://postgres.<REF>:<PAROL>@aws-0-<REGION>.pooler.supabase.com:5432/postgres?sslmode=require" \
-  ./deploy/migrate-from-supabase.sh
-```
-
-Ko'chirish yakunlangach ilovani qayta ishga tushiring:
-
-```bash
-docker compose restart app
+docker ps
+docker logs --tail 60 blue-app
 ```
 
 ---
 
-## 5. Kunlik avtomatik zaxira nusxa (Backup) sozlash
+## 4. Ma'lumotlar bazasi sxemasi va yangilanishlar
 
-Har kecha soat `03:00` da baza siqilgan `.sql.gz` ko'rinishida saqlanadi va oxirgi **14 kunlik** nusxalar ushlab turiladi:
+`blue-postgres` ichida `pgvector/pgvector:pg17` ishlaydi. Server ishga tushganda `server/pgFallback.ts` (`ensureAuxiliaryTablesOnce()`) quyidagi yordamchi jadvallarni avtomatik tekshiradi va yaratadi:
+- `center_payment_settings` (markaz to'lov kartasi)
+- `payment_receipt_submissions` (Telegram cheklar navbati)
+- `telegram_bot_sessions` (ota-ona bot sessiyalari)
+- `parent_change_requests` (vaqt/guruh o'zgartirish so'rovlari)
+- `user_online_status` va `user_activity_sessions` (jonli onlayn va faollik davomiyligi)
+- `groups.third_teacher_id` va `student_parent_contacts.extra_phones`
 
-```bash
-crontab -e
+---
+
+## 5. Ota-ona Telegram Boti va Markaz kartasi
+
+1. **@BotFather** orqali bot yarating va tokenni oling.
+2. **Reception → Kanallar → Telegram bot** bo'limiga tokenni kiriting va saqlang.
+   - HTTPS domen bo'lsa webhook ulang (`POST /api/webhooks/telegram/:webhookKey`).
+   - Aks holda serverdagi `startTelegramBotPollingLoop()` har 5 soniyada yangilanishlarni avtomatik oladi (overlap mutex bilan).
+3. **Reception → Moliya → Markaz kartasi** tugmasida karta raqami, karta egasi, bank va oylik to'lov kunini saqlang.
+4. Ota-onalar yuborgan cheklar **Moliya → Cheklar (TG)** bo'limiga tushadi; tasdiqlanganda `student_tuition_payments` yoziladi, `paid_until_date` uzaytiriladi va ota-onaga Telegram orqali xabar yuboriladi.
+
+---
+
+## 6. SMS Gateway (Android Traccar / Eskiz / PlayMobile)
+
+```env
+SMS_PROVIDER=traccar
+TRACCAR_SMS_URL=http://192.168.1.50:8082
+TRACCAR_SMS_TOKEN=sizning_tokeningiz
 ```
 
-Quyidagi qatorni qo'shing:
+Eskiz (`ESKIZ_EMAIL`, `ESKIZ_PASSWORD`) yoki PlayMobile (`PLAYMOBILE_LOGIN`, `PLAYMOBILE_PASSWORD`) ham qo'llab-quvvatlanadi. Hech biri sozlanmagan bo'lsa SMS xavfsiz `simulated_queued` holatda `sms_delivery_logs` jadvaliga yoziladi.
+
+---
+
+## 7. Kunlik zaxira nusxa (Backup) va Supabase migratsiyasi
+
+```bash
+chmod +x deploy/backup-postgres.sh deploy/migrate-from-supabase.sh
+./deploy/backup-postgres.sh
+```
+
+Har kecha `03:00` da avtomatik zaxira olish (`crontab -e`):
 
 ```cron
-0 3 * * * /opt/blue-education/deploy/backup-postgres.sh >> /var/log/blue-pg-backup.log 2>&1
+0 3 * * * /home/ubuntu/bis-education/deploy/backup-postgres.sh >> /var/log/blue-pg-backup.log 2>&1
+```
+
+Supabase'dan migratsiya qilishdan oldin doim `--dry-run` bilan tekshiring:
+
+```bash
+SOURCE_DATABASE_URL="postgresql://..." ./deploy/migrate-from-supabase.sh --dry-run
 ```
 
 ---
 
-## 6. Android Traccar SMS Gateway ulash (O'z SIM-kartangiz orqali SMS)
+## 8. Yangilash va nosozliklarni tekshirish
 
-Qabulxona ota-onalarga va o'quvchilarga SMS (davomat, to'lov eslatmasi, kirish kodi) yuborishi uchun eski Android telefoningizdan **Traccar SMS Gateway** sifatida foydalanishingiz mumkin:
+```bash
+# Yangilash
+docker compose --env-file .env.selfhost up -d --build app
 
-1. Android telefonga **Traccar SMS Gateway** ilovasini o'rnating (Google Play yoki GitHub Releases) va markaz SIM-kartasini soling.
-2. Ilovani oching, **Enable** tugmasini yoqing va ekranda ko'ringan **Local/Public URL** (masalan `http://192.168.1.50:8082` yoki Cloudflare Tunnel URL) hamda **API Token** ni nusxalang.
-3. `.env.selfhost` fayliga kiriting:
-   ```env
-   SMS_PROVIDER=traccar
-   TRACCAR_SMS_URL=http://192.168.1.50:8082
-   TRACCAR_SMS_TOKEN=sizning_traccar_tokeningiz
-   ```
-4. Ilovani yangilang:
-   ```bash
-   docker compose --env-file .env.selfhost up -d app
-   ```
+# Loglar va sog'liq
+docker logs --tail 100 blue-app
+curl -fsS http://127.0.0.1:3000/api/health
+```
 
-> **Eslatma:** Agar server bulutli VPS da bo'lsa, Android telefon bilan xavfsiz bog'lanish uchun **Tailscale** yoki **Cloudflare Tunnel** orqali doimiy ichki manzil ulash tavsiya etiladi.
+- `blue-app` **healthy** bo'lishi va loglarda `42703`, `405` yoki `TransformError` bo'lmasligi kerak.
+- `.env.selfhost` faylini o'zgartirgandan so'ng `docker compose --env-file .env.selfhost up -d app` buyrug'ini bering.

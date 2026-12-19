@@ -473,14 +473,14 @@ export async function searchAllBooksRag(params: {
   const [teacherGroups, allBooks, allMaterials] = await Promise.all([
     teacherId && isUUID(teacherId)
       ? sbOptionalGet(
-          `groups?main_teacher_id=eq.${encodeURIComponent(teacherId)}&select=group_id,group_code&limit=40`
+          `groups?or=(main_teacher_id.eq.${encodeURIComponent(teacherId)},support_teacher_id.eq.${encodeURIComponent(teacherId)},third_teacher_id.eq.${encodeURIComponent(teacherId)})&select=group_id,group_code&limit=40`
         )
       : Promise.resolve([]),
     sbOptionalGet(
-      'library_books?select=id,title,teacher_id,group_id,level,total_pages,summary,analysis_json&order=created_at.desc&limit=120'
+      'library_books?select=id,title,teacher_id,group_id,total_pages,analysis_json&order=created_at.desc&limit=120'
     ),
     sbOptionalGet(
-      'library_materials?select=material_id,title,description,subject,level,category,content_type,created_by_id&order=created_at.desc&limit=80'
+      'library_materials?select=material_id,title,description_text,level_label,kind,source_type,author_user_id,file_url&order=created_at.desc&limit=80'
     ),
   ]);
 
@@ -829,7 +829,7 @@ async function defaultUpsertAttendanceRow(params: {
     `lesson_student_records?schedule_id=eq.${encodeURIComponent(scheduleId)}&student_id=eq.${encodeURIComponent(params.studentId)}&select=record_id&limit=1`
   );
 
-  const dbStatus = params.status;
+  const dbStatus = params.status === 'excused' ? 'excused_support' : params.status;
   if (existingRec[0]?.record_id) {
     const patch = await sbRest(
       'PATCH',
@@ -944,7 +944,7 @@ async function defaultPersistReceptionAlert(
     }
   }
 
-  return Boolean(alertRes.ok || notifOk || true);
+  return Boolean(alertRes.ok || notifOk);
 }
 
 export async function markStudentsAttendance(
@@ -1173,7 +1173,7 @@ export type ClientUiAction =
       targetType: 'group' | 'student' | 'staff';
       targetId: string;
       targetLabel: string;
-      tab: 'groups' | 'students' | 'staff';
+      tab: 'channels' | 'direct' | 'staff' | 'groups' | 'students';
     };
 
 export interface PendingAgentApproval {
@@ -1291,9 +1291,11 @@ export async function openBookInReader(
     (async (teacherId: string): Promise<LibraryBookCandidate[]> => {
       if (!isUUID(teacherId)) return [];
       const rows = await sbOptionalGet(
-        `library_books?teacher_id=eq.${encodeURIComponent(teacherId)}&select=id,title,catalog_slug,r2_key,file_url,page_offset,book_type,group_id&limit=60`
+        `library_books?teacher_id=eq.${encodeURIComponent(teacherId)}&select=id,title,catalog_slug,file_path,page_offset,book_category,group_id&limit=60`
       );
-      return Array.isArray(rows) ? rows : [];
+      return Array.isArray(rows)
+        ? rows.map((r: any) => ({ ...r, r2_key: r.r2_key || r.file_path, file_url: r.file_url || r.file_path }))
+        : [];
     });
 
   const loadCatalogOffsets =
@@ -2108,9 +2110,29 @@ export async function sendMessageToChat(
     recipientId: recipient.id,
     content: cleanText,
   });
-  const msgId = inserted?.id || crypto.randomUUID();
-  const convId = inserted?.conversationId || '';
-  const createdAt = inserted?.createdAt || new Date().toISOString();
+  if (!inserted || !inserted.id) {
+    return {
+      ok: false,
+      targetType,
+      targetLabel: recipient.full_name,
+      summaryText: `${recipient.full_name} ga xabar bazaga saqlanmadi — iltimos qaytadan urinib ko'ring.`,
+      actionCard: {
+        tool: 'send_message_to_chat',
+        ok: false,
+        title: `Xabar yuborilmadi · ${recipient.full_name}`,
+        detail: "Baza bilan bog'lanishda xatolik",
+      },
+      thinkingStep: {
+        label: `${recipient.full_name} ga xabar saqlanmadi`,
+        detail: "Baza xatosi",
+        kind: 'tool',
+        status: 'error',
+      },
+    };
+  }
+  const msgId = inserted.id;
+  const convId = inserted.conversationId || '';
+  const createdAt = inserted.createdAt || new Date().toISOString();
   const nowParts = getTashkentNow();
   const dmChatKey = recipient.user_code || recipient.id;
 
@@ -2291,14 +2313,13 @@ export async function escalateToCeo(
         'POST',
         'ceo_escalations',
         {
-          id: row.id,
-          teacher_id: isUUID(row.teacher_id) ? row.teacher_id : null,
-          teacher_name: row.teacher_name,
-          group_name: row.group_name,
-          subject: row.subject,
-          message: row.message,
-          priority: row.priority,
-          recipient_ids: row.recipient_ids,
+          escalation_id: row.id,
+          reported_by_user_id: isUUID(row.teacher_id) ? row.teacher_id : null,
+          ceo_user_id: row.recipient_ids[0] && isUUID(row.recipient_ids[0]) ? row.recipient_ids[0] : null,
+          category: 'teacher_escalation',
+          urgency: row.priority === 'urgent' ? 'critical' : row.priority,
+          summary: row.subject,
+          details: `${row.teacher_name}${row.group_name ? ` (${row.group_name})` : ''}: ${row.message}`,
           status: row.status,
           created_at: row.created_at,
         },
@@ -2601,7 +2622,7 @@ export async function analyzeGroupRisksAndDebtors(
   for (const p of payments) {
     const sid = strVal(p.student_id);
     if (!sid) continue;
-    const due = Math.max(0, Number(p.amount_due || 0) - Number(p.amount_paid || 0));
+    const due = Math.max(0, Number(p.expected_amount_som || 0) - Number(p.paid_amount_som || 0));
     paymentDebtByStudent.set(sid, (paymentDebtByStudent.get(sid) || 0) + due);
   }
 
@@ -2614,17 +2635,23 @@ export async function analyzeGroupRisksAndDebtors(
     const fullName = nameMap.get(sid) || "O'quvchi";
     const groupCode = groupCodeMap.get(gid) || gid;
     const statusTag = strVal(e.status_tag).toLowerCase();
+    const payStatus = strVal(e.payment_status).toLowerCase();
     const rawDebt = Math.max(
-      Number(e.tuition_debt_uzs || 0),
-      Number(e.balance_uzs || 0) < 0 ? Math.abs(Number(e.balance_uzs)) : 0,
+      Number(e.debt_amount_som || 0),
       paymentDebtByStudent.get(sid) || 0
     );
 
-    if (rawDebt > 0 || statusTag === 'debtor') {
+    if (rawDebt > 0 || statusTag === 'debtor' || payStatus === 'debtor' || payStatus === 'overdue_locked') {
       debtors.push({ studentId: sid, fullName, groupCode, debtAmount: rawDebt });
     }
-    if (statusTag === 'red_list' || statusTag === 'at_risk' || statusTag === 'warning' || statusTag === 'needs_support') {
-      riskStudents.push({ studentId: sid, fullName, groupCode, statusTag });
+    if (
+      Boolean(e.is_xavf_flagged || e.is_nazorat_flagged || e.is_red_list) ||
+      statusTag === 'red_list' ||
+      statusTag === 'at_risk' ||
+      statusTag === 'warning' ||
+      statusTag === 'needs_support'
+    ) {
+      riskStudents.push({ studentId: sid, fullName, groupCode, statusTag: e.is_red_list ? 'red_list' : (statusTag || 'at_risk') });
     }
   }
 
@@ -2834,7 +2861,7 @@ export async function openMessengerChatTool(
           targetType: 'group',
           targetId: grp.group_code || grp.group_id,
           targetLabel: grp.group_code,
-          tab: 'groups',
+          tab: 'channels',
         },
         summaryText: `${grp.group_code} guruh chati ekranda ochildi.`,
         actionCard: {
@@ -2863,7 +2890,7 @@ export async function openMessengerChatTool(
         targetType: 'student',
         targetId: matchedStudent.student_id,
         targetLabel: matchedStudent.full_name,
-        tab: 'students',
+        tab: 'direct',
       },
       summaryText: `${matchedStudent.full_name} bilan shaxsiy chat ochildi.`,
       actionCard: {

@@ -7,7 +7,9 @@
  */
 
 import crypto from 'node:crypto';
+import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
+import { signLocalUploadUrl } from './uploadValidation.ts';
 import {
   boolVal,
   digitsOnly,
@@ -36,7 +38,8 @@ import {
   sendSms,
   sendTelegramBotMessage,
 } from './smsService.ts';
-import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
+import { notifyParentReceiptDecisionTelegram } from './parentTelegramBot.ts';
+import { broadcastDataChanged, broadcastWsEvent, queryUserActivityReport } from './wsHub.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
 import {
@@ -1377,6 +1380,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         );
       }
 
+      broadcastDataChanged('tickets', { action: 'public_inquiry', id: inquiryId });
       return res.status(201).json({
         ok: true,
         inquiryId,
@@ -1421,7 +1425,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         loadReceptionAttendanceCalls(today, 'all'),
         sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,is_active'),
         sbOptionalGet(
-          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,current_unit_code'
+          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,current_unit_code'
         ),
         sbOptionalGet('group_enrollments?select=*'),
         sbOptionalGet('ceo_escalations?select=escalation_id,status,summary,urgency,created_at&order=created_at.desc&limit=50'),
@@ -1688,6 +1692,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const gid = strVal(g.group_id);
         const mainT = userById.get(strVal(g.main_teacher_id));
         const suppT = userById.get(strVal(g.support_teacher_id));
+        const thirdT = userById.get(strVal(g.third_teacher_id));
         const groupRows = attendanceData.allItems.filter((r) => r.groupId === gid);
         const markedInGroup = groupRows.filter((r) => r.status !== 'unmarked').length;
         const absentInGroup = groupRows.filter((r) => r.status === 'absent').length;
@@ -1699,6 +1704,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           teacherId: strVal(g.main_teacher_id),
           teacherName: strVal(mainT?.full_name || 'Belgilanmagan'),
           supportTeacherName: strVal(suppT?.full_name || ''),
+          thirdTeacherName: strVal(thirdT?.full_name || ''),
           roomNumber: strVal(g.room_number || '—'),
           startTime: firstNonEmpty(g.lesson_start_time, '09:00'),
           endTime: firstNonEmpty(g.lesson_end_time, '10:30'),
@@ -1875,15 +1881,15 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           buildSmsTemplate('absence_alert', {
             studentName: strVal(student.full_name),
             groupCode: strVal(group?.group_code || ''),
-            lessonDate,
-            reason: excuseReason || notes,
+            date: lessonDate,
+            customMessage: excuseReason || notes,
           });
         smsResult = await sendSms({
           phone: calledPhone,
           message: msg,
           recipientUserId: studentId,
           smsType: 'absence_alert',
-          sentByUserId: strVal(actor.uuid),
+          createdBy: strVal(actor.uuid),
         });
       }
 
@@ -1951,7 +1957,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         await sbRest(
           'PATCH',
           `group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&student_id=eq.${encodeURIComponent(studentId)}`,
-          { is_xavf_flagged: true, status_tag: 'red' },
+          { is_xavf_flagged: true, status_tag: 'red_list' },
           'return=minimal'
         ).catch(() => {});
       }
@@ -2394,7 +2400,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const studentCode = await nextCodeForRole('student');
-      const plainPassword = customPassword || generateStrongTempPassword('Blue');
+      const plainPassword = customPassword || generateStrongTempPassword(8);
       const passwordHash = await hashPasswordBcrypt(plainPassword);
       const studentId = crypto.randomUUID();
 
@@ -2490,10 +2496,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const smsDeliveries: any[] = [];
       for (const phone of smsTargets) {
-        const smsText = buildSmsTemplate('student_credentials', {
-          fullName,
+        const smsText = buildSmsTemplate('credentials', {
           displayCode: studentCode,
-          password: plainPassword,
+          tempPassword: plainPassword,
+          studentName: fullName,
           groupCode,
         });
         const smsRes = await sendSms({
@@ -2501,7 +2507,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           message: smsText,
           recipientUserId: studentId,
           smsType: 'credentials',
-          sentByUserId: strVal(actor.uuid),
+          createdBy: strVal(actor.uuid),
         });
         smsDeliveries.push(smsRes);
       }
@@ -2562,7 +2568,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             error: "Telefon raqami +998 bilan boshlanib, 9 ta raqamdan iborat bo'lishi kerak.",
           });
         }
-        if (rawP) userPatch.phone = normalizeStrictUzPhone(rawP);
+        userPatch.phone = rawP ? normalizeStrictUzPhone(rawP) : '';
       }
       if (body.isActive !== undefined) {
         userPatch.is_active = Boolean(body.isActive);
@@ -2581,7 +2587,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           userPatch,
           'return=minimal'
         );
-        if (!upd.ok && userPatch.student_description !== undefined && isMissingColumnErr(upd.errText)) {
+        if (!upd.ok && userPatch.student_description !== undefined && isMissingColumnErr(upd.errorText)) {
           const { student_description: _ignored, ...restPatch } = userPatch;
           if (Object.keys(restPatch).length > 0) {
             upd = await sbRest(
@@ -2624,7 +2630,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           enrPatch,
           'return=minimal'
         );
-        if (!enrUpd.ok && isMissingColumnErr(enrUpd.errText)) {
+        if (!enrUpd.ok && isMissingColumnErr(enrUpd.errorText)) {
           const fallbackEnrPatch: Record<string, any> = {};
           if (enrPatch.is_nazorat_flagged !== undefined) fallbackEnrPatch.is_nazorat_flagged = enrPatch.is_nazorat_flagged;
           if (enrPatch.is_xavf_flagged !== undefined) fallbackEnrPatch.is_xavf_flagged = enrPatch.is_xavf_flagged;
@@ -2770,7 +2776,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           student_id: studentId,
           from_group_id: nullIfEmpty(fromGroupId),
           to_group_id: toGroupId,
-          transferred_by_user_id: nullIfEmpty(actor.uuid),
+          transferred_by: nullIfEmpty(actor.uuid),
           reason,
         },
         'return=minimal'
@@ -2847,7 +2853,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
         newPassword = rawCustomPassword;
       } else {
-        newPassword = generateStrongTempPassword('Blue');
+        newPassword = generateStrongTempPassword(8);
       }
 
       const passwordHash = await hashPasswordBcrypt(newPassword);
@@ -3156,7 +3162,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const phone = normalizeStrictUzPhone(rawPhone);
 
       const displayCode = await nextCodeForRole(dbRole);
-      const plainPassword = customPassword || generateStrongTempPassword('Blue');
+      const plainPassword = customPassword || generateStrongTempPassword(8);
       const passwordHash = await hashPasswordBcrypt(plainPassword);
       const teacherId = crypto.randomUUID();
 
@@ -3176,7 +3182,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (email) payload.email = email;
 
       let ins = await sbRest<any[]>('POST', 'users', payload, 'return=representation');
-      if (!ins.ok && isMissingColumnErr(ins.errText)) {
+      if (!ins.ok && isMissingColumnErr(ins.errorText)) {
         const { base_salary_share_pct: _ign, ...rest } = payload;
         ins = await sbRest<any[]>('POST', 'users', rest, 'return=representation');
       }
@@ -3187,18 +3193,17 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       let smsResult: any = null;
       if (sendSmsFlag && phone) {
-        const smsText = buildSmsTemplate('teacher_credentials', {
-          fullName,
+        const smsText = buildSmsTemplate('credentials', {
           displayCode,
-          password: plainPassword,
-          roleLabel: dbRole === 'support_teacher' ? 'Support ustoz' : 'Asosiy ustoz',
+          tempPassword: plainPassword,
+          studentName: fullName,
         });
         smsResult = await sendSms({
           phone,
           message: smsText,
           recipientUserId: teacherId,
           smsType: 'credentials',
-          sentByUserId: strVal(actor.uuid),
+          createdBy: strVal(actor.uuid),
         });
       }
 
@@ -3283,10 +3288,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch,
         'return=minimal'
       );
-      if (!upd.ok && isMissingColumnErr(upd.errText)) {
+      if (!upd.ok && isMissingColumnErr(upd.errorText)) {
         const safePatch = { ...patch };
-        if (String(upd.errText).includes('payout_card_number')) delete safePatch.payout_card_number;
-        if (String(upd.errText).includes('base_salary_share_pct')) delete safePatch.base_salary_share_pct;
+        if (String(upd.errorText).includes('payout_card_number')) delete safePatch.payout_card_number;
+        if (String(upd.errorText).includes('base_salary_share_pct')) delete safePatch.base_salary_share_pct;
         if (Object.keys(safePatch).length > 0) {
           upd = await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(teacherId)}`, safePatch, 'return=minimal');
         }
@@ -3390,6 +3395,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const gCode = strVal(g.group_code);
         const mainT = userById.get(strVal(g.main_teacher_id));
         const suppT = userById.get(strVal(g.support_teacher_id));
+        const thirdT = userById.get(strVal(g.third_teacher_id));
         const grpEnrs = enrsByGroup.get(gid) || [];
         const prog = progressByGroupKey.get(gid) || progressByGroupKey.get(gCode) || null;
         const assignedBooks = [
@@ -3424,6 +3430,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           mainTeacherName: cleanName(mainT?.full_name, 'Belgilanmagan'),
           supportTeacherId: strVal(g.support_teacher_id || ''),
           supportTeacherName: cleanName(suppT?.full_name, 'Belgilanmagan'),
+          thirdTeacherId: strVal(g.third_teacher_id || ''),
+          thirdTeacherName: thirdT ? cleanName(thirdT.full_name, '') : '',
           scheduleType: strVal(g.schedule_type || 'odd'),
           scheduleLabel: scheduleLabelUz(strVal(g.schedule_type || 'odd')),
           lessonStartTime: firstNonEmpty(g.lesson_start_time, '09:00'),
@@ -3530,7 +3538,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           grpPatch.current_unit_title = strVal(body.currentUnitTitle);
         }
         const upd = await sbRest('PATCH', `groups?group_id=eq.${encodeURIComponent(groupId)}`, grpPatch, 'return=minimal');
-        if (!upd.ok && isMissingColumnErr(upd.errText)) {
+        if (!upd.ok && isMissingColumnErr(upd.errorText)) {
           await sbRest(
             'PATCH',
             `groups?group_id=eq.${encodeURIComponent(groupId)}`,
@@ -3646,6 +3654,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         level: firstNonEmpty(body.level, 'Elementary'),
         main_teacher_id: mainTeacherId,
         support_teacher_id: nullIfEmpty(body.supportTeacherId),
+        third_teacher_id: nullIfEmpty(body.thirdTeacherId),
         schedule_type: scheduleType,
         lesson_start_time: lessonStartTime,
         lesson_end_time: lessonEndTime,
@@ -3660,7 +3669,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       };
 
       let ins = await sbRest<any[]>('POST', 'groups', payload, 'return=representation');
-      if (!ins.ok && isMissingColumnErr(ins.errText)) {
+      if (!ins.ok && isMissingColumnErr(ins.errorText)) {
         const { max_students: _ign1, max_capacity: _ign2, ...rest } = payload;
         ins = await sbRest<any[]>('POST', 'groups', rest, 'return=representation');
       }
@@ -3706,6 +3715,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (body.level !== undefined) patch.level = strVal(body.level);
       if (body.mainTeacherId !== undefined) patch.main_teacher_id = nullIfEmpty(body.mainTeacherId);
       if (body.supportTeacherId !== undefined) patch.support_teacher_id = nullIfEmpty(body.supportTeacherId);
+      if (body.thirdTeacherId !== undefined) patch.third_teacher_id = nullIfEmpty(body.thirdTeacherId);
       if (body.scheduleType !== undefined) {
         const st = normalizeScheduleEnum(body.scheduleType);
         patch.schedule_type = st;
@@ -3798,7 +3808,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch,
         'return=minimal'
       );
-      if (!upd.ok && (patch.max_students !== undefined || patch.max_capacity !== undefined) && isMissingColumnErr(upd.errText)) {
+      if (!upd.ok && (patch.max_students !== undefined || patch.max_capacity !== undefined) && isMissingColumnErr(upd.errorText)) {
         const { max_students: _ign1, max_capacity: _ign2, ...rest } = patch;
         upd = await sbRest('PATCH', `groups?group_id=eq.${encodeURIComponent(groupId)}`, rest, 'return=minimal');
       }
@@ -4124,14 +4134,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             phone,
             message: buildSmsTemplate('support_booking', {
               studentName: strVal(student?.full_name || "O'quvchi"),
-              slotDate,
-              slotTime,
-              roomNumber,
-              weakTopic,
+              date: slotDate,
+              time: slotTime,
+              room: roomNumber,
+              topic: weakTopic,
             }),
             recipientUserId: studentId,
             smsType: 'support_booking',
-            sentByUserId: strVal(actor.uuid),
+            createdBy: strVal(actor.uuid),
           });
         }
       }
@@ -4206,20 +4216,23 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const items = logs.map((l) => {
         const recUser = userById.get(strVal(l.recipient_user_id));
-        const sender = userById.get(strVal(l.sent_by_user_id));
+        const sender = userById.get(strVal(l.created_by || l.sent_by_user_id));
         return {
           id: strVal(l.id),
-          recipientPhone: strVal(l.recipient_phone),
+          recipientPhone: firstNonEmpty(l.phone, l.recipient_phone),
           recipientName: strVal(recUser?.full_name || ''),
           recipientCode: strVal(recUser?.display_code || ''),
           smsType: strVal(l.sms_type || 'custom'),
-          messageBody: strVal(l.message_body),
+          messageBody: firstNonEmpty(l.message_preview, l.message_body),
           provider: strVal(l.provider || 'traccar'),
           status: strVal(l.status || 'queued'),
-          errorText: strVal(l.error_text || ''),
+          errorText:
+            strVal(l.status) === 'failed'
+              ? firstNonEmpty(l.provider_response, l.error_text)
+              : strVal(l.error_text || ''),
           sentByName: strVal(sender?.full_name || 'Reception'),
           createdAt: strVal(l.created_at),
-          sentAt: strVal(l.sent_at || ''),
+          sentAt: firstNonEmpty(l.sent_at, l.created_at),
         };
       });
 
@@ -4250,7 +4263,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         message,
         recipientUserId: recipientUserId || null,
         smsType,
-        sentByUserId: strVal(actor.uuid),
+        createdBy: strVal(actor.uuid),
       });
 
       return res.json({
@@ -4260,7 +4273,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           ? result.status === 'simulated_queued'
             ? "SMS navbatga yozildi (gateway kaliti kiritilmagan — simulyatsiya rejimi)."
             : 'SMS muvaffaqiyatli yuborildi.'
-          : result.errorText || "SMS yuborishda xatolik yuz berdi.",
+          : result.error || "SMS yuborishda xatolik yuz berdi.",
       });
     } catch (err: any) {
       console.error('[POST /api/reception/sms/send]:', err?.message || err);
@@ -4278,7 +4291,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       return res.json({
         ok: result.ok,
         sms: result,
-        message: result.ok ? 'SMS qayta yuborildi.' : result.errorText || 'SMS qayta yuborilmadi.',
+        message: result.ok ? 'SMS qayta yuborildi.' : result.error || 'SMS qayta yuborilmadi.',
       });
     } catch (err: any) {
       console.error('[POST /api/reception/sms/:id/retry]:', err?.message || err);
@@ -4531,7 +4544,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const description = firstNonEmpty(body.description, trial.teacher_feedback, trial.contact_note);
 
       const studentCode = await nextCodeForRole('student');
-      const plainPassword = generateStrongTempPassword('Blue');
+      const plainPassword = generateStrongTempPassword(8);
       const passwordHash = await hashPasswordBcrypt(plainPassword);
       const studentId = crypto.randomUUID();
       const dbPhone = studentPhone || `no-phone:${studentCode}`;
@@ -4551,7 +4564,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       };
 
       let userIns = await sbRest<any[]>('POST', 'users', userPayload, 'return=representation');
-      if (!userIns.ok && isMissingColumnErr(userIns.errText)) {
+      if (!userIns.ok && isMissingColumnErr(userIns.errorText)) {
         const { student_description: _ign, ...rest } = userPayload;
         userIns = await sbRest<any[]>('POST', 'users', rest, 'return=representation');
       }
@@ -4595,7 +4608,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             student_note: description,
           };
           const enrIns = await sbRest('POST', 'group_enrollments', enrPayload, 'return=minimal');
-          if (!enrIns.ok && isMissingColumnErr(enrIns.errText)) {
+          if (!enrIns.ok && isMissingColumnErr(enrIns.errorText)) {
             const { enrolled_at: _e, student_note: _n, ...minimalEnr } = enrPayload;
             await sbRest('POST', 'group_enrollments', minimalEnr, 'return=minimal').catch(() => {});
           }
@@ -4633,10 +4646,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
       const smsDeliveries: any[] = [];
       for (const phone of smsTargets) {
-        const smsText = buildSmsTemplate('student_credentials', {
-          fullName,
+        const smsText = buildSmsTemplate('credentials', {
           displayCode: studentCode,
-          password: plainPassword,
+          tempPassword: plainPassword,
+          studentName: fullName,
           groupCode,
         });
         const smsRes = await sendSms({
@@ -4644,7 +4657,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           message: smsText,
           recipientUserId: studentId,
           smsType: 'credentials',
-          sentByUserId: strVal(actor.uuid),
+          createdBy: strVal(actor.uuid),
         });
         smsDeliveries.push(smsRes);
       }
@@ -4726,7 +4739,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
 
       const monthPayments = payments.filter((p) => {
-        if (strVal(p.payment_status).toLowerCase() === 'refunded') return false;
+        const st = strVal(p.payment_status).toLowerCase();
+        if (st === 'refunded' || st === 'pending' || st === 'rejected') return false;
         const bm = strVal(p.billing_month);
         const pa = firstNonEmpty(p.paid_at, p.created_at);
         return bm === month || pa.startsWith(month);
@@ -4942,9 +4956,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       if (targetEnr) {
+        const monthsCovered = Math.max(1, Math.min(24, Number(body.monthsCovered || 1) || 1));
         const prevDebt = Math.max(0, numVal(targetEnr.debt_amount_som, 0));
         const nextDebt = Math.max(0, prevDebt - amountUzs);
-        const nextPaidUntil = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const baseTs = Math.max(
+          Date.now(),
+          targetEnr.paid_until_date ? Date.parse(`${String(targetEnr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
+        );
+        const nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
         await sbRest(
           'PATCH',
           `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&group_id=eq.${encodeURIComponent(strVal(targetEnr.group_id))}`,
@@ -4952,6 +4971,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             debt_amount_som: nextDebt,
             payment_status: nextDebt > 0 ? 'debtor' : 'paid',
             paid_until_date: nextPaidUntil,
+            last_payment_date: getTashkentTimeMeta().tashkentDateIso,
           },
           'return=minimal'
         ).catch(() => {});
@@ -4966,6 +4986,248 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[POST /api/reception/finance/payments]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "To'lovni qayd etishda xatolik." });
+    }
+  });
+
+  // Center Bank Card Settings (used live by Parent Telegram Bot)
+  app.get('/api/reception/payment-settings', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const rows = await sbOptionalGet('center_payment_settings?id=eq.default&limit=1');
+      const r = rows[0] || {};
+      return res.json({
+        ok: true,
+        settings: {
+          cardNumber: strVal(r.card_number),
+          cardHolder: strVal(r.card_holder),
+          bankName: strVal(r.bank_name),
+          instructionsUz: firstNonEmpty(r.instructions_uz, "To'lovni amalga oshirgach, chek suratini shu botga yuboring."),
+          monthlyDueDay: Math.max(1, Math.min(28, Number(r.monthly_due_day || 5))),
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Karta sozlamalarini yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.patch('/api/reception/payment-settings', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const payload = {
+        id: 'default',
+        card_number: strVal(body.cardNumber).trim(),
+        card_holder: strVal(body.cardHolder).trim(),
+        bank_name: strVal(body.bankName).trim(),
+        instructions_uz: firstNonEmpty(body.instructionsUz, "To'lovni amalga oshirgach, chek suratini shu botga yuboring."),
+        monthly_due_day: Math.max(1, Math.min(28, Number(body.monthlyDueDay || 5))),
+        updated_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+        updated_at: new Date().toISOString(),
+      };
+      const upd = await sbRest('POST', 'center_payment_settings?on_conflict=id', payload, 'resolution=merge-duplicates,return=representation');
+      if (!upd.ok) {
+        return res.status(500).json({ ok: false, error: "Karta sozlamalarini saqlab bo'lmadi." });
+      }
+      broadcastDataChanged('finance', { action: 'payment_settings_updated' });
+      return res.json({
+        ok: true,
+        message: 'Markaz kartasi sozlamalari saqlandi (Telegram bot darhol yangi kartani ko‘rsatadi).',
+        settings: {
+          cardNumber: payload.card_number,
+          cardHolder: payload.card_holder,
+          bankName: payload.bank_name,
+          instructionsUz: payload.instructions_uz,
+          monthlyDueDay: payload.monthly_due_day,
+        },
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Karta sozlamalarini saqlashda xatolik.' });
+    }
+  });
+
+  // Payment Receipt Submissions Queue (from Parent Telegram Bot)
+  app.get('/api/reception/payment-receipts', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const status = strVal(req.query.status || 'all').toLowerCase();
+      const [receipts, users, groups] = await Promise.all([
+        sbOptionalGet(
+          status && status !== 'all'
+            ? `payment_receipt_submissions?status=eq.${encodeURIComponent(status)}&order=created_at.desc&limit=100`
+            : 'payment_receipt_submissions?order=created_at.desc&limit=100'
+        ),
+        sbOptionalGet('users?select=user_id,full_name,display_code'),
+        sbOptionalGet('groups?select=group_id,group_code'),
+      ]);
+      const uMap = new Map(users.map((u) => [strVal(u.user_id), u]));
+      const gMap = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      return res.json({
+        ok: true,
+        items: receipts.map((r) => {
+          const stu = uMap.get(strVal(r.student_id));
+          const grp = gMap.get(strVal(r.group_id));
+          return {
+            id: strVal(r.id),
+            studentId: strVal(r.student_id),
+            studentName: cleanName(stu?.full_name || r.parent_name, "O'quvchi"),
+            studentCode: strVal(stu?.display_code),
+            groupId: strVal(r.group_id),
+            groupCode: strVal(grp?.group_code || '—'),
+            parentName: strVal(r.parent_name),
+            parentPhone: strVal(r.parent_phone),
+            parentTelegramChatId: strVal(r.parent_telegram_chat_id),
+            amountUzs: numVal(r.amount_uzs, 0),
+            billingMonth: strVal(r.billing_month),
+            monthsCovered: Math.max(1, numVal(r.months_covered, 1)),
+            isPrepayment: boolVal(r.is_prepayment, false),
+            receiptUrl: (() => {
+              const raw = strVal(r.receipt_url);
+              if (raw.startsWith('/uploads/') && !raw.includes('sig=')) {
+                return signLocalUploadUrl(path.basename(raw), 7 * 24 * 3600);
+              }
+              return raw;
+            })(),
+            note: strVal(r.note),
+            status: strVal(r.status),
+            reviewNote: strVal(r.review_note),
+            createdAt: r.created_at,
+            reviewedAt: r.reviewed_at,
+          };
+        }),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Cheklarni yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.post('/api/reception/payment-receipts/:id/decision', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const id = strVal(req.params.id);
+      const decision = strVal(req.body?.decision).toLowerCase();
+      const reviewNote = strVal(req.body?.note).trim();
+      const overrideAmount = Math.round(Number(req.body?.amountUzs || 0));
+      if (decision !== 'approved' && decision !== 'rejected') {
+        return res.status(400).json({ ok: false, error: "decision 'approved' yoki 'rejected' bo'lishi kerak." });
+      }
+
+      const rows = await sbOptionalGet(`payment_receipt_submissions?id=eq.${encodeURIComponent(id)}&limit=1`);
+      const receipt = rows[0];
+      if (!receipt) return res.status(404).json({ ok: false, error: 'Chek topilmadi.' });
+      if (strVal(receipt.status) !== 'pending') {
+        return res.status(400).json({ ok: false, error: 'Bu chek allaqachon ko‘rib chiqilgan.' });
+      }
+
+      const amountUzs = overrideAmount > 0 ? overrideAmount : Math.max(0, numVal(receipt.amount_uzs, 0));
+      const monthsCovered = Math.max(1, numVal(receipt.months_covered, 1));
+      let linkedPaymentId: string | null = null;
+      let nextPaidUntil = '';
+
+      if (decision === 'approved') {
+        if (!receipt.student_id) {
+          return res.status(400).json({ ok: false, error: "Chek o'quvchiga biriktirilmagan. Avval o'quvchini aniqlang." });
+        }
+        if (amountUzs <= 0) {
+          return res.status(400).json({ ok: false, error: "Tasdiqlashdan oldin to'lov summasini (> 0) kiriting." });
+        }
+      }
+
+      if (decision === 'approved' && receipt.student_id && amountUzs > 0) {
+        linkedPaymentId = crypto.randomUUID();
+        const billingMonth = firstNonEmpty(receipt.billing_month, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
+        const payIns = await sbRest(
+          'POST',
+          'student_tuition_payments',
+          {
+            payment_id: linkedPaymentId,
+            student_id: strVal(receipt.student_id),
+            group_id: nullIfEmpty(receipt.group_id),
+            teacher_id: nullIfEmpty(receipt.teacher_id),
+            billing_month: billingMonth,
+            expected_amount_som: amountUzs,
+            paid_amount_som: amountUzs,
+            payment_method: 'card',
+            payment_status: 'paid',
+            receipt_note: `TG chek tasdiqlandi (${monthsCovered} oy)${reviewNote ? ` • ${reviewNote}` : ''}`,
+            recorded_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+            paid_at: new Date().toISOString(),
+          },
+          'return=minimal'
+        );
+        if (!payIns.ok) {
+          return res.status(500).json({ ok: false, error: "To'lovni bazaga yozib bo'lmadi." });
+        }
+
+        const enrRows = await sbOptionalGet(
+          `group_enrollments?student_id=eq.${encodeURIComponent(strVal(receipt.student_id))}${receipt.group_id ? `&group_id=eq.${encodeURIComponent(strVal(receipt.group_id))}` : ''}&limit=1`
+        );
+        const enr = enrRows[0];
+        if (enr) {
+          const prevDebt = Math.max(0, numVal(enr.debt_amount_som, 0));
+          const nextDebt = Math.max(0, prevDebt - amountUzs);
+          const baseTs = Math.max(
+            Date.now(),
+            enr.paid_until_date ? Date.parse(`${String(enr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
+          );
+          nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          await sbRest(
+            'PATCH',
+            `group_enrollments?enrollment_id=eq.${encodeURIComponent(strVal(enr.enrollment_id))}`,
+            {
+              debt_amount_som: nextDebt,
+              payment_status: nextDebt > 0 ? 'debtor' : 'paid',
+              paid_until_date: nextPaidUntil,
+              last_payment_date: getTashkentTimeMeta().tashkentDateIso,
+            },
+            'return=minimal'
+          ).catch(() => {});
+        }
+      }
+
+      await sbRest(
+        'PATCH',
+        `payment_receipt_submissions?id=eq.${encodeURIComponent(id)}`,
+        {
+          status: decision,
+          amount_uzs: amountUzs,
+          review_note: reviewNote,
+          reviewed_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+          reviewed_at: new Date().toISOString(),
+          linked_payment_id: linkedPaymentId,
+        },
+        'return=minimal'
+      );
+
+      // Notify parent via real Telegram Bot
+      const stuRows = receipt.student_id
+        ? await sbOptionalGet(`users?user_id=eq.${encodeURIComponent(strVal(receipt.student_id))}&select=full_name&limit=1`)
+        : [];
+      const stuName = cleanName(stuRows[0]?.full_name || receipt.parent_name, "O'quvchi");
+      const tgSent = await notifyParentReceiptDecisionTelegram({
+        chatId: strVal(receipt.parent_telegram_chat_id),
+        approved: decision === 'approved',
+        studentName: stuName,
+        amountUzs,
+        monthsCovered,
+        paidUntilDate: nextPaidUntil,
+        note: reviewNote,
+      }).catch(() => false);
+
+      broadcastReceptionChange('finance');
+      return res.json({
+        ok: true,
+        decision,
+        telegramNotified: tgSent,
+        message: decision === 'approved'
+          ? `Chek tasdiqlandi (${amountUzs.toLocaleString('uz-UZ')} so'm to'lov qo'shildi)${tgSent ? " va ota-onaga Telegram xabar yuborildi." : '.'}`
+          : `Chek rad etildi${tgSent ? " va ota-onaga Telegram xabar yuborildi." : '.'}`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Chek qarorini saqlashda xatolik.' });
     }
   });
 
@@ -4993,7 +5255,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       if (!teacher) return res.status(404).json({ ok: false, error: 'Ustoz topilmadi.' });
 
       const payoutCardNumber = firstNonEmpty(
-        strVal(body.payoutCardNumber).replace(/\s+/g, ''),
+        strVal(body.payoutCardNumber || body.cardNumber).replace(/\s+/g, ''),
         teacher.payout_card_number,
         cardRows[0]?.card_number
       );
@@ -5350,6 +5612,27 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       });
 
       broadcastReceptionChange('coins');
+      // Keep canonical coins_ledger + users.total_coins in sync with Reception student_coin_ledger
+      try {
+        await sbRest(
+          'POST',
+          'coins_ledger',
+          {
+            entry_id: crypto.randomUUID(),
+            student_id: studentId,
+            group_id: nullIfEmpty(groupId),
+            teacher_id: nullIfEmpty(teacherId),
+            delta_coins: deltaCoins,
+            reason_text: reason,
+          },
+          'return=minimal'
+        );
+        const stuRows = await sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=total_coins&limit=1`);
+        const nextCoins = Math.max(0, Number(stuRows[0]?.total_coins || 0) + deltaCoins);
+        await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(studentId)}`, { total_coins: nextCoins }, 'return=minimal');
+      } catch {
+        // non-fatal sync
+      }
       return res.json({
         ok: true,
         id: entryId,
@@ -5529,7 +5812,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       let upd = await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, patch, 'return=minimal');
-      if (!upd.ok && patch.book_category !== undefined && isMissingColumnErr(upd.errText)) {
+      if (!upd.ok && patch.book_category !== undefined && isMissingColumnErr(upd.errorText)) {
         const { book_category: _ign, ...rest } = patch;
         upd = await sbRest('PATCH', `library_books?id=eq.${encodeURIComponent(bookId)}`, rest, 'return=minimal');
       }
@@ -5712,6 +5995,175 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[GET /api/reception/schedule]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Bugungi darslar jadvalini yuklashda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // POST /api/reception/students/:id/link-parent-bot
+  // Reception manually links a parent phone / Telegram chat ID to a student so
+  // payment reminders, attendance alerts, and bot chat work automatically.
+  // ============================================================================
+  app.post('/api/reception/students/:id/link-parent-bot', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const studentId = strVal(req.params.id);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const parentName = firstNonEmpty(body.parentName, 'Ota-ona').slice(0, 80);
+      const rawPhone = strVal(body.parentPhone || body.phone);
+      const phone = normalizeStrictUzPhone(rawPhone) || normalizeUzPhone(rawPhone);
+      const tgUsername = strVal(body.parentTelegram || body.telegramUsername).replace(/^@/, '');
+      const tgChatId = strVal(body.telegramChatId || body.chatId).replace(/[^\d-]/g, '');
+
+      if (!phone) {
+        return res.status(400).json({ ok: false, error: "Ota-onaning telefon raqamini kiriting." });
+      }
+      const existing = await sbOptionalGet(
+        `student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const patch: Record<string, any> = {
+        father_name: firstNonEmpty(existing[0]?.father_name, parentName),
+        father_phone: firstNonEmpty(existing[0]?.father_phone, phone),
+        parent_telegram: tgUsername || strVal(existing[0]?.parent_telegram),
+        parent_telegram_chat_id: tgChatId || strVal(existing[0]?.parent_telegram_chat_id),
+        updated_at: new Date().toISOString(),
+      };
+      if (existing[0]) {
+        const extras = Array.isArray(existing[0].extra_phones) ? [...existing[0].extra_phones] : [];
+        const d9 = digitsOnly(phone).slice(-9);
+        if (d9 && !extras.some((p: any) => digitsOnly(typeof p === 'string' ? p : strVal(p?.phone)).slice(-9) === d9)) {
+          extras.push({ phone, label: parentName, addedAt: new Date().toISOString() });
+        }
+        patch.extra_phones = extras;
+        await sbRest('PATCH', `student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}`, patch, 'return=minimal');
+      } else {
+        await sbRest('POST', 'student_parent_contacts', {
+          student_id: studentId,
+          ...patch,
+          extra_phones: [{ phone, label: parentName, addedAt: new Date().toISOString() }],
+        }, 'return=minimal');
+      }
+
+      if (tgChatId) {
+        await sbRest('POST', 'telegram_bot_sessions?on_conflict=chat_id', {
+          chat_id: tgChatId,
+          linked_phone: phone,
+          parent_name: parentName,
+          linked_student_ids: [studentId],
+          active_student_id: studentId,
+          state: 'idle',
+          updated_at: new Date().toISOString(),
+        }, 'resolution=merge-duplicates,return=minimal').catch(() => {});
+      }
+
+      broadcastDataChanged('students', { action: 'parent_bot_linked', studentId });
+      return res.json({
+        ok: true,
+        message: tgChatId
+          ? "Ota-ona Telegram botga ulandi — endi eslatma va xabarlar avtomatik boradi."
+          : "Ota-ona raqami saqlandi. Ota-ona botga shu raqamni yuborishi bilan o'quvchiga avtomatik ulanadi.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Ulashda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // GET /api/admin/user-activity — Live Online Status & Session Duration Tracker
+  // ============================================================================
+  app.get('/api/admin/user-activity', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const report = await queryUserActivityReport();
+      return res.json({ ok: true, items: report });
+    } catch (err: any) {
+      console.error('[GET /api/admin/user-activity]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Foydalanuvchilar faolligini yuklab bo'lmadi." });
+    }
+  });
+
+  // ============================================================================
+  // GET / PATCH /api/reception/parent-change-requests (Telegram Bot Schedule/Group Requests)
+  // ============================================================================
+  app.get('/api/reception/parent-change-requests', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const [reqs, users, groups] = await Promise.all([
+        sbOptionalGet('parent_change_requests?order=created_at.desc&limit=100'),
+        sbOptionalGet('users?select=user_id,full_name,display_code'),
+        sbOptionalGet('groups?select=group_id,group_code'),
+      ]);
+      const uMap = new Map(users.map((u) => [strVal(u.user_id), u]));
+      const gMap = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      return res.json({
+        ok: true,
+        items: reqs.map((r) => {
+          const stu = uMap.get(strVal(r.student_id));
+          const grp = gMap.get(strVal(r.group_id));
+          return {
+            id: strVal(r.id),
+            studentId: strVal(r.student_id),
+            studentName: cleanName(stu?.full_name || r.parent_name, "O'quvchi"),
+            studentCode: strVal(stu?.display_code || ''),
+            groupCode: strVal(grp?.group_code || '—'),
+            parentName: strVal(r.parent_name),
+            parentPhone: strVal(r.parent_phone),
+            parentTelegramChatId: strVal(r.parent_telegram_chat_id),
+            requestType: strVal(r.request_type || 'schedule_change'),
+            messageText: strVal(r.message_text),
+            status: strVal(r.status || 'open'),
+            replyText: strVal(r.reply_text || ''),
+            createdAt: strVal(r.created_at),
+          };
+        }),
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/parent-change-requests]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Ota-onalar so'rovlarini yuklab bo'lmadi." });
+    }
+  });
+
+  app.patch('/api/reception/parent-change-requests/:id', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const id = strVal(req.params.id);
+      const status = firstNonEmpty(req.body?.status, 'resolved');
+      const replyText = strVal(req.body?.replyText).trim();
+      const rows = await sbOptionalGet(`parent_change_requests?id=eq.${encodeURIComponent(id)}&limit=1`);
+      const existing = rows[0];
+      if (!existing) return res.status(404).json({ ok: false, error: "So'rov topilmadi." });
+      const upd = await sbRest(
+        'PATCH',
+        `parent_change_requests?id=eq.${encodeURIComponent(id)}`,
+        {
+          status,
+          reply_text: replyText,
+          handled_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+          updated_at: new Date().toISOString(),
+        },
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        return res.status(500).json({ ok: false, error: "So'rov holatini yangilab bo'lmadi." });
+      }
+      if (replyText && strVal(existing.parent_telegram_chat_id)) {
+        const tgChannels = await sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=access_token&limit=1');
+        const tok = strVal(tgChannels[0]?.access_token);
+        if (tok) {
+          void sendTelegramBotMessage({
+            botToken: tok,
+            chatId: strVal(existing.parent_telegram_chat_id),
+            text: `📩 Reception javobi:\n${replyText}`,
+          });
+        }
+      }
+      broadcastDataChanged('tickets', { action: 'parent_change_request_updated', id });
+      return res.json({ ok: true, message: "So'rov holati yangilandi." });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Yangilashda xatolik." });
     }
   });
 }

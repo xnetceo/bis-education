@@ -1149,6 +1149,12 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.user_online_status (
+        user_id UUID PRIMARY KEY REFERENCES public.users(user_id) ON DELETE CASCADE,
+        is_online BOOLEAN NOT NULL DEFAULT FALSE,
+        last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
       `CREATE TABLE IF NOT EXISTS public.lead_call_logs (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         lead_id UUID NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,

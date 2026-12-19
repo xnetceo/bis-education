@@ -302,6 +302,14 @@ const LEAK_MODEL_RE =
 const ROBOTIC_OPENERS_RE =
   /^\s*(?:(?:albatta|ajoyib\s+savol|juda\s+yaxshi\s+savol|zo['’`]?r\s+savol|sizga\s+yordam\s+berishdan\s+mamnunman|har\s+doim\s+yordam\s+berishga\s+tayyorman|men\s+sun['’`]?iy\s+intellekt\s+sifatida[^.!\n]*)[!.,:]?\s*)+/i;
 
+export function hasAnyLlmProviderConfigured(): boolean {
+  return Boolean(
+    getNvidiaApiKey() ||
+      String(process.env.EXPLABS_API_KEY || '').trim() ||
+      String(process.env.GROQ_API_KEY || '').trim()
+  );
+}
+
 export function sanitizeUzbekAiReply(raw: unknown): string {
   let text = String(raw || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -311,13 +319,12 @@ export function sanitizeUzbekAiReply(raw: unknown): string {
     .replace(/<parameter=[^>]*>[\s\S]*?(?:<\/parameter>|$)/gi, '')
     .replace(/<\/?(?:tool_call|function|parameter)[^>]*>/gi, '')
     .replace(/[„“”«»]/g, '"')
-    .replace(/[‘’`´]/g, "'")
+    .replace(/[‘’´]/g, "'")
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u200D]/gu, '')
     .replace(LEAK_MODEL_RE, 'BIS yordamchisi')
     .replace(LEAK_TABLE_RE, "tizim ma'lumotlari")
     .replace(/^\s*[-*_]{3,}\s*$/gm, '')
     .replace(/\n{3,}/g, '\n\n')
-    .replace(/[ \t]{2,}/g, ' ')
     .trim();
 
   text = text.replace(ROBOTIC_OPENERS_RE, '').trim();
@@ -1259,10 +1266,15 @@ export async function runNvidiaToolLoop(params: {
       toolRounds += 1;
       const roundSummaries: string[] = [];
       let hadToolFailure = false;
-      for (const tc of calls.slice(0, 4)) {
+      for (const tc of calls.slice(0, 6)) {
         try {
           const out = await params.onExecuteTool(tc);
-          if (out) roundSummaries.push(`[${tc.name}] ${out}`);
+          if (out) {
+            if (/^\s*(XATO|ERROR|FAIL|Xatolik)\b/i.test(out)) {
+              hadToolFailure = true;
+            }
+            roundSummaries.push(`[${tc.name}] ${out}`);
+          }
         } catch (err: any) {
           hadToolFailure = true;
           roundSummaries.push(
@@ -1303,7 +1315,8 @@ export async function runNvidiaToolLoop(params: {
 
   // Deterministic fallback if model returned only tool tags even on last round
   if (lastToolSummaries.length > 0) {
-    const fallbackClean = sanitizeUzbekAiReply(lastToolSummaries.join('\n'));
+    const stripped = lastToolSummaries.map((s) => s.replace(/^\[[a-z0-9_]+\]\s*/i, '').trim()).filter(Boolean);
+    const fallbackClean = sanitizeUzbekAiReply(stripped.join('\n'));
     if (fallbackClean) {
       return { reply: fallbackClean, toolRounds };
     }

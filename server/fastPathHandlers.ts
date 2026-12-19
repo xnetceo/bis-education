@@ -10,6 +10,7 @@ import {
   validateR2StoragePath,
 } from './r2Storage.ts';
 import { broadcastWsEvent } from './wsHub.ts';
+import { relayTeacherReplyToParentTelegram } from './parentTelegramBot.ts';
 import {
   boolVal,
   firstNonEmpty,
@@ -272,6 +273,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (String(user.dbRole || user.role || '').toLowerCase() === 'student') {
+      res.status(403).json({ ok: false, error: "O'quvchilar yangi guruh yarata olmaydi." });
+      return;
+    }
     if (!isUUID(teacherUUID)) return next();
 
     try {
@@ -1371,6 +1376,15 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         },
         isSavedSelf ? [teacherUUID] : [peerUUID, teacherUUID]
       );
+      // Auto-relay teacher/staff reply to parent's linked Telegram Bot chat (if linked)
+      const senderRoleLow = String(user.dbRole || user.role || '').toLowerCase();
+      if (!isSavedSelf && peerUUID && text && senderRoleLow !== 'student') {
+        void relayTeacherReplyToParentTelegram({
+          studentId: peerUUID,
+          teacherName: String(user.name || 'Ustoz'),
+          text,
+        }).catch(() => {});
+      }
       res.json({ ok: true, clientMsgId: dmClientMsgId || undefined, sentMessage, message: 'Xabar yuborildi' });
     } catch (err: any) {
       console.error('[ChatFastPath] Unexpected error in POST /api/chat/:chatKey/messages:', err?.message || err);
@@ -1395,6 +1409,10 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       return;
     }
     const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    if (String(user.dbRole || user.role || '').toLowerCase() === 'student') {
+      res.status(403).json({ ok: false, error: "O'quvchilar kutubxonaga material qo'sha olmaydi." });
+      return;
+    }
     if (!isUUID(teacherUUID)) return next();
 
     try {

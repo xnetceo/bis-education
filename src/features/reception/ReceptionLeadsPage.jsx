@@ -16,6 +16,8 @@ import {
   PhoneCall,
   Loader2,
   Send,
+  PhoneIncoming,
+  GraduationCap,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import Select from '../../shared/components/ui/Select';
@@ -186,6 +188,67 @@ export default function ReceptionLeadsPage() {
   const [igReplyText, setIgReplyText] = useState('');
   const [igSending, setIgSending] = useState(false);
 
+  // Instant caller lookup (last digits / full phone / name) across leads + students + trials
+  const [callerQuery, setCallerQuery] = useState('');
+  const [callerLoading, setCallerLoading] = useState(false);
+  const [callerResult, setCallerResult] = useState(null);
+  const [extraPhoneTarget, setExtraPhoneTarget] = useState(null); // { studentId, fullName }
+  const [extraPhoneVal, setExtraPhoneVal] = useState('');
+  const [extraPhoneLabel, setExtraPhoneLabel] = useState("Qo'shimcha raqam");
+  const [savingExtraPhone, setSavingExtraPhone] = useState(false);
+
+  useEffect(() => {
+    const q = callerQuery.trim();
+    if (q.length < 2) {
+      setCallerResult(null);
+      setCallerLoading(false);
+      return;
+    }
+    let alive = true;
+    setCallerLoading(true);
+    const timer = setTimeout(() => {
+      receptionApi
+        .lookupCaller(q)
+        .then((res) => {
+          if (alive) setCallerResult(res || { leads: [], students: [], trials: [] });
+        })
+        .catch(() => {
+          if (alive) setCallerResult({ leads: [], students: [], trials: [], error: true });
+        })
+        .finally(() => {
+          if (alive) setCallerLoading(false);
+        });
+    }, 220);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [callerQuery]);
+
+  const handleSaveExtraPhone = async (e) => {
+    e.preventDefault();
+    if (!extraPhoneTarget?.studentId || !extraPhoneVal.trim()) return;
+    setSavingExtraPhone(true);
+    try {
+      const res = await receptionApi.addStudentExtraPhone(extraPhoneTarget.studentId, {
+        phone: extraPhoneVal.trim(),
+        label: extraPhoneLabel.trim() || "Qo'shimcha raqam",
+      });
+      toast.success(res?.message || "Qo'shimcha raqam saqlandi.", { force: true });
+      setExtraPhoneTarget(null);
+      setExtraPhoneVal('');
+      if (callerQuery.trim().length >= 2) {
+        const refreshed = await receptionApi.lookupCaller(callerQuery.trim()).catch(() => null);
+        if (refreshed) setCallerResult(refreshed);
+      }
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Raqamni saqlab bo'lmadi.");
+    } finally {
+      setSavingExtraPhone(false);
+    }
+  };
+
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 250);
     return () => clearTimeout(t);
@@ -307,7 +370,7 @@ export default function ReceptionLeadsPage() {
       { value: '', label: 'Guruh tanlanmagan (ixtiyoriy)' },
       ...groups.map((g) => ({
         value: g.id || g.groupId,
-        label: `${g.code || g.groupCode} · ${g.teacherName || 'Ustoz'} (${g.studentsCount ?? 0}/${g.maxCapacity ?? 14})`,
+        label: `${g.code || g.groupCode} · ${g.mainTeacherName || g.teacherName || 'Belgilanmagan'} (${g.studentsCount ?? 0}/${g.maxStudents ?? g.maxCapacity ?? 15})`,
       })),
     ];
   }, [groups]);
@@ -463,6 +526,263 @@ export default function ReceptionLeadsPage() {
 
   return (
     <div className="space-y-4" data-testid="reception-leads-page">
+      {/* Instant Caller Lookup — search by last 3–9 digits, full number, or name */}
+      <div
+        className="rounded-2xl p-3 space-y-3"
+        style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)' }}
+        data-testid="caller-lookup-panel"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+            <PhoneIncoming size={15} className="text-[var(--accent-primary)]" />
+            <span>Qo&apos;ng&apos;iroq qidiruvi</span>
+          </div>
+          <div
+            className="flex items-center gap-2 h-9 px-3 rounded-lg flex-1"
+            style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+          >
+            <Search size={14} style={{ color: 'var(--text-tertiary)' }} />
+            <input
+              type="text"
+              value={callerQuery}
+              onChange={(e) => setCallerQuery(e.target.value)}
+              placeholder="Oxirgi raqamlar (masalan: 4567), to'liq telefon yoki ism..."
+              className="w-full bg-transparent text-xs outline-none tabular-nums"
+              style={{ color: 'var(--text-primary)' }}
+              data-testid="caller-lookup-input"
+            />
+            {callerLoading && <Loader2 size={13} className="animate-spin text-[var(--accent-primary)]" />}
+            {callerQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCallerQuery('');
+                  setCallerResult(null);
+                  setExtraPhoneTarget(null);
+                }}
+                className="text-[var(--text-tertiary)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Tozalash"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {callerResult && (
+          <div
+            className="rounded-xl p-3 space-y-3 text-xs"
+            style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+          >
+            {callerResult.students?.length === 0 &&
+            callerResult.leads?.length === 0 &&
+            callerResult.trials?.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  &ldquo;{callerQuery}&rdquo; bo&apos;yicha oldingi lid, o&apos;quvchi yoki sinov darsi topilmadi.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateError('');
+                    setCreateForm((p) => ({
+                      ...p,
+                      phone: /\d{4,}/.test(callerQuery) ? formatUzPhoneInput(callerQuery) : p.phone,
+                      fullName: /\d{4,}/.test(callerQuery) ? p.fullName : callerQuery.trim(),
+                      source: 'phone',
+                    }));
+                    setCreateOpen(true);
+                  }}
+                  className="h-8 px-3 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1 cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  <Plus size={13} /> Yangi lid qo&apos;shish
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {callerResult.students?.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                      <GraduationCap size={14} className="text-[var(--accent-primary)]" />
+                      O&apos;quvchilar ({callerResult.students.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {callerResult.students.map((st) => (
+                        <div
+                          key={st.studentId}
+                          className="rounded-lg p-2.5 space-y-1.5"
+                          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)' }}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                                {st.fullName}
+                              </div>
+                              <div className="tabular-nums text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                                {st.groupCode} · {st.phone || st.displayCode}
+                                {st.debtSom > 0 ? ` · Qarz: ${Math.round(st.debtSom).toLocaleString('uz-UZ')} so'm` : ''}
+                              </div>
+                            </div>
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold shrink-0"
+                              style={{
+                                background: st.isFormer ? 'rgba(100,116,139,0.16)' : 'rgba(22,163,74,0.12)',
+                                color: st.isFormer ? 'var(--text-secondary)' : '#15803d',
+                              }}
+                            >
+                              {st.statusLabel}
+                            </span>
+                          </div>
+                          {(st.extraPhones?.length > 0 || st.hasTelegram) && (
+                            <div className="flex flex-wrap gap-1">
+                              {st.hasTelegram && (
+                                <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-primary)] text-[10.5px] font-semibold">
+                                  TG ulangan
+                                </span>
+                              )}
+                              {st.extraPhones?.map((ep, idx) => (
+                                <span
+                                  key={`${st.studentId}-ep-${idx}`}
+                                  className="px-1.5 py-0.5 rounded text-[10.5px] tabular-nums"
+                                  style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                                >
+                                  {ep.label || "Qo'shimcha"}: {ep.phone}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExtraPhoneTarget({ studentId: st.studentId, fullName: st.fullName });
+                              setExtraPhoneVal(/\d{7,}/.test(callerQuery) ? callerQuery.trim() : '');
+                              setExtraPhoneLabel("Qo'shimcha raqam");
+                            }}
+                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                          >
+                            <Plus size={11} /> Qo&apos;shimcha raqam saqlash
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {callerResult.leads?.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--text-primary)' }}>
+                      <PhoneCall size={13.5} className="text-[var(--accent-primary)]" />
+                      Oldingi lidlar ({callerResult.leads.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                      {callerResult.leads.map((l) => {
+                        const stageInfo = STAGE_META[l.stage] || STAGE_META.new;
+                        return (
+                          <button
+                            key={l.id}
+                            type="button"
+                            onClick={() => {
+                              setSourceTab('all');
+                              setSelectedId(l.id);
+                              setMobileDetailOpen(true);
+                            }}
+                            className="text-left rounded-lg p-2.5 hover:border-[var(--accent-primary)] transition cursor-pointer"
+                            style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)' }}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                                {l.fullName}
+                              </span>
+                              <span className="text-[10.5px] font-semibold shrink-0" style={{ color: stageInfo.dot }}>
+                                {stageInfo.label}
+                              </span>
+                            </div>
+                            <div className="text-[11px] tabular-nums mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                              {l.phone || '—'} · {SOURCE_LABELS[l.source] || l.source}
+                              {l.interestedCourse ? ` · ${l.interestedCourse}` : ''}
+                            </div>
+                            {l.lastAnswer && (
+                              <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-tertiary)' }}>
+                                So&apos;rov / Javob: {l.lastAnswer}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {callerResult.trials?.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Sinov darslari ({callerResult.trials.length})
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {callerResult.trials.map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="rounded-lg px-2.5 py-1.5 text-[11px] tabular-nums"
+                          style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)' }}
+                        >
+                          <strong style={{ color: 'var(--text-primary)' }}>{tr.studentName}</strong> · {tr.phone} · {tr.groupCode} · {tr.trialDate} {tr.trialTime}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {extraPhoneTarget && (
+              <form
+                onSubmit={handleSaveExtraPhone}
+                className="pt-2.5 border-t flex flex-wrap items-center gap-2"
+                style={{ borderColor: 'var(--border-primary)' }}
+              >
+                <span className="text-[11px] font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {extraPhoneTarget.fullName} uchun raqam:
+                </span>
+                <input
+                  type="tel"
+                  required
+                  value={extraPhoneVal}
+                  onChange={(e) => setExtraPhoneVal(formatUzPhoneInput(e.target.value))}
+                  placeholder="+998 90 123 45 67"
+                  className="h-8 px-2.5 rounded-lg text-xs tabular-nums outline-none w-40"
+                  style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+                />
+                <input
+                  type="text"
+                  value={extraPhoneLabel}
+                  onChange={(e) => setExtraPhoneLabel(e.target.value)}
+                  placeholder="Masalan: Onasi / Otasi"
+                  className="h-8 px-2.5 rounded-lg text-xs outline-none w-36"
+                  style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+                />
+                <button
+                  type="submit"
+                  disabled={savingExtraPhone}
+                  className="h-8 px-3 rounded-lg text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {savingExtraPhone ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExtraPhoneTarget(null)}
+                  className="h-8 px-2.5 rounded-lg text-xs font-medium cursor-pointer"
+                  style={{ border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                >
+                  Bekor
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Single calm top toolbar row — no KPI clutter, no loud banners */}
       <div
         className="rounded-2xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3"

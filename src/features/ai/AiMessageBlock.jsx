@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -970,6 +971,11 @@ export function AiReportIssueModal({ msg, onClose, onSubmit }) {
   const [category, setCategory] = useState(REPORT_ISSUE_CATEGORIES[0]);
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    setCategory(REPORT_ISSUE_CATEGORIES[0]);
+    setComment('');
+  }, [msg?.id]);
 
   if (!msg) return null;
 

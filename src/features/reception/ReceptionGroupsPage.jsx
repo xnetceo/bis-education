@@ -40,6 +40,7 @@ const EMPTY_FORM = {
   level: 'Elementary',
   mainTeacherId: '',
   supportTeacherId: '',
+  thirdTeacherId: '',
   scheduleType: 'odd',
   lessonStartTime: '09:00',
   lessonEndTime: '10:30',
@@ -160,6 +161,7 @@ export default function ReceptionGroupsPage() {
       level: g.level || 'Elementary',
       mainTeacherId: g.mainTeacherId || '',
       supportTeacherId: g.supportTeacherId || '',
+      thirdTeacherId: g.thirdTeacherId || '',
       scheduleType: g.scheduleType || 'odd',
       lessonStartTime: g.lessonStartTime || '09:00',
       lessonEndTime: g.lessonEndTime || '10:30',
@@ -178,7 +180,7 @@ export default function ReceptionGroupsPage() {
       toast.error('Guruh kodini kiriting.');
       return;
     }
-    const maxStu = Math.max(1, Math.min(200, Number(form.maxStudents) || 15));
+    const maxStu = Math.max(1, Math.min(60, Number(form.maxStudents) || 15));
     setSaving(true);
     try {
       const payload = {
@@ -382,6 +384,11 @@ export default function ReceptionGroupsPage() {
                         <div style={{ color: 'var(--text-secondary)' }}>
                           Support: {stripRoleParentheses(g.supportTeacherName)}
                         </div>
+                        {g.thirdTeacherName ? (
+                          <div style={{ color: 'var(--text-secondary)' }}>
+                            3-ustoz: {stripRoleParentheses(g.thirdTeacherName)}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="py-3.5 px-4 text-xs">
                         {g.currentBookTitle || g.currentUnitCode ? (
@@ -829,6 +836,16 @@ export default function ReceptionGroupsPage() {
                     fullWidth
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">3-ustoz (ixtiyoriy — bot orqali bog&apos;lanish)</label>
+                <Select
+                  value={form.thirdTeacherId}
+                  onChange={(v) => setForm({ ...form, thirdTeacherId: v })}
+                  options={supportTeacherOptions}
+                  fullWidth
+                />
               </div>
 
               <div>

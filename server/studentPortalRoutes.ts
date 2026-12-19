@@ -660,7 +660,7 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
 
       const [libraryBooks, catalogBooks, groupBooks] = await Promise.all([
         sbOptionalGet('library_books?select=*&order=created_at.desc&limit=100'),
-        sbOptionalGet('catalog_books?select=*&order=sort_order.asc&limit=50'),
+        sbOptionalGet('catalog_books?select=*&order=order_index.asc&limit=50'),
         sbOptionalGet('group_books?select=*&limit=100'),
       ]);
 
@@ -676,7 +676,7 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
         const matchesGroup =
           attachedBookIds.has(bid) ||
           groupIds.has(strVal(b.group_id)) ||
-          attachedBookIds.size === 0;
+          b.is_center_book === true;
         if (!matchesGroup) continue;
         items.push({
           id: bid,
@@ -684,8 +684,8 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
           level: firstNonEmpty(b.level, b.cefr_level, 'English'),
           variant: strVal(b.variant || 'sb'),
           totalPages: numVal(b.total_pages || b.page_count, 0),
-          pdfUrl: strVal(b.pdf_url || b.file_url || ''),
-          storagePath: strVal(b.storage_path || b.r2_key || ''),
+          pdfUrl: strVal(b.file_path || b.pdf_url || b.file_url || ''),
+          storagePath: strVal(b.file_path || b.storage_path || b.r2_key || ''),
           source: 'library',
         });
       }

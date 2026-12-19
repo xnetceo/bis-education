@@ -38,7 +38,7 @@ export interface ReceptionStudentCard {
 }
 
 export interface ReceptionActionCard {
-  type: 'send_sms' | 'log_call' | 'book_support' | 'transfer_student' | 'log_lead_call' | 'book_lead_trial';
+  type: 'send_sms' | 'log_call' | 'book_support' | 'transfer_student' | 'log_lead_call' | 'book_lead_trial' | 'record_payment';
   title: string;
   description: string;
   endpoint: string;
@@ -458,7 +458,7 @@ export async function executeReceptionTool(
             attendance_reason: excuseReason ? `Reception: ${excuseReason}` : 'Reception orqali sababli',
           },
           'return=minimal'
-        ).catch(() => {});
+        ).catch(() => { });
       }
     }
 
@@ -565,10 +565,10 @@ export async function executeReceptionTool(
     const att = await loadReceptionAttendanceCalls(today, 'all');
     const match = query
       ? att.allItems.find(
-          (i) =>
-            i.studentName.toLowerCase().includes(query) ||
-            i.studentCode.toLowerCase() === query
-        )
+        (i) =>
+          i.studentName.toLowerCase().includes(query) ||
+          i.studentCode.toLowerCase() === query
+      )
       : att.allItems.find((i) => i.needsCall) || att.allItems[0];
 
     if (actionType === 'send_sms') {
@@ -972,10 +972,35 @@ export async function executeReceptionTool(
     const low = ctx.actorId < peerId ? ctx.actorId : peerId;
     const high = ctx.actorId < peerId ? peerId : ctx.actorId;
     const chatKey = `${low}:${high}`;
+    let convId: string | null = null;
+    try {
+      const existingConv = await sbOptionalGet(
+        `direct_conversations?user_low_id=eq.${encodeURIComponent(low)}&user_high_id=eq.${encodeURIComponent(high)}&select=conversation_id&limit=1`
+      );
+      convId = strVal(existingConv[0]?.conversation_id) || null;
+      if (!convId) {
+        const newConvId = crypto.randomUUID();
+        const convIns = await sbRest<any[]>(
+          'POST',
+          'direct_conversations',
+          { conversation_id: newConvId, user_low_id: low, user_high_id: high, last_message_at: nowIso },
+          'return=representation'
+        );
+        if (convIns.ok) convId = strVal(convIns.data?.[0]?.conversation_id || newConvId);
+      } else {
+        await sbRest(
+          'PATCH',
+          `direct_conversations?conversation_id=eq.${encodeURIComponent(convId)}`,
+          { last_message_at: nowIso },
+          'return=minimal'
+        ).catch(() => {});
+      }
+    } catch {}
     const ins = await sbRest<any[]>(
       'POST',
       'direct_messages',
       {
+        conversation_id: convId,
         sender_user_id: ctx.actorId,
         recipient_user_id: peerId,
         chat_key: chatKey,
@@ -1056,7 +1081,7 @@ export async function executeReceptionTool(
     const method = strVal(args.method || 'cash');
     const billingMonth = today.slice(0, 7);
     ctx.actionCard = {
-      type: 'log_call',
+      type: 'record_payment',
       title: `To'lov kiritish · ${strVal(stu.full_name)}`,
       description: `${amountUzs.toLocaleString('uz-UZ')} so'm (${method}) · ${billingMonth}`,
       endpoint: '/api/reception/finance/payments',
@@ -1070,7 +1095,6 @@ export async function executeReceptionTool(
       },
       confirmLabel: "To'lovni saqlash",
     };
-    broadcastDataChanged('finance', { action: 'payment_prepared', studentId: strVal(stu.user_id) });
     return `${strVal(stu.full_name)} uchun ${amountUzs.toLocaleString('uz-UZ')} so'm to'lov kartasi tayyorlandi.`;
   }
 

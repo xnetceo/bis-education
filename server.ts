@@ -76,6 +76,7 @@ import {
   getBisToolDefinitions,
   getFastLocalReply,
   getNvidiaApiKey,
+  hasAnyLlmProviderConfigured,
   getTashkentNow,
   OFF_TOPIC_REFUSAL_UZ,
   OTHER_TEACHER_REFUSAL_UZ,
@@ -438,7 +439,7 @@ async function fetchRealSupabaseAiContext(user: any, liveState: any): Promise<{
         ? querySupabaseRest('student_tuition_payments?select=*&order=paid_at.desc&limit=200')
         : Promise.resolve({ ok: false, rows: [] }),
       prelimRole === 'teacher'
-        ? querySupabaseRest('lesson_student_records?select=*&order=created_at.desc&limit=40')
+        ? querySupabaseRest('lesson_student_records?select=*&order=marked_at.desc&limit=40')
         : Promise.resolve({ ok: false, rows: [] }),
     ]);
 
@@ -528,9 +529,9 @@ async function fetchRealSupabaseAiContext(user: any, liveState: any): Promise<{
           paid_students: Number(k.active_paid_students_count || 0),
         })),
         my_recent_attendance: myRecords.slice(0, 15).map((r: any) => ({
-          status: r.attendance_status || '',
-          score: Number(r.lesson_score ?? r.score ?? 0),
-          homework_done: Boolean(r.homework_done),
+          status: r.attendance || '',
+          score: Number(r.activity_grade_1_5 ?? r.daily_composite_circle_score ?? 0),
+          vocab_score: Number(r.vocab_dictation_score_10 ?? 0),
         })),
       },
     };
@@ -1214,10 +1215,10 @@ async function startServer() {
         return;
       }
 
-      const nvidiaKey = getNvidiaApiKey();
+      const hasPrimaryLlm = hasAnyLlmProviderConfigured();
       const geminiKey = String(process.env.GEMINI_API_KEY || '').trim();
 
-      if (!nvidiaKey && !geminiKey) {
+      if (!hasPrimaryLlm && !geminiKey) {
         res.status(503).json({
           ok: false,
           error: 'AI xizmati vaqtincha faol emas. Administratorga murojaat qiling.',
@@ -1321,10 +1322,11 @@ async function startServer() {
           const gCode = String(g?.group_code || gid).trim();
           const level = String(g?.level || '').trim();
           const startTime = String(g?.lesson_start_time || '').trim();
-          const room = String(g?.room || '').trim();
+          const room = String(g?.room_number || g?.room || '').trim();
           const prog = progressByGroup.get(gid) || progressByGroup.get(gCode);
           const bookTitle = String(prog?.book_title || '').trim();
-          const currUnit = Number(prog?.current_unit || 0) || (g?.current_unit ? Number(String(g.current_unit).replace(/\D+/g, '')) : 0);
+          const rawUnitCode = g?.current_unit_code || g?.current_unit;
+          const currUnit = Number(prog?.current_unit || 0) || (rawUnitCode ? Number(String(rawUnitCode).replace(/\D+/g, '')) : 0);
           const totalUnits = Number(prog?.total_units || 12);
           const schedList = scheduleByGroup.get(gid) || scheduleByGroup.get(gCode) || [];
           const todaySched = schedList.find((s) => String(s?.lesson_date || '').slice(0, 10) === todayIso);
@@ -1337,9 +1339,9 @@ async function startServer() {
             bookTitle ? `darslik: ${bookTitle}` : '',
             currUnit > 0 ? `joriy bosqich: Unit ${currUnit}/${totalUnits}` : '',
             todaySched
-              ? `bugungi reja (${todayIso}): Unit ${todaySched.unit_number || currUnit || 1}${todaySched.unit_title ? ` — ${todaySched.unit_title}` : ''}`
+              ? `bugungi reja (${todayIso}): Unit ${todaySched.lesson_index || todaySched.unit_number || currUnit || 1}${todaySched.unit_title ? ` — ${todaySched.unit_title}` : ''}`
               : nextSched
-                ? `yaqin dars (${String(nextSched.lesson_date || '').slice(0, 10)}): Unit ${nextSched.unit_number || currUnit || 1}`
+                ? `yaqin dars (${String(nextSched.lesson_date || '').slice(0, 10)}): Unit ${nextSched.lesson_index || nextSched.unit_number || currUnit || 1}`
                 : '',
           ].filter(Boolean);
           myGroupsSummary.push(parts.join(', '));
@@ -1419,7 +1421,7 @@ async function startServer() {
 
         // 1) Fast sidecar path ONLY if an external AI_ENGINE_URL sidecar is explicitly configured
         const hasConfiguredSidecar = Boolean(String(process.env.AI_ENGINE_URL || '').trim());
-        if (nvidiaKey && !needsGlobalAgentTools && hasConfiguredSidecar) {
+        if (hasPrimaryLlm && !needsGlobalAgentTools && hasConfiguredSidecar) {
           const sidecarRes = await forwardToAiEngine('/v1/ai/chat', {
             message: effectivePrompt,
             prompt: effectivePrompt,
@@ -1559,7 +1561,7 @@ async function startServer() {
             })),
           });
 
-          if (nvidiaKey) {
+          if (hasPrimaryLlm) {
             const nimMessages: Array<{
               role: 'system' | 'user' | 'assistant' | 'tool';
               content: any;
@@ -1590,7 +1592,7 @@ async function startServer() {
             const wantsActionTools =
               needsGlobalAgentTools ||
               mode === 'agent' ||
-              /\b(yarat|tuz|qo'sh|qosh|o'zgartir|ozgartir|belgila|davomat|yubor|saqla|o'chir|ochir|xabar|hisobot|ro'yxat|royxat|tekshir|qayta|ball|coin|tanga|guruh|o'quvchi|oquvchi)\b/i.test(effectivePrompt);
+              /\b(yarat|tuz|qo'sh|qosh|o'zgartir|ozgartir|belgila|davomat|yubor|yoz|ayt|aytib|ogohlantir|eslat|eslatma|saqla|o'chir|ochir|xabar|hisobot|ro'yxat|royxat|tekshir|qayta|ball|coin|tanga|guruh|o'quvchi|oquvchi|qarzdor|xavf|to'lov|tolov|ochib|ko'rsat|korsat|top|menga|kirit)\b/i.test(effectivePrompt);
             const tools =
               adaptiveMode !== 'casual_short' && canonicalRole !== 'student' && wantsActionTools
                 ? getBisToolDefinitions()
@@ -1652,7 +1654,7 @@ async function startServer() {
               httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
             });
             const response = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
+              model: String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
               contents,
               config: { systemInstruction },
             });
@@ -1811,7 +1813,7 @@ async function startServer() {
         return;
       }
       const { testTitle, subject, level, scorePct, passScorePct, wrongQuestions = [] } = req.body || {};
-      if (!getNvidiaApiKey()) {
+      if (!hasAnyLlmProviderConfigured()) {
         res.status(503).json({
           ok: false,
           error: 'Test tahlili xizmati vaqtincha faol emas.',
@@ -1897,7 +1899,7 @@ async function startServer() {
     // Minimal fast check for unauthenticated probes (zero internal topology or key hints)
     if (!isAdmin) {
       let coreOk = false;
-      if (sbCfg.url || process.env.DATABASE_URL) {
+      if (sbCfg.url || process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || process.env.POSTGRES_URL) {
         const probe = await sbUnifiedRest<any[]>('GET', 'users?select=user_id&limit=1').catch(() => ({
           ok: false,
           status: 503,
@@ -1921,7 +1923,7 @@ async function startServer() {
         anonKeyConfigured: Boolean(anonKey),
         serviceRoleConfigured: Boolean(sbCfg.serviceKey),
       };
-      if (!sbCfg.url && !process.env.DATABASE_URL) {
+      if (!sbCfg.url && !process.env.DATABASE_URL && !process.env.SUPABASE_DB_URL && !process.env.POSTGRES_URL) {
         return {
           connected: false,
           latencyMs: Date.now() - t0,

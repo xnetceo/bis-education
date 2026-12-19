@@ -803,8 +803,11 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           }
         }
         examScorePct = Math.round((correctCount / examQuestions.length) * 100);
-      } else if (typeof body.examScorePct === 'number' && Number.isFinite(body.examScorePct)) {
-        examScorePct = Math.max(0, Math.min(100, Math.round(body.examScorePct)));
+      } else if (examQuestions.length > 0) {
+        return res.status(400).json({
+          ok: false,
+          error: "Imtihon javoblarini yuboring — natija serverda tekshiriladi.",
+        });
       }
 
       const examPassed = examScorePct >= 70;

@@ -24,9 +24,11 @@ export default function ReceptionTicketsSupport() {
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
 
-  const [tab, setTab] = useState('monthly_support'); // 'monthly_support' | 'support' | 'complaints'
+  const [tab, setTab] = useState('monthly_support'); // 'monthly_support' | 'support' | 'complaints' | 'parent_requests'
   const [month, setMonth] = useState(currentMonthIso());
   const [complaints, setComplaints] = useState([]);
+  const [parentRequests, setParentRequests] = useState([]);
+  const [replyDraftById, setReplyDraftById] = useState({});
   const [slots, setSlots] = useState([]);
   const [monthlySupportStudents, setMonthlySupportStudents] = useState([]);
   const [students, setStudents] = useState([]);
@@ -49,12 +51,14 @@ export default function ReceptionTicketsSupport() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [csRes, stuRes, teaRes] = await Promise.all([
+      const [csRes, stuRes, teaRes, prRes] = await Promise.all([
         receptionApi.getComplaintsAndSupport(month),
         receptionApi.getStudents({ status: 'all' }),
         receptionApi.getTeachers(),
+        receptionApi.getParentChangeRequests().catch(() => ({ items: [] })),
       ]);
       setComplaints(Array.isArray(csRes.complaints) ? csRes.complaints : []);
+      setParentRequests(Array.isArray(prRes?.items) ? prRes.items : []);
       setSlots(Array.isArray(csRes.supportSlots) ? csRes.supportSlots : []);
       setMonthlySupportStudents(
         Array.isArray(csRes.monthlySupportStudents) ? csRes.monthlySupportStudents : []
@@ -141,7 +145,14 @@ export default function ReceptionTicketsSupport() {
           {[
             { id: 'monthly_support', label: `1 oylik support (${monthlySupportStudents.length})` },
             { id: 'support', label: `Yozuvlar (${slots.length})` },
-            { id: 'complaints', label: `Shikoyatlar (${complaints.length})` },
+            {
+              id: 'complaints',
+              label: `Murojaat / Shikoyat (${complaints.filter((c) => c.status !== 'resolved').length})`,
+            },
+            {
+              id: 'parent_requests',
+              label: `Ota-ona so'rovlari (${parentRequests.filter((p) => p.status === 'open').length})`,
+            },
           ].map((item) => (
             <button
               key={item.id}
@@ -316,6 +327,77 @@ export default function ReceptionTicketsSupport() {
                       style={{ background: 'var(--accent-primary)' }}
                     >
                       Yopish
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      ) : tab === 'parent_requests' ? (
+        <div className="rounded-2xl overflow-hidden divide-y" style={{ ...cardStyle, borderColor: 'var(--border-primary)' }}>
+          {parentRequests.length === 0 ? (
+            <div className="p-10 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
+              Telegram bot orqali yuborilgan vaqt / guruh o&apos;zgartirish so&apos;rovlari hali yo&apos;q.
+            </div>
+          ) : (
+            parentRequests.map((pr) => (
+              <div key={pr.id} className="p-4 sm:p-5 space-y-2.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold">
+                      {pr.studentName} · {pr.groupCode}
+                    </div>
+                    <div className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                      Ota-ona: {pr.parentName || '—'} {pr.parentPhone ? `· ${pr.parentPhone}` : ''} ·{' '}
+                      {String(pr.createdAt || '').slice(0, 16).replace('T', ' ')}
+                    </div>
+                  </div>
+                  <span
+                    className="px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                    style={{
+                      background: pr.status === 'resolved' ? 'rgba(22,163,74,0.12)' : 'rgba(217,119,6,0.14)',
+                      color: pr.status === 'resolved' ? 'var(--success, #16a34a)' : 'var(--warning, #d97706)',
+                    }}
+                  >
+                    {pr.status === 'resolved' ? 'Hal qilindi' : 'Ochiq'}
+                  </span>
+                </div>
+                <p className="text-sm">{pr.messageText}</p>
+                {pr.replyText && (
+                  <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    Javob: {pr.replyText}
+                  </p>
+                )}
+                {pr.status !== 'resolved' && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={replyDraftById[pr.id] || ''}
+                      onChange={(e) => setReplyDraftById((p) => ({ ...p, [pr.id]: e.target.value }))}
+                      placeholder="Telegram orqali ota-onaga javob..."
+                      className="flex-1 min-w-[200px] h-9 px-3 rounded-lg text-xs outline-none"
+                      style={inputStyle}
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await receptionApi.updateParentChangeRequest(pr.id, {
+                            status: 'resolved',
+                            replyText: (replyDraftById[pr.id] || '').trim(),
+                          });
+                          toast.success("Javob yuborildi va so'rov yopildi", { force: true });
+                          await loadData();
+                          outlet.triggerRefresh?.();
+                        } catch (err) {
+                          toast.error(err?.message || "Yangilab bo'lmadi");
+                        }
+                      }}
+                      className="h-9 px-3.5 rounded-lg text-white text-xs font-semibold cursor-pointer"
+                      style={{ background: 'var(--accent-primary)' }}
+                    >
+                      Javob berish va yopish
                     </button>
                   </div>
                 )}

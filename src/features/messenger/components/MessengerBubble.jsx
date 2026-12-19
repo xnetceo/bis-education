@@ -382,7 +382,7 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
       };
     }
     setVoiceLocalBlobUrl('');
-    setVoiceCached(false);
+    setVoiceCached(Boolean(isMine));
     if (!canonicalVoiceUrl) {
       return () => {
         alive = false;
@@ -677,7 +677,27 @@ function VoiceMessageContent({ msg, isMine, onRequestDelete }) {
           }
         >
           {voiceDownloading ? (
-            <Loader2 size={18} className="animate-spin" />
+            <span className="relative inline-flex items-center justify-center w-full h-full">
+              <svg
+                viewBox="0 0 36 36"
+                className="absolute inset-0 w-full h-full animate-spin"
+                style={{ animationDuration: '1.1s' }}
+                aria-hidden="true"
+              >
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="15.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeDasharray="24 75"
+                  strokeLinecap="round"
+                  opacity="0.85"
+                />
+              </svg>
+              <X size={14} strokeWidth={2.4} />
+            </span>
           ) : audioFailed ? (
             <RotateCw size={17} strokeWidth={2.5} />
           ) : !voiceCached ? (

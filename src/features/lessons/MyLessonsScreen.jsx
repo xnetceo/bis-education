@@ -1068,7 +1068,7 @@ export default function MyLessonsScreen() {
       const attachedBook =
         attachRes?.book ||
         attachRes?.data ||
-        books.find((b) => String(b.id) === String(sourceBookId)) ||
+        groupBooksApi.find((b) => String(b.id) === String(sourceBookId)) ||
         { id: sourceBookId };
       preloadBookToDeviceInBackground(attachedBook);
       showToast('Kitob ushbu guruhga biriktirildi va qurilmaga yuklanmoqda', 'success');

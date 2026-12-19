@@ -132,9 +132,9 @@ export default function ReceptionDashboard() {
       sub:
         liveLessonsNow.length > 0
           ? liveLessonsNow
-              .slice(0, 2)
-              .map((l) => l.groupCode)
-              .join(', ')
+            .slice(0, 2)
+            .map((l) => l.groupCode)
+            .join(', ')
           : "Hozir jonli dars yo'q",
       icon: Radio,
       tone: liveLessonsNow.length > 0 ? 'success' : 'neutral',

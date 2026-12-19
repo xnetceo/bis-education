@@ -161,21 +161,28 @@ export default function AIAssistantPanel({
 
   const mapConversationMessages = useCallback((conv) => {
     if (!conv || !Array.isArray(conv.messages)) return [];
-    return conv.messages.map((m, idx) => ({
-      id: m.id || `${conv.id || 'conv'}-${idx}`,
-      role: m.role === 'user' ? 'user' : 'assistant',
-      content: m.content || m.text || '',
-      userPrompt:
-        idx > 0 && conv.messages[idx - 1]?.role === 'user'
-          ? conv.messages[idx - 1].content || conv.messages[idx - 1].text || ''
-          : '',
-      sources: Array.isArray(m.sources) ? m.sources : Array.isArray(m.citations) ? m.citations : [],
-      actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
-      thinkingSteps: Array.isArray(m.thinkingSteps) ? m.thinkingSteps : [],
-      durationSec: typeof m.durationSec === 'number' ? m.durationSec : undefined,
-      thinkingSeconds: typeof m.durationSec === 'number' ? m.durationSec : undefined,
-      isFresh: false,
-    }));
+    return conv.messages.map((m, idx) => {
+      const rawContent = String(m.content || m.text || '');
+      const imgMatch = rawContent.match(/^\[\[BIS_IMG:([^\]]+)\]\]\s*\n?/);
+      const imageDataUrl = imgMatch ? imgMatch[1].trim() : m.imageDataUrl || undefined;
+      const content = imgMatch ? rawContent.slice(imgMatch[0].length) : rawContent;
+      return {
+        id: m.id || `${conv.id || 'conv'}-${idx}`,
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content,
+        imageDataUrl,
+        userPrompt:
+          idx > 0 && conv.messages[idx - 1]?.role === 'user'
+            ? String(conv.messages[idx - 1].content || conv.messages[idx - 1].text || '').replace(/^\[\[BIS_IMG:[^\]]+\]\]\s*\n?/, '')
+            : '',
+        sources: Array.isArray(m.sources) ? m.sources : Array.isArray(m.citations) ? m.citations : [],
+        actionsExecuted: Array.isArray(m.actionsExecuted) ? m.actionsExecuted : [],
+        thinkingSteps: Array.isArray(m.thinkingSteps) ? m.thinkingSteps : [],
+        durationSec: typeof m.durationSec === 'number' ? m.durationSec : undefined,
+        thinkingSeconds: typeof m.durationSec === 'number' ? m.durationSec : undefined,
+        isFresh: false,
+      };
+    });
   }, []);
 
   const loadHistory = useCallback(async () => {
@@ -191,7 +198,10 @@ export default function AIAssistantPanel({
         try {
           lastConvId = localStorage.getItem(LAST_CONV_STORAGE_KEY) || '';
         } catch {}
-        const match = lastConvId ? safeList.find((c) => c.id === lastConvId) : null;
+        const match =
+          (lastConvId ? safeList.find((c) => c.id === lastConvId) : null) ||
+          safeList.find((c) => Array.isArray(c?.messages) && c.messages.length > 0) ||
+          null;
         if (match && Array.isArray(match.messages) && match.messages.length > 0) {
           setConversationId(match.id);
           setMessages(mapConversationMessages(match));
@@ -514,12 +524,12 @@ export default function AIAssistantPanel({
                 },
                 {
                   initialPage: Math.max(1, Number(act.page) || 1),
-                  initialPrintedPage: act.printedPage || null,
-                  initialPageOffset: Number(act.pageOffset || 0),
+                  printedPage: act.printedPage || null,
+                  pageOffset: Number(act.pageOffset || 0),
                   catalogSlug: act.catalogSlug || '',
-                  initialUnit: act.unitNumber || null,
-                  initialUnitTitle: act.unitTitle || '',
-                  initialUnitContext: act.unitContext || null,
+                  unitNumber: act.unitNumber || null,
+                  unitTitle: act.unitTitle || '',
+                  unitContext: act.unitContext || null,
                 }
               );
               setAiModalOpen(false);
