@@ -3,6 +3,7 @@ import { clearAllSessionCachedPdfs } from '../../services/pdfSessionCache';
 import { socketService } from '../../services/socket';
 import { resolveCanonicalTeacherId } from '../finance/financeUtils';
 import { shouldClearSessionOnInitFailure } from './authRoutingUtils';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 export interface AuthUser {
   id: string;
@@ -220,7 +221,7 @@ async function refreshAuthTokenDetailed(): Promise<{
   inFlightRefreshPromise = (async () => {
     try {
       const appMode = detectClientAppMode();
-      const res = await fetch('/api/auth/refresh', {
+      const res = await fetch(resolveApiUrl('/api/auth/refresh'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -371,7 +372,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const appMode = detectClientAppMode();
         if (savedToken) {
           try {
-            const res = await fetch('/api/auth/me', {
+            const res = await fetch(resolveApiUrl('/api/auth/me'), {
               headers: {
                 Authorization: `Bearer ${savedToken}`,
                 'X-App-Mode': appMode,
@@ -505,7 +506,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let data: any;
       try {
         const appMode = detectClientAppMode();
-        res = await fetch('/api/auth/login', {
+        res = await fetch(resolveApiUrl('/api/auth/login'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -582,7 +583,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let data: any;
       try {
         const appMode = detectClientAppMode();
-        res = await fetch('/api/auth/register', {
+        res = await fetch(resolveApiUrl('/api/auth/register'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -633,7 +634,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const appMode = detectClientAppMode();
     if (currentToken) {
       try {
-        await fetch('/api/auth/logout', {
+        await fetch(resolveApiUrl('/api/auth/logout'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',

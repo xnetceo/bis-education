@@ -1471,7 +1471,7 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 
       if (rangeHeader && rangeHeader.startsWith('bytes=')) {
         const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');

@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { resolveApiUrl } from '../shared/utils/apiBase';
 
 export function resolveValidSupabaseUrl(rawUrl: unknown): string {
   if (typeof rawUrl === 'string') {
@@ -86,7 +87,7 @@ function getClientHeaders(): Record<string, string> {
 
 export async function checkSupabaseConnection(): Promise<boolean> {
   try {
-    const res = await fetch('/api/health', {
+    const res = await fetch(resolveApiUrl('/api/health'), {
       headers: getClientHeaders(),
     });
     if (res.ok) {
@@ -129,7 +130,7 @@ export async function syncStudentContactToSupabase(
 
   try {
     const res = await fetch(
-      `/api/students/${encodeURIComponent(studentId)}/contact`,
+      resolveApiUrl(`/api/students/${encodeURIComponent(studentId)}/contact`),
       {
         method: 'PUT',
         headers: getClientHeaders(),
@@ -170,7 +171,7 @@ export async function sendReceptionAlertToSupabase(
 ): Promise<{ ok: boolean; source: 'supabase' }> {
   if (!alert?.studentId) return { ok: false, source: 'supabase' };
   try {
-    const res = await fetch('/api/reception-alerts', {
+    const res = await fetch(resolveApiUrl('/api/reception-alerts'), {
       method: 'POST',
       headers: getClientHeaders(),
       body: JSON.stringify({

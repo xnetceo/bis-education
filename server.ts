@@ -628,6 +628,51 @@ function buildStrictEnglishSystemPrompt(dbSnapshot: Record<string, any>): string
 async function startServer() {
   const app = express();
 
+  // CORS + preflight for native WebView wrappers (Capacitor Android/iOS, Tauri Windows/macOS)
+  const configuredOrigins = new Set(
+    String(process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+  );
+  const nativeAllowedOrigins = new Set([
+    'https://bis-edu.duckdns.org',
+    'https://localhost',
+    'http://localhost',
+    'http://tauri.localhost',
+    'https://tauri.localhost',
+    'tauri://localhost',
+    'capacitor://localhost',
+  ]);
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+    const isAllowedOrigin =
+      Boolean(origin) &&
+      (configuredOrigins.has(origin) || nativeAllowedOrigins.has(origin));
+    if (isAllowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Authorization, Content-Type, X-App-Mode, Accept, Range'
+      );
+      res.setHeader(
+        'Access-Control-Allow-Methods',
+        'GET, POST, PUT, PATCH, DELETE, OPTIONS'
+      );
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Accept-Ranges, Content-Range, Content-Length, Content-Disposition'
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(!origin || isAllowedOrigin ? 204 : 403).end();
+      return;
+    }
+    next();
+  });
+
   // Serve uploaded chat/library media safely:
   // - Public avatars (`avatar-*.{png,jpg,jpeg,webp,gif}`) remain publicly readable
   // - All private chat/document uploads require valid Bearer auth OR HMAC signed temporary URL (`?exp=&sig=`)

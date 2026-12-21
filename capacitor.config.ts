@@ -4,16 +4,18 @@ const config: CapacitorConfig = {
   appId: 'uz.bis.teacher',
   appName: 'Blue',
   webDir: 'dist',
-  bundledWebRuntime: false,
+  backgroundColor: '#090D16',
   server: {
+    url: 'https://bis-edu.duckdns.org',
+    allowNavigation: ['bis-edu.duckdns.org', '*.bis-edu.duckdns.org'],
     androidScheme: 'https',
     iosScheme: 'https',
     cleartext: false,
   },
   plugins: {
     SplashScreen: {
-      launchShowDuration: 1200,
-      backgroundColor: '#060A14',
+      launchShowDuration: 900,
+      backgroundColor: '#090D16',
       showSpinner: false,
     },
     Keyboard: {

@@ -46,6 +46,120 @@ jobs:
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
 
+      - name: Apply Blue logo icons, splash screens, and audio permissions
+        run: |
+          python3 -c "import PIL" 2>/dev/null || pip3 install --quiet --break-system-packages pillow || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+          python3 - <<'PY'
+          import os, glob, textwrap
+          from PIL import Image, ImageDraw
+
+          res = 'android/app/src/main/res'
+          src_full = Image.open('public/icon-512.png').convert('RGBA')
+          src_fg = Image.open('public/icon-foreground.png').convert('RGBA')
+
+          densities = {
+              'mdpi': (48, 108),
+              'hdpi': (72, 162),
+              'xhdpi': (96, 216),
+              'xxhdpi': (144, 324),
+              'xxxhdpi': (192, 432),
+          }
+
+          def make_rounded_mask(sz, radius_ratio):
+              scale = 4
+              m = Image.new('L', (sz * scale, sz * scale), 0)
+              d = ImageDraw.Draw(m)
+              d.rounded_rectangle((0, 0, sz * scale - 1, sz * scale - 1), radius=int(sz * scale * radius_ratio), fill=255)
+              return m.resize((sz, sz), Image.Resampling.LANCZOS)
+
+          def make_circle_mask(sz):
+              scale = 4
+              m = Image.new('L', (sz * scale, sz * scale), 0)
+              d = ImageDraw.Draw(m)
+              d.ellipse((0, 0, sz * scale - 1, sz * scale - 1), fill=255)
+              return m.resize((sz, sz), Image.Resampling.LANCZOS)
+
+          for name, (sz, fsz) in densities.items():
+              mdir = os.path.join(res, f'mipmap-{name}')
+              os.makedirs(mdir, exist_ok=True)
+              base = src_full.resize((sz, sz), Image.Resampling.LANCZOS)
+
+              sq = base.copy()
+              sq.putalpha(make_rounded_mask(sz, 0.22))
+              sq.save(os.path.join(mdir, 'ic_launcher.png'))
+
+              rd = base.copy()
+              rd.putalpha(make_circle_mask(sz))
+              rd.save(os.path.join(mdir, 'ic_launcher_round.png'))
+
+              fg = src_fg.resize((fsz, fsz), Image.Resampling.LANCZOS)
+              fg.save(os.path.join(mdir, 'ic_launcher_foreground.png'))
+
+          # Remove Capacitor default swirl vector foreground overrides
+          for path in glob.glob(os.path.join(res, 'drawable-v24', '*ic_launcher*')):
+              os.remove(path)
+
+          # Replace Capacitor default grid background with solid matte #090D16
+          bg_xml = textwrap.dedent('''\
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#090D16" />
+          </shape>
+          ''')
+          os.makedirs(os.path.join(res, 'drawable'), exist_ok=True)
+          with open(os.path.join(res, 'drawable', 'ic_launcher_background.xml'), 'w') as f:
+              f.write(bg_xml)
+
+          # Clean adaptive icon XMLs pointing to Blue logo foreground + #090D16 background
+          adaptive_xml = textwrap.dedent('''\
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          ''')
+          anydpi = os.path.join(res, 'mipmap-anydpi-v26')
+          os.makedirs(anydpi, exist_ok=True)
+          for fname in ('ic_launcher.xml', 'ic_launcher_round.xml'):
+              with open(os.path.join(anydpi, fname), 'w') as f:
+                  f.write(adaptive_xml)
+
+          # Replace all splash PNGs with clean #090D16 + exact centered Blue logo
+          for sp_path in glob.glob(os.path.join(res, 'drawable*', 'splash.png')):
+              with Image.open(sp_path) as orig:
+                  w, h = orig.size
+              canvas = Image.new('RGBA', (w, h), (9, 13, 22, 255))
+              logo_sz = int(min(w, h) * 0.28)
+              logo = src_fg.resize((logo_sz, logo_sz), Image.Resampling.LANCZOS)
+              canvas.alpha_composite(logo, ((w - logo_sz) // 2, (h - logo_sz) // 2))
+              canvas.convert('RGB').save(sp_path)
+
+          # Ensure RECORD_AUDIO & MODIFY_AUDIO_SETTINGS in AndroidManifest.xml
+          manifest_path = 'android/app/src/main/AndroidManifest.xml'
+          with open(manifest_path, 'r', encoding='utf-8') as f:
+              xml = f.read()
+          perms = [
+              'android.permission.RECORD_AUDIO',
+              'android.permission.MODIFY_AUDIO_SETTINGS',
+          ]
+          inserts = []
+          for p in perms:
+              if p not in xml:
+                  inserts.append(f'    <uses-permission android:name="{p}" />')
+          if inserts:
+              xml = xml.replace('</manifest>', '\n'.join(inserts) + '\n</manifest>', 1)
+              with open(manifest_path, 'w', encoding='utf-8') as f:
+                  f.write(xml)
+
+          # Verify capacitor.config.json points to live HTTPS server
+          import json
+          with open('android/app/src/main/assets/capacitor.config.json', 'r', encoding='utf-8') as f:
+              cap_cfg = json.load(f)
+          print('capacitor.config.json server:', cap_cfg.get('server'))
+          assert cap_cfg.get('server', {}).get('url') == 'https://bis-edu.duckdns.org', 'Missing live server.url!'
+          print('Applied Blue icons, splashes, and permissions successfully.')
+          PY
+
       - name: Ensure Android SDK Gradle build (assembleDebug)
         working-directory: android
         run: |

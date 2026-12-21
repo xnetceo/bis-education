@@ -12,6 +12,7 @@ import {
 import { useAuth, getDefaultHomeRoute } from './AuthContext';
 import { useI18n } from '../../shared/i18n/I18nContext';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 import {
   formatUzPhoneInput,
   isValidStrictUzPhone,
@@ -156,7 +157,7 @@ export default function LoginPage({ portal = 'staff' }) {
     setMsgError('');
     setMsgSending(true);
     try {
-      const resp = await fetch('/api/public/inquiries', {
+      const resp = await fetch(resolveApiUrl('/api/public/inquiries'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

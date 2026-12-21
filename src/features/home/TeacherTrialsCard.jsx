@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CalendarCheck, CheckCircle2, XCircle, Phone } from 'lucide-react';
 import { useToast } from '../../shared/hooks/useToast';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 export default function TeacherTrialsCard() {
   const toast = useToast();
@@ -22,7 +23,7 @@ export default function TeacherTrialsCard() {
   const load = useCallback(async () => {
     try {
       const token = getToken();
-      const resp = await fetch('/api/teacher/trials', {
+      const resp = await fetch(resolveApiUrl('/api/teacher/trials'), {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
       const data = await resp.json().catch(() => ({}));
@@ -42,7 +43,7 @@ export default function TeacherTrialsCard() {
     setBusyId(id);
     try {
       const token = getToken();
-      const resp = await fetch(`/api/teacher/trials/${encodeURIComponent(id)}/attendance`, {
+      const resp = await fetch(resolveApiUrl(`/api/teacher/trials/${encodeURIComponent(id)}/attendance`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

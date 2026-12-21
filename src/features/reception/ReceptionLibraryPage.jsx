@@ -25,6 +25,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../../shared/hooks/useToast';
 import { stripRoleParentheses } from '../../shared/utils/validation';
 import { getStoredAccessToken } from '../../shared/utils/avatar';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 const LEVEL_GRADIENTS = {
   Starter: 'linear-gradient(145deg, #0284C7 0%, #075985 100%)',
@@ -144,7 +145,7 @@ export default function ReceptionLibraryPage() {
   const handleCreateMaterial = useCallback(async (payload) => {
     try {
       const token = getStoredAccessToken();
-      const resp = await fetch('/api/library/materials', {
+      const resp = await fetch(resolveApiUrl('/api/library/materials'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
