@@ -15,6 +15,8 @@ import {
   Moon,
   ExternalLink,
   EyeOff,
+  UserCircle2,
+  ChevronRight,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import { useAuth } from '../auth/AuthContext';
@@ -46,6 +48,7 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [kabinetOpen, setKabinetOpen] = useState(false);
 
   const handleLogout = async () => {
     await logout();
@@ -239,10 +242,127 @@ export default function AdminLayout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-4 lg:p-6 pb-20 lg:pb-6 max-w-[1440px] w-full mx-auto">
           <Outlet />
         </main>
       </div>
+
+      {/* Unified Mobile 5-Tab Bottom Navigation matching Teacher/Reception/Student */}
+      <nav className="mobile-bottom-nav lg:!hidden" aria-label="Admin mobil navigatsiya">
+        {[
+          { to: '/admin', label: 'Boshqaruv', icon: LayoutDashboard, end: true },
+          { to: '/admin/ai-usage', label: 'Tokenlar', icon: Coins },
+          { to: '/admin/ai-limits', label: 'Limitlar', icon: ShieldBan },
+          { to: '/admin/api-keys', label: 'Kalitlar', icon: KeyRound },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = item.end ? location.pathname === item.to : location.pathname.startsWith(item.to);
+          return (
+            <button
+              key={item.to}
+              type="button"
+              onClick={() => {
+                setKabinetOpen(false);
+                navigate(item.to);
+              }}
+              className={`mob-nav-btn ${active && !kabinetOpen ? 'active' : ''}`}
+            >
+              <Icon size={20} strokeWidth={1.75} />
+              <span className="mob-nav-label">{item.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setKabinetOpen((v) => !v)}
+          className={`mob-nav-btn ${
+            kabinetOpen || ['/admin/users', '/admin/settings', '/admin/system'].some((p) => location.pathname.startsWith(p))
+              ? 'active'
+              : ''
+          }`}
+        >
+          <UserCircle2 size={20} strokeWidth={1.75} />
+          <span className="mob-nav-label">Kabinet</span>
+        </button>
+      </nav>
+
+      {/* Mobile Kabinet Hub matching Teacher's clean grouped list */}
+      {kabinetOpen && (
+        <div
+          className="fixed inset-0 z-[410] lg:hidden overflow-y-auto pb-20 p-4"
+          style={{ background: 'var(--bg-primary)', color: 'var(--text-primary)' }}
+        >
+          <div className="mob-prof-hero-card">
+            <div className="w-12 h-12 rounded-2xl flex items-center justify-center shrink-0" style={{ background: 'var(--accent-primary)', color: '#FFFFFF' }}>
+              <UserCircle2 size={24} />
+            </div>
+            <div className="mob-prof-hero-meta flex-1 min-w-0">
+              <div className="mob-prof-hero-name">{user?.name || 'Tizim Egasi'}</div>
+              <div className="mob-prof-hero-phone tabular-nums">{user?.id || 'ADM-ROOT'} · Maxfiy admin</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setKabinetOpen(false)}
+              className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
+              style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+              aria-label="Yopish"
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div className="mob-prof-section-title">BOSHQARUV</div>
+          <div className="mob-prof-group-card">
+            {[
+              { to: '/admin/users', label: 'Foydalanuvchilar', icon: Users, color: '#2563EB' },
+              { to: '/admin/settings', label: 'Markaz sozlamalari', icon: Settings2, color: '#4F46E5' },
+              { to: '/admin/system', label: 'Tizim holati', icon: Server, color: '#0D9488' },
+              { to: '/reception/dashboard', label: 'Reception oynasi', icon: ExternalLink, color: '#D97706' },
+            ].map((row, idx) => {
+              const Icon = row.icon;
+              return (
+                <React.Fragment key={row.to}>
+                  {idx > 0 && <div className="mob-prof-divider" />}
+                  <button
+                    type="button"
+                    className="mob-prof-row"
+                    onClick={() => {
+                      setKabinetOpen(false);
+                      navigate(row.to);
+                    }}
+                  >
+                    <span className="mob-prof-squircle" style={{ background: row.color }}>
+                      <Icon size={18} strokeWidth={2.1} color="#FFFFFF" />
+                    </span>
+                    <span className="mob-prof-row-label">{row.label}</span>
+                    <ChevronRight size={19} className="mob-prof-chevron" />
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
+
+          <div className="mob-prof-section-title">SOZLAMALAR</div>
+          <div className="mob-prof-group-card">
+            <button type="button" className="mob-prof-row" onClick={toggleTheme}>
+              <span className="mob-prof-squircle" style={{ background: '#111827' }}>
+                {theme === 'dark' ? <Sun size={18} color="#FBBF24" /> : <Moon size={18} color="#FFFFFF" />}
+              </span>
+              <span className="mob-prof-row-label">Ko&apos;rinish</span>
+              <span className="mob-prof-row-value">{theme === 'dark' ? 'Tungi' : 'Kunduzgi'}</span>
+              <ChevronRight size={19} className="mob-prof-chevron" />
+            </button>
+            <div className="mob-prof-divider" />
+            <button type="button" className="mob-prof-row" onClick={handleLogout}>
+              <span className="mob-prof-squircle" style={{ background: '#DC2626' }}>
+                <LogOut size={18} color="#FFFFFF" />
+              </span>
+              <span className="mob-prof-row-label" style={{ color: '#DC2626' }}>Chiqish</span>
+              <ChevronRight size={19} className="mob-prof-chevron" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

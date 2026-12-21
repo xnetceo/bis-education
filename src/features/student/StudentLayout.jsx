@@ -335,8 +335,8 @@ export default function StudentLayout() {
         <main
           className={`flex-1 w-full mx-auto overflow-x-hidden ${
             isWideWorkspace
-              ? 'max-w-[1480px] px-3 sm:px-4 lg:px-5 py-3 lg:py-4 pb-28 lg:pb-6'
-              : 'max-w-5xl px-4 lg:px-8 py-6 lg:py-8 pb-28 lg:pb-10'
+              ? 'max-w-[1480px] px-3 sm:px-4 lg:px-5 py-3 lg:py-4 pb-20 lg:pb-6'
+              : 'max-w-5xl px-4 lg:px-8 py-6 lg:py-8 pb-20 lg:pb-10'
           }`}
         >
           <Outlet context={{ refreshTick }} />

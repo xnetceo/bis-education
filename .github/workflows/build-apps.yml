@@ -160,16 +160,67 @@ jobs:
           print('Applied Blue icons, splashes, and permissions successfully.')
           PY
 
-      - name: Ensure Android SDK Gradle build (assembleDebug)
+      - name: Configure persistent release signing and monotonic version
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          test -n "$ANDROID_KEYSTORE_BASE64" || (echo "Missing ANDROID_KEYSTORE_BASE64 secret" && exit 1)
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/blue-release.p12"
+          python3 - <<'PY'
+          import os, re
+          gradle_path = 'android/app/build.gradle'
+          with open(gradle_path, 'r', encoding='utf-8') as f:
+              text = f.read()
+          run_num = int(os.environ['RUN_NUMBER'])
+          ver_code = 100 + run_num
+          ver_name = f'5.0.{run_num}'
+          text = re.sub(r'versionCode\s+\d+', f'versionCode {ver_code}', text, count=1)
+          text = re.sub(r'versionName\s+"[^"]*"', f'versionName "{ver_name}"', text, count=1)
+          # Inject persistent PKCS12 release signing config safely
+          ks_path = os.path.join(os.environ['RUNNER_TEMP'], 'blue-release.p12').replace('\\', '/')
+          signing_block = f"""
+              signingConfigs {{
+                  release {{
+                      storeFile file('{ks_path}')
+                      storeType 'PKCS12'
+                      storePassword System.getenv('ANDROID_KEYSTORE_PASS')
+                      keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                      keyPassword System.getenv('ANDROID_KEY_PASS')
+                  }}
+              }}
+          """
+          if 'signingConfigs {' not in text:
+              text = text.replace('buildTypes {', signing_block + '\n    buildTypes {', 1)
+          text = re.sub(
+              r'(release\s*\{)',
+              r'\1\n            signingConfig signingConfigs.release',
+              text,
+              count=1,
+          )
+          with open(gradle_path, 'w', encoding='utf-8') as f:
+              f.write(text)
+          print(f'Configured Android release signing (versionCode={ver_code}, versionName={ver_name})')
+          PY
+
+      - name: Build signed release APK (assembleRelease)
         working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
       - name: Prepare Blue-Android.apk
         run: |
+          rm -f "$RUNNER_TEMP/blue-release.p12"
           mkdir -p out-android
-          cp android/app/build/outputs/apk/debug/app-debug.apk out-android/Blue-Android.apk
+          cp android/app/build/outputs/apk/release/app-release.apk out-android/Blue-Android.apk
           ls -lh out-android/Blue-Android.apk
 
       - uses: actions/upload-artifact@v4
@@ -193,6 +244,15 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Bump Tauri version for in-place upgrade
+        shell: pwsh
+        run: |
+          $ver = "5.0.${{ github.run_number }}"
+          $cfg = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $cfg.version = $ver
+          $cfg | ConvertTo-Json -Depth 10 | Set-Content src-tauri/tauri.conf.json -Encoding UTF8
+          Write-Host "Windows Tauri version set to $ver"
 
       - name: Generate full Tauri icon set
         run: bun run tauri icon src-tauri/icons/icon.png
@@ -231,6 +291,17 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Bump Tauri version for in-place upgrade
+        run: |
+          python3 - <<'PY'
+          import json
+          p = 'src-tauri/tauri.conf.json'
+          d = json.load(open(p, encoding='utf-8'))
+          d['version'] = '5.0.${{ github.run_number }}'
+          json.dump(d, open(p, 'w', encoding='utf-8'), indent=2)
+          print('macOS Tauri version set to', d['version'])
+          PY
 
       - name: Generate full Tauri icon set
         run: bun run tauri icon src-tauri/icons/icon.png

@@ -18,6 +18,11 @@ import {
   Award,
   Swords,
   FileText,
+  PenTool,
+  Trophy,
+  BookCheck,
+  BarChart3,
+  MessageCircle,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
@@ -26,6 +31,11 @@ import { useI18n } from '../../shared/i18n/I18nContext';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 const QUICK_LINKS = [
+  { to: '/student/whiteboard', label: 'Doska AI', desc: 'Katakli oq doska va AI ustoz', icon: PenTool },
+  { to: '/student/homework', label: 'Vazifalar', desc: 'Uy ishlari va topshiriqlar', icon: BookCheck },
+  { to: '/student/progress', label: 'Natijalar', desc: "O'sish dinamikasi va statistika", icon: BarChart3 },
+  { to: '/student/ranking', label: 'Reyting', desc: 'Peshqadamlar jadvali', icon: Trophy },
+  { to: '/student/chat', label: 'Chat', desc: 'Ustoz va guruh bilan yozishma', icon: MessageCircle },
   { to: '/student/certificates', label: 'Sertifikatlar', desc: 'Rasmiy Blue akademik diplomlar', icon: Award },
   { to: '/student/battle', label: 'Jang Arenasi', desc: 'P2P 1v1, Guruh va AI bellashuv', icon: Swords },
   { to: '/student/reading/lost-for-words', label: 'Reading mashqi', desc: 'Matn tushunish va yozma test', icon: FileText },

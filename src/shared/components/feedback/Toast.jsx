@@ -36,7 +36,7 @@ export default function ToastStack() {
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg backdrop-blur-md animate-fadeIn ${STYLES[toast.type] || STYLES.error}`}
+            className={`pointer-events-auto flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border shadow-lg animate-fadeIn ${STYLES[toast.type] || STYLES.error}`}
           >
             <Icon className="w-4 h-4 shrink-0" />
             <span className="text-xs font-semibold leading-snug flex-1">{toast.message}</span>

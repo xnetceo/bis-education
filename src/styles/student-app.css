@@ -150,13 +150,11 @@
   border-bottom-width: 1px;
 }
 
-/* Floating Mobile Capsule Dock */
+/* Floating Mobile Capsule Dock — crisp matte surface for 60fps mobile scrolling */
 .su-floating-dock {
-  background-color: var(--su-dock-bg);
+  background-color: var(--su-surface);
   border: 1px solid var(--su-dock-border);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 12px 32px -10px rgba(2, 6, 23, 0.32);
+  box-shadow: 0 10px 26px -10px rgba(2, 6, 23, 0.28);
 }
 
 /* Feedback Sheet Slide-Up */

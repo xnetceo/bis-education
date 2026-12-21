@@ -42,7 +42,7 @@ export default function Modal({
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/65 animate-fadeIn"
       onClick={(e) => { if (e.target === backdropRef.current && onClose) onClose(); }}
     >
       <div className={`${SIZES[size] || SIZES.md} w-full mx-4 bg-bg-card border border-border-primary rounded-2xl shadow-2xl animate-scaleIn overflow-hidden`}>

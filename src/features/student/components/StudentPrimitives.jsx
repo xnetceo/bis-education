@@ -176,6 +176,7 @@ const MOBILE_DOCK_TABS = [
   { to: '/student/path', label: 'Darslar', icon: RouteIcon },
   { to: '/student/battle', label: 'Jang', icon: Swords },
   { to: '/student/speaking', label: 'Speaking', icon: Mic },
+  { to: '/student/profile', label: 'Kabinet', icon: Settings },
 ];
 
 const MORE_DRAWER_ITEMS = [
@@ -193,153 +194,43 @@ const MORE_DRAWER_ITEMS = [
 ];
 
 /**
- * FloatingDock — Elevated 12px floating glass-matte capsule bottom dock for 390px mobile.
+ * FloatingDock — Clean matte 5-tab bottom bar matching Teacher & Reception (Kabinet hub).
  */
 export function FloatingDock({ isDark = true }) {
-  const [moreOpen, setMoreOpen] = useState(false);
   const location = useLocation();
-  const navigate = useNavigate();
-
-  const isMoreActive = MORE_DRAWER_ITEMS.some((item) => location.pathname.startsWith(item.to));
 
   return (
-    <>
-      <div className="lg:hidden fixed bottom-3 inset-x-3 z-40 pointer-events-none flex justify-center">
-        <nav
-          aria-label="Mobil navigatsiya"
-          data-testid="student-mobile-nav"
-          className="su-floating-dock pointer-events-auto w-full max-w-[420px] rounded-full px-2 py-1.5 grid grid-cols-5 items-center"
-        >
-          {MOBILE_DOCK_TABS.map((tab) => {
-            const Icon = tab.icon;
-            const isSpeaking = tab.to === '/student/speaking';
-            return (
-              <NavLink
-                key={tab.to}
-                to={tab.to}
-                onClick={() => setMoreOpen(false)}
-                className={({ isActive }) => {
-                  const active =
-                    isActive || (isSpeaking && location.pathname.startsWith('/student/speaker'));
-                  return `flex flex-col items-center justify-center gap-0.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                    active
-                      ? 'text-[#2563EB] font-semibold'
-                      : isDark
-                        ? 'text-slate-400 hover:text-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
-                  }`;
-                }}
-              >
-                {({ isActive }) => {
-                  const active =
-                    isActive || (isSpeaking && location.pathname.startsWith('/student/speaker'));
-                  return (
-                    <>
-                      <span
-                        className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                          active ? 'bg-[#2563EB] text-white' : ''
-                        }`}
-                      >
-                        <Icon size={17} strokeWidth={1.75} />
-                      </span>
-                      <span className="leading-none whitespace-nowrap">{tab.label}</span>
-                    </>
-                  );
-                }}
-              </NavLink>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={() => setMoreOpen((v) => !v)}
-            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-              moreOpen || isMoreActive
-                ? 'text-[#2563EB] font-semibold'
-                : isDark
-                  ? 'text-slate-400 hover:text-slate-200'
-                  : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span
-              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                moreOpen || isMoreActive ? 'bg-[#2563EB] text-white' : ''
-              }`}
+    <div className="lg:hidden fixed bottom-0 inset-x-0 z-40">
+      <nav
+        aria-label="Mobil navigatsiya"
+        data-testid="student-mobile-nav"
+        className="mobile-bottom-nav"
+      >
+        {MOBILE_DOCK_TABS.map((tab) => {
+          const Icon = tab.icon;
+          const isSpeaking = tab.to === '/student/speaking';
+          const isCabinet = tab.to === '/student/profile';
+          return (
+            <NavLink
+              key={tab.to}
+              to={tab.to}
+              className={({ isActive }) => {
+                const active =
+                  isActive ||
+                  (isSpeaking && location.pathname.startsWith('/student/speaker')) ||
+                  (isCabinet &&
+                    ['/student/profile', '/student/library', '/student/schedule', '/student/ranking', '/student/certificates', '/student/shop', '/student/homework', '/student/support', '/student/chat', '/student/referrals', '/student/whiteboard', '/student/progress'].some((p) =>
+                      location.pathname.startsWith(p)
+                    ));
+                return `mob-nav-btn ${active ? 'active' : ''}`;
+              }}
             >
-              <LayoutGrid size={17} strokeWidth={1.75} />
-            </span>
-            <span className="leading-none whitespace-nowrap">Ko&apos;proq</span>
-          </button>
-        </nav>
-      </div>
-
-      {moreOpen && (
-        <div
-          className="lg:hidden fixed inset-0 z-50 bg-black/65 flex items-end p-3"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Ko'proq bo'limlar"
-          onClick={() => setMoreOpen(false)}
-        >
-          <div
-            className={`su-feedback-sheet w-full rounded-3xl border p-4 pb-5 space-y-4 max-h-[82vh] overflow-y-auto ${
-              isDark
-                ? 'bg-[#111827] border-white/[0.1] text-slate-100'
-                : 'bg-white border-slate-200 text-slate-900'
-            }`}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <span className="su-heading text-base font-bold">Barcha bo&apos;limlar</span>
-              <button
-                type="button"
-                onClick={() => setMoreOpen(false)}
-                aria-label="Yopish"
-                className={`w-9 h-9 rounded-xl border flex items-center justify-center ${
-                  isDark ? 'bg-[#080C16] border-white/[0.08]' : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <X size={16} strokeWidth={1.65} />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              {MORE_DRAWER_ITEMS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.to}
-                    type="button"
-                    onClick={() => {
-                      setMoreOpen(false);
-                      navigate(item.to);
-                    }}
-                    className={`su-choice-card rounded-2xl p-3 text-left flex items-center gap-2.5`}
-                  >
-                    <span
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                        isDark ? 'bg-[#2563EB]/16 text-blue-400' : 'bg-blue-50 text-[#2563EB]'
-                      }`}
-                    >
-                      <Icon size={17} strokeWidth={1.65} />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-xs font-semibold truncate">{item.label}</span>
-                      <span
-                        className={`block text-[11px] truncate ${
-                          isDark ? 'text-slate-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {item.desc}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-    </>
+              <Icon size={20} strokeWidth={1.75} />
+              <span className="mob-nav-label">{tab.label}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
+    </div>
   );
 }

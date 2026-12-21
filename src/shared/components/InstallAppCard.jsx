@@ -249,7 +249,7 @@ export default function InstallAppCard({ compact = false }) {
                 <li>Saytni <strong>Google Chrome</strong> brauzerida oching.</li>
                 <li>Yuqori o&apos;ng burchakdagi <strong>⋮ menyu</strong> tugmasini bosing.</li>
                 <li><strong>«Ilovani o&apos;rnatish»</strong> yoki <strong>«Asosiy ekranga qo&apos;shish»</strong> bandini tanlang.</li>
-                <li>Admin APK faylini yuklasa, shu tugmadan to&apos;g&apos;ridan-to&apos;g&apos;ri <code>.apk</code> fayl ham yuklanadi.</li>
+                <li>Admin APK faylini yuklasa, shu tugmadan to&apos;g&apos;ridan-to&apos;g&apos;ri <code>.apk</code> fayl yuklanadi. Keyingi yangilanishlar o&apos;chirmasdan ustiga o&apos;rnatiladi.</li>
               </ol>
             ) : guidePlatform === 'macos' ? (
               <ol className="space-y-2 text-xs leading-relaxed list-decimal pl-4" style={{ color: 'var(--text-secondary)' }}>
@@ -262,7 +262,7 @@ export default function InstallAppCard({ compact = false }) {
                 <li>Saytni <strong>Chrome</strong> yoki <strong>Microsoft Edge</strong> brauzerida oching.</li>
                 <li>Manzil satrining o&apos;ng chekkasidagi <strong>⊕ (Ilovani o&apos;rnatish)</strong> belgisini bosing.</li>
                 <li><strong>«O&apos;rnatish»</strong> ni tasdiqlang — Blue ish stolida (Desktop) va Start menyusida alohida ilova bo&apos;lib chiqadi.</li>
-                <li>Admin <code>.exe</code> faylini yuklasa, shu tugmadan to&apos;g&apos;ridan-to&apos;g&apos;ri yuklanadi.</li>
+                <li>Admin <code>.exe</code> faylini yuklasa, shu tugmadan yuklanadi. SmartScreen oynasi chiqsa: <strong>Подробнее → Выполнить в любом случае</strong> ni bosing.</li>
               </ol>
             )}
             <div className="flex justify-end pt-1">

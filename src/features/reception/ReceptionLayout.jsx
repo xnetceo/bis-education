@@ -20,7 +20,6 @@ import {
   LogOut,
   ChevronLeft,
   ChevronRight,
-  MoreHorizontal,
   UserCircle2,
   X,
   Clock,
@@ -210,7 +209,6 @@ export default function ReceptionLayout() {
   const [aiOpen, setAiOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unexcusedCount, setUnexcusedCount] = useState(0);
   const [uncontactedTrialsCount, setUncontactedTrialsCount] = useState(0);
   const [newLeadsCount, setNewLeadsCount] = useState(0);
@@ -377,7 +375,6 @@ export default function ReceptionLayout() {
         setCmdOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setCmdOpen(false);
-        setMobileMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -921,127 +918,23 @@ export default function ReceptionLayout() {
         })}
         <button
           type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          className={`mob-nav-btn ${mobileMenuOpen ? 'active' : ''}`}
+          onClick={() => navigate('/reception/cabinet')}
+          className={`mob-nav-btn ${
+            location.pathname.startsWith('/reception/cabinet') ||
+            ['/reception/trials', '/reception/calls', '/reception/students', '/reception/groups', '/reception/teachers', '/reception/library', '/reception/finance', '/reception/reports', '/reception/tickets', '/reception/sms', '/reception/channels'].some((p) =>
+              location.pathname.startsWith(p)
+            )
+              ? 'active'
+              : ''
+          }`}
+          aria-current={location.pathname.startsWith('/reception/cabinet') ? 'page' : undefined}
         >
           <span className="relative inline-flex items-center justify-center">
-            <MoreHorizontal size={20} strokeWidth={1.75} />
+            <UserCircle2 size={20} strokeWidth={1.75} />
           </span>
-          <span className="mob-nav-label">Menyu</span>
+          <span className="mob-nav-label">Kabinet</span>
         </button>
       </nav>
-
-      {/* Mobile Full Menu Sheet */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-[340] bg-black/55 flex items-end md:hidden"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setMobileMenuOpen(false);
-          }}
-        >
-          <div
-            className="w-full rounded-t-2xl p-5 max-h-[82vh] overflow-y-auto space-y-4"
-            style={{
-              background: 'var(--bg-card)',
-              borderTop: '1px solid var(--border-primary)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  navigate('/reception/cabinet');
-                }}
-                className="text-left"
-              >
-                <div className="text-sm font-semibold">{cleanUserName}</div>
-                <div className="text-xs tabular-nums" style={{ color: 'var(--text-secondary)' }}>
-                  {roleLabel} • {safeDisplayId}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center"
-                aria-label="Yopish"
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            {NAV_GROUPS.map((group, gIdx) => (
-              <div key={group.section} className="space-y-1.5">
-                <div
-                  className="text-[11px] font-semibold uppercase tracking-wider px-1"
-                  style={{ color: 'var(--text-tertiary)' }}
-                >
-                  {gIdx === 0 ? workspaceSectionTitle : group.section}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  {group.items
-                    .filter((item) => !item.directorOnly || isDirectorRole)
-                    .map((item) => {
-                    const Icon = item.icon;
-                    const active = location.pathname === item.to;
-                    return (
-                      <button
-                        key={item.to}
-                        type="button"
-                        onClick={() => {
-                          setMobileMenuOpen(false);
-                          navigate(item.to);
-                        }}
-                        className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-left"
-                        style={{
-                          background: active ? 'var(--accent-soft)' : 'var(--bg-secondary)',
-                          color: active ? 'var(--accent-primary)' : 'var(--text-primary)',
-                          border: '1px solid var(--border-primary)',
-                        }}
-                      >
-                        <Icon size={15} strokeWidth={1.7} />
-                        <span className="truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-
-            <div className="flex items-center gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  navigate('/reception/cabinet');
-                }}
-                className="flex-1 h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                style={{
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border-primary)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                <UserCircle2 size={14} />
-                <span>Kabinet</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="flex-1 h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                style={{
-                  background: 'var(--danger-soft)',
-                  color: 'var(--danger)',
-                }}
-              >
-                <LogOut size={14} />
-                <span>Chiqish</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Command Palette */}
       {cmdOpen && (

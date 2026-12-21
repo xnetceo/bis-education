@@ -90,7 +90,7 @@ function TelegramProgressRing({
       }}
       title={failed ? 'Qayta urinish' : 'Bekor qilish'}
       aria-label={failed ? 'Qayta urinish' : 'Bekor qilish'}
-      className="relative inline-flex items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm transition-transform hover:scale-105 active:scale-95"
+      className="relative inline-flex items-center justify-center rounded-full bg-black/70 text-white transition-transform hover:scale-105 active:scale-95"
       style={{ width: size, height: size }}
     >
       {!failed && (
@@ -1279,7 +1279,7 @@ function MessengerBubbleImpl({
                       }}
                       title="Rasmni yuklab olish"
                       aria-label="Rasmni yuklab olish"
-                      className="relative z-10 inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/65 text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95"
+                      className="relative z-10 inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/80 text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
                     >
                       <Download size={23} strokeWidth={2.3} />
                     </button>
@@ -1351,7 +1351,7 @@ function MessengerBubbleImpl({
                       }}
                       title="Videoni yuklab olish"
                       aria-label="Videoni yuklab olish"
-                      className="inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/65 text-white shadow-lg backdrop-blur-md transition-transform hover:scale-105 active:scale-95"
+                      className="inline-flex h-[54px] w-[54px] items-center justify-center rounded-full bg-slate-950/80 text-white shadow-lg transition-transform hover:scale-105 active:scale-95"
                     >
                       <Download size={23} strokeWidth={2.3} />
                     </button>

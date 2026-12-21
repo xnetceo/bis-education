@@ -256,8 +256,7 @@
 
 .top-header {
   height: var(--header-h);
-  background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(12px);
+  background: #FFFFFF;
   border-bottom: 1px solid var(--border);
   position: sticky;
   top: 0;
@@ -725,7 +724,7 @@
 .podium-box.podium-1st { padding: 28px 20px; border: 2px solid #FBBF24; box-shadow: 0 12px 30px rgba(46, 16, 101, 0.32); }
 .podium-box img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; border: 3px solid #FBBF24; margin-bottom: 10px; }
 
-.overlay-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.58); backdrop-filter: blur(4px); z-index: 500; display: none; align-items: center; justify-content: center; padding: 20px; }
+.overlay-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.62); z-index: 500; display: none; align-items: center; justify-content: center; padding: 20px; }
 .overlay-backdrop.open { display: flex; }
 .modal-window { background: #FFFFFF; border-radius: var(--radius-lg); width: 100%; max-width: 880px; max-height: 88vh; display: flex; flex-direction: column; box-shadow: var(--shadow-lg); overflow: hidden; }
 .modal-header { padding: 16px 22px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
@@ -1382,7 +1381,6 @@ body.in-chat-mode .workspace-wrap {
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
   z-index: 650;
   display: none;
-  backdrop-filter: blur(16px);
 }
 .chat-dots-dropdown.open,
 .folder-popup-menu.open,
@@ -1559,7 +1557,6 @@ body.in-chat-mode .workspace-wrap {
   background: rgba(30, 41, 59, 0.78);
   color: #E2E8F0;
   border: 1px solid rgba(148, 163, 184, 0.16);
-  backdrop-filter: blur(8px);
 }
 .chat-system-pill {
   padding: 5px 16px;
@@ -1625,9 +1622,7 @@ body.in-chat-mode .workspace-wrap {
 }
 .qimmat-chat-shell.theme-chat-day .chat-center-header,
 .qimmat-chat-shell.theme-chat-day .chat-input-bar {
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, 0.96);
   color: #0F172A;
   border-color: rgba(226, 232, 240, 0.9);
 }
@@ -1717,9 +1712,7 @@ body.in-chat-mode .workspace-wrap {
 }
 .qimmat-chat-shell.theme-chat-slate .chat-center-header,
 .qimmat-chat-shell.theme-chat-slate .chat-input-bar {
-  background: rgba(33, 33, 33, 0.86);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(33, 33, 33, 0.96);
   color: #F8FAFC;
   border-color: rgba(255, 255, 255, 0.08);
 }
@@ -2013,7 +2006,6 @@ body.in-chat-mode .workspace-wrap {
   align-items: center;
   justify-content: center;
   z-index: 1200;
-  backdrop-filter: blur(2px);
 }
 .tg-confirm-card {
   width: min(380px, calc(100vw - 32px));
@@ -2055,8 +2047,6 @@ body.in-chat-mode .workspace-wrap {
   width: min(660px, calc(100% - 40px));
   border-radius: 14px;
   z-index: 46;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
 }
 
@@ -2840,8 +2830,7 @@ body.theme-dark .lib-tab-btn.active {
   z-index: 3;
   padding: 3px 8px;
   border-radius: 6px;
-  background: rgba(15, 23, 42, 0.84);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.9);
   color: #FFFFFF;
   font-size: 10.5px;
   font-weight: 700;
@@ -4353,7 +4342,7 @@ body.theme-dark .lib-tab-btn.active {
 
 #tgPinDialogBackdrop {
   z-index: 99999 !important;
-  backdrop-filter: blur(4px) !important;
+  backdrop-filter: none !important;
 }
 
 #tgPinDialogBackdrop .tg-confirm-card {

@@ -35,7 +35,7 @@ export default function Drawer({
   return (
     <div
       ref={backdropRef}
-      className="fixed inset-0 z-[90] bg-black/50 backdrop-blur-sm animate-fadeIn"
+      className="fixed inset-0 z-[90] bg-black/55 animate-fadeIn"
       onClick={(e) => { if (e.target === backdropRef.current && onClose) onClose(); }}
     >
       <div className={`fixed top-0 bottom-0 ${slideClass} ${width} max-w-full bg-bg-card border-l border-border-primary shadow-2xl flex flex-col`}>

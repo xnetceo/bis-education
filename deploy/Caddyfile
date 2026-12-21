@@ -2,7 +2,13 @@
 # Set DOMAIN in .env.selfhost (e.g. app.blue-edu.uz). Defaults to localhost for local testing.
 
 {$DOMAIN:localhost} {
-	encode zstd gzip
+	# Compress text/API/JS/CSS only (NEVER re-compress binary installers or media)
+	@compressible {
+		not path /api/public/installers/*
+		not path /uploads/*
+		not path /api/media/*
+	}
+	encode @compressible zstd gzip
 
 	# Allow PDF textbook & media uploads up to 100 MB
 	request_body {
@@ -21,6 +27,23 @@
 		path /assets/*
 	}
 	header @hashedAssets Cache-Control "public, max-age=31536000, immutable"
+
+	# Direct unbuffered streaming for native app installers (supports HTTP Range resume)
+	@installers {
+		path /api/public/installers/*
+	}
+	handle @installers {
+		reverse_proxy app:3000 {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+			transport http {
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
 
 	# Real-time WebSocket endpoint (/api/ws) — transparent upgrade & long-lived proxy
 	@websocket {

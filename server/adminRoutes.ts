@@ -1201,7 +1201,7 @@ export function registerAdminRoutes(app: Express, deps: AdminRouteDeps) {
         '.deb': 'application/vnd.debian.binary-package',
       };
 
-      // Local persistent file in /app/uploads/installers/ -> stream directly in-page!
+      // Local persistent file in /app/uploads/installers/ -> zero-copy sendFile with HTTP Range (resume + fast multi-stream)
       if (rawUrl.startsWith('/api/public/installers/')) {
         const safeName = path.basename(decodeURIComponent(rawUrl.replace('/api/public/installers/', '')));
         const fullPath = path.join(INSTALLERS_DIR, safeName);
@@ -1215,12 +1215,15 @@ export function registerAdminRoutes(app: Express, deps: AdminRouteDeps) {
             ? defaultNameMap[platform]
             : safeName
           : safeName;
-        const stat = fs.statSync(fullPath);
         res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
-        res.setHeader('Content-Length', String(stat.size));
         res.setHeader('Content-Disposition', `attachment; filename="${dlName}"`);
-        res.setHeader('Cache-Control', 'no-cache');
-        fs.createReadStream(fullPath).pipe(res);
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.sendFile(fullPath, { acceptRanges: true, dotfiles: 'deny' }, (err) => {
+          if (err && !res.headersSent) {
+            res.status(500).json({ ok: false, error: 'Yuklab olishda xatolik.' });
+          }
+        });
         return;
       }
 

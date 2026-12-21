@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  ArrowLeft,
+  Check,
+  CheckCheck,
   Send,
   Loader2,
   MessageSquare,
@@ -13,12 +16,29 @@ import {
   Search,
   Link2,
   X,
+  User,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
+import { socketService } from '../../services/socket';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
 
-function fmtTime(iso) {
+function fmtTimeShort(iso) {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const now = new Date();
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (sameDay) {
+    return dt.toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' });
+  }
+  return dt.toLocaleDateString('uz-UZ', { day: '2-digit', month: '2-digit' });
+}
+
+function fmtDateTime(iso) {
   if (!iso) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
@@ -30,16 +50,49 @@ function fmtTime(iso) {
   });
 }
 
+function getInitials(name, fallback = 'O') {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (!parts.length) return fallback;
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ''}${parts[1][0] || ''}`.toUpperCase();
+}
+
+const AVATAR_TONES = [
+  { bg: '#DBEAFE', fg: '#1D4ED8' },
+  { bg: '#DCFCE7', fg: '#15803D' },
+  { bg: '#E0E7FF', fg: '#4338CA' },
+  { bg: '#FEF3C7', fg: '#B45309' },
+  { bg: '#FCE7F3', fg: '#BE185D' },
+  { bg: '#E2E8F0', fg: '#334155' },
+];
+
+function getAvatarTone(seed = '') {
+  let h = 0;
+  const s = String(seed);
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return AVATAR_TONES[h % AVATAR_TONES.length];
+}
+
 const MSG_TYPE_LABELS = {
   payment_reminder: "To'lov eslatmasi",
   reminder_reply: "To'lov javobi",
-  schedule_change: "Vaqt/guruh so'rovi",
+  schedule_change: "Vaqt / guruh so'rovi",
   support: 'Support',
   reception_reply: 'Reception javobi',
   general: 'Xabar',
 };
 
-export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
+const QUICK_REPLIES = [
+  'Qabul qilindi, rahmat!',
+  "To'lovingiz tekshirilmoqda.",
+  "To'lov tasdiqlandi!",
+  "Tez orada siz bilan bog'lanamiz.",
+];
+
+export default function ReceptionExternalInbox({ mode = 'parent_tg', onUnreadChange }) {
   const isIg = mode === 'instagram_dm';
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -50,7 +103,7 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
   const [botSessions, setBotSessions] = useState([]);
   const [loadingDir, setLoadingDir] = useState(false);
   const [dirSearch, setDirSearch] = useState('');
-  const [dirFilter, setDirFilter] = useState('all'); // 'all' | 'linked' | 'unlinked'
+  const [dirFilter, setDirFilter] = useState('all');
   const [pickedStu, setPickedStu] = useState(null);
   const [directText, setDirectText] = useState('');
   const [sendingDirect, setSendingDirect] = useState(false);
@@ -61,6 +114,136 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
   const [igComposeOpen, setIgComposeOpen] = useState(false);
   const [igForm, setIgForm] = useState({ recipientId: '', username: '', recipientName: '', text: '' });
   const [sendingIgDirect, setSendingIgDirect] = useState(false);
+
+  // Chat list & conversation state
+  const [threads, setThreads] = useState([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [threadSearch, setThreadSearch] = useState('');
+  const [threadFilter, setThreadFilter] = useState('all'); // 'all' | 'unread' | 'payment' | 'support'
+  const [messages, setMessages] = useState([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [loadingMsgs, setLoadingMsgs] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [metaConnected, setMetaConnected] = useState(true);
+  const [setupHint, setSetupHint] = useState('');
+  const endRef = useRef(null);
+  const selectedIdRef = useRef('');
+  selectedIdRef.current = selectedId;
+
+  const syncUnreadTotal = useCallback(
+    (list) => {
+      if (!isIg && typeof onUnreadChange === 'function') {
+        const total = (list || []).reduce((s, t) => s + (Number(t.unreadCount) || 0), 0);
+        onUnreadChange(total);
+      }
+    },
+    [isIg, onUnreadChange]
+  );
+
+  const loadThreads = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!silent) setLoadingThreads(true);
+      try {
+        if (isIg) {
+          const res = await receptionApi.getInstagramThreads();
+          setMetaConnected(res?.connected !== false);
+          setSetupHint(res?.setupHint || '');
+          const list = Array.isArray(res?.threads) ? res.threads : [];
+          setThreads(list);
+          setSelectedId((prev) =>
+            prev && list.some((t) => t.threadId === prev)
+              ? prev
+              : window.innerWidth >= 1024
+                ? list[0]?.threadId || ''
+                : ''
+          );
+        } else {
+          const res = await receptionApi.getParentTelegramThreads();
+          const list = Array.isArray(res?.threads) ? res.threads : [];
+          setThreads(list);
+          syncUnreadTotal(list);
+          setSelectedId((prev) =>
+            prev && list.some((t) => t.chatId === prev)
+              ? prev
+              : window.innerWidth >= 1024
+                ? list[0]?.chatId || ''
+                : ''
+          );
+        }
+      } catch (err) {
+        if (!silent) toast.error(err?.message || "Xabarlarni yuklab bo'lmadi.");
+      } finally {
+        if (!silent) setLoadingThreads(false);
+      }
+    },
+    [isIg, toast, syncUnreadTotal]
+  );
+
+  useEffect(() => {
+    setSelectedId('');
+    setMobileChatOpen(false);
+    setMessages([]);
+    setThreadSearch('');
+    setThreadFilter('all');
+    loadThreads();
+  }, [loadThreads]);
+
+  const loadMessages = useCallback(
+    async (id, { silent = false } = {}) => {
+      if (!id) {
+        setMessages([]);
+        return;
+      }
+      if (!silent) setLoadingMsgs(true);
+      try {
+        const res = isIg
+          ? await receptionApi.getInstagramThreadMessages(id)
+          : await receptionApi.getParentTelegramMessages(id);
+        setMessages(Array.isArray(res?.items) ? res.items : []);
+        if (!isIg) {
+          setThreads((prev) => {
+            const next = prev.map((t) => (t.chatId === id ? { ...t, unreadCount: 0 } : t));
+            syncUnreadTotal(next);
+            return next;
+          });
+        }
+      } catch (err) {
+        if (!silent) toast.error(err?.message || "Yozishmani yuklab bo'lmadi.");
+      } finally {
+        if (!silent) setLoadingMsgs(false);
+      }
+    },
+    [isIg, toast, syncUnreadTotal]
+  );
+
+  useEffect(() => {
+    loadMessages(selectedId);
+  }, [selectedId, loadMessages]);
+
+  // Real-time WebSocket auto-refresh for live parent Telegram bot messages
+  useEffect(() => {
+    if (isIg) return undefined;
+    const unsub = socketService.onPlatformEvent((evt) => {
+      if (evt?.type === 'data:changed' && evt.payload?.domain === 'tickets') {
+        loadThreads({ silent: true });
+        if (selectedIdRef.current && (!evt.payload?.chatId || evt.payload.chatId === selectedIdRef.current)) {
+          loadMessages(selectedIdRef.current, { silent: true });
+        }
+      }
+    });
+    return () => unsub?.();
+  }, [isIg, loadThreads, loadMessages]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [messages.length, selectedId]);
+
+  const handleSelectThread = (tid) => {
+    setSelectedId(tid);
+    setMobileChatOpen(true);
+  };
 
   const handleSendIgDirect = async (e) => {
     e.preventDefault();
@@ -79,8 +262,11 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
       toast.success(res?.message || 'Instagram Direct xabar yuborildi!', { force: true });
       setIgComposeOpen(false);
       setIgForm({ recipientId: '', username: '', recipientName: '', text: '' });
-      await loadThreads();
-      if (res?.threadId) setSelectedId(res.threadId);
+      await loadThreads({ silent: true });
+      if (res?.threadId) {
+        setSelectedId(res.threadId);
+        setMobileChatOpen(true);
+      }
     } catch (err) {
       toast.error(err?.message || "Instagram xabar yuborib bo'lmadi.");
     } finally {
@@ -132,8 +318,11 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
       });
       toast.success(res?.message || "Ota-onaga xabar yuborildi!", { force: true });
       setPickerOpen(false);
-      await loadThreads();
-      if (res?.chatId) setSelectedId(res.chatId);
+      await loadThreads({ silent: true });
+      if (res?.chatId) {
+        setSelectedId(res.chatId);
+        setMobileChatOpen(true);
+      }
     } catch (err) {
       toast.error(err?.message || "Xabar yuborib bo'lmadi.");
     } finally {
@@ -141,82 +330,8 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
     }
   };
 
-  const [threads, setThreads] = useState([]);
-  const [selectedId, setSelectedId] = useState('');
-  const [messages, setMessages] = useState([]);
-  const [loadingThreads, setLoadingThreads] = useState(true);
-  const [loadingMsgs, setLoadingMsgs] = useState(false);
-  const [replyText, setReplyText] = useState('');
-  const [sending, setSending] = useState(false);
-  const [metaConnected, setMetaConnected] = useState(true);
-  const [setupHint, setSetupHint] = useState('');
-  const endRef = useRef(null);
-
-  const loadThreads = useCallback(async () => {
-    setLoadingThreads(true);
-    try {
-      if (isIg) {
-        const res = await receptionApi.getInstagramThreads();
-        setMetaConnected(res?.connected !== false);
-        setSetupHint(res?.setupHint || '');
-        const list = Array.isArray(res?.threads) ? res.threads : [];
-        setThreads(list);
-        setSelectedId((prev) => (prev && list.some((t) => t.threadId === prev) ? prev : list[0]?.threadId || ''));
-      } else {
-        const res = await receptionApi.getParentTelegramThreads();
-        const list = Array.isArray(res?.threads) ? res.threads : [];
-        setThreads(list);
-        setSelectedId((prev) => (prev && list.some((t) => t.chatId === prev) ? prev : list[0]?.chatId || ''));
-      }
-    } catch (err) {
-      toast.error(err?.message || "Xabarlarni yuklab bo'lmadi.");
-    } finally {
-      setLoadingThreads(false);
-    }
-  }, [isIg, toast]);
-
-  useEffect(() => {
-    setSelectedId('');
-    setMessages([]);
-    loadThreads();
-  }, [loadThreads]);
-
-  const loadMessages = useCallback(
-    async (id) => {
-      if (!id) {
-        setMessages([]);
-        return;
-      }
-      setLoadingMsgs(true);
-      try {
-        const res = isIg
-          ? await receptionApi.getInstagramThreadMessages(id)
-          : await receptionApi.getParentTelegramMessages(id);
-        setMessages(Array.isArray(res?.items) ? res.items : []);
-        if (!isIg) {
-          setThreads((prev) => prev.map((t) => (t.chatId === id ? { ...t, unreadCount: 0 } : t)));
-        }
-      } catch (err) {
-        toast.error(err?.message || "Yozishmani yuklab bo'lmadi.");
-      } finally {
-        setLoadingMsgs(false);
-      }
-    },
-    [isIg, toast]
-  );
-
-  useEffect(() => {
-    loadMessages(selectedId);
-  }, [selectedId, loadMessages]);
-
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
-
-  const selectedThread = threads.find((t) => (isIg ? t.threadId : t.chatId) === selectedId) || null;
-
   const handleSend = async (e) => {
-    e.preventDefault();
+    e?.preventDefault?.();
     const clean = replyText.trim();
     if (!clean || !selectedId) return;
     setSending(true);
@@ -227,11 +342,10 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
       if (res?.message) {
         setMessages((prev) => [...prev, res.message]);
       } else {
-        await loadMessages(selectedId);
+        await loadMessages(selectedId, { silent: true });
       }
       setReplyText('');
-      toast.success(isIg ? 'Instagram Direct ga yuborildi!' : 'Ota-onaning Telegramiga yuborildi!', { force: true });
-      loadThreads();
+      loadThreads({ silent: true });
     } catch (err) {
       toast.error(err?.message || 'Javob yuborilmadi.');
     } finally {
@@ -239,17 +353,61 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
     }
   };
 
+  const filteredThreads = useMemo(() => {
+    const q = threadSearch.trim().toLowerCase();
+    return threads.filter((t) => {
+      if (!isIg) {
+        if (threadFilter === 'unread' && !(t.unreadCount > 0)) return false;
+        if (threadFilter === 'payment' && !String(t.lastType || '').includes('payment') && !String(t.lastType || '').includes('reminder')) return false;
+        if (threadFilter === 'support' && t.lastType !== 'support' && t.lastType !== 'schedule_change') return false;
+      }
+      if (!q) return true;
+      const hay = isIg
+        ? [t.senderName, t.senderUsername, t.lastMessage].join(' ').toLowerCase()
+        : [t.parentName, t.studentName, t.studentCode, t.groupCode, t.parentPhone, t.lastMessage].join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }, [threads, threadSearch, threadFilter, isIg]);
+
+  const unreadThreadsCount = useMemo(
+    () => (isIg ? 0 : threads.filter((t) => Number(t.unreadCount) > 0).length),
+    [threads, isIg]
+  );
+
+  const selectedThread = threads.find((t) => (isIg ? t.threadId : t.chatId) === selectedId) || null;
+  const selectedName = selectedThread
+    ? isIg
+      ? selectedThread.senderName
+      : selectedThread.parentName || 'Ota-ona'
+    : '';
+  const selectedTone = getAvatarTone(selectedId || selectedName);
+
   const panelStyle = {
     background: 'var(--bg-card)',
     border: '1px solid var(--border-primary)',
     color: 'var(--text-primary)',
   };
 
+  const renderMessageContent = (rawText) => {
+    const text = String(rawText || '');
+    const imgMatch = text.match(/https?:\/\/\S+\.(?:png|jpe?g|webp|gif)(?:\?\S*)?/i);
+    return (
+      <div className="space-y-1.5">
+        <div className="whitespace-pre-wrap break-words">{text}</div>
+        {imgMatch && (
+          <a href={imgMatch[0]} target="_blank" rel="noopener noreferrer" className="block overflow-hidden rounded-xl border border-black/10">
+            <img src={imgMatch[0]} alt="Biriktirilgan rasm" className="max-h-56 w-auto object-cover" loading="lazy" />
+          </a>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="flex flex-col flex-1 min-h-0 gap-3 p-3 sm:p-4" data-testid={`external-inbox-${mode}`}>
+    <div className="flex flex-col flex-1 min-h-0 gap-2 p-2 sm:p-3 overflow-hidden" data-testid={`external-inbox-${mode}`}>
       {isIg && !metaConnected && (
         <div
-          className="rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+          className="rounded-xl px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs shrink-0"
           style={{
             background: 'var(--bg-secondary)',
             border: '1px solid var(--border-primary)',
@@ -257,10 +415,10 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
           }}
         >
           <div className="flex items-start gap-2">
-            <AlertCircle size={15} className="shrink-0 mt-0.5" style={{ color: 'var(--warning, #F59E0B)' }} />
+            <AlertCircle size={15} className="shrink-0 mt-0.5" style={{ color: '#D97706' }} />
             <span>
               {setupHint ||
-                "Instagram Messaging API ulanmagan. Haqiqiy Direct xabarlarini qabul qilish va javob yozish uchun Kanallar bo'limida Meta Page Access Token va Webhook ulang."}
+                "Instagram Messaging API ulanmagan. Kanallar bo'limida Meta Page Access Token va Webhook ulang."}
             </span>
           </div>
           <button
@@ -275,18 +433,21 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-[460px]">
+      {/* Telegram-style 2-pane desktop / slide-switch mobile */}
+      <div className="flex flex-1 min-h-0 gap-0 lg:gap-3 overflow-hidden">
         {/* Thread List */}
-        <aside className="lg:col-span-4 rounded-2xl flex flex-col min-h-0 overflow-hidden" style={panelStyle}>
-          <div
-            className="px-4 py-3 flex items-center justify-between shrink-0"
-            style={{ borderBottom: '1px solid var(--border-primary)' }}
-          >
-            <div className="flex items-center gap-2 text-sm font-semibold">
+        <aside
+          className={`${
+            mobileChatOpen && selectedThread ? 'hidden lg:flex' : 'flex'
+          } w-full lg:w-[340px] xl:w-[370px] shrink-0 rounded-2xl flex-col min-h-0 overflow-hidden`}
+          style={panelStyle}
+        >
+          <div className="px-3.5 py-3 flex items-center justify-between gap-2 shrink-0" style={{ borderBottom: '1px solid var(--border-primary)' }}>
+            <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
               {isIg ? <Instagram size={16} /> : <MessageSquare size={16} style={{ color: 'var(--accent-primary)' }} />}
-              <span>{isIg ? 'Instagram Direct' : 'Ota-ona (Telegram bot)'}</span>
+              <span className="truncate">{isIg ? 'Instagram Direct' : 'Ota-onalar chati'}</span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => (isIg ? setIgComposeOpen(true) : openDirectPicker())}
@@ -299,7 +460,7 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
               </button>
               <button
                 type="button"
-                onClick={loadThreads}
+                onClick={() => loadThreads()}
                 className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
                 style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
                 title="Yangilash"
@@ -310,54 +471,132 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-primary)' }}>
+          {/* Search & Filter chips */}
+          <div className="p-2.5 space-y-2 shrink-0" style={{ borderBottom: '1px solid var(--border-primary)' }}>
+            <div className="relative">
+              <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-secondary)' }} />
+              <input
+                type="text"
+                value={threadSearch}
+                onChange={(e) => setThreadSearch(e.target.value)}
+                placeholder={isIg ? 'Ism yoki username qidirish...' : "Ota-ona, o'quvchi, telefon, guruh..."}
+                className="w-full h-9 pl-8 pr-3 rounded-xl text-xs outline-none"
+                style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+              />
+            </div>
+            {!isIg && (
+              <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {[
+                  { id: 'all', label: `Barchasi (${threads.length})` },
+                  { id: 'unread', label: `O'qilmagan (${unreadThreadsCount})` },
+                  { id: 'payment', label: "To'lov" },
+                  { id: 'support', label: 'Support' },
+                ].map((f) => {
+                  const active = threadFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setThreadFilter(f.id)}
+                      className="h-7 px-2.5 rounded-lg text-[11px] font-semibold shrink-0 whitespace-nowrap cursor-pointer"
+                      style={{
+                        background: active ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                        color: active ? '#FFFFFF' : 'var(--text-secondary)',
+                        border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
+                      }}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Conversations */}
+          <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-primary)', WebkitOverflowScrolling: 'touch' }}>
             {loadingThreads && threads.length === 0 ? (
               <div className="p-8 text-center text-xs flex items-center justify-center gap-2" style={{ color: 'var(--text-secondary)' }}>
                 <Loader2 size={15} className="animate-spin" />
                 <span>Yuklanmoqda...</span>
               </div>
-            ) : threads.length === 0 ? (
+            ) : filteredThreads.length === 0 ? (
               <div className="p-8 text-center text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                {isIg
-                  ? "Hozircha Instagram Direct xabarlari yo'q. Meta Webhook ulangach yangi xabarlar shu yerda ko'rinadi."
-                  : "Hozircha ota-onalardan Telegram bot xabarlari yo'q. Ota-ona botga yozsa yoki to'lov eslatmasiga javob bersa shu yerda chiqadi."}
+                {threads.length === 0
+                  ? isIg
+                    ? "Hozircha Instagram Direct xabarlari yo'q. Meta Webhook ulangach yangi xabarlar shu yerda ko'rinadi."
+                    : "Hozircha ota-onalardan Telegram bot xabarlari yo'q. Ota-ona botga yozsa shu yerda chiqadi."
+                  : "Qidiruv bo'yicha suhbat topilmadi."}
               </div>
             ) : (
-              threads.map((t) => {
+              filteredThreads.map((t) => {
                 const tid = isIg ? t.threadId : t.chatId;
                 const active = tid === selectedId;
+                const displayName = isIg ? t.senderName : t.parentName || 'Ota-ona';
+                const tone = getAvatarTone(tid || displayName);
+                const senderPrefix =
+                  t.lastDirection === 'outbound'
+                    ? t.lastType === 'payment_reminder'
+                      ? 'Bot: '
+                      : 'Siz: '
+                    : isIg
+                      ? ''
+                      : 'Ota-ona: ';
                 return (
                   <button
                     key={tid}
                     type="button"
-                    onClick={() => setSelectedId(tid)}
-                    className="w-full text-left px-4 py-3 transition-colors cursor-pointer"
+                    onClick={() => handleSelectThread(tid)}
+                    className="w-full text-left px-3 py-2.5 flex items-center gap-2.5 transition-colors cursor-pointer"
                     style={{
                       background: active ? 'var(--bg-secondary)' : 'transparent',
                       borderLeft: active ? '3px solid var(--accent-primary)' : '3px solid transparent',
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold truncate">
-                        {isIg ? t.senderName : `${t.parentName}${t.studentName ? ` · ${t.studentName}` : ''}`}
-                      </span>
-                      <span className="text-[10px] tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                        {fmtTime(t.lastAt)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between gap-2">
-                      <span className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
-                        {t.lastDirection === 'outbound' ? 'Siz: ' : ''}
-                        {t.lastMessage || '—'}
-                      </span>
-                      {!isIg && t.unreadCount > 0 && (
-                        <span
-                          className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold text-white shrink-0 tabular-nums"
-                          style={{ background: 'var(--accent-primary)' }}
-                        >
-                          {t.unreadCount}
+                    <span
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                      style={{ background: tone.bg, color: tone.fg }}
+                    >
+                      {getInitials(displayName, isIg ? 'I' : 'O')}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold truncate">{displayName}</span>
+                        <span className="text-[10.5px] tabular-nums shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                          {fmtTimeShort(t.lastAt)}
                         </span>
+                      </div>
+                      {!isIg && (t.studentName || t.groupCode) && (
+                        <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                          {t.studentName && (
+                            <span className="text-[11px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                              {t.studentName}
+                            </span>
+                          )}
+                          {t.groupCode && t.groupCode !== '—' && (
+                            <span
+                              className="px-1.5 py-0.2 rounded text-[10px] font-semibold shrink-0"
+                              style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                            >
+                              {t.groupCode}
+                            </span>
+                          )}
+                        </div>
                       )}
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                          <span className="font-medium">{senderPrefix}</span>
+                          {t.lastMessage || '—'}
+                        </span>
+                        {!isIg && t.unreadCount > 0 && (
+                          <span
+                            className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold text-white shrink-0 inline-flex items-center justify-center tabular-nums"
+                            style={{ background: 'var(--accent-primary)' }}
+                          >
+                            {t.unreadCount}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </button>
                 );
@@ -366,67 +605,129 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
           </div>
         </aside>
 
-        {/* Active Conversation */}
-        <section className="lg:col-span-8 rounded-2xl flex flex-col min-h-0 overflow-hidden" style={panelStyle}>
+        {/* Active Conversation (full-width on mobile when selected) */}
+        <section
+          className={`${
+            mobileChatOpen && selectedThread ? 'flex' : 'hidden lg:flex'
+          } flex-1 rounded-2xl flex-col min-h-0 overflow-hidden`}
+          style={panelStyle}
+        >
           {!selectedThread ? (
-            <div className="flex-1 flex items-center justify-center p-8 text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Yozishmani ko&apos;rish va javob yozish uchun chap tomondan suhbatni tanlang.
+            <div className="flex-1 flex flex-col items-center justify-center gap-2 p-8 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+              <MessageSquare size={28} strokeWidth={1.4} className="opacity-40" />
+              <span>Yozishmani ko&apos;rish va javob yozish uchun chap tomondan ota-ona chatini tanlang.</span>
             </div>
           ) : (
             <>
               <div
-                className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
+                className="px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2.5 shrink-0"
                 style={{ borderBottom: '1px solid var(--border-primary)' }}
               >
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">
-                    {isIg
-                      ? selectedThread.senderName
-                      : `${selectedThread.parentName}${selectedThread.studentName ? ` (${selectedThread.studentName})` : ''}`}
-                  </div>
-                  <div className="text-[11px] flex flex-wrap items-center gap-2 mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                    {isIg ? (
-                      <span>{selectedThread.senderUsername ? `@${selectedThread.senderUsername}` : `ID: ${selectedThread.threadId}`}</span>
-                    ) : (
-                      <>
-                        {selectedThread.groupCode && <span>Guruh: {selectedThread.groupCode}</span>}
-                        {selectedThread.parentPhone && (
-                          <a href={`tel:${selectedThread.parentPhone}`} className="inline-flex items-center gap-1 underline">
-                            <Phone size={11} /> {selectedThread.parentPhone}
-                          </a>
-                        )}
-                      </>
-                    )}
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setMobileChatOpen(false)}
+                    className="lg:hidden w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                    style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+                    aria-label="Orqaga"
+                  >
+                    <ArrowLeft size={16} />
+                  </button>
+                  <span
+                    className="w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                    style={{ background: selectedTone.bg, color: selectedTone.fg }}
+                  >
+                    {getInitials(selectedName, isIg ? 'I' : 'O')}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold truncate">{selectedName}</div>
+                    <div className="text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      {isIg ? (
+                        <span>{selectedThread.senderUsername ? `@${selectedThread.senderUsername}` : `ID: ${selectedThread.threadId}`}</span>
+                      ) : (
+                        <>
+                          {selectedThread.studentName && (
+                            <span className="inline-flex items-center gap-1 truncate">
+                              <User size={10} /> {selectedThread.studentName}
+                            </span>
+                          )}
+                          {selectedThread.groupCode && selectedThread.groupCode !== '—' && (
+                            <span>· {selectedThread.groupCode}</span>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
+                {!isIg && selectedThread.parentPhone && (
+                  <a
+                    href={`tel:${selectedThread.parentPhone}`}
+                    className="h-8 px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 tabular-nums"
+                    style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+                  >
+                    <Phone size={12} />
+                    <span className="hidden sm:inline">{selectedThread.parentPhone}</span>
+                  </a>
+                )}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[260px]" style={{ background: 'var(--bg-body)' }}>
+              {/* Message Stream */}
+              <div
+                className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2.5 min-h-[200px]"
+                style={{ background: 'var(--bg-body)', WebkitOverflowScrolling: 'touch', overscrollBehaviorY: 'contain' }}
+              >
                 {loadingMsgs ? (
                   <div className="text-xs text-center py-6 flex items-center justify-center gap-2" style={{ color: 'var(--text-secondary)' }}>
                     <Loader2 size={14} className="animate-spin" /> Yuklanmoqda...
+                  </div>
+                ) : messages.length === 0 ? (
+                  <div className="text-xs text-center py-8" style={{ color: 'var(--text-secondary)' }}>
+                    Bu suhbatda hali xabarlar yo&apos;q.
                   </div>
                 ) : (
                   messages.map((m) => {
                     const out = String(m.direction) === 'outbound';
                     const typeLbl = !isIg && m.message_type ? MSG_TYPE_LABELS[m.message_type] || '' : '';
+                    const senderHeading = out
+                      ? m.message_type === 'payment_reminder'
+                        ? 'Avto-bot'
+                        : 'Siz (Reception)'
+                      : isIg
+                        ? selectedName
+                        : `${m.parent_name || selectedName} · Ota-ona`;
                     return (
                       <div key={m.id} className={`flex ${out ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className="max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed"
+                          className="max-w-[85%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed"
                           style={{
                             background: out ? 'var(--accent-primary)' : 'var(--bg-card)',
                             color: out ? '#FFFFFF' : 'var(--text-primary)',
                             border: out ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
+                            borderBottomRightRadius: out ? 6 : 16,
+                            borderBottomLeftRadius: out ? 16 : 6,
                           }}
                         >
-                          {typeLbl && (
-                            <div className="text-[10px] font-semibold mb-1 opacity-80">{typeLbl}</div>
-                          )}
-                          <div className="whitespace-pre-wrap break-words">{m.message_text}</div>
-                          <div className="text-[10px] mt-1 opacity-75 text-right tabular-nums">
-                            {fmtTime(m.created_at)}
-                            {out && m.delivery_status ? ` · ${m.delivery_status === 'sent' ? 'Yuborildi' : m.delivery_status}` : ''}
+                          <div className="flex items-center justify-between gap-3 mb-1">
+                            <span className="text-[10.5px] font-semibold opacity-90 truncate">{senderHeading}</span>
+                            {typeLbl && !out && (
+                              <span
+                                className="text-[9.5px] font-semibold px-1.5 py-0.5 rounded shrink-0"
+                                style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                              >
+                                {typeLbl}
+                              </span>
+                            )}
+                          </div>
+                          {renderMessageContent(m.message_text)}
+                          <div className="text-[10px] mt-1 opacity-75 flex items-center justify-end gap-1 tabular-nums">
+                            <span>{fmtDateTime(m.created_at)}</span>
+                            {out && (
+                              m.delivery_status === 'failed'
+                                ? <AlertCircle size={11} />
+                                : m.delivery_status === 'read'
+                                  ? <CheckCheck size={12} />
+                                  : <Check size={12} />
+                            )}
                           </div>
                         </div>
                       </div>
@@ -436,10 +737,34 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
                 <div ref={endRef} />
               </div>
 
+              {/* Quick replies for Parent TG */}
+              {!isIg && (
+                <div className="px-3 pt-2 flex items-center gap-1.5 overflow-x-auto shrink-0" style={{ borderTop: '1px solid var(--border-primary)', background: 'var(--bg-card)' }}>
+                  {QUICK_REPLIES.map((qr) => (
+                    <button
+                      key={qr}
+                      type="button"
+                      onClick={() => setReplyText(qr)}
+                      className="h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 whitespace-nowrap cursor-pointer"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        border: '1px solid var(--border-primary)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {qr}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <form
                 onSubmit={handleSend}
-                className="p-3 flex items-center gap-2 shrink-0"
-                style={{ borderTop: '1px solid var(--border-primary)', background: 'var(--bg-card)' }}
+                className="p-2.5 sm:p-3 flex items-center gap-2 shrink-0"
+                style={{
+                  borderTop: isIg ? '1px solid var(--border-primary)' : undefined,
+                  background: 'var(--bg-card)',
+                }}
               >
                 <input
                   type="text"
@@ -456,11 +781,11 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
                 <button
                   type="submit"
                   disabled={sending || !replyText.trim() || (isIg && !metaConnected)}
-                  className="h-10 px-4 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="h-10 px-3.5 sm:px-4 rounded-xl text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
                   style={{ background: 'var(--accent-primary)' }}
                 >
                   {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                  <span>Yuborish</span>
+                  <span className="hidden sm:inline">Yuborish</span>
                 </button>
               </form>
             </>
@@ -642,6 +967,7 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
           </div>
         </div>
       )}
+
       {/* Instagram Direct Compose Modal */}
       {igComposeOpen && (
         <div
@@ -761,4 +1087,3 @@ export default function ReceptionExternalInbox({ mode = 'parent_tg' }) {
     </div>
   );
 }
-

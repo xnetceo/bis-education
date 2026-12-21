@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { MessageSquare, Send, Instagram } from 'lucide-react';
 import MessengerScreen from '../messenger/MessengerScreen';
 import ReceptionExternalInbox from './ReceptionExternalInbox';
 import { usePlatform } from '../platform/PlatformContext';
+import receptionApi from '../../services/receptionApi';
+import { socketService } from '../../services/socket';
 
 export default function ReceptionMessagesPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -15,6 +17,29 @@ export default function ReceptionMessagesPage() {
   const [inboxMode, setInboxMode] = useState(() =>
     tabParam === 'parent_tg' ? 'parent_tg' : tabParam === 'instagram_dm' ? 'instagram_dm' : 'internal'
   );
+  const [parentTgUnread, setParentTgUnread] = useState(0);
+
+  const loadParentUnread = useCallback(async () => {
+    try {
+      const res = await receptionApi.getParentTelegramThreads();
+      const total = Array.isArray(res?.threads)
+        ? res.threads.reduce((s, t) => s + (Number(t.unreadCount) || 0), 0)
+        : 0;
+      setParentTgUnread(total);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
+
+  useEffect(() => {
+    loadParentUnread();
+    const unsub = socketService.onPlatformEvent((evt) => {
+      if (evt?.type === 'data:changed' && evt.payload?.domain === 'tickets') {
+        loadParentUnread();
+      }
+    });
+    return () => unsub?.();
+  }, [loadParentUnread]);
 
   useEffect(() => {
     if (tabParam === 'parent_tg' || tabParam === 'instagram_dm') {
@@ -69,16 +94,16 @@ export default function ReceptionMessagesPage() {
   return (
     <div className="h-full w-full min-h-0 flex flex-col">
       <div
-        className="flex flex-wrap items-center gap-1.5 px-3 py-2 shrink-0"
+        className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 shrink-0 overflow-x-auto"
         style={{
           background: 'var(--bg-card)',
           borderBottom: '1px solid var(--border-primary)',
         }}
       >
         {[
-          { id: 'internal', label: 'Ichki chat (Ustoz / O‘quvchi)', icon: MessageSquare },
-          { id: 'parent_tg', label: 'Ota-ona (Telegram bot)', icon: Send },
-          { id: 'instagram_dm', label: 'Instagram Direct', icon: Instagram },
+          { id: 'internal', label: 'Ichki chat', fullLabel: "Ichki chat (Ustoz / O'quvchi)", icon: MessageSquare, badge: 0 },
+          { id: 'parent_tg', label: 'Ota-ona bot', fullLabel: 'Ota-ona (Telegram bot)', icon: Send, badge: parentTgUnread },
+          { id: 'instagram_dm', label: 'Instagram', fullLabel: 'Instagram Direct', icon: Instagram, badge: 0 },
         ].map((t) => {
           const Icon = t.icon;
           const active = inboxMode === t.id;
@@ -87,7 +112,7 @@ export default function ReceptionMessagesPage() {
               key={t.id}
               type="button"
               onClick={() => switchMode(t.id)}
-              className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 whitespace-nowrap"
               style={{
                 background: active ? 'var(--accent-primary)' : 'var(--bg-secondary)',
                 border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
@@ -95,7 +120,19 @@ export default function ReceptionMessagesPage() {
               }}
             >
               <Icon size={13} />
-              <span>{t.label}</span>
+              <span className="sm:hidden">{t.label}</span>
+              <span className="hidden sm:inline">{t.fullLabel}</span>
+              {t.badge > 0 && (
+                <span
+                  className="min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center tabular-nums"
+                  style={{
+                    background: active ? '#FFFFFF' : 'var(--accent-primary)',
+                    color: active ? 'var(--accent-primary)' : '#FFFFFF',
+                  }}
+                >
+                  {t.badge > 99 ? '99+' : t.badge}
+                </span>
+              )}
             </button>
           );
         })}
@@ -105,7 +142,10 @@ export default function ReceptionMessagesPage() {
         {inboxMode === 'internal' ? (
           <MessengerScreen />
         ) : (
-          <ReceptionExternalInbox mode={inboxMode} />
+          <ReceptionExternalInbox
+            mode={inboxMode}
+            onUnreadChange={inboxMode === 'parent_tg' ? setParentTgUnread : undefined}
+          />
         )}
       </div>
     </div>
