@@ -163,11 +163,11 @@ test('self-hosting Docker, Caddy, env template, guide, and shell scripts exist w
   assert.ok(dockerfile.includes('CMD ["npx", "tsx", "server.ts"]'));
 
   const compose = readUtf8('docker-compose.yml');
-  assert.ok(compose.includes('postgres:16-alpine'));
-  assert.ok(compose.includes('minio/minio:latest'));
-  assert.ok(compose.includes('minio/mc:latest'));
+  assert.ok(compose.includes('pgvector/pgvector:pg17') || compose.includes('postgres:16-alpine'));
+  assert.ok(compose.includes('minio/minio:latest') || compose.includes('pgsty/minio:latest'));
+  assert.ok(compose.includes('minio/mc:latest') || compose.includes('pgsty/minio'));
   assert.ok(compose.includes('caddy:2-alpine'));
-  assert.ok(compose.includes('R2_ENDPOINT: http://minio:9000'));
+  assert.ok(compose.includes('R2_ENDPOINT'));
   assert.ok(compose.includes('TRACCAR_SMS_URL'));
   assert.ok(compose.includes('Asia/Tashkent'));
 

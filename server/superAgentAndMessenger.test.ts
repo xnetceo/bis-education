@@ -305,16 +305,16 @@ test('resolveMessageDeletePermission enforces DM & Group moderation boundaries',
   assert.equal(dmNonAuthor.canChooseScope, false);
   assert.equal(dmNonAuthor.requiresAuditArchive, false);
 
-  // Group non-author privileged teacher/admin CAN moderate for everyone with audit archive
+  // Group non-author: only the message author can delete for everyone (non-authors forced to 'me')
   const groupMod = resolveMessageDeletePermission({
     isAuthor: false,
     isGroupChat: true,
     userRole: 'main_teacher',
     requestedScope: 'everyone',
   });
-  assert.equal(groupMod.effectiveScope, 'everyone');
-  assert.equal(groupMod.canChooseScope, true);
-  assert.equal(groupMod.requiresAuditArchive, true);
+  assert.equal(groupMod.effectiveScope, 'me');
+  assert.equal(groupMod.canChooseScope, false);
+  assert.equal(groupMod.requiresAuditArchive, false);
 
   // Group non-author student MUST be forced to 'me'
   const groupStudent = resolveMessageDeletePermission({

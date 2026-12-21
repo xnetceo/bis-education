@@ -37,6 +37,9 @@ jobs:
       - name: Run frontend unit tests
         run: npm test
 
+      - name: Install PDF rendering utilities for tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ghostscript poppler-utils
+
       - name: Run server & security hardening tests
         run: npx tsx --test server/*.test.ts
 
