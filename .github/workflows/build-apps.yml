@@ -42,6 +42,7 @@ jobs:
 
       - name: Sync Capacitor Android project
         run: |
+          npm install --no-save typescript
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
 
@@ -80,12 +81,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Generate full Tauri icon set
-        run: npx tauri icon src-tauri/icons/icon.png
+        run: bun run tauri icon src-tauri/icons/icon.png
 
       - name: Build Tauri Windows installers
         env:
           VITE_API_BASE_URL: ${{ inputs.api_base_url || 'https://bis-edu.duckdns.org' }}
-        run: npx tauri build --bundles nsis,msi
+        run: bun run tauri build --bundles nsis,msi
 
       - name: Collect Windows installers
         shell: pwsh
@@ -118,12 +119,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Generate full Tauri icon set
-        run: npx tauri icon src-tauri/icons/icon.png
+        run: bun run tauri icon src-tauri/icons/icon.png
 
       - name: Build Tauri macOS DMG
         env:
           VITE_API_BASE_URL: ${{ inputs.api_base_url || 'https://bis-edu.duckdns.org' }}
-        run: npx tauri build --bundles dmg
+        run: bun run tauri build --bundles dmg
 
       - name: Collect macOS DMG
         run: |
@@ -149,14 +150,15 @@ jobs:
       - name: Create or update app-latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           FILES=$(find artifacts -type f \( -name "*.apk" -o -name "*.exe" -o -name "*.msi" -o -name "*.dmg" \))
           echo "Release files:"
           echo "$FILES"
-          if ! gh release view app-latest >/dev/null 2>&1; then
-            gh release create app-latest --title "Blue App Installers (Latest)" --notes "Avtomatik yig'ilgan Android APK, Windows EXE/MSI va macOS DMG fayllari." --latest
+          if ! gh release view app-latest --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create app-latest --repo "$GH_REPO" --target main --title "Blue App Installers (Latest)" --notes "Avtomatik yig'ilgan Android APK, Windows EXE/MSI va macOS DMG fayllari." --latest
           fi
           for f in $FILES; do
-            gh release upload app-latest "$f" --clobber
+            gh release upload app-latest "$f" --repo "$GH_REPO" --clobber
           done
 
