@@ -120,14 +120,16 @@ test('PWA manifest, service worker, index.html, and native configs are valid and
   // Capacitor & Tauri configs
   const cap = readUtf8('capacitor.config.ts');
   assert.ok(cap.includes("appName: 'Blue'"));
-  assert.ok(cap.includes("backgroundColor: '#060A14'"));
+  assert.ok(cap.includes("backgroundColor: '#090D16'"));
+  assert.ok(cap.includes("url: 'https://bis-edu.duckdns.org'"));
   assert.ok(cap.includes("androidScheme: 'https'"));
   assert.ok(cap.includes("iosScheme: 'https'"));
 
   const tauri = JSON.parse(readUtf8('src-tauri/tauri.conf.json'));
   assert.equal(tauri.productName, 'Blue');
   assert.equal(tauri.app.windows[0].title, 'Blue');
-  assert.equal(tauri.app.windows[0].backgroundColor, '#060A14');
+  assert.equal(tauri.app.windows[0].backgroundColor, '#090D16');
+  assert.equal(tauri.app.windows[0].url, 'https://bis-edu.duckdns.org');
 
   // Vite chunk splitting & package.json test:all
   const viteCfg = readUtf8('vite.config.js');
