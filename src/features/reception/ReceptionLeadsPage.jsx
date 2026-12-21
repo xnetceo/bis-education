@@ -1021,6 +1021,18 @@ export default function ReceptionLeadsPage() {
                         >
                           {lead.fullName}
                         </span>
+                        {lead.leadCode && (
+                          <span
+                            className="text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              border: '1px solid var(--border-primary)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {lead.leadCode}
+                          </span>
+                        )}
                       </div>
                       <span
                         className="text-[11px] tabular-nums shrink-0"

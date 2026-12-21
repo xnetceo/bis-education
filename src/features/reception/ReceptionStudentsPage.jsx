@@ -14,17 +14,20 @@ import {
   ShieldAlert,
   CalendarCheck,
   Send,
+  History,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
 import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
+import StudentHistoryDrawer from './StudentHistoryDrawer';
 import {
   stripRoleParentheses,
   formatUzPhoneInput,
   isValidStrictUzPhone,
   normalizeStrictUzPhone,
   validatePasswordStandard,
+  formatLevelUz,
 } from '../../shared/utils/validation';
 
 const STATUS_TABS = [
@@ -34,6 +37,8 @@ const STATUS_TABS = [
   { id: 'churn_risk', label: 'Ketish xavfi' },
   { id: 'red_list', label: 'Red List' },
   { id: 'debtor', label: 'Qarzdorlar' },
+  { id: 'tg_linked', label: 'TG ulangan' },
+  { id: 'tg_unlinked', label: 'TG ulanmagan' },
 ];
 
 const BADGE_STYLES = {
@@ -152,6 +157,7 @@ export default function ReceptionStudentsPage() {
     }
   };
   const [resetResult, setResetResult] = useState(null);
+  const [historyTarget, setHistoryTarget] = useState(null);
 
   useEffect(() => {
     if (searchParams.get('new') === '1') {
@@ -435,15 +441,28 @@ export default function ReceptionStudentsPage() {
 
   const groupOptions = [
     { value: '', label: 'Barcha guruhlar' },
-    ...groups.map((g) => ({ value: g.id, label: `${g.groupCode} (${g.level})` })),
+    ...groups
+      .filter((g) => g.approvalStatus !== 'pending_approval' && g.approvalStatus !== 'rejected')
+      .map((g) => ({
+        value: g.id,
+        label:
+          g.approvalStatus === 'recruiting'
+            ? `${g.groupCode} (${formatLevelUz(g.level)} · Yig'ilmoqda)`
+            : `${g.groupCode} (${formatLevelUz(g.level)})`,
+      })),
   ];
 
   const groupSelectOptions = [
     { value: '', label: 'Guruhsiz (keyin biriktirish)' },
-    ...groups.map((g) => ({
-      value: g.id,
-      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
-    })),
+    ...groups
+      .filter((g) => g.approvalStatus !== 'pending_approval' && g.approvalStatus !== 'rejected')
+      .map((g) => ({
+        value: g.id,
+        label:
+          g.approvalStatus === 'recruiting'
+            ? `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (Yig'ilmoqda: ${g.studentsCount}/${g.minStudentsToLaunch || 4})`
+            : `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+      })),
   ];
 
   const teacherSelectOptions = [
@@ -456,9 +475,9 @@ export default function ReceptionStudentsPage() {
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-students-page">
-      {/* Filter Bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      {/* Clean 2-row non-overlapping Filter Bar (fixes mobile & laptop clipping!) */}
+      <div className="flex flex-col gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {STATUS_TABS.map((tab) => {
             const active = statusFilter === tab.id;
             const countVal = counts[tab.id];
@@ -467,7 +486,7 @@ export default function ReceptionStudentsPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className="h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                className="h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
                 style={{
                   background: active ? 'var(--accent-primary)' : 'var(--bg-card)',
                   border: active ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
@@ -491,16 +510,18 @@ export default function ReceptionStudentsPage() {
           })}
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
-          <Select
-            value={groupFilter}
-            onChange={setGroupFilter}
-            options={groupOptions}
-            placeholder="Barcha guruhlar"
-            size="sm"
-            className="min-w-[175px]"
-          />
-          <div className="relative flex items-center">
+        <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 min-w-0">
+          <div className="w-full sm:w-[230px] max-w-full min-w-0">
+            <Select
+              value={groupFilter}
+              onChange={setGroupFilter}
+              options={groupOptions}
+              placeholder="Barcha guruhlar"
+              size="sm"
+              fullWidth
+            />
+          </div>
+          <div className="relative flex items-center flex-1 min-w-[180px] sm:max-w-[280px]">
             <Search
               size={14}
               className="absolute left-3 pointer-events-none"
@@ -511,7 +532,7 @@ export default function ReceptionStudentsPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Ism, ID, telefon..."
-              className="h-9 pl-9 pr-3 rounded-xl text-xs w-full sm:w-52"
+              className="h-9 pl-9 pr-3 rounded-xl text-xs w-full"
               style={inputStyle(false)}
             />
           </div>
@@ -523,7 +544,7 @@ export default function ReceptionStudentsPage() {
               setCreateMode('trial');
               setCreateOpen(true);
             }}
-            className="h-9 px-3.5 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+            className="h-9 px-3.5 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 sm:ml-auto cursor-pointer"
             style={{ background: 'var(--accent-primary)' }}
           >
             <Plus size={14} strokeWidth={2.2} />
@@ -646,6 +667,27 @@ export default function ReceptionStudentsPage() {
                         <div className="tabular-nums" style={{ color: 'var(--text-secondary)' }}>
                           {stu.parent?.fatherPhone || stu.parent?.motherPhone || '—'}
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBotTarget(stu);
+                            setBotForm({
+                              parentName: stu.parent?.fatherName || stu.parent?.motherName || '',
+                              parentPhone: stu.parent?.fatherPhone || stu.parent?.motherPhone || '+998 ',
+                              parentTelegram: stu.parent?.telegram || '',
+                              telegramChatId: stu.parent?.telegramChatId || '',
+                            });
+                          }}
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold cursor-pointer"
+                          style={{
+                            background: stu.parentTelegramLinked || stu.parent?.telegramChatId ? 'rgba(39,166,68,0.14)' : 'rgba(245,158,11,0.14)',
+                            color: stu.parentTelegramLinked || stu.parent?.telegramChatId ? '#27a644' : '#B45309',
+                          }}
+                          title="Telegram bot ulanishini boshqarish"
+                        >
+                          <Send size={10} />
+                          <span>{stu.parentTelegramLinked || stu.parent?.telegramChatId ? 'TG ulangan' : 'TG ulanmagan'}</span>
+                        </button>
                       </td>
                       <td className="py-3.5 px-4">
                         <span
@@ -713,15 +755,27 @@ export default function ReceptionStudentsPage() {
                           </button>
                           <button
                             type="button"
+                            title="To'liq davomat va to'lov tarixi (oylik / yillik / jami)"
+                            aria-label={`${cleanStuName} tarixini ko'rish`}
+                            onClick={() => setHistoryTarget({ id: stu.id, name: cleanStuName })}
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+                            style={inputStyle(false)}
+                          >
+                            <History size={14} strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
                             title="Telegram botga ota-ona ulash"
                             aria-label={`${cleanStuName} ota-onasini botga ulash`}
                             onClick={() => {
                               setBotTarget(stu);
+                              const p = stu.parent || {};
+                              const rawPhone = p.fatherPhone || p.motherPhone || stu.parentPhone || '';
                               setBotForm({
-                                parentName: stu.parentName || '',
-                                parentPhone: stu.parentPhone ? formatUzPhoneInput(stu.parentPhone) : '+998 ',
-                                parentTelegram: stu.parentTelegram || '',
-                                telegramChatId: stu.parentTelegramChatId || '',
+                                parentName: p.fatherName || p.motherName || stu.parentName || '',
+                                parentPhone: rawPhone ? formatUzPhoneInput(rawPhone) : '+998 ',
+                                parentTelegram: p.telegram || stu.parentTelegram || '',
+                                telegramChatId: p.telegramChatId || stu.parentTelegramChatId || '',
                               });
                             }}
                             className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
@@ -1284,10 +1338,18 @@ export default function ReceptionStudentsPage() {
                   value={toGroupId}
                   onChange={setToGroupId}
                   options={groups
-                    .filter((g) => g.id !== transferTarget.groupId)
+                    .filter(
+                      (g) =>
+                        g.id !== transferTarget.groupId &&
+                        g.approvalStatus !== 'pending_approval' &&
+                        g.approvalStatus !== 'rejected'
+                    )
                     .map((g) => ({
                       value: g.id,
-                      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+                      label:
+                        g.approvalStatus === 'recruiting'
+                          ? `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (Yig'ilmoqda: ${g.studentsCount}/${g.minStudentsToLaunch || 4})`
+                          : `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
                     }))}
                   placeholder="Guruhni tanlang..."
                   fullWidth
@@ -1558,6 +1620,14 @@ export default function ReceptionStudentsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {historyTarget && (
+        <StudentHistoryDrawer
+          studentId={historyTarget.id}
+          studentName={historyTarget.name}
+          onClose={() => setHistoryTarget(null)}
+        />
       )}
     </div>
   );

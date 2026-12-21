@@ -42,6 +42,7 @@ const ReceptionMessagesPage = lazy(() => import('../features/reception/Reception
 const ReceptionTrialsPage = lazy(() => import('../features/reception/ReceptionTrialsPage'));
 const ReceptionLibraryPage = lazy(() => import('../features/reception/ReceptionLibraryPage'));
 const ReceptionFinancePage = lazy(() => import('../features/reception/ReceptionFinancePage'));
+const ReceptionReportsPage = lazy(() => import('../features/reception/ReceptionReportsPage'));
 const ReceptionSchedulePage = lazy(() => import('../features/reception/ReceptionSchedulePage'));
 const ReceptionLeadsPage = lazy(() => import('../features/reception/ReceptionLeadsPage'));
 const ReceptionChannelsPage = lazy(() => import('../features/reception/ReceptionChannelsPage'));
@@ -67,7 +68,18 @@ const StudentBattleScreen = lazy(() => import('../features/student/StudentBattle
 const StudentCertificatesScreen = lazy(() => import('../features/student/StudentCertificatesScreen'));
 const StudentReadingExerciseScreen = lazy(() => import('../features/student/StudentReadingExerciseScreen'));
 
+// Lazy-loaded Hidden Super-Admin Portal (/admin/*)
+const AdminLayout = lazy(() => import('../features/admin/AdminLayout'));
+const AdminDashboardPage = lazy(() => import('../features/admin/AdminDashboardPage'));
+const AdminAiUsagePage = lazy(() => import('../features/admin/AdminAiUsagePage'));
+const AdminAiLimitsPage = lazy(() => import('../features/admin/AdminAiLimitsPage'));
+const AdminUsersPage = lazy(() => import('../features/admin/AdminUsersPage'));
+const AdminApiKeysPage = lazy(() => import('../features/admin/AdminApiKeysPage'));
+const AdminSettingsPage = lazy(() => import('../features/admin/AdminSettingsPage'));
+const AdminSystemPage = lazy(() => import('../features/admin/AdminSystemPage'));
+
 // Strict 1-Profile = 1-Portal isolation (a single profile is bound exclusively to one workspace)
+const ADMIN_ONLY_ROLES = ['admin', 'super_admin', 'owner'];
 const RECEPTION_ROLES = ['reception', 'admin', 'director', 'super_admin', 'owner'];
 const STAFF_APP_ROLES = ['main_teacher', 'support_teacher'];
 const STUDENT_PORTAL_ROLES = ['student'];
@@ -205,6 +217,24 @@ function AppRoutes() {
           <Route path="cabinet" element={<CabinetScreen />} />
         </Route>
 
+        {/* Hidden Super-Admin Portal (/admin/*) — invisible to all non-admin roles */}
+        <Route
+          path="/admin"
+          element={
+            <ProtectedRoute allowedDbRoles={ADMIN_ONLY_ROLES}>
+              <AdminLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<AdminDashboardPage />} />
+          <Route path="ai-usage" element={<AdminAiUsagePage />} />
+          <Route path="ai-limits" element={<AdminAiLimitsPage />} />
+          <Route path="api-keys" element={<AdminApiKeysPage />} />
+          <Route path="users" element={<AdminUsersPage />} />
+          <Route path="settings" element={<AdminSettingsPage />} />
+          <Route path="system" element={<AdminSystemPage />} />
+        </Route>
+
         {/* Reception Portal (/reception/*) */}
         <Route
           path="/reception"
@@ -227,6 +257,7 @@ function AppRoutes() {
           <Route path="groups" element={<ReceptionGroupsPage />} />
           <Route path="library" element={<ReceptionLibraryPage />} />
           <Route path="finance" element={<ReceptionFinancePage />} />
+          <Route path="reports" element={<ReceptionReportsPage />} />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
           <Route path="cabinet" element={<ReceptionCabinetPage />} />

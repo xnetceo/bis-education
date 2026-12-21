@@ -86,8 +86,34 @@ export function parseTimeToMinutes(raw: unknown): number | null {
   return h * 60 + min;
 }
 
-export function resolveScheduleIsoDays(scheduleType: unknown): number[] {
+export function normalizeRoomKey(raw: unknown): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  return s
+    .replace(/[\s_-]*xona\b/g, '')
+    .replace(/\b(room|xona)[\s_-]*/g, '')
+    .replace(/\s+/g, '');
+}
+
+export function resolveScheduleIsoDays(scheduleType: unknown, customDaysList?: unknown): number[] {
   const low = String(scheduleType || '').trim().toLowerCase();
+  if (low.includes('custom') && Array.isArray(customDaysList) && customDaysList.length > 0) {
+    const mapDay = (v: any): number | null => {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 1 && n <= 7) return n;
+      const t = String(v || '').trim().toLowerCase();
+      if (t.startsWith('mon') || t.startsWith('dush')) return 1;
+      if (t.startsWith('tue') || t.startsWith('sesh')) return 2;
+      if (t.startsWith('wed') || t.startsWith('chor')) return 3;
+      if (t.startsWith('thu') || t.startsWith('pay')) return 4;
+      if (t.startsWith('fri') || t.startsWith('jum')) return 5;
+      if (t.startsWith('sat') || t.startsWith('shan')) return 6;
+      if (t.startsWith('sun') || t.startsWith('yak')) return 7;
+      return null;
+    };
+    const parsed = Array.from(new Set(customDaysList.map(mapDay).filter((x): x is number => x !== null)));
+    if (parsed.length > 0) return parsed.sort((a, b) => a - b);
+  }
   if (low.includes('even') || low.includes('juft') || low.includes('sesh')) return [2, 4, 6];
   if (low.includes('daily') || low.includes('har') || low.includes('dush-shan')) {
     return [1, 2, 3, 4, 5, 6];
@@ -120,8 +146,11 @@ export function findScheduleOverlapConflict(
   candidate: {
     groupId?: string;
     mainTeacherId?: string | null;
+    supportTeacherId?: string | null;
+    thirdTeacherId?: string | null;
     roomNumber?: string | null;
     scheduleType: string;
+    customDaysList?: unknown;
     lessonStartTime: string;
     lessonEndTime: string;
     isActive?: boolean;
@@ -133,17 +162,23 @@ export function findScheduleOverlapConflict(
   const candEndRaw = parseTimeToMinutes(candidate.lessonEndTime);
   if (candStart === null) return null;
   const candEnd = candEndRaw !== null && candEndRaw > candStart ? candEndRaw : candStart + 90;
-  const candDays = new Set(resolveScheduleIsoDays(candidate.scheduleType));
-  const candTeacher = strVal(candidate.mainTeacherId);
-  const candRoom = strVal(candidate.roomNumber).toLowerCase();
+  const candDays = new Set(resolveScheduleIsoDays(candidate.scheduleType, candidate.customDaysList));
+  const candTeachers = new Set(
+    [candidate.mainTeacherId, candidate.supportTeacherId, candidate.thirdTeacherId]
+      .map((x) => strVal(x))
+      .filter(Boolean)
+  );
+  const candRoom = normalizeRoomKey(candidate.roomNumber);
   const selfId = strVal(candidate.groupId);
 
   for (const g of existingGroups || []) {
-    if (g.is_active === false) continue;
+    const gApproval = strVal(g.approval_status || 'active').toLowerCase();
+    if (gApproval === 'rejected') continue;
+    if (g.is_active === false && gApproval !== 'pending_approval' && gApproval !== 'recruiting') continue;
     const gid = strVal(g.group_id || g.id);
     if (selfId && gid === selfId) continue;
 
-    const gDays = resolveScheduleIsoDays(g.schedule_type || g.scheduleType);
+    const gDays = resolveScheduleIsoDays(g.schedule_type || g.scheduleType, g.custom_days_list || g.customDaysList);
     const sharedDays = gDays.filter((d) => candDays.has(d));
     if (sharedDays.length === 0) continue;
 
@@ -161,8 +196,11 @@ export function findScheduleOverlapConflict(
     const gEndStr = strVal(g.lesson_end_time || g.endTime).slice(0, 5);
     const gTimeLabel = gEndStr ? `${gStartStr}–${gEndStr}` : gStartStr;
 
-    const gTeacher = strVal(g.main_teacher_id || g.mainTeacherId);
-    if (candTeacher && gTeacher && candTeacher === gTeacher) {
+    const gTeachers = [g.main_teacher_id || g.mainTeacherId, g.support_teacher_id || g.supportTeacherId, g.third_teacher_id || g.thirdTeacherId]
+      .map((x) => strVal(x))
+      .filter(Boolean);
+    const matchedTeacher = gTeachers.find((tid) => candTeachers.has(tid));
+    if (matchedTeacher) {
       return {
         type: 'teacher',
         conflictGroupId: gid,
@@ -173,7 +211,7 @@ export function findScheduleOverlapConflict(
       };
     }
 
-    const gRoom = strVal(g.room_number || g.roomNumber).toLowerCase();
+    const gRoom = normalizeRoomKey(g.room_number || g.roomNumber);
     if (candRoom && gRoom && candRoom === gRoom) {
       return {
         type: 'room',
@@ -1425,7 +1463,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         loadReceptionAttendanceCalls(today, 'all'),
         sbOptionalGet('users?select=user_id,display_code,full_name,role,phone,is_active'),
         sbOptionalGet(
-          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,current_unit_code'
+          'groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_live_now,is_active,approval_status,current_unit_code'
         ),
         sbOptionalGet('group_enrollments?select=*'),
         sbOptionalGet('ceo_escalations?select=escalation_id,status,summary,urgency,created_at&order=created_at.desc&limit=50'),
@@ -1454,7 +1492,15 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const r = strVal(u.role).toLowerCase();
         return (r === 'main_teacher' || r === 'support_teacher') && u.is_active !== false;
       });
-      const activeGroups = groups.filter((g) => g.is_active !== false);
+      const activeGroups = groups.filter(
+        (g) => g.is_active !== false && strVal(g.approval_status || 'active').toLowerCase() === 'active'
+      );
+      const pendingGroupRequestsCount = groups.filter(
+        (g) => strVal(g.approval_status || '').toLowerCase() === 'pending_approval'
+      ).length;
+      const recruitingGroupsCount = groups.filter(
+        (g) => strVal(g.approval_status || '').toLowerCase() === 'recruiting'
+      ).length;
 
       const activeLiveSessionGroupIds = new Set<string>();
       for (const s of liveSessions) {
@@ -1753,6 +1799,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         kpis: {
           attendancePct,
           attendanceMarkedTotal: markedTotal,
+          presentCount: attendanceData.counts.present || 0,
+          lateCount: attendanceData.counts.late || 0,
+          unmarkedCount: attendanceData.counts.unmarked || 0,
           unexcusedCount: attendanceData.counts.unexcused,
           needsCallCount: attendanceData.counts.needsCall,
           excusedCount: attendanceData.counts.excused,
@@ -1766,6 +1815,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           totalTeachers: activeTeachers.length,
           totalGroups: activeGroups.length,
           activeGroups: activeGroups.length,
+          pendingGroupRequestsCount,
+          recruitingGroupsCount,
           trialCount: activeTrialsCount,
           uncontactedTrialsCount,
           excellentCount,
@@ -2025,7 +2076,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const q = strVal(req.query.q || '').toLowerCase();
       const todayIso = getTashkentTimeMeta().tashkentDateIso;
 
-      const [users, groups, enrollments, parents, lessonRecords, schedules, hwAssignments, hwSubmissions, payments] =
+      const [users, groups, enrollments, parents, lessonRecords, schedules, hwAssignments, hwSubmissions, payments, botSessions] =
         await Promise.all([
           sbOptionalGet('users?select=*&order=created_at.desc'),
           sbOptionalGet('groups?select=group_id,group_code,direction,level,main_teacher_id,support_teacher_id,monthly_price_som,is_active'),
@@ -2036,6 +2087,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           sbOptionalGet('homework_assignments?select=id,group_id,created_at&order=created_at.desc&limit=200'),
           sbOptionalGet('homework_submissions?select=assignment_id,student_id,status&limit=2000'),
           sbOptionalGet('student_tuition_payments?select=student_id,paid_amount_som,paid_at,created_at,payment_status&order=paid_at.desc&limit=1000'),
+          sbOptionalGet('telegram_bot_sessions?select=chat_id,linked_student_ids,active_student_id'),
         ]);
 
       const userById = new Map<string, any>();
@@ -2044,6 +2096,17 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       for (const g of groups) groupById.set(strVal(g.group_id), g);
       const parentByStudent = new Map<string, any>();
       for (const p of parents) parentByStudent.set(strVal(p.student_id), p);
+      const botChatByStudent = new Map<string, string>();
+      for (const bs of Array.isArray(botSessions) ? botSessions : []) {
+        const cid = strVal(bs?.chat_id);
+        if (!cid) continue;
+        if (bs.active_student_id && !botChatByStudent.has(strVal(bs.active_student_id))) {
+          botChatByStudent.set(strVal(bs.active_student_id), cid);
+        }
+        for (const lsid of Array.isArray(bs.linked_student_ids) ? bs.linked_student_ids : []) {
+          if (lsid && !botChatByStudent.has(strVal(lsid))) botChatByStudent.set(strVal(lsid), cid);
+        }
+      }
 
       const scheduleById = new Map<string, any>();
       const groupDatesMap = new Map<string, Set<string>>();
@@ -2268,7 +2331,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
             motherPhone: strVal(parent.mother_phone),
             primaryRelation: strVal(parent.primary_parent_relation || 'father'),
             telegram: strVal(parent.parent_telegram),
+            telegramChatId: firstNonEmpty(parent.parent_telegram_chat_id, botChatByStudent.get(sid)),
           },
+          parentTelegramLinked: Boolean(firstNonEmpty(parent.parent_telegram_chat_id, botChatByStudent.get(sid))),
         };
       });
 
@@ -2281,6 +2346,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         red_list: items.filter((i) => i.isRedList).length,
         hw_missing: items.filter((i) => i.isHwMissing).length,
         debtor: items.filter((i) => i.debtAmountSom > 0 || i.paymentStatus === 'debtor').length,
+        tg_linked: items.filter((i) => i.parentTelegramLinked).length,
+        tg_unlinked: items.filter((i) => !i.parentTelegramLinked).length,
       };
 
       const filtered = items.filter((item) => {
@@ -2291,6 +2358,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         if (statusFilter === 'red_list' && !item.isRedList) return false;
         if (statusFilter === 'hw_missing' && !item.isHwMissing) return false;
         if (statusFilter === 'debtor' && item.debtAmountSom <= 0 && item.paymentStatus !== 'debtor') return false;
+        if (statusFilter === 'tg_linked' && !item.parentTelegramLinked) return false;
+        if (statusFilter === 'tg_unlinked' && item.parentTelegramLinked) return false;
         if (q) {
           const hay = [
             item.displayCode,
@@ -2380,14 +2449,22 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
       }
 
-      // Check group max capacity before creating/enrolling
+      // Check group approval status & max capacity before creating/enrolling
       if (groupId && isUUID(groupId)) {
         const [grpCheckRows, grpEnrRows] = await Promise.all([
-          sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,max_students&limit=1`),
+          sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,max_students,approval_status&limit=1`),
           sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&select=student_id`),
         ]);
         const targetGrp = grpCheckRows[0];
         if (targetGrp) {
+          const gApp = strVal(targetGrp.approval_status || 'active').toLowerCase();
+          if (gApp === 'pending_approval' || gApp === 'rejected') {
+            return res.status(400).json({
+              ok: false,
+              field: 'groupId',
+              error: `${strVal(targetGrp.group_code)} guruhi hali tasdiqlanmagan. Avval guruh so'rovini tasdiqlang.`,
+            });
+          }
           const maxStudents = Math.max(1, numVal(targetGrp.max_students, 15));
           if (grpEnrRows.length >= maxStudents) {
             return res.status(400).json({
@@ -2450,7 +2527,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       let groupCode = '';
       if (groupId && isUUID(groupId)) {
         const grpRows = await sbOptionalGet(
-          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,main_teacher_id,monthly_price_som&limit=1`
+          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,group_code,main_teacher_id,monthly_price_som,approval_status,min_students_to_launch&limit=1`
         );
         const grp = grpRows[0];
         if (grp) {
@@ -2480,6 +2557,25 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
               body: `${groupCode} guruhiga Reception tomonidan qo'shildi (${studentCode}).`,
               actionUrl: '/app/students',
             });
+          }
+
+          if (strVal(grp.approval_status || '').toLowerCase() === 'recruiting') {
+            const enrAll = await sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&select=student_id`);
+            const minNeed = Math.max(1, numVal(grp.min_students_to_launch, 4));
+            if (enrAll.length === minNeed) {
+              const staffRows = await sbOptionalGet('users?select=user_id,role,is_active');
+              for (const su of staffRows) {
+                if (su.is_active === false || !isReceptionOrAdminRole(strVal(su.role))) continue;
+                await notifyUserInApp({
+                  userId: strVal(su.user_id),
+                  groupId,
+                  type: 'group_ready_to_launch',
+                  title: `Guruh ishga tushirishga tayyor: ${groupCode}`,
+                  body: `${enrAll.length} / ${minNeed} nafar o'quvchi yig'ildi! Endi guruhni ishga tushirishingiz mumkin.`,
+                  actionUrl: '/reception/groups?tab=recruiting',
+                });
+              }
+            }
           }
         }
       }
@@ -2718,7 +2814,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const [studentRows, toGrpRows, fromGrpRows, toEnrRows] = await Promise.all([
         sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,full_name&limit=1`),
-        sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(toGroupId)}&select=group_id,group_code,main_teacher_id,max_students&limit=1`),
+        sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(toGroupId)}&select=group_id,group_code,main_teacher_id,max_students,approval_status,min_students_to_launch&limit=1`),
         fromGroupId
           ? sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(fromGroupId)}&select=group_id,group_code,main_teacher_id&limit=1`)
           : Promise.resolve([]),
@@ -2730,6 +2826,13 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const fromGroup = fromGrpRows[0] || null;
       if (!student || !toGroup) {
         return res.status(404).json({ ok: false, error: "O'quvchi yoki yangi guruh topilmadi." });
+      }
+      const toAppStatus = strVal(toGroup.approval_status || 'active').toLowerCase();
+      if (toAppStatus === 'pending_approval' || toAppStatus === 'rejected') {
+        return res.status(400).json({
+          ok: false,
+          error: `${strVal(toGroup.group_code)} guruhi hali tasdiqlanmagan. Avval guruh so'rovini tasdiqlang.`,
+        });
       }
       const toMax = Math.max(1, numVal(toGroup.max_students, 15));
       const alreadyInTo = toEnrRows.some((e: any) => strVal(e.student_id) === studentId);
@@ -2803,8 +2906,27 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           actionUrl: '/app/students',
         });
       }
+      if (toAppStatus === 'recruiting' && !alreadyInTo) {
+        const newCount = toEnrRows.length + 1;
+        const minNeed = Math.max(1, numVal(toGroup.min_students_to_launch, 4));
+        if (newCount === minNeed) {
+          const staffRows = await sbOptionalGet('users?select=user_id,role,is_active');
+          for (const su of staffRows) {
+            if (su.is_active === false || !isReceptionOrAdminRole(strVal(su.role))) continue;
+            await notifyUserInApp({
+              userId: strVal(su.user_id),
+              groupId: toGroupId,
+              type: 'group_ready_to_launch',
+              title: `Guruh ishga tushirishga tayyor: ${strVal(toGroup.group_code)}`,
+              body: `${newCount} / ${minNeed} nafar o'quvchi yig'ildi! Endi guruhni ishga tushirishingiz mumkin.`,
+              actionUrl: '/reception/groups?tab=recruiting',
+            });
+          }
+        }
+      }
 
       broadcastReceptionChange('students');
+      broadcastReceptionChange('groups');
 
       return res.json({
         ok: true,
@@ -3421,6 +3543,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           ? Math.min(100, Math.round((currentUnitNum / totalUnits) * 100))
           : null;
 
+        const reqTeacher = userById.get(strVal(g.requested_by_teacher_id || g.main_teacher_id));
+        const appStatus = strVal(g.approval_status || (g.is_active === false ? 'recruiting' : 'active')).toLowerCase();
+        const minToLaunch = Math.max(1, numVal(g.min_students_to_launch, 4));
+
         return {
           id: gid,
           groupCode: gCode,
@@ -3439,6 +3565,15 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           roomNumber: strVal(g.room_number || ''),
           monthlyPriceSom: numVal(g.monthly_price_som, 0),
           maxStudents: Math.max(1, numVal(g.max_students, 15)),
+          minStudentsToLaunch: minToLaunch,
+          approvalStatus: appStatus,
+          proposalNote: strVal(g.proposal_note || ''),
+          rejectionReason: strVal(g.rejection_reason || ''),
+          requestedByTeacherId: strVal(g.requested_by_teacher_id || ''),
+          requestedByTeacherName: reqTeacher ? cleanName(reqTeacher.full_name, '') : '',
+          approvedAt: g.approved_at || null,
+          launchedAt: g.launched_at || null,
+          readyToLaunch: appStatus === 'recruiting' && grpEnrs.length >= minToLaunch,
           startDate: strVal(g.start_date || ''),
           isLiveNow: boolVal(g.is_live_now, false) || liveSessionGroupIds.has(gid),
           isActive: g.is_active !== false,
@@ -3629,16 +3764,19 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       // Enforce strict teacher & room schedule conflict guard (no double-booked lessons!)
       const existingGroups = await sbOptionalGet(
-        'groups?select=group_id,group_code,main_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_active'
+        'groups?select=group_id,group_code,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_end_time,room_number,is_active,approval_status'
       );
       const conflict = findScheduleOverlapConflict(
         {
           mainTeacherId,
+          supportTeacherId: nullIfEmpty(body.supportTeacherId),
+          thirdTeacherId: nullIfEmpty(body.thirdTeacherId),
           roomNumber,
           scheduleType,
+          customDaysList: body.customDaysList,
           lessonStartTime,
           lessonEndTime,
-          isActive: body.isActive !== false,
+          isActive: true,
         },
         existingGroups
       );
@@ -3646,6 +3784,17 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return res.status(409).json({ ok: false, error: conflict.message, conflict });
       }
 
+      const startMins = parseTimeToMinutes(lessonStartTime);
+      const endMins = parseTimeToMinutes(lessonEndTime);
+      const computedDuration =
+        startMins !== null && endMins !== null && endMins > startMins
+          ? Math.min(360, endMins - startMins)
+          : scheduleType === 'daily'
+            ? 60
+            : 90;
+
+      const startAsRecruiting = body.approvalStatus === 'recruiting' || body.startAsRecruiting === true;
+      const minStudentsToLaunch = Math.max(1, Math.min(maxStudents, Number(body.minStudentsToLaunch) || 4));
       const groupId = crypto.randomUUID();
       const payload: Record<string, any> = {
         group_id: groupId,
@@ -3658,13 +3807,18 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         schedule_type: scheduleType,
         lesson_start_time: lessonStartTime,
         lesson_end_time: lessonEndTime,
-        lesson_duration_min: scheduleType === 'daily' ? 60 : 90,
+        lesson_duration_min: computedDuration,
         room_number: roomNumber,
         monthly_price_som: numVal(body.monthlyPriceSom, 550000),
         max_students: maxStudents,
         max_capacity: maxStudents,
+        min_students_to_launch: minStudentsToLaunch,
+        approval_status: startAsRecruiting ? 'recruiting' : 'active',
+        approved_by_user_id: strVal(actor.uuid) || null,
+        approved_at: new Date().toISOString(),
+        launched_at: startAsRecruiting ? null : new Date().toISOString(),
         start_date: nullIfEmpty(body.startDate) || getTashkentTimeMeta().tashkentDateIso,
-        is_active: body.isActive !== false,
+        is_active: !startAsRecruiting && body.isActive !== false,
         is_live_now: false,
       };
 
@@ -3730,6 +3884,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch.max_students = cap;
         patch.max_capacity = cap;
       }
+      if (body.minStudentsToLaunch !== undefined) {
+        patch.min_students_to_launch = Math.max(1, Math.min(60, Number(body.minStudentsToLaunch) || 4));
+      }
       // Strict immutable start_date lock once a group already has a start_date
       if (body.startDate !== undefined) {
         const curRows = await sbOptionalGet(
@@ -3766,6 +3923,8 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       // Enforce strict teacher & room schedule conflict guard when schedule/teacher/room/active changes
       if (
         patch.main_teacher_id !== undefined ||
+        patch.support_teacher_id !== undefined ||
+        patch.third_teacher_id !== undefined ||
         patch.room_number !== undefined ||
         patch.schedule_type !== undefined ||
         patch.lesson_start_time !== undefined ||
@@ -3773,32 +3932,44 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         patch.is_active === true
       ) {
         const existingGroups = await sbOptionalGet(
-          'groups?select=group_id,group_code,main_teacher_id,schedule_type,lesson_start_time,lesson_end_time,room_number,is_active'
+          'groups?select=group_id,group_code,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_end_time,room_number,is_active,approval_status'
         );
         const current = existingGroups.find((g) => strVal(g.group_id) === groupId) || {};
+        const effStart =
+          patch.lesson_start_time !== undefined
+            ? patch.lesson_start_time
+            : strVal(current.lesson_start_time || '09:00');
+        const effEnd =
+          patch.lesson_end_time !== undefined
+            ? patch.lesson_end_time
+            : strVal(current.lesson_end_time || '10:30');
         const conflict = findScheduleOverlapConflict(
           {
             groupId,
             mainTeacherId:
               patch.main_teacher_id !== undefined ? patch.main_teacher_id : current.main_teacher_id,
+            supportTeacherId:
+              patch.support_teacher_id !== undefined ? patch.support_teacher_id : current.support_teacher_id,
+            thirdTeacherId:
+              patch.third_teacher_id !== undefined ? patch.third_teacher_id : current.third_teacher_id,
             roomNumber:
               patch.room_number !== undefined ? patch.room_number : current.room_number,
             scheduleType:
               patch.schedule_type !== undefined ? patch.schedule_type : strVal(current.schedule_type || 'odd'),
-            lessonStartTime:
-              patch.lesson_start_time !== undefined
-                ? patch.lesson_start_time
-                : strVal(current.lesson_start_time || '09:00'),
-            lessonEndTime:
-              patch.lesson_end_time !== undefined
-                ? patch.lesson_end_time
-                : strVal(current.lesson_end_time || '10:30'),
+            customDaysList: current.custom_days_list,
+            lessonStartTime: effStart,
+            lessonEndTime: effEnd,
             isActive: patch.is_active !== undefined ? patch.is_active : current.is_active !== false,
           },
           existingGroups
         );
         if (conflict) {
           return res.status(409).json({ ok: false, error: conflict.message, conflict });
+        }
+        const sM = parseTimeToMinutes(effStart);
+        const eM = parseTimeToMinutes(effEnd);
+        if (sM !== null && eM !== null && eM > sM) {
+          patch.lesson_duration_min = Math.min(360, eM - sM);
         }
       }
 
@@ -3881,6 +4052,277 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     } catch (err: any) {
       console.error('[DELETE /api/reception/groups/:id]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Guruhni o'chirishda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // 10B. GROUP PROPOSAL WORKFLOW: APPROVE -> RECRUIT -> LAUNCH (or REJECT)
+  // ============================================================================
+  app.post('/api/reception/groups/:id/approve', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const grpRows = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=*&limit=1`);
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      const currentStatus = strVal(grp.approval_status || 'active').toLowerCase();
+      if (currentStatus === 'active' && grp.is_active !== false) {
+        return res.json({ ok: true, alreadyActive: true, message: `${strVal(grp.group_code)} allaqachon faol.` });
+      }
+
+      const maxStudents = Math.max(
+        1,
+        Math.min(60, Number(body.maxStudents ?? grp.max_students ?? grp.max_capacity ?? 15) || 15)
+      );
+      const minStudentsToLaunch = Math.max(
+        1,
+        Math.min(maxStudents, Number(body.minStudentsToLaunch ?? grp.min_students_to_launch ?? 4) || 4)
+      );
+      const patch: Record<string, any> = {
+        approval_status: 'recruiting',
+        is_active: false,
+        is_live_now: false,
+        approved_by_user_id: strVal(actor.uuid) || null,
+        approved_at: new Date().toISOString(),
+        rejection_reason: '',
+        max_students: maxStudents,
+        max_capacity: maxStudents,
+        min_students_to_launch: minStudentsToLaunch,
+      };
+      if (body.roomNumber !== undefined && strVal(body.roomNumber)) patch.room_number = strVal(body.roomNumber);
+      if (body.supportTeacherId !== undefined) patch.support_teacher_id = nullIfEmpty(body.supportTeacherId);
+      if (body.thirdTeacherId !== undefined) patch.third_teacher_id = nullIfEmpty(body.thirdTeacherId);
+      if (body.monthlyPriceSom !== undefined) patch.monthly_price_som = numVal(body.monthlyPriceSom, 550000);
+      if (body.lessonStartTime !== undefined && strVal(body.lessonStartTime)) patch.lesson_start_time = strVal(body.lessonStartTime);
+      if (body.lessonEndTime !== undefined && strVal(body.lessonEndTime)) patch.lesson_end_time = strVal(body.lessonEndTime);
+      if (body.scheduleType !== undefined) patch.schedule_type = normalizeScheduleEnum(body.scheduleType);
+
+      // Verify no schedule overlap with active/recruiting/pending groups
+      const existingGroups = await sbOptionalGet(
+        'groups?select=group_id,group_code,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_end_time,room_number,is_active,approval_status'
+      );
+      const conflict = findScheduleOverlapConflict(
+        {
+          groupId,
+          mainTeacherId: grp.main_teacher_id,
+          supportTeacherId: patch.support_teacher_id !== undefined ? patch.support_teacher_id : grp.support_teacher_id,
+          thirdTeacherId: patch.third_teacher_id !== undefined ? patch.third_teacher_id : grp.third_teacher_id,
+          roomNumber: patch.room_number !== undefined ? patch.room_number : grp.room_number,
+          scheduleType: patch.schedule_type !== undefined ? patch.schedule_type : strVal(grp.schedule_type || 'odd'),
+          customDaysList: grp.custom_days_list,
+          lessonStartTime: patch.lesson_start_time || strVal(grp.lesson_start_time || '09:00'),
+          lessonEndTime: patch.lesson_end_time || strVal(grp.lesson_end_time || '10:30'),
+          isActive: true,
+        },
+        existingGroups
+      );
+      if (conflict) {
+        return res.status(409).json({ ok: false, error: conflict.message, conflict });
+      }
+
+      const upd = await sbRest('PATCH', `groups?group_id=eq.${encodeURIComponent(groupId)}`, patch, 'return=minimal');
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Guruh so'rovini tasdiqlab bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      const notifyTeacherId = firstNonEmpty(grp.requested_by_teacher_id, grp.main_teacher_id);
+      const groupCode = strVal(grp.group_code);
+      if (notifyTeacherId) {
+        await notifyUserInApp({
+          userId: notifyTeacherId,
+          groupId,
+          type: 'group_approved',
+          title: `Guruh tasdiqlandi: ${groupCode}`,
+          body: `Reception guruh so'rovingizni tasdiqladi. Endi o'quvchilar yig'ilmoqda (kamida ${minStudentsToLaunch} nafar to'lgach ishga tushiriladi).`,
+          actionUrl: '/app/timetable',
+        });
+      }
+
+      broadcastReceptionChange('groups');
+      broadcastWsEvent('data:changed', { domain: 'notifications', ts: Date.now() });
+      return res.json({
+        ok: true,
+        approvalStatus: 'recruiting',
+        message: `${groupCode} tasdiqlandi — endi o'quvchilar yig'ish bosqichiga o'tdi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/groups/:id/approve]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Guruhni tasdiqlashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/groups/:id/reject', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      const reason = firstNonEmpty(req.body?.reason, "Reception tomonidan hozircha rad etildi.").slice(0, 500);
+      const grpRows = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=*&limit=1`);
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      const upd = await sbRest(
+        'PATCH',
+        `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+        {
+          approval_status: 'rejected',
+          is_active: false,
+          is_live_now: false,
+          rejection_reason: reason,
+          approved_by_user_id: strVal(actor.uuid) || null,
+          approved_at: new Date().toISOString(),
+        },
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Guruh so'rovini rad etib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      const notifyTeacherId = firstNonEmpty(grp.requested_by_teacher_id, grp.main_teacher_id);
+      const groupCode = strVal(grp.group_code);
+      if (notifyTeacherId) {
+        await notifyUserInApp({
+          userId: notifyTeacherId,
+          groupId,
+          type: 'group_rejected',
+          title: `Guruh so'rovi rad etildi: ${groupCode}`,
+          body: reason,
+          actionUrl: '/app/timetable',
+        });
+      }
+
+      broadcastReceptionChange('groups');
+      broadcastWsEvent('data:changed', { domain: 'notifications', ts: Date.now() });
+      return res.json({
+        ok: true,
+        approvalStatus: 'rejected',
+        message: `${groupCode} so'rovi rad etildi.`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/groups/:id/reject]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "So'rovni rad etishda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/groups/:id/launch', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const groupId = strVal(req.params.id);
+      const forceLaunch = Boolean(req.body?.forceLaunch);
+      const [grpRows, enrRows] = await Promise.all([
+        sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(groupId)}&select=*&limit=1`),
+        sbOptionalGet(`group_enrollments?group_id=eq.${encodeURIComponent(groupId)}&select=student_id`),
+      ]);
+      const grp = grpRows[0];
+      if (!grp) return res.status(404).json({ ok: false, error: 'Guruh topilmadi.' });
+
+      const currentStatus = strVal(grp.approval_status || 'active').toLowerCase();
+      const groupCode = strVal(grp.group_code);
+      if (currentStatus === 'pending_approval') {
+        return res.status(400).json({
+          ok: false,
+          error: "Avval guruh so'rovini tasdiqlang, keyin o'quvchilar to'lgach ishga tushiring.",
+        });
+      }
+      if (currentStatus === 'rejected') {
+        return res.status(400).json({
+          ok: false,
+          error: "Rad etilgan guruhni to'g'ridan-to'g'ri ishga tushirib bo'lmaydi. Avval tasdiqlang.",
+        });
+      }
+
+      const studentsCount = enrRows.length;
+      const minToLaunch = Math.max(1, numVal(grp.min_students_to_launch, 4));
+      if (studentsCount === 0) {
+        return res.status(400).json({
+          ok: false,
+          error: `${groupCode} guruhida hali o'quvchilar yo'q. O'quvchilar yig'ilgach ishga tushiring.`,
+        });
+      }
+      if (studentsCount < minToLaunch && !forceLaunch) {
+        return res.status(409).json({
+          ok: false,
+          needsConfirm: true,
+          studentsCount,
+          minStudentsToLaunch: minToLaunch,
+          error: `${groupCode} guruhida hozir ${studentsCount} / ${minToLaunch} nafar o'quvchi bor — belgilangan miqdorga hali to'lmagan. Baribir ishga tushirasizmi?`,
+        });
+      }
+
+      const existingGroups = await sbOptionalGet(
+        'groups?select=group_id,group_code,main_teacher_id,support_teacher_id,third_teacher_id,schedule_type,custom_days_list,lesson_start_time,lesson_end_time,room_number,is_active,approval_status'
+      );
+      const conflict = findScheduleOverlapConflict(
+        {
+          groupId,
+          mainTeacherId: grp.main_teacher_id,
+          supportTeacherId: grp.support_teacher_id,
+          thirdTeacherId: grp.third_teacher_id,
+          roomNumber: grp.room_number,
+          scheduleType: strVal(grp.schedule_type || 'odd'),
+          customDaysList: grp.custom_days_list,
+          lessonStartTime: strVal(grp.lesson_start_time || '09:00'),
+          lessonEndTime: strVal(grp.lesson_end_time || '10:30'),
+          isActive: true,
+        },
+        existingGroups
+      );
+      if (conflict) {
+        return res.status(409).json({ ok: false, error: conflict.message, conflict });
+      }
+
+      const upd = await sbRest(
+        'PATCH',
+        `groups?group_id=eq.${encodeURIComponent(groupId)}`,
+        {
+          approval_status: 'active',
+          is_active: true,
+          launched_at: new Date().toISOString(),
+          start_date: strVal(grp.start_date) || getTashkentTimeMeta().tashkentDateIso,
+        },
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        const { httpStatus, message } = formatSupabaseError(upd, "Guruhni ishga tushirib bo'lmadi");
+        return res.status(httpStatus).json({ ok: false, error: message });
+      }
+
+      const notifyTargets = new Set<string>();
+      if (grp.main_teacher_id) notifyTargets.add(strVal(grp.main_teacher_id));
+      if (grp.support_teacher_id) notifyTargets.add(strVal(grp.support_teacher_id));
+      if (grp.requested_by_teacher_id) notifyTargets.add(strVal(grp.requested_by_teacher_id));
+      for (const tid of notifyTargets) {
+        await notifyUserInApp({
+          userId: tid,
+          groupId,
+          type: 'group_launched',
+          title: `Guruh ishga tushirildi: ${groupCode}`,
+          body: `${studentsCount} nafar o'quvchi bilan ${groupCode} guruhi rasman boshlandi va jadvalingizga qo'shildi.`,
+          actionUrl: '/app/timetable',
+        });
+      }
+
+      broadcastReceptionChange('groups');
+      broadcastReceptionChange('students');
+      broadcastWsEvent('data:changed', { domain: 'notifications', ts: Date.now() });
+      return res.json({
+        ok: true,
+        approvalStatus: 'active',
+        studentsCount,
+        message: `${groupCode} guruhi ${studentsCount} nafar o'quvchi bilan ishga tushirildi!`,
+      });
+    } catch (err: any) {
+      console.error('[POST /api/reception/groups/:id/launch]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Guruhni ishga tushirishda xatolik." });
     }
   });
 
@@ -4351,6 +4793,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           contacted: boolVal(t.contacted, false),
           contactedAt: strVal(t.contacted_at),
           contactNote: strVal(t.contact_note),
+          absenceReason: strVal(t.absence_reason || ''),
+          nextDecision: strVal(t.next_decision || ''),
+          nextTrialDate: strVal(t.next_trial_date || ''),
           status: firstNonEmpty(t.status, 'scheduled'),
           createdAt: strVal(t.created_at),
         };
@@ -4359,8 +4804,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const counts = {
         all: items.length,
         scheduled: items.filter((i) => i.status === 'scheduled').length,
-        attended: items.filter((i) => i.status === 'attended' || i.attendedTrial === true).length,
-        absent: items.filter((i) => i.status === 'absent' || i.attendedTrial === false).length,
+        attended: items.filter((i) => i.status === 'attended' || (i.attendedTrial === true && i.status !== 'enrolled' && i.status !== 'declined' && i.status !== 'thinking')).length,
+        absent: items.filter((i) => i.status === 'absent' || (i.attendedTrial === false && i.status !== 'follow_up' && i.status !== 'thinking' && i.status !== 'declined' && i.status !== 'enrolled')).length,
+        follow_up: items.filter((i) => i.status === 'follow_up').length,
+        thinking: items.filter((i) => i.status === 'thinking').length,
         not_contacted: items.filter((i) => !i.contacted && i.status !== 'enrolled' && i.status !== 'declined').length,
         enrolled: items.filter((i) => i.status === 'enrolled').length,
         declined: items.filter((i) => i.status === 'declined').length,
@@ -4368,8 +4815,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
 
       const filtered = items.filter((item) => {
         if (filter === 'scheduled' && item.status !== 'scheduled') return false;
-        if (filter === 'attended' && !(item.status === 'attended' || item.attendedTrial === true)) return false;
-        if (filter === 'absent' && !(item.status === 'absent' || item.attendedTrial === false)) return false;
+        if (filter === 'attended' && !(item.status === 'attended' || (item.attendedTrial === true && item.status !== 'enrolled' && item.status !== 'declined' && item.status !== 'thinking'))) return false;
+        if (filter === 'absent' && !(item.status === 'absent' || (item.attendedTrial === false && item.status !== 'follow_up' && item.status !== 'thinking' && item.status !== 'declined' && item.status !== 'enrolled'))) return false;
+        if (filter === 'follow_up' && item.status !== 'follow_up') return false;
+        if (filter === 'thinking' && item.status !== 'thinking') return false;
         if (filter === 'not_contacted' && (item.contacted || item.status === 'enrolled' || item.status === 'declined')) return false;
         if (filter === 'enrolled' && item.status !== 'enrolled') return false;
         if (filter === 'declined' && item.status !== 'declined') return false;
@@ -4497,9 +4946,37 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         if (patch.contacted) patch.contacted_at = new Date().toISOString();
       }
       if (body.contactNote !== undefined) patch.contact_note = strVal(body.contactNote);
+      if (body.absenceReason !== undefined) patch.absence_reason = strVal(body.absenceReason);
+      if (body.nextDecision !== undefined) {
+        const nd = strVal(body.nextDecision).toLowerCase();
+        patch.next_decision = nd;
+        if (nd === 'reschedule' || nd === 'follow_up') {
+          patch.status = 'follow_up';
+          patch.contacted = true;
+          patch.contacted_at = new Date().toISOString();
+          patch.attended_next_lesson = true;
+        } else if (nd === 'thinking') {
+          patch.status = 'thinking';
+          patch.contacted = true;
+          patch.contacted_at = new Date().toISOString();
+          patch.attended_next_lesson = null;
+        } else if (nd === 'decline' || nd === 'declined') {
+          patch.status = 'declined';
+          patch.contacted = true;
+          patch.contacted_at = new Date().toISOString();
+          patch.attended_next_lesson = false;
+        }
+      }
+      if (body.nextTrialDate !== undefined) {
+        const ndt = strVal(body.nextTrialDate).trim();
+        patch.next_trial_date = /^\d{4}-\d{2}-\d{2}$/.test(ndt) ? ndt : null;
+        if (patch.next_trial_date && body.trialDate === undefined) {
+          patch.trial_date = patch.next_trial_date;
+        }
+      }
       if (body.status !== undefined) {
         const st = strVal(body.status).toLowerCase();
-        if (['scheduled', 'attended', 'absent', 'follow_up', 'enrolled', 'declined'].includes(st)) {
+        if (['scheduled', 'attended', 'absent', 'follow_up', 'thinking', 'enrolled', 'declined'].includes(st)) {
           patch.status = st;
         }
       }
@@ -4741,9 +5218,9 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const monthPayments = payments.filter((p) => {
         const st = strVal(p.payment_status).toLowerCase();
         if (st === 'refunded' || st === 'pending' || st === 'rejected') return false;
-        const bm = strVal(p.billing_month);
-        const pa = firstNonEmpty(p.paid_at, p.created_at);
-        return bm === month || pa.startsWith(month);
+        const bm = strVal(p.billing_month).slice(0, 7);
+        const pa = firstNonEmpty(p.paid_at, p.created_at).slice(0, 7);
+        return bm === month || pa === month;
       });
 
       const collectedTotalUzs = monthPayments.reduce(
@@ -4754,18 +5231,22 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       let expectedTotalUzs = 0;
       let totalDebtUzs = 0;
 
-      const paidByStudentMonth = new Map<string, number>();
-      const lastPaidByStudent = new Map<string, string>();
+      const paidByStudentGroupMonth = new Map<string, number>();
+      const lastPaidByStudentGroup = new Map<string, string>();
       for (const p of monthPayments) {
         const sid = strVal(p.student_id);
-        paidByStudentMonth.set(sid, (paidByStudentMonth.get(sid) || 0) + Math.max(0, numVal(p.paid_amount_som, 0)));
-        if (!lastPaidByStudent.has(sid)) {
-          lastPaidByStudent.set(sid, firstNonEmpty(p.paid_at, p.created_at));
+        const gid = strVal(p.group_id);
+        const key = `${sid}:${gid}`;
+        paidByStudentGroupMonth.set(key, (paidByStudentGroupMonth.get(key) || 0) + Math.max(0, numVal(p.paid_amount_som, 0)));
+        if (!lastPaidByStudentGroup.has(key)) {
+          lastPaidByStudentGroup.set(key, firstNonEmpty(p.paid_at, p.created_at));
         }
       }
 
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
       const paidStudents: any[] = [];
       const debtorStudents: any[] = [];
+      const blackListStudents: any[] = [];
       const redListStudents: any[] = [];
 
       for (const enr of enrollments) {
@@ -4778,36 +5259,57 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const parent = parentByStudent.get(sid) || {};
         const monthlyPrice = Math.max(0, numVal(grp?.monthly_price_som, 0));
         const debt = Math.max(0, numVal(enr.debt_amount_som, 0));
-        const paidInMonth = paidByStudentMonth.get(sid) || 0;
+        const sgKey = `${sid}:${gid}`;
+        const paidInMonth = paidByStudentGroupMonth.get(sgKey) || 0;
         const isRedList = boolVal(enr.is_red_list, false);
+        const rawPayStatus = strVal(enr.payment_status).toLowerCase();
+        const paidUntilStr = strVal(enr.paid_until_date || '').slice(0, 10);
+        const isExpiredPaidUntil =
+          /^\d{4}-\d{2}-\d{2}$/.test(paidUntilStr) && paidUntilStr < todayIso;
+        const isUnpaid =
+          debt > 0 ||
+          rawPayStatus === 'overdue_locked' ||
+          rawPayStatus === 'debtor' ||
+          (isExpiredPaidUntil && paidInMonth <= 0) ||
+          (paidInMonth <= 0 && rawPayStatus !== 'paid' && rawPayStatus !== 'trial_grace_3d');
+        const effectiveDebt =
+          debt > 0 ? debt : isUnpaid && monthlyPrice > paidInMonth ? Math.max(0, monthlyPrice - paidInMonth) : 0;
+        const hasTelegramBot = Boolean(strVal(parent.parent_telegram_chat_id));
 
         expectedTotalUzs += monthlyPrice;
-        totalDebtUzs += debt;
+        totalDebtUzs += effectiveDebt;
 
         const row = {
+          enrollmentId: strVal(enr.enrollment_id),
           studentId: sid,
           displayCode: strVal(stu.display_code || ''),
           fullName: cleanName(stu.full_name, "O'quvchi"),
           phone: strVal(stu.phone).startsWith('no-phone:') ? '' : strVal(stu.phone),
           parentName: firstNonEmpty(parent.father_name, parent.mother_name),
           parentPhone: firstNonEmpty(parent.father_phone, parent.mother_phone),
+          hasTelegramBot,
           groupId: gid,
           groupCode: strVal(grp?.group_code || 'Guruhsiz'),
           teacherId: strVal(grp?.main_teacher_id || ''),
           teacherName: cleanName(teacher?.full_name, '—'),
           monthlyPriceUzs: monthlyPrice,
           paidThisMonthUzs: paidInMonth,
-          debtAmountUzs: debt,
-          paymentStatus: strVal(enr.payment_status || (debt > 0 ? 'debtor' : 'paid')),
-          paidUntilDate: strVal(enr.paid_until_date || ''),
-          lastPaidAt: lastPaidByStudent.get(sid) || '',
+          debtAmountUzs: effectiveDebt,
+          paymentStatus: isUnpaid ? 'overdue_locked' : rawPayStatus || 'paid',
+          paidUntilDate: paidUntilStr,
+          lastPaidAt: lastPaidByStudentGroup.get(sgKey) || '',
           isRedList,
           redListReason: strVal(enr.red_list_reason || ''),
+          isBlackList: isUnpaid,
         };
 
         if (isRedList) redListStudents.push(row);
-        if (debt > 0 || row.paymentStatus === 'debtor') debtorStudents.push(row);
-        else if (paidInMonth > 0 || row.paymentStatus === 'paid') paidStudents.push(row);
+        if (isUnpaid) {
+          debtorStudents.push(row);
+          blackListStudents.push(row);
+        } else {
+          paidStudents.push(row);
+        }
       }
 
       const teachers = users.filter((u) => {
@@ -4885,11 +5387,13 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           totalTeacherPayrollUzs,
           paidCount: paidStudents.length,
           debtorCount: debtorStudents.length,
+          blackListCount: blackListStudents.length,
           redListCount: redListStudents.length,
         },
         teacherPayroll,
         paidStudents,
         debtorStudents,
+        blackListStudents,
         redListStudents,
         recentPayments,
       });
@@ -4908,7 +5412,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const studentId = strVal(body.studentId);
       const amountUzs = Math.round(Number(body.amountUzs ?? body.amount ?? 0));
       const method = firstNonEmpty(body.method, 'cash');
-      const billingMonth = firstNonEmpty(body.billingMonth, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
+      const rawBillingMonth = firstNonEmpty(body.billingMonth, todayIso.slice(0, 7));
+      const billingMonthYm = /^\d{4}-\d{2}/.test(rawBillingMonth) ? rawBillingMonth.slice(0, 7) : todayIso.slice(0, 7);
+      const billingMonthDate = `${billingMonthYm}-01`;
       const note = strVal(body.note);
 
       if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchini tanlang." });
@@ -4917,35 +5424,55 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       const enrs = await sbOptionalGet(
-        `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*&limit=5`
+        `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*&limit=10`
       );
       const targetEnr =
         enrs.find((e) => strVal(e.group_id) === strVal(body.groupId)) || enrs[0] || null;
-      const groupId = firstNonEmpty(body.groupId, targetEnr?.group_id);
-      let teacherId = '';
-      let expectedAmount = amountUzs;
-      if (groupId) {
-        const grpRows = await sbOptionalGet(
-          `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,main_teacher_id,monthly_price_som&limit=1`
-        );
-        if (grpRows[0]) {
-          teacherId = strVal(grpRows[0].main_teacher_id);
-          expectedAmount = Math.max(amountUzs, numVal(grpRows[0].monthly_price_som, amountUzs));
-        }
+      if (!targetEnr || !strVal(targetEnr.enrollment_id) || !strVal(targetEnr.group_id)) {
+        return res.status(400).json({ ok: false, error: "O'quvchi hali faol guruhga biriktirilmagan. Avval guruhga qo'shing." });
       }
+
+      const groupId = strVal(targetEnr.group_id);
+      const enrollmentId = strVal(targetEnr.enrollment_id);
+      let teacherId = '';
+      let branchId = '';
+      let expectedAmount = amountUzs;
+      const grpRows = await sbOptionalGet(
+        `groups?group_id=eq.${encodeURIComponent(groupId)}&select=group_id,branch_id,main_teacher_id,monthly_price_som,teacher_share_pct&limit=1`
+      );
+      const grp = grpRows[0] || null;
+      if (grp) {
+        teacherId = strVal(grp.main_teacher_id);
+        branchId = strVal(grp.branch_id);
+        expectedAmount = Math.max(amountUzs, numVal(grp.monthly_price_som, amountUzs));
+      }
+
+      const monthsCovered = Math.max(1, Math.min(24, Number(body.monthsCovered || 1) || 1));
+      const baseTs = Math.max(
+        Date.now(),
+        targetEnr.paid_until_date ? Date.parse(`${String(targetEnr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
+      );
+      const nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
       const paymentId = crypto.randomUUID();
       const payPayload: Record<string, any> = {
         payment_id: paymentId,
         student_id: studentId,
-        group_id: nullIfEmpty(groupId),
+        group_id: groupId,
+        enrollment_id: enrollmentId,
         teacher_id: nullIfEmpty(teacherId),
+        branch_id: nullIfEmpty(branchId),
         paid_amount_som: amountUzs,
         expected_amount_som: expectedAmount,
+        discount_pct: expectedAmount > amountUzs ? Math.round(((expectedAmount - amountUzs) / expectedAmount) * 100) : 0,
         payment_method: method,
         payment_status: 'paid',
-        billing_month: billingMonth,
+        billing_month: billingMonthDate,
+        coverage_start_date: todayIso,
+        coverage_end_date: nextPaidUntil,
         receipt_note: note,
+        recorded_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+        recorded_by_role: strVal(actor.dbRole || actor.role || 'reception'),
         paid_at: new Date().toISOString(),
       };
 
@@ -4955,32 +5482,28 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return res.status(httpStatus).json({ ok: false, error: message });
       }
 
-      if (targetEnr) {
-        const monthsCovered = Math.max(1, Math.min(24, Number(body.monthsCovered || 1) || 1));
-        const prevDebt = Math.max(0, numVal(targetEnr.debt_amount_som, 0));
-        const nextDebt = Math.max(0, prevDebt - amountUzs);
-        const baseTs = Math.max(
-          Date.now(),
-          targetEnr.paid_until_date ? Date.parse(`${String(targetEnr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
-        );
-        const nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-        await sbRest(
-          'PATCH',
-          `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&group_id=eq.${encodeURIComponent(strVal(targetEnr.group_id))}`,
-          {
-            debt_amount_som: nextDebt,
-            payment_status: nextDebt > 0 ? 'debtor' : 'paid',
-            paid_until_date: nextPaidUntil,
-            last_payment_date: getTashkentTimeMeta().tashkentDateIso,
-          },
-          'return=minimal'
-        ).catch(() => {});
+      const prevDebt = Math.max(0, numVal(targetEnr.debt_amount_som, 0));
+      const nextDebt = Math.max(0, prevDebt - amountUzs);
+      const updEnr = await sbRest(
+        'PATCH',
+        `group_enrollments?enrollment_id=eq.${encodeURIComponent(enrollmentId)}`,
+        {
+          debt_amount_som: nextDebt,
+          payment_status: nextDebt > 0 ? 'overdue_locked' : 'paid',
+          paid_until_date: nextPaidUntil,
+          last_payment_date: todayIso,
+        },
+        'return=minimal'
+      );
+      if (!updEnr.ok) {
+        console.error('[POST /api/reception/finance/payments] enrollment PATCH failed:', updEnr.status, updEnr.errorText);
       }
 
       broadcastReceptionChange('finance');
       return res.json({
         ok: true,
         paymentId,
+        paidUntilDate: nextPaidUntil,
         message: `${amountUzs.toLocaleString('uz-UZ')} so'm to'lov qabul qilindi.`,
       });
     } catch (err: any) {
@@ -5137,55 +5660,65 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       }
 
       if (decision === 'approved' && receipt.student_id && amountUzs > 0) {
+        const todayIso = getTashkentTimeMeta().tashkentDateIso;
+        const rawBm = firstNonEmpty(receipt.billing_month, todayIso.slice(0, 7));
+        const billingMonthDate = `${/^\d{4}-\d{2}/.test(rawBm) ? rawBm.slice(0, 7) : todayIso.slice(0, 7)}-01`;
+        const enrRows = await sbOptionalGet(
+          `group_enrollments?student_id=eq.${encodeURIComponent(strVal(receipt.student_id))}${receipt.group_id ? `&group_id=eq.${encodeURIComponent(strVal(receipt.group_id))}` : ''}&limit=1`
+        );
+        const enr = enrRows[0];
+        if (!enr || !strVal(enr.enrollment_id) || !strVal(enr.group_id)) {
+          return res.status(400).json({ ok: false, error: "O'quvchining faol guruhi topilmadi. Avval guruhga biriktiring." });
+        }
+        const baseTs = Math.max(
+          Date.now(),
+          enr.paid_until_date ? Date.parse(`${String(enr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
+        );
+        nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
         linkedPaymentId = crypto.randomUUID();
-        const billingMonth = firstNonEmpty(receipt.billing_month, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
         const payIns = await sbRest(
           'POST',
           'student_tuition_payments',
           {
             payment_id: linkedPaymentId,
             student_id: strVal(receipt.student_id),
-            group_id: nullIfEmpty(receipt.group_id),
+            group_id: strVal(enr.group_id),
+            enrollment_id: strVal(enr.enrollment_id),
             teacher_id: nullIfEmpty(receipt.teacher_id),
-            billing_month: billingMonth,
+            billing_month: billingMonthDate,
             expected_amount_som: amountUzs,
+            discount_pct: 0,
             paid_amount_som: amountUzs,
             payment_method: 'card',
             payment_status: 'paid',
+            coverage_start_date: todayIso,
+            coverage_end_date: nextPaidUntil,
             receipt_note: `TG chek tasdiqlandi (${monthsCovered} oy)${reviewNote ? ` • ${reviewNote}` : ''}`,
             recorded_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+            recorded_by_role: strVal(actor.dbRole || actor.role || 'reception'),
             paid_at: new Date().toISOString(),
           },
           'return=minimal'
         );
         if (!payIns.ok) {
-          return res.status(500).json({ ok: false, error: "To'lovni bazaga yozib bo'lmadi." });
+          const { message } = formatSupabaseError(payIns, "To'lovni bazaga yozib bo'lmadi");
+          return res.status(500).json({ ok: false, error: message });
         }
 
-        const enrRows = await sbOptionalGet(
-          `group_enrollments?student_id=eq.${encodeURIComponent(strVal(receipt.student_id))}${receipt.group_id ? `&group_id=eq.${encodeURIComponent(strVal(receipt.group_id))}` : ''}&limit=1`
+        const prevDebt = Math.max(0, numVal(enr.debt_amount_som, 0));
+        const nextDebt = Math.max(0, prevDebt - amountUzs);
+        await sbRest(
+          'PATCH',
+          `group_enrollments?enrollment_id=eq.${encodeURIComponent(strVal(enr.enrollment_id))}`,
+          {
+            debt_amount_som: nextDebt,
+            payment_status: nextDebt > 0 ? 'overdue_locked' : 'paid',
+            paid_until_date: nextPaidUntil,
+            last_payment_date: todayIso,
+          },
+          'return=minimal'
         );
-        const enr = enrRows[0];
-        if (enr) {
-          const prevDebt = Math.max(0, numVal(enr.debt_amount_som, 0));
-          const nextDebt = Math.max(0, prevDebt - amountUzs);
-          const baseTs = Math.max(
-            Date.now(),
-            enr.paid_until_date ? Date.parse(`${String(enr.paid_until_date).slice(0, 10)}T00:00:00Z`) || 0 : 0
-          );
-          nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-          await sbRest(
-            'PATCH',
-            `group_enrollments?enrollment_id=eq.${encodeURIComponent(strVal(enr.enrollment_id))}`,
-            {
-              debt_amount_som: nextDebt,
-              payment_status: nextDebt > 0 ? 'debtor' : 'paid',
-              paid_until_date: nextPaidUntil,
-              last_payment_date: getTashkentTimeMeta().tashkentDateIso,
-            },
-            'return=minimal'
-          ).catch(() => {});
-        }
       }
 
       await sbRest(
@@ -5574,12 +6107,33 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const reason = firstNonEmpty(body.reason, deltaCoins > 0 ? 'Darsda faollik uchun' : "Sovg'aga almashtirildi");
       const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
       const month = /^\d{4}-\d{2}$/.test(strVal(body.month)) ? strVal(body.month) : defaultMonth;
-      const teacherId = firstNonEmpty(body.teacherId, actor.uuid);
+      const teacherId =
+        actorRole === 'main_teacher' || actorRole === 'support_teacher'
+          ? strVal(actor.uuid)
+          : firstNonEmpty(body.teacherId, actor.uuid);
       const groupId = strVal(body.groupId);
 
       if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchini tanlang." });
       if (!Number.isFinite(deltaCoins) || deltaCoins === 0 || Math.abs(deltaCoins) > 5000) {
         return res.status(400).json({ ok: false, error: "Tanga miqdorini to'g'ri kiriting." });
+      }
+
+      // Enforce teacher monthly coin budget allocation when awarding positive coins
+      if (deltaCoins > 0 && teacherId) {
+        const [ovRows, spentRows] = await Promise.all([
+          sbOptionalGet(`teacher_coin_allocations?budget_month=eq.${encodeURIComponent(month)}&teacher_id=eq.${encodeURIComponent(teacherId)}&is_manual_override=eq.true&select=allocated_coins&limit=1`),
+          sbOptionalGet(`student_coin_ledger?budget_month=eq.${encodeURIComponent(month)}&teacher_id=eq.${encodeURIComponent(teacherId)}&select=delta_coins`),
+        ]);
+        const cap = ovRows[0] ? numVal(ovRows[0].allocated_coins, 0) : null;
+        if (cap !== null) {
+          const spent = spentRows.reduce((s, r) => s + Math.max(0, numVal(r.delta_coins, 0)), 0);
+          if (spent + deltaCoins > cap) {
+            return res.status(400).json({
+              ok: false,
+              error: `Ustozning oylik tanga limiti yetarli emas (qoldiq: ${Math.max(0, cap - spent)} tanga). Avval limitni oshiring.`,
+            });
+          }
+        }
       }
 
       const entryId = crypto.randomUUID();
@@ -5612,16 +6166,16 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       });
 
       broadcastReceptionChange('coins');
-      // Keep canonical coins_ledger + users.total_coins in sync with Reception student_coin_ledger
+      // Keep canonical coins_ledger + users.total_coins in sync (using real PK ledger_id & awarded_by_teacher_id)
       try {
         await sbRest(
           'POST',
           'coins_ledger',
           {
-            entry_id: crypto.randomUUID(),
+            ledger_id: crypto.randomUUID(),
             student_id: studentId,
             group_id: nullIfEmpty(groupId),
-            teacher_id: nullIfEmpty(teacherId),
+            awarded_by_teacher_id: nullIfEmpty(teacherId),
             delta_coins: deltaCoins,
             reason_text: reason,
           },
@@ -6164,6 +6718,1093 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       return res.json({ ok: true, message: "So'rov holati yangilandi." });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || "Yangilashda xatolik." });
+    }
+  });
+
+  // ============================================================================
+  // DIRECTOR MONTHLY REPORTS & REVENUE (GET /api/reception/reports/monthly)
+  // ============================================================================
+  app.get('/api/reception/reports/monthly', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const rawMonth = strVal(req.query.month || defaultMonth);
+      const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
+      const monthsWindow = Math.max(3, Math.min(12, Number(req.query.months || 6) || 6));
+
+      const [payments, enrollments, groups, users, leads, trials, payoutTransfers] = await Promise.all([
+        sbOptionalGet('student_tuition_payments?select=payment_id,student_id,group_id,teacher_id,billing_month,paid_amount_som,payment_method,payment_status,paid_at,created_at&order=paid_at.desc&limit=5000'),
+        sbOptionalGet('group_enrollments?select=enrollment_id,student_id,group_id,payment_status,debt_amount_som,paid_until_date,is_red_list,enrolled_at,left_at'),
+        sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,monthly_price_som,is_active'),
+        sbOptionalGet('users?select=user_id,full_name,display_code,role,is_active,base_salary_share_pct'),
+        sbOptionalGet('leads?select=id,stage,source,created_at&limit=5000'),
+        sbOptionalGet('trial_lessons?select=id,status,attended_trial,trial_date,created_at&limit=2000'),
+        sbOptionalGet('teacher_payout_transfers?select=teacher_id,amount_uzs,budget_month,created_at&limit=2000'),
+      ]);
+
+      const validPayments = payments.filter((p) => {
+        const st = strVal(p.payment_status).toLowerCase();
+        return st !== 'refunded' && st !== 'pending' && st !== 'rejected';
+      });
+      const monthOfPayment = (p: any) =>
+        firstNonEmpty(strVal(p.billing_month).slice(0, 7), firstNonEmpty(p.paid_at, p.created_at).slice(0, 7));
+
+      // Build N-month trend series ending at `month`
+      const [y0, m0] = month.split('-').map(Number);
+      const trend: any[] = [];
+      for (let i = monthsWindow - 1; i >= 0; i--) {
+        const dt = new Date(Date.UTC(y0, m0 - 1 - i, 1));
+        const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+        const mPays = validPayments.filter((p) => monthOfPayment(p) === ym);
+        const rev = mPays.reduce((s, p) => s + Math.max(0, numVal(p.paid_amount_som, 0)), 0);
+        const mLeads = leads.filter((l) => strVal(l.created_at).slice(0, 7) === ym).length;
+        const mTrials = trials.filter((t) => firstNonEmpty(t.trial_date, t.created_at).slice(0, 7) === ym).length;
+        const mPayouts = payoutTransfers
+          .filter((tr) => firstNonEmpty(strVal(tr.budget_month).slice(0, 7), strVal(tr.created_at).slice(0, 7)) === ym)
+          .reduce((s, tr) => s + Math.max(0, numVal(tr.amount_uzs, 0)), 0);
+        trend.push({
+          month: ym,
+          collectedUzs: rev,
+          paymentsCount: mPays.length,
+          teacherPayoutsUzs: mPayouts,
+          netCashUzs: rev - mPayouts,
+          newLeadsCount: mLeads,
+          trialsCount: mTrials,
+        });
+      }
+
+      const curPayments = validPayments.filter((p) => monthOfPayment(p) === month);
+      const byMethodMap = new Map<string, { method: string; amountUzs: number; count: number }>();
+      const byGroupMap = new Map<string, { groupId: string; groupCode: string; expectedUzs: number; collectedUzs: number; debtUzs: number; studentsCount: number; paidCount: number; unpaidCount: number }>();
+      const groupById = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      const activeUserIds = new Set(users.filter((u) => u.is_active !== false).map((u) => strVal(u.user_id)));
+
+      for (const p of curPayments) {
+        const meth = firstNonEmpty(p.payment_method, 'cash').toLowerCase();
+        const prev = byMethodMap.get(meth) || { method: meth, amountUzs: 0, count: 0 };
+        prev.amountUzs += Math.max(0, numVal(p.paid_amount_som, 0));
+        prev.count += 1;
+        byMethodMap.set(meth, prev);
+      }
+
+      const paidBySG = new Map<string, number>();
+      for (const p of curPayments) {
+        const key = `${strVal(p.student_id)}:${strVal(p.group_id)}`;
+        paidBySG.set(key, (paidBySG.get(key) || 0) + Math.max(0, numVal(p.paid_amount_som, 0)));
+      }
+
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
+      let expectedTotalUzs = 0;
+      let totalDebtUzs = 0;
+      let paidCount = 0;
+      let unpaidCount = 0;
+      let redListCount = 0;
+
+      for (const enr of enrollments) {
+        const sid = strVal(enr.student_id);
+        if (!activeUserIds.has(sid)) continue;
+        const gid = strVal(enr.group_id);
+        const grp = groupById.get(gid);
+        const monthlyPrice = Math.max(0, numVal(grp?.monthly_price_som, 0));
+        const paidInM = paidBySG.get(`${sid}:${gid}`) || 0;
+        const debtRaw = Math.max(0, numVal(enr.debt_amount_som, 0));
+        const paidUntil = strVal(enr.paid_until_date).slice(0, 10);
+        const isUnpaid = debtRaw > 0 || strVal(enr.payment_status) === 'overdue_locked' || (/^\d{4}-\d{2}-\d{2}$/.test(paidUntil) && paidUntil < todayIso && paidInM <= 0) || (paidInM <= 0 && strVal(enr.payment_status) !== 'paid' && strVal(enr.payment_status) !== 'trial_grace_3d');
+        const effDebt = debtRaw > 0 ? debtRaw : isUnpaid && monthlyPrice > paidInM ? monthlyPrice - paidInM : 0;
+
+        expectedTotalUzs += monthlyPrice;
+        totalDebtUzs += effDebt;
+        if (isUnpaid) unpaidCount += 1;
+        else paidCount += 1;
+        if (boolVal(enr.is_red_list, false)) redListCount += 1;
+
+        const gRow = byGroupMap.get(gid) || {
+          groupId: gid,
+          groupCode: strVal(grp?.group_code || 'Guruhsiz'),
+          expectedUzs: 0,
+          collectedUzs: 0,
+          debtUzs: 0,
+          studentsCount: 0,
+          paidCount: 0,
+          unpaidCount: 0,
+        };
+        gRow.expectedUzs += monthlyPrice;
+        gRow.collectedUzs += paidInM;
+        gRow.debtUzs += effDebt;
+        gRow.studentsCount += 1;
+        if (isUnpaid) gRow.unpaidCount += 1;
+        else gRow.paidCount += 1;
+        byGroupMap.set(gid, gRow);
+      }
+
+      const collectedTotalUzs = curPayments.reduce((s, p) => s + Math.max(0, numVal(p.paid_amount_som, 0)), 0);
+      const teacherPayoutsMonthUzs = payoutTransfers
+        .filter((tr) => firstNonEmpty(strVal(tr.budget_month).slice(0, 7), strVal(tr.created_at).slice(0, 7)) === month)
+        .reduce((s, tr) => s + Math.max(0, numVal(tr.amount_uzs, 0)), 0);
+
+      const monthLeads = leads.filter((l) => strVal(l.created_at).slice(0, 7) === month);
+      const monthTrials = trials.filter((t) => firstNonEmpty(t.trial_date, t.created_at).slice(0, 7) === month);
+      const convertedLeads = monthLeads.filter((l) => strVal(l.stage) === 'enrolled').length;
+      const enrolledTrials = monthTrials.filter((t) => strVal(t.status) === 'enrolled').length;
+
+      return res.json({
+        ok: true,
+        month,
+        summary: {
+          collectedTotalUzs,
+          expectedTotalUzs,
+          totalDebtUzs,
+          teacherPayoutsMonthUzs,
+          netCashUzs: collectedTotalUzs - teacherPayoutsMonthUzs,
+          collectionRatePct: expectedTotalUzs > 0 ? Math.min(100, Math.round((collectedTotalUzs / expectedTotalUzs) * 100)) : 0,
+          activeStudentsCount: users.filter((u) => strVal(u.role) === 'student' && u.is_active !== false).length,
+          activeGroupsCount: groups.filter((g) => g.is_active !== false).length,
+          paidCount,
+          unpaidCount,
+          redListCount,
+          newLeadsCount: monthLeads.length,
+          convertedLeadsCount: convertedLeads,
+          trialsCount: monthTrials.length,
+          enrolledTrialsCount: enrolledTrials,
+        },
+        trend,
+        byMethod: Array.from(byMethodMap.values()).sort((a, b) => b.amountUzs - a.amountUzs),
+        byGroup: Array.from(byGroupMap.values()).sort((a, b) => b.collectedUzs - a.collectedUzs),
+      });
+    } catch (err: any) {
+      console.error('[GET /api/reception/reports/monthly]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Oylik hisobotni yuklab bo'lmadi." });
+    }
+  });
+
+  // ============================================================================
+  // SEND PAYMENT REMINDERS TO UNPAID PARENTS VIA TELEGRAM BOT
+  // ============================================================================
+  app.post('/api/reception/finance/remind-unpaid', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const targetStudentIds = Array.isArray(body.studentIds)
+        ? body.studentIds.map((x: any) => strVal(x)).filter(Boolean)
+        : strVal(body.studentId)
+          ? [strVal(body.studentId)]
+          : [];
+      const customNote = strVal(body.message).trim();
+      const month = firstNonEmpty(body.month, getTashkentTimeMeta().tashkentDateIso.slice(0, 7));
+
+      const [tgChannels, contacts, users, enrollments, groups, paySettings] = await Promise.all([
+        sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id,access_token,branch_name&order=updated_at.desc&limit=1'),
+        sbOptionalGet('student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone,parent_telegram_chat_id'),
+        sbOptionalGet('users?select=user_id,full_name,is_active'),
+        sbOptionalGet('group_enrollments?select=student_id,group_id,debt_amount_som,payment_status,paid_until_date'),
+        sbOptionalGet('groups?select=group_id,group_code,monthly_price_som'),
+        sbOptionalGet('center_payment_settings?id=eq.default&limit=1'),
+      ]);
+
+      const botToken = strVal(tgChannels[0]?.access_token);
+      if (!botToken) {
+        return res.status(400).json({
+          ok: false,
+          error: "Telegram bot ulanmagan. Avval Kanallar bo'limida bot tokenini saqlang.",
+        });
+      }
+
+      const contactByStu = new Map(contacts.map((c) => [strVal(c.student_id), c]));
+      const userById = new Map(users.map((u) => [strVal(u.user_id), u]));
+      const groupById = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      const card = paySettings[0] || {};
+      const todayIso = getTashkentTimeMeta().tashkentDateIso;
+
+      const candidateEnrs = targetStudentIds.length > 0
+        ? enrollments.filter((e) => targetStudentIds.includes(strVal(e.student_id)))
+        : enrollments.filter((e) => {
+            const debt = numVal(e.debt_amount_som, 0);
+            const pu = strVal(e.paid_until_date).slice(0, 10);
+            return debt > 0 || strVal(e.payment_status) === 'overdue_locked' || (/^\d{4}-\d{2}-\d{2}$/.test(pu) && pu < todayIso);
+          });
+
+      if (candidateEnrs.length === 0) {
+        return res.json({
+          ok: true,
+          sentCount: 0,
+          skippedNoBotCount: 0,
+          message: "Hozircha qarzdor yoki to'lov muddati o'tgan o'quvchi topilmadi.",
+        });
+      }
+
+      const botSessionsAll = await sbOptionalGet('telegram_bot_sessions?select=chat_id,linked_student_ids,active_student_id');
+      const fallbackChatByStu = new Map<string, string>();
+      for (const bs of botSessionsAll) {
+        const cid = strVal(bs.chat_id);
+        if (!cid) continue;
+        if (bs.active_student_id && !fallbackChatByStu.has(strVal(bs.active_student_id))) {
+          fallbackChatByStu.set(strVal(bs.active_student_id), cid);
+        }
+        for (const sid of Array.isArray(bs.linked_student_ids) ? bs.linked_student_ids : []) {
+          if (sid && !fallbackChatByStu.has(strVal(sid))) fallbackChatByStu.set(strVal(sid), cid);
+        }
+      }
+
+      let sentCount = 0;
+      let skippedNoBotCount = 0;
+      const seenStu = new Set<string>();
+      for (const enr of candidateEnrs) {
+        const sid = strVal(enr.student_id);
+        if (!sid || seenStu.has(sid)) continue;
+        seenStu.add(sid);
+        const c = contactByStu.get(sid);
+        const chatId = firstNonEmpty(c?.parent_telegram_chat_id, fallbackChatByStu.get(sid));
+        if (!chatId) {
+          skippedNoBotCount += 1;
+          continue;
+        }
+        const stu = userById.get(sid);
+        const grp = groupById.get(strVal(enr.group_id));
+        const stuName = cleanName(stu?.full_name, "O'quvchi");
+        const dueAmt = Math.max(numVal(enr.debt_amount_som, 0), numVal(grp?.monthly_price_som, 0));
+        const msgText =
+          customNote ||
+          [
+            `Assalomu alaykum! ${stuName} (${strVal(grp?.group_code || 'Guruh')}) bo'yicha ${month} oyi to'lovi eslatmasi.`,
+            dueAmt > 0 ? `💰 Summa: ${dueAmt.toLocaleString('uz-UZ')} so'm` : '',
+            strVal(card.card_number) ? `💳 Karta: ${strVal(card.card_number)}${strVal(card.card_holder) ? ` (${strVal(card.card_holder)})` : ''}` : '',
+            `Savolingiz bo'lsa shu xabarga javob yozishingiz mumkin — Reception darhol ko'radi.`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+
+        const sendRes = await sendTelegramBotMessage({ botToken, chatId, text: msgText });
+        if (sendRes.ok) {
+          sentCount += 1;
+          await sbRest(
+            'POST',
+            'parent_telegram_messages',
+            {
+              id: crypto.randomUUID(),
+              chat_id: chatId,
+              student_id: sid,
+              group_id: nullIfEmpty(enr.group_id),
+              channel_id: nullIfEmpty(tgChannels[0]?.id),
+              branch_name: strVal(tgChannels[0]?.branch_name || ''),
+              parent_name: firstNonEmpty(c?.father_name, c?.mother_name, 'Ota-ona'),
+              parent_phone: firstNonEmpty(c?.father_phone, c?.mother_phone),
+              direction: 'outbound',
+              message_type: 'payment_reminder',
+              message_text: msgText,
+              sent_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+              is_read: true,
+            },
+            'return=minimal'
+          ).catch(() => {});
+        }
+      }
+
+      broadcastDataChanged('tickets', { action: 'payment_reminders_sent', sentCount });
+      return res.json({
+        ok: true,
+        sentCount,
+        skippedNoBotCount,
+        message:
+          sentCount > 0
+            ? `${sentCount} ta ota-onaga Telegram eslatma yuborildi${skippedNoBotCount > 0 ? ` (${skippedNoBotCount} ta botga ulanmagan)` : ''}.`
+            : `Botga ulangan ota-ona topilmadi (${skippedNoBotCount} ta ulanmagan).`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Eslatma yuborishda xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // AUTO-DISTRIBUTE COINS TO TOP PERFORMING STUDENTS (REAL PG METRICS)
+  // ============================================================================
+  app.post('/api/reception/coins/auto-distribute', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+      const month = /^\d{4}-\d{2}$/.test(strVal(body.month)) ? strVal(body.month) : defaultMonth;
+      const totalCoinsToDistribute = Math.max(10, Math.min(50000, Math.round(Number(body.poolCoins || 200))));
+      const topN = Math.max(1, Math.min(30, Math.round(Number(body.topN || 5))));
+      const dryRun = Boolean(body.dryRun);
+
+      const [users, enrollments, records, schedules] = await Promise.all([
+        sbOptionalGet('users?select=user_id,full_name,display_code,role,is_active,total_coins'),
+        sbOptionalGet('group_enrollments?select=student_id,group_id,rolling_rating_pct,is_red_list'),
+        sbOptionalGet('lesson_student_records?select=student_id,schedule_id,attendance,activity_grade_1_5,marked_at&limit=5000'),
+        sbOptionalGet('group_lesson_schedule?select=schedule_id,lesson_date&limit=2000'),
+      ]);
+
+      const schDate = new Map(schedules.map((s) => [strVal(s.schedule_id), strVal(s.lesson_date)]));
+      const activeStudents = users.filter((u) => strVal(u.role) === 'student' && u.is_active !== false);
+      const enrByStu = new Map<string, any>();
+      for (const e of enrollments) {
+        if (!enrByStu.has(strVal(e.student_id))) enrByStu.set(strVal(e.student_id), e);
+      }
+
+      const ranked = activeStudents
+        .map((stu) => {
+          const sid = strVal(stu.user_id);
+          const enr = enrByStu.get(sid);
+          if (!enr || boolVal(enr.is_red_list, false)) return null;
+          const mRecs = records.filter((r) => {
+            if (strVal(r.student_id) !== sid) return false;
+            const d = firstNonEmpty(schDate.get(strVal(r.schedule_id)), strVal(r.marked_at)).slice(0, 7);
+            return d === month;
+          });
+          const present = mRecs.filter((r) => ['present', 'late'].includes(strVal(r.attendance).toLowerCase())).length;
+          const attPct = mRecs.length > 0 ? Math.round((present / mRecs.length) * 100) : 0;
+          const grades = mRecs.map((r) => Number(r.activity_grade_1_5)).filter((n) => Number.isFinite(n) && n > 0);
+          const avgGrade = grades.length > 0 ? grades.reduce((a, b) => a + b, 0) / grades.length : 0;
+          const rating = numVal(enr.rolling_rating_pct, 0);
+          // Only include students who actually have recorded activity/rating
+          if (mRecs.length === 0 && rating <= 0) return null;
+          const score = Math.round(attPct * 0.45 + Math.min(100, avgGrade * 20) * 0.35 + rating * 0.2);
+          return {
+            studentId: sid,
+            groupId: strVal(enr.group_id),
+            fullName: cleanName(stu.full_name, "O'quvchi"),
+            displayCode: strVal(stu.display_code),
+            attPct,
+            avgGrade: Number(avgGrade.toFixed(1)),
+            ratingPct: rating,
+            score,
+            lessonsCount: mRecs.length,
+          };
+        })
+        .filter(Boolean)
+        .sort((a: any, b: any) => b.score - a.score)
+        .slice(0, topN) as any[];
+
+      if (ranked.length === 0) {
+        return res.json({ ok: true, dryRun, items: [], message: `${month} oyi uchun faol dars natijalari topilmadi.` });
+      }
+
+      const perStudent = Math.floor(totalCoinsToDistribute / ranked.length);
+      let rem = totalCoinsToDistribute - perStudent * ranked.length;
+      const allocations = ranked.map((r, idx) => ({
+        ...r,
+        rank: idx + 1,
+        coinsToAward: perStudent + (rem > 0 ? (rem--, 1) : 0),
+      }));
+
+      if (!dryRun) {
+        for (const item of allocations) {
+          if (item.coinsToAward <= 0) continue;
+          await sbRest(
+            'POST',
+            'student_coin_ledger',
+            {
+              id: crypto.randomUUID(),
+              student_id: item.studentId,
+              teacher_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+              group_id: nullIfEmpty(item.groupId),
+              budget_month: month,
+              delta_coins: item.coinsToAward,
+              reason: `${month} Top-${item.rank} faol o'quvchi (avto mukofot)`,
+            },
+            'return=minimal'
+          );
+          await sbRest(
+            'POST',
+            'coins_ledger',
+            {
+              ledger_id: crypto.randomUUID(),
+              student_id: item.studentId,
+              group_id: nullIfEmpty(item.groupId),
+              awarded_by_teacher_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+              delta_coins: item.coinsToAward,
+              reason_text: `${month} Top-${item.rank} faol o'quvchi (avto mukofot)`,
+            },
+            'return=minimal'
+          ).catch(() => {});
+          const stuRows = await sbOptionalGet(`users?user_id=eq.${encodeURIComponent(item.studentId)}&select=total_coins&limit=1`);
+          const nextCoins = Math.max(0, Number(stuRows[0]?.total_coins || 0) + item.coinsToAward);
+          await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(item.studentId)}`, { total_coins: nextCoins }, 'return=minimal').catch(() => {});
+        }
+        broadcastReceptionChange('coins');
+      }
+
+      return res.json({
+        ok: true,
+        dryRun,
+        month,
+        items: allocations,
+        message: dryRun
+          ? `${allocations.length} ta eng faol o'quvchi aniqlandi.`
+          : `${allocations.length} ta eng faol o'quvchiga jami ${totalCoinsToDistribute} tanga avto tarqatildi!`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Avto tanga tarqatishda xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // PARENT TELEGRAM TWO-WAY INBOX (MULTI-TURN THREADS FOR RECEPTION)
+  // ============================================================================
+  app.get('/api/reception/parent-telegram/threads', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const [msgs, users, groups] = await Promise.all([
+        sbOptionalGet('parent_telegram_messages?order=created_at.desc&limit=500'),
+        sbOptionalGet('users?select=user_id,full_name,display_code'),
+        sbOptionalGet('groups?select=group_id,group_code'),
+      ]);
+      const uMap = new Map(users.map((u) => [strVal(u.user_id), u]));
+      const gMap = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      const threads = new Map<string, any>();
+      for (const m of msgs) {
+        const cid = strVal(m.chat_id);
+        if (!cid) continue;
+        const isUnreadIn = strVal(m.direction) === 'inbound' && !boolVal(m.is_read, false);
+        if (!threads.has(cid)) {
+          const stu = uMap.get(strVal(m.student_id));
+          const grp = gMap.get(strVal(m.group_id));
+          threads.set(cid, {
+            chatId: cid,
+            channelId: strVal(m.channel_id),
+            studentId: strVal(m.student_id),
+            studentName: cleanName(stu?.full_name || m.parent_name, "O'quvchi"),
+            studentCode: strVal(stu?.display_code || ''),
+            groupCode: strVal(grp?.group_code || '—'),
+            parentName: strVal(m.parent_name || 'Ota-ona'),
+            parentPhone: strVal(m.parent_phone || ''),
+            lastMessage: strVal(m.message_text),
+            lastDirection: strVal(m.direction),
+            lastType: strVal(m.message_type || 'general'),
+            lastAt: m.created_at,
+            unreadCount: isUnreadIn ? 1 : 0,
+            totalCount: 1,
+          });
+        } else {
+          const th = threads.get(cid);
+          th.totalCount += 1;
+          if (isUnreadIn) th.unreadCount += 1;
+        }
+      }
+      return res.json({ ok: true, threads: Array.from(threads.values()) });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Telegram xabarlarini yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.get('/api/reception/parent-telegram/threads/:chatId/messages', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const chatId = strVal(req.params.chatId);
+      const msgs = await sbOptionalGet(
+        `parent_telegram_messages?chat_id=eq.${encodeURIComponent(chatId)}&order=created_at.asc&limit=300`
+      );
+      await sbRest(
+        'PATCH',
+        `parent_telegram_messages?chat_id=eq.${encodeURIComponent(chatId)}&direction=eq.inbound&is_read=eq.false`,
+        { is_read: true },
+        'return=minimal'
+      ).catch(() => {});
+      return res.json({ ok: true, items: msgs });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Yozishmalarni yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.post('/api/reception/parent-telegram/threads/:chatId/reply', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const chatId = strVal(req.params.chatId);
+      const text = strVal(req.body?.text).trim();
+      if (!text) return res.status(400).json({ ok: false, error: 'Javob matnini kiriting.' });
+
+      const lastMsgs = await sbOptionalGet(
+        `parent_telegram_messages?chat_id=eq.${encodeURIComponent(chatId)}&order=created_at.desc&limit=1`
+      );
+      const last = lastMsgs[0] || {};
+      const preferredChannelId = strVal(last.channel_id);
+      const chRows = preferredChannelId
+        ? await sbOptionalGet(`lead_channels?id=eq.${encodeURIComponent(preferredChannelId)}&select=id,access_token,branch_name&limit=1`)
+        : [];
+      const fallbackRows =
+        chRows.length === 0
+          ? await sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id,access_token,branch_name&order=updated_at.desc&limit=1')
+          : [];
+      const ch = chRows[0] || fallbackRows[0];
+      const botToken = strVal(ch?.access_token);
+      if (!botToken) {
+        return res.status(400).json({ ok: false, error: 'Telegram bot ulanmagan.' });
+      }
+
+      const sendRes = await sendTelegramBotMessage({
+        botToken,
+        chatId,
+        text: `📩 Reception:\n${text}`,
+      });
+      if (!sendRes.ok) {
+        return res.status(400).json({ ok: false, error: sendRes.error || 'Telegram xabar yuborilmadi.' });
+      }
+
+      const row = {
+        id: crypto.randomUUID(),
+        chat_id: chatId,
+        student_id: nullIfEmpty(last.student_id),
+        group_id: nullIfEmpty(last.group_id),
+        channel_id: nullIfEmpty(ch?.id),
+        branch_name: strVal(ch?.branch_name || last.branch_name || ''),
+        parent_name: strVal(last.parent_name || 'Ota-ona'),
+        parent_phone: strVal(last.parent_phone || ''),
+        direction: 'outbound',
+        message_type: 'reception_reply',
+        message_text: text,
+        sent_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+        is_read: true,
+        created_at: new Date().toISOString(),
+      };
+      await sbRest('POST', 'parent_telegram_messages', row, 'return=minimal');
+      broadcastDataChanged('tickets', { action: 'parent_tg_reply', chatId });
+      return res.json({ ok: true, message: row });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Javob yuborishda xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // FULL LIFETIME STUDENT ATTENDANCE HISTORY (NO 2000-ROW CENTER CAP)
+  // ============================================================================
+  app.get('/api/reception/students/:id/attendance-history', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const studentId = strVal(req.params.id);
+      if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchi ID kerak." });
+
+      const [users, enrs, groups, recs, schedules, payments] = await Promise.all([
+        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,full_name,display_code,phone,created_at,archived_at,is_active&limit=1`),
+        sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*`),
+        sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,lesson_start_time,lesson_end_time'),
+        sbOptionalGet(`lesson_student_records?student_id=eq.${encodeURIComponent(studentId)}&select=record_id,schedule_id,group_id,attendance,late_minutes,activity_grade_1_5,vocab_dictation_score_10,attendance_reason,marked_at&order=marked_at.desc&limit=5000`),
+        sbOptionalGet('group_lesson_schedule?select=schedule_id,group_id,lesson_date&limit=5000'),
+        sbOptionalGet(`student_tuition_payments?student_id=eq.${encodeURIComponent(studentId)}&select=payment_id,group_id,billing_month,paid_amount_som,payment_method,payment_status,paid_at,coverage_end_date,receipt_note&order=paid_at.desc&limit=500`),
+      ]);
+      const stu = users[0];
+      if (!stu) return res.status(404).json({ ok: false, error: "O'quvchi topilmadi." });
+      const groupById = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      const schById = new Map(schedules.map((s) => [strVal(s.schedule_id), s]));
+
+      const events = recs
+        .map((r) => {
+          const sch = schById.get(strVal(r.schedule_id));
+          const grp = groupById.get(strVal(r.group_id || sch?.group_id));
+          const dateIso = firstNonEmpty(sch?.lesson_date, strVal(r.marked_at).slice(0, 10)).slice(0, 10);
+          return {
+            id: strVal(r.record_id),
+            date: dateIso,
+            month: dateIso.slice(0, 7),
+            year: dateIso.slice(0, 4),
+            groupCode: strVal(grp?.group_code || '—'),
+            attendance: strVal(r.attendance).toLowerCase(),
+            lateMinutes: numVal(r.late_minutes, 0),
+            grade: r.activity_grade_1_5 !== null && r.activity_grade_1_5 !== undefined ? Number(r.activity_grade_1_5) : null,
+            vocabScore: r.vocab_dictation_score_10 !== null && r.vocab_dictation_score_10 !== undefined ? Number(r.vocab_dictation_score_10) : null,
+            reason: strVal(r.attendance_reason || ''),
+            markedAt: r.marked_at,
+          };
+        })
+        .sort((a, b) => b.date.localeCompare(a.date));
+
+      const summarize = (list: any[]) => {
+        const present = list.filter((e) => e.attendance === 'present').length;
+        const late = list.filter((e) => e.attendance === 'late').length;
+        const excused = list.filter((e) => e.attendance === 'excused' || e.attendance === 'absent_excused').length;
+        const unexcused = list.filter((e) => e.attendance === 'absent' || e.attendance === 'absent_unexcused' || e.attendance === 'unexcused').length;
+        const total = present + late + excused + unexcused;
+        return { total, present, late, excused, unexcused, attendancePct: total > 0 ? Math.round(((present + late) / total) * 100) : null };
+      };
+
+      const byMonth = new Map<string, any[]>();
+      const byYear = new Map<string, any[]>();
+      for (const ev of events) {
+        if (ev.month) {
+          const arr = byMonth.get(ev.month) || [];
+          arr.push(ev);
+          byMonth.set(ev.month, arr);
+        }
+        if (ev.year) {
+          const arr = byYear.get(ev.year) || [];
+          arr.push(ev);
+          byYear.set(ev.year, arr);
+        }
+      }
+
+      const enrolledAt = enrs
+        .map((e) => strVal(e.enrolled_at || e.joined_at))
+        .filter(Boolean)
+        .sort()[0] || strVal(stu.created_at);
+      const leftAt = enrs.map((e) => strVal(e.left_at)).filter(Boolean).sort().reverse()[0] || strVal(stu.archived_at || '');
+
+      return res.json({
+        ok: true,
+        student: {
+          id: strVal(stu.user_id),
+          fullName: cleanName(stu.full_name, "O'quvchi"),
+          displayCode: strVal(stu.display_code),
+          enrolledAt,
+          leftAt: leftAt || null,
+          isActive: stu.is_active !== false,
+        },
+        lifetime: summarize(events),
+        monthlySummaries: Array.from(byMonth.entries()).sort((a, b) => b[0].localeCompare(a[0])).map(([m, list]) => ({ month: m, ...summarize(list) })),
+        yearlySummaries: Array.from(byYear.entries()).sort((a, b) => b[0].localeCompare(a[0])).map(([y, list]) => ({ year: y, ...summarize(list) })),
+        events,
+        payments: payments.map((p) => ({
+          id: strVal(p.payment_id),
+          groupCode: strVal(groupById.get(strVal(p.group_id))?.group_code || '—'),
+          billingMonth: strVal(p.billing_month).slice(0, 7),
+          amountUzs: numVal(p.paid_amount_som, 0),
+          method: strVal(p.payment_method),
+          status: strVal(p.payment_status),
+          coverageEndDate: strVal(p.coverage_end_date),
+          note: strVal(p.receipt_note),
+          paidAt: p.paid_at,
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Davomat tarixini yuklab bo'lmadi." });
+    }
+  });
+
+  // ============================================================================
+  // TEACHER REAL TRIAL LESSONS ATTENDANCE (GET /api/teacher/trials, PATCH /:id/attendance)
+  // ============================================================================
+  app.get('/api/teacher/trials', async (req: Request, res: Response) => {
+    try {
+      const actor = await deps.verifyBearerWithGo(String(req.headers.authorization || '').trim());
+      if (!actor) return res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi.' });
+      const tid = strVal(actor.uuid);
+      const role = strVal(actor.dbRole || actor.role).toLowerCase();
+      const [trials, groups] = await Promise.all([
+        sbOptionalGet('trial_lessons?select=*&order=trial_date.desc,created_at.desc&limit=200'),
+        sbOptionalGet('groups?select=group_id,group_code,main_teacher_id,support_teacher_id,third_teacher_id'),
+      ]);
+      const gMap = new Map(groups.map((g) => [strVal(g.group_id), g]));
+      const filtered = isReceptionOrAdminRole(role)
+        ? trials
+        : trials.filter((t) => {
+            if (strVal(t.teacher_id) === tid) return true;
+            const grp = gMap.get(strVal(t.group_id));
+            return grp && (strVal(grp.main_teacher_id) === tid || strVal(grp.support_teacher_id) === tid || strVal(grp.third_teacher_id) === tid);
+          });
+      return res.json({
+        ok: true,
+        items: filtered.map((t) => ({
+          id: strVal(t.id),
+          studentName: strVal(t.student_name),
+          studentPhone: strVal(t.student_phone),
+          parentName: strVal(t.parent_name),
+          parentPhone: strVal(t.parent_phone),
+          groupId: strVal(t.group_id),
+          groupCode: strVal(gMap.get(strVal(t.group_id))?.group_code || ''),
+          trialDate: strVal(t.trial_date),
+          trialTime: strVal(t.trial_time),
+          attendedTrial: t.attended_trial === null || t.attended_trial === undefined ? null : Boolean(t.attended_trial),
+          status: strVal(t.status || 'scheduled'),
+          absenceReason: strVal(t.absence_reason || ''),
+          nextDecision: strVal(t.next_decision || ''),
+          nextTrialDate: strVal(t.next_trial_date || ''),
+          teacherFeedback: strVal(t.teacher_feedback || ''),
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Sinov darslarini yuklab bo‘lmadi.' });
+    }
+  });
+
+  app.patch('/api/teacher/trials/:id/attendance', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await deps.verifyBearerWithGo(String(req.headers.authorization || '').trim());
+      if (!actor) return res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi.' });
+      const trialId = strVal(req.params.id);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const attended = Boolean(body.attended);
+      const patch: Record<string, any> = {
+        attended_trial: attended,
+        status: attended ? 'attended' : 'absent',
+        updated_at: new Date().toISOString(),
+      };
+      if (body.teacherFeedback !== undefined) patch.teacher_feedback = strVal(body.teacherFeedback);
+      if (body.absenceReason !== undefined) patch.absence_reason = strVal(body.absenceReason);
+      const upd = await sbRest('PATCH', `trial_lessons?id=eq.${encodeURIComponent(trialId)}`, patch, 'return=minimal');
+      if (!upd.ok) {
+        return res.status(500).json({ ok: false, error: "Sinov davomatini saqlab bo'lmadi." });
+      }
+      broadcastReceptionChange('trials');
+      return res.json({ ok: true, message: attended ? 'Sinov darsi: Keldi deb belgilandi.' : 'Sinov darsi: Kelmadi deb belgilandi.' });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // NOTIFY PARENT VIA TELEGRAM BOT ABOUT ATTENDANCE (ABSENT / EXCUSED / LATE)
+  // ============================================================================
+  app.post('/api/reception/attendance/notify-parent', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const studentId = strVal(body.studentId);
+      const groupId = strVal(body.groupId);
+      const groupCode = firstNonEmpty(body.groupCode, 'Guruh');
+      const lessonDate = firstNonEmpty(body.lessonDate, getTashkentTimeMeta().tashkentDateIso);
+      const status = strVal(body.status).toLowerCase();
+      const reason = strVal(body.reason).trim();
+
+      if (!studentId) return res.status(400).json({ ok: false, error: "O'quvchi ID kerak." });
+
+      const [tgChannels, contacts, users] = await Promise.all([
+        sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id,access_token,branch_name&order=updated_at.desc&limit=1'),
+        sbOptionalGet(`student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}&select=father_name,father_phone,mother_name,mother_phone,parent_telegram_chat_id&limit=1`),
+        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=full_name&limit=1`),
+      ]);
+      const botToken = strVal(tgChannels[0]?.access_token);
+      if (!botToken) {
+        return res.status(400).json({
+          ok: false,
+          error: "Telegram bot ulanmagan. Avval Kanallar bo'limida bot tokenini saqlang.",
+        });
+      }
+      const contact = contacts[0];
+      const chatId = strVal(contact?.parent_telegram_chat_id);
+      if (!chatId) {
+        return res.status(400).json({
+          ok: false,
+          error: "Bu o'quvchining ota-onasi Telegram botga hali ulanmagan.",
+        });
+      }
+      const stuName = cleanName(users[0]?.full_name, "O'quvchi");
+      const statusLabel =
+        status === 'late'
+          ? 'darsga kechikib keldi'
+          : status === 'excused'
+            ? 'darsda sababli qatnashmadi'
+            : 'darsga kelmadi';
+      const text = [
+        `Assalomu alaykum!`,
+        `Farzandingiz ${stuName} (${groupCode}) ${lessonDate} kuni ${statusLabel}.`,
+        reason ? `Izoh: ${reason}` : '',
+        `Iltimos, sababini shu xabarga javob sifatida yozib yuboring — Reception darhol ko'radi.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const sendRes = await sendTelegramBotMessage({ botToken, chatId, text });
+      if (!sendRes.ok) {
+        return res.status(400).json({ ok: false, error: sendRes.error || 'Telegram xabar yuborilmadi.' });
+      }
+      await sbRest(
+        'POST',
+        'parent_telegram_messages',
+        {
+          id: crypto.randomUUID(),
+          chat_id: chatId,
+          student_id: studentId,
+          group_id: nullIfEmpty(groupId),
+          channel_id: nullIfEmpty(tgChannels[0]?.id),
+          branch_name: strVal(tgChannels[0]?.branch_name || ''),
+          parent_name: firstNonEmpty(contact?.father_name, contact?.mother_name, 'Ota-ona'),
+          parent_phone: firstNonEmpty(contact?.father_phone, contact?.mother_phone),
+          direction: 'outbound',
+          message_type: 'attendance_alert',
+          message_text: text,
+          sent_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+          is_read: true,
+        },
+        'return=minimal'
+      ).catch(() => {});
+      broadcastDataChanged('tickets', { action: 'attendance_tg_sent', studentId });
+      return res.json({ ok: true, message: "Ota-onaga Telegram bot orqali bildirishnoma yuborildi." });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xabar yuborishda xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // RECEPTION NOTIFICATIONS CENTER (GET / read / read-all / delete)
+  // ============================================================================
+  app.get('/api/reception/notifications', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const uid = strVal(actor.uuid || actor.user_id);
+      if (!uid) return res.json({ ok: true, items: [], unreadCount: 0 });
+      const rows = await sbOptionalGet(
+        `notifications?user_id=eq.${encodeURIComponent(uid)}&select=*&order=created_at.desc&limit=80`
+      );
+      const items = (Array.isArray(rows) ? rows : []).map((n: any) => ({
+        id: strVal(n.id),
+        type: strVal(n.type || 'general'),
+        title: strVal(n.title || 'Bildirishnoma'),
+        body: strVal(n.body || ''),
+        actionUrl: strVal(n.action_url || '/reception/dashboard'),
+        isRead: Boolean(n.is_read),
+        groupId: strVal(n.group_id || ''),
+        createdAt: n.created_at || null,
+      }));
+      const unreadCount = items.filter((i) => !i.isRead).length;
+      return res.json({ ok: true, items, unreadCount });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Bildirishnomalarni yuklashda xatolik.' });
+    }
+  });
+
+  app.post('/api/reception/notifications/read-all', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const uid = strVal(actor.uuid || actor.user_id);
+      if (uid) {
+        await sbRest(
+          'PATCH',
+          `notifications?user_id=eq.${encodeURIComponent(uid)}&is_read=eq.false`,
+          { is_read: true },
+          'return=minimal'
+        ).catch(() => {});
+      }
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xatolik.' });
+    }
+  });
+
+  app.post('/api/reception/notifications/:id/read', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const uid = strVal(actor.uuid || actor.user_id);
+      const nid = strVal(req.params.id);
+      if (uid && nid) {
+        await sbRest(
+          'PATCH',
+          `notifications?id=eq.${encodeURIComponent(nid)}&user_id=eq.${encodeURIComponent(uid)}`,
+          { is_read: true },
+          'return=minimal'
+        ).catch(() => {});
+      }
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xatolik.' });
+    }
+  });
+
+  app.delete('/api/reception/notifications/:id', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const uid = strVal(actor.uuid || actor.user_id);
+      const nid = strVal(req.params.id);
+      if (uid && nid) {
+        await sbRest(
+          'DELETE',
+          `notifications?id=eq.${encodeURIComponent(nid)}&user_id=eq.${encodeURIComponent(uid)}`,
+          undefined,
+          'return=minimal'
+        ).catch(() => {});
+      }
+      return res.json({ ok: true });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xatolik.' });
+    }
+  });
+
+  // ============================================================================
+  // DIRECT PARENT PICKER (CHOOSE ANY STUDENT'S PARENT & MESSAGE VIA TELEGRAM BOT)
+  // ============================================================================
+  app.get('/api/reception/parent-telegram/directory', async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+
+      const [users, contacts, enrollments, groups, botSessions, tgChannels] = await Promise.all([
+        sbOptionalGet('users?role=eq.student&select=user_id,display_code,full_name,phone,is_active&order=full_name.asc'),
+        sbOptionalGet('student_parent_contacts?select=student_id,father_name,father_phone,mother_name,mother_phone,parent_telegram_chat_id'),
+        sbOptionalGet('group_enrollments?select=student_id,group_id,debt_amount_som,payment_status'),
+        sbOptionalGet('groups?select=group_id,group_code'),
+        sbOptionalGet('telegram_bot_sessions?select=chat_id,parent_name,linked_phone,linked_student_ids,active_student_id'),
+        sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id&limit=1'),
+      ]);
+
+      const contactByStu = new Map(contacts.map((c: any) => [strVal(c.student_id), c]));
+      const groupById = new Map(groups.map((g: any) => [strVal(g.group_id), g]));
+      const enrByStu = new Map<string, any>();
+      for (const e of enrollments) {
+        if (!enrByStu.has(strVal(e.student_id))) enrByStu.set(strVal(e.student_id), e);
+      }
+      const chatFromSessionByStu = new Map<string, string>();
+      for (const bs of botSessions) {
+        const cid = strVal(bs.chat_id);
+        if (!cid) continue;
+        const ids = Array.isArray(bs.linked_student_ids) ? bs.linked_student_ids : [];
+        for (const sid of ids) {
+          if (sid && !chatFromSessionByStu.has(strVal(sid))) chatFromSessionByStu.set(strVal(sid), cid);
+        }
+        if (bs.active_student_id && !chatFromSessionByStu.has(strVal(bs.active_student_id))) {
+          chatFromSessionByStu.set(strVal(bs.active_student_id), cid);
+        }
+      }
+
+      const items = users
+        .filter((u: any) => u.is_active !== false)
+        .map((u: any) => {
+          const sid = strVal(u.user_id);
+          const c: any = contactByStu.get(sid) || {};
+          const enr: any = enrByStu.get(sid) || {};
+          const grp: any = groupById.get(strVal(enr.group_id)) || {};
+          const chatId = firstNonEmpty(c.parent_telegram_chat_id, chatFromSessionByStu.get(sid));
+          return {
+            studentId: sid,
+            studentName: cleanName(u.full_name, "O'quvchi"),
+            displayCode: strVal(u.display_code),
+            groupId: strVal(enr.group_id || ''),
+            groupCode: strVal(grp.group_code || ''),
+            parentName: firstNonEmpty(c.father_name, c.mother_name, 'Ota-ona'),
+            parentPhone: firstNonEmpty(c.father_phone, c.mother_phone, strVal(u.phone).startsWith('no-phone:') ? '' : strVal(u.phone)),
+            chatId,
+            isLinked: Boolean(chatId),
+            debtAmountSom: Math.max(0, numVal(enr.debt_amount_som, 0)),
+          };
+        });
+
+      const availableBotSessions = botSessions
+        .filter((bs: any) => strVal(bs.chat_id))
+        .map((bs: any) => ({
+          chatId: strVal(bs.chat_id),
+          parentName: firstNonEmpty(bs.parent_name, 'Telegram foydalanuvchi'),
+          phone: strVal(bs.linked_phone || ''),
+        }));
+
+      return res.json({
+        ok: true,
+        botConfigured: tgChannels.length > 0,
+        items,
+        availableBotSessions,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Ota-onalar ro'yxatini yuklashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/parent-telegram/link-session', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const studentId = strVal(req.body?.studentId);
+      const chatId = strVal(req.body?.chatId);
+      if (!studentId || !chatId) {
+        return res.status(400).json({ ok: false, error: "O'quvchi va Telegram chat ID tanlanishi kerak." });
+      }
+      const existing = await sbOptionalGet(`student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}&limit=1`);
+      if (existing.length > 0) {
+        await sbRest(
+          'PATCH',
+          `student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}`,
+          { parent_telegram_chat_id: chatId, updated_at: new Date().toISOString() },
+          'return=minimal'
+        );
+      } else {
+        await sbRest(
+          'POST',
+          'student_parent_contacts',
+          { student_id: studentId, parent_telegram_chat_id: chatId, updated_at: new Date().toISOString() },
+          'return=minimal'
+        );
+      }
+      return res.json({ ok: true, message: "Ota-ona Telegram botga bog'landi." });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || "Bog'lashda xatolik." });
+    }
+  });
+
+  app.post('/api/reception/parent-telegram/send-to-student', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const studentId = strVal(req.body?.studentId);
+      const text = strVal(req.body?.text || req.body?.message).trim();
+      const messageType = firstNonEmpty(req.body?.messageType, 'direct_message');
+      if (!studentId || !text) {
+        return res.status(400).json({ ok: false, error: "O'quvchi va xabar matnini kiriting." });
+      }
+
+      const [tgChannels, contacts, users, enrs, botSessions] = await Promise.all([
+        sbOptionalGet('lead_channels?channel_type=eq.telegram_bot&is_active=eq.true&select=id,access_token,branch_name&order=updated_at.desc&limit=1'),
+        sbOptionalGet(`student_parent_contacts?student_id=eq.${encodeURIComponent(studentId)}&limit=1`),
+        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=full_name&limit=1`),
+        sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=group_id&limit=1`),
+        sbOptionalGet('telegram_bot_sessions?select=chat_id,linked_student_ids,active_student_id'),
+      ]);
+      const botToken = strVal(tgChannels[0]?.access_token);
+      if (!botToken) {
+        return res.status(400).json({
+          ok: false,
+          error: "Telegram bot ulanmagan. Avval Kanallar bo'limida bot tokenini saqlang.",
+        });
+      }
+      const contact: any = contacts[0] || {};
+      let chatId = strVal(contact.parent_telegram_chat_id);
+      if (!chatId) {
+        const hitSession = botSessions.find(
+          (bs: any) =>
+            strVal(bs.active_student_id) === studentId ||
+            (Array.isArray(bs.linked_student_ids) && bs.linked_student_ids.map(String).includes(studentId))
+        );
+        if (hitSession) chatId = strVal(hitSession.chat_id);
+      }
+      if (!chatId) {
+        return res.status(400).json({
+          ok: false,
+          notLinked: true,
+          error: `${cleanName(users[0]?.full_name, "O'quvchi")}ning ota-onasi hali Telegram botga ulanmagan (@blue_parents_bot da /start bosishi kerak yoki ro'yxatdan chatni bog'lang).`,
+        });
+      }
+
+      const sendRes = await sendTelegramBotMessage({ botToken, chatId, text });
+      if (!sendRes.ok) {
+        return res.status(400).json({ ok: false, error: sendRes.error || 'Telegram xabar yuborilmadi.' });
+      }
+
+      const msgId = crypto.randomUUID();
+      await sbRest(
+        'POST',
+        'parent_telegram_messages',
+        {
+          id: msgId,
+          chat_id: chatId,
+          student_id: studentId,
+          group_id: nullIfEmpty(enrs[0]?.group_id),
+          channel_id: nullIfEmpty(tgChannels[0]?.id),
+          branch_name: strVal(tgChannels[0]?.branch_name || ''),
+          parent_name: firstNonEmpty(contact.father_name, contact.mother_name, 'Ota-ona'),
+          parent_phone: firstNonEmpty(contact.father_phone, contact.mother_phone),
+          direction: 'outbound',
+          message_type: messageType,
+          message_text: text,
+          sent_by_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
+          is_read: true,
+        },
+        'return=minimal'
+      ).catch(() => {});
+
+      broadcastDataChanged('tickets', { action: 'parent_direct_sent', studentId, chatId });
+      return res.json({
+        ok: true,
+        chatId,
+        messageId: msgId,
+        message: "Ota-onaga Telegram bot orqali xabar yuborildi!",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xabar yuborishda xatolik.' });
     }
   });
 }

@@ -273,11 +273,15 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     }
 
     const teacherUUID = String(user.uuid || user.user_id || '').trim();
-    if (String(user.dbRole || user.role || '').toLowerCase() === 'student') {
+    const actorRole = String(user.dbRole || user.role || '').toLowerCase();
+    if (actorRole === 'student') {
       res.status(403).json({ ok: false, error: "O'quvchilar yangi guruh yarata olmaydi." });
       return;
     }
     if (!isUUID(teacherUUID)) return next();
+
+    const isCenterStaff = ['reception', 'director', 'admin', 'super_admin', 'owner'].includes(actorRole);
+    const isTeacherProposal = !isCenterStaff;
 
     try {
       const payload = req.body || {};
@@ -316,22 +320,37 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       );
       const price = Math.max(0, Number(payload.monthlyPrice || payload.price) || 500000);
 
-      // Fetch this teacher's active groups + one sample group row to learn exact live DB schema/enums
-      const [teacherGroupsRes, sampleGroupRes] = await Promise.all([
-        sbRest(
-          cfg,
-          'GET',
-          `groups?main_teacher_id=eq.${encodeURIComponent(teacherUUID)}&is_active=eq.true&select=*`
-        ),
-        sbRest(cfg, 'GET', 'groups?select=*&limit=5'),
-      ]);
+      // Fetch all relevant groups (active + pending approval + recruiting) for conflict checks & schema discovery
+      const allActiveGroupsRes = await sbRest(
+        cfg,
+        'GET',
+        'groups?select=*'
+      );
+      const rawAllGroups: any[] = Array.isArray(allActiveGroupsRes.data) ? allActiveGroupsRes.data : [];
+      const sampleGroups: any[] = rawAllGroups.filter((eg) => {
+        const st = String(eg?.approval_status || '').toLowerCase();
+        if (st === 'rejected') return false;
+        return eg?.is_active !== false || st === 'pending_approval' || st === 'recruiting';
+      });
+      const existingGroups: any[] = sampleGroups.filter(
+        (eg) =>
+          String(eg.main_teacher_id || '') === teacherUUID ||
+          String(eg.support_teacher_id || '') === teacherUUID ||
+          String(eg.third_teacher_id || '') === teacherUUID
+      );
 
-      const existingGroups: any[] = Array.isArray(teacherGroupsRes.data) ? teacherGroupsRes.data : [];
-      const sampleGroups: any[] = Array.isArray(sampleGroupRes.data) ? sampleGroupRes.data : existingGroups;
+      const normRoom = (r: any) =>
+        String(r || '')
+          .trim()
+          .toLowerCase()
+          .replace(/[\s_-]*xona\b/g, '')
+          .replace(/\b(room|xona)[\s_-]*/g, '')
+          .replace(/\s+/g, '');
+      const candRoomNorm = normRoom(payload.room || payload.roomNumber);
 
-      // Strict time-overlap validation (adjacent back-to-back lessons with 0-min gap ARE allowed!)
+      // Strict time-overlap validation for BOTH teacher AND room (adjacent back-to-back lessons allowed!)
       const newDaysSet = new Set(schedInfo.daysList.map((d) => d.toLowerCase()));
-      for (const eg of existingGroups) {
+      for (const eg of sampleGroups) {
         const egDays = resolveDaysFromRow(eg);
         const sharedDay = egDays.find((d) => newDaysSet.has(d.toLowerCase()));
         if (!sharedDay) continue;
@@ -343,11 +362,24 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           const pe = parseHHMM(String(eg.lesson_end_time));
           if (pe > egStart) egEnd = pe;
         }
-        // Overlap check: strict `<` means 10:30 end and 10:30 start do NOT conflict
-        if (timeInfo.startMin < egEnd && egStart < timeInfo.endMin) {
+        if (!(timeInfo.startMin < egEnd && egStart < timeInfo.endMin)) continue;
+
+        const isSameTeacher =
+          String(eg.main_teacher_id || '') === teacherUUID ||
+          String(eg.support_teacher_id || '') === teacherUUID ||
+          String(eg.third_teacher_id || '') === teacherUUID;
+        if (isSameTeacher) {
           res.status(400).json({
             ok: false,
             error: `${sharedDay} kuni ${timeInfo.displayTime} vaqtda sizning ${eg.group_code || 'mavjud'} guruhingiz darsi bor. Bo'sh vaqtni tanlang.`,
+          });
+          return;
+        }
+        const egRoomNorm = normRoom(eg.room_number);
+        if (candRoomNorm && egRoomNorm && candRoomNorm === egRoomNorm) {
+          res.status(409).json({
+            ok: false,
+            error: `${sharedDay} kuni ${timeInfo.displayTime} vaqtda ${eg.room_number} xonasi ${eg.group_code || 'boshqa'} guruhi bilan band.`,
           });
           return;
         }
@@ -401,6 +433,12 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
       const startDateIso = /^\d{4}-\d{2}-\d{2}$/.test(rawStartDate)
         ? rawStartDate
         : getTashkentTimeParts().dateIso;
+      const proposalNote = String(payload.proposalNote || payload.note || '').trim().slice(0, 500);
+      const targetMaxCap = Math.max(4, Math.min(60, Number(payload.maxStudents || payload.maxCapacity) || sampleMaxCap || 15));
+      const minStudentsToLaunch = Math.max(
+        1,
+        Math.min(targetMaxCap, Number(payload.minStudentsToLaunch || payload.minStudents) || 4)
+      );
 
       const insertBody: Record<string, any> = {
         group_code: code,
@@ -412,17 +450,25 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         room_number: assignedRoom,
         main_teacher_id: teacherUUID,
         monthly_price_som: price,
-        is_pinned: Boolean(payload.pinned || payload.isPinned),
-        is_live_now: Boolean(payload.live || payload.isLive),
+        is_pinned: isTeacherProposal ? false : Boolean(payload.pinned || payload.isPinned),
+        is_live_now: isTeacherProposal ? false : Boolean(payload.live || payload.isLive),
         group_rating_pct: 0,
-        is_active: true,
+        is_active: isTeacherProposal ? false : true,
+        approval_status: isTeacherProposal ? 'pending_approval' : 'active',
+        requested_by_teacher_id: teacherUUID,
+        proposal_note: proposalNote,
+        min_students_to_launch: minStudentsToLaunch,
         start_date: startDateIso,
       };
 
       if (branchId && (knownCols.size === 0 || knownCols.has('branch_id'))) {
         insertBody.branch_id = branchId;
       }
-      if (knownCols.has('max_capacity')) insertBody.max_capacity = sampleMaxCap;
+      if (knownCols.has('max_capacity')) insertBody.max_capacity = targetMaxCap;
+      if (knownCols.has('max_students')) insertBody.max_students = targetMaxCap;
+      if (sampleSupportId && (knownCols.size === 0 || knownCols.has('support_teacher_id'))) {
+        insertBody.support_teacher_id = sampleSupportId;
+      }
       if (knownCols.has('lesson_end_time')) insertBody.lesson_end_time = timeInfo.endDB;
       if (knownCols.has('custom_days_list') && customDays.length > 0) {
         insertBody.custom_days_list = schedInfo.daysList;
@@ -503,6 +549,11 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         hwPct: 0,
         isLive: Boolean(row.is_live_now),
         isPinned: Boolean(row.is_pinned),
+        isActive: row.is_active !== false,
+        approvalStatus: String(row.approval_status || (isTeacherProposal ? 'pending_approval' : 'active')),
+        proposalNote: String(row.proposal_note || proposalNote),
+        minStudentsToLaunch: Number(row.min_students_to_launch || minStudentsToLaunch),
+        maxStudents: Number(row.max_students || row.max_capacity || targetMaxCap),
         startDate: String(row.start_date || startDateIso).slice(0, 10),
         unit: row.current_unit_title || row.current_unit_code || 'Unit 1',
         unitCode: row.current_unit_code || 'Unit 1',
@@ -510,8 +561,72 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         unitTopic: row.current_unit_topic || '',
       };
 
+      if (isTeacherProposal) {
+        // Notify all active Reception, Director, and Admin users in real time!
+        try {
+          const staffRows = await sbOptionalGet(
+            'users?select=user_id,role,is_active'
+          );
+          const recipientIds = (Array.isArray(staffRows) ? staffRows : [])
+            .filter((u: any) => {
+              if (u?.is_active === false) return false;
+              const r = String(u?.role || '').toLowerCase();
+              return ['reception', 'director', 'admin', 'super_admin', 'owner'].includes(r);
+            })
+            .map((u: any) => String(u.user_id || '').trim())
+            .filter(Boolean);
+          const teacherName = String(user.full_name || user.name || 'Ustoz').replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+          const notifTitle = `Yangi guruh so'rovi: ${formattedGroup.name}`;
+          const notifBody = `${teacherName} • ${levelInfo.label} • ${schedInfo.daysUz} (${timeInfo.displayTime}) • ${assignedRoom}${proposalNote ? ` — ${proposalNote}` : ''}`;
+
+          await Promise.all(
+            recipientIds.map((rid) =>
+              sbRest(cfg, 'POST', 'notifications', {
+                id: crypto.randomUUID(),
+                user_id: rid,
+                group_id: String(row.group_id),
+                type: 'group_request',
+                title: notifTitle,
+                body: notifBody,
+                action_url: '/reception/groups?tab=requests',
+                is_read: false,
+              }, 'return=minimal').catch(() => {})
+            )
+          );
+          if (recipientIds.length > 0) {
+            broadcastWsEvent(
+              'notification:new',
+              {
+                type: 'group_request',
+                title: notifTitle,
+                body: notifBody,
+                groupId: String(row.group_id),
+                actionUrl: '/reception/groups?tab=requests',
+                createdAt: new Date().toISOString(),
+              },
+              recipientIds
+            );
+          }
+        } catch (nErr: any) {
+          console.warn('[FastPath CreateGroup Notify Warning]:', nErr?.message || nErr);
+        }
+        broadcastWsEvent('data:changed', { domain: 'groups', scope: 'groups', ts: Date.now() });
+        broadcastWsEvent('data:changed', { domain: 'notifications', ts: Date.now() });
+
+        res.json({
+          ok: true,
+          pendingApproval: true,
+          group: formattedGroup,
+          groupUuid: row.group_id,
+          message: `${formattedGroup.name} guruhi bo'yicha so'rov Receptionga yuborildi. Tasdiqlanib, o'quvchilar to'lgach ishga tushiriladi.`,
+        });
+        return;
+      }
+
+      broadcastWsEvent('data:changed', { domain: 'groups', scope: 'groups', ts: Date.now() });
       res.json({
         ok: true,
+        pendingApproval: false,
         group: formattedGroup,
         groupUuid: row.group_id,
         message: `${formattedGroup.name} guruhi jadvalga qo'shildi`,
@@ -519,6 +634,72 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
     } catch (err: any) {
       console.error('[FastPath CreateGroup Exception]:', err?.message || err);
       res.status(500).json({ ok: false, error: "Guruhni saqlab bo'lmadi, qayta urinib ko'ring" });
+    }
+  });
+
+  // =========================================================================
+  // 1B. TEACHER GROUP REQUESTS LIST (GET /api/groups/my-requests)
+  // =========================================================================
+  app.get('/api/groups/my-requests', async (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const user = await deps.verifyBearerWithGo(authHeader);
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    const teacherUUID = String(user.uuid || user.user_id || '').trim();
+    const actorRole = String(user.dbRole || user.role || '').toLowerCase();
+    const isCenterStaff = ['reception', 'director', 'admin', 'super_admin', 'owner'].includes(actorRole);
+    try {
+      const [allGroups, allEnrs] = await Promise.all([
+        sbOptionalGet('groups?select=*&order=created_at.desc'),
+        sbOptionalGet('group_enrollments?select=group_id,student_id'),
+      ]);
+      const countByGroup = new Map<string, number>();
+      for (const e of Array.isArray(allEnrs) ? allEnrs : []) {
+        const gid = String(e?.group_id || '');
+        if (gid) countByGroup.set(gid, (countByGroup.get(gid) || 0) + 1);
+      }
+      const items = (Array.isArray(allGroups) ? allGroups : [])
+        .filter((g: any) => {
+          const st = String(g?.approval_status || 'active').toLowerCase();
+          if (st !== 'pending_approval' && st !== 'recruiting' && st !== 'rejected') return false;
+          if (isCenterStaff) return true;
+          return (
+            String(g?.requested_by_teacher_id || '') === teacherUUID ||
+            String(g?.main_teacher_id || '') === teacherUUID
+          );
+        })
+        .map((g: any) => {
+          const gid = String(g.group_id || '');
+          const st = String(g.approval_status || 'pending_approval').toLowerCase();
+          const daysList = resolveDaysFromRow(g);
+          const sTime = String(g.lesson_start_time || '09:00').slice(0, 5);
+          const eTime = String(g.lesson_end_time || '').slice(0, 5);
+          return {
+            id: gid,
+            groupCode: String(g.group_code || ''),
+            level: String(g.level || 'Pre-Intermediate'),
+            room: String(g.room_number || ''),
+            scheduleType: String(g.schedule_type || 'odd'),
+            daysList,
+            daysUz: daysList.length >= 6 ? 'Har kuni' : daysList.map((d) => d.slice(0, 4)).join(' • '),
+            time: eTime ? `${sTime} – ${eTime}` : sTime,
+            approvalStatus: st,
+            proposalNote: String(g.proposal_note || ''),
+            rejectionReason: String(g.rejection_reason || ''),
+            studentsCount: countByGroup.get(gid) || 0,
+            minStudentsToLaunch: Math.max(1, Number(g.min_students_to_launch || 4)),
+            maxStudents: Math.max(1, Number(g.max_students || g.max_capacity || 15)),
+            createdAt: g.created_at || null,
+            approvedAt: g.approved_at || null,
+            startDate: g.start_date ? String(g.start_date).slice(0, 10) : '',
+          };
+        });
+      res.json({ ok: true, items });
+    } catch (err: any) {
+      console.error('[GET /api/groups/my-requests]:', err?.message || err);
+      res.status(500).json({ ok: false, error: "Guruh so'rovlarini yuklashda xatolik." });
     }
   });
 
@@ -1972,6 +2153,14 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         : typeof req.body?.isLive === 'boolean'
           ? req.body.isLive
           : !boolVal(row.is_live_now, false);
+
+    if (nextLive && (row.is_active === false || String(row.approval_status || 'active').toLowerCase() !== 'active')) {
+      res.status(400).json({
+        ok: false,
+        error: "Bu guruh hali ishga tushirilmagan. Avval Reception tasdiqlashi va o'quvchilar to'lishi kerak.",
+      });
+      return;
+    }
 
     const patchRes = await sbDirectRest(
       'PATCH',

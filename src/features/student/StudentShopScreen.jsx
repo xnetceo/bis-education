@@ -11,7 +11,7 @@ export default function StudentShopScreen() {
   const { isDark } = useTheme();
   const { toast } = useToast();
 
-  const [shop, setShop] = useState(DEMO_SHOP);
+  const [shop, setShop] = useState({ coinBalance: 0, items: [], history: [] });
   const [viewTab, setViewTab] = useState('catalog');
   const [category, setCategory] = useState('Barchasi');
   const [confirmItem, setConfirmItem] = useState(null);
@@ -22,16 +22,36 @@ export default function StudentShopScreen() {
     studentApi
       .getShop()
       .then((res) => {
-        if (!active) return;
-        if (res) {
-          setShop((prev) => ({
-            coinBalance: typeof res.coinBalance === 'number' ? res.coinBalance : prev.coinBalance,
-            items: Array.isArray(res.items) && res.items.length ? res.items : prev.items,
-            history: Array.isArray(res.history) ? res.history : prev.history,
-          }));
-        }
+        if (!active || !res) return;
+        const coins =
+          typeof res?.wallet?.coins === 'number'
+            ? res.wallet.coins
+            : typeof res?.coinBalance === 'number'
+              ? res.coinBalance
+              : 0;
+        const items = Array.isArray(res?.items)
+          ? res.items.map((it) => ({
+              ...it,
+              stock: it.stockQty ?? it.stock ?? 0,
+              image: it.imageUrl || it.image || '',
+            }))
+          : [];
+        const history = Array.isArray(res?.orders)
+          ? res.orders.map((o) => ({
+              id: o.id,
+              title: o.itemTitle || o.title || 'Buyurtma',
+              priceCoins: o.priceCoins ?? o.coinsSpent ?? 0,
+              status: o.status || 'pending',
+              dateLabel: o.createdAt ? String(o.createdAt).slice(0, 10) : '',
+            }))
+          : Array.isArray(res?.history)
+            ? res.history
+            : [];
+        setShop({ coinBalance: coins, items, history });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setShop({ coinBalance: 0, items: [], history: [] });
+      });
     return () => {
       active = false;
     };
@@ -52,29 +72,33 @@ export default function StudentShopScreen() {
 
     setRedeeming(true);
     try {
-      await studentApi.redeemShopItem(confirmItem.id, {});
-    } catch {
-      // Optimistic local state if backend endpoint not yet mounted
-    } finally {
+      const res = await studentApi.redeemShopItem(confirmItem.id, {});
+      const nextCoins =
+        typeof res?.remainingCoins === 'number'
+          ? res.remainingCoins
+          : Math.max(0, shop.coinBalance - confirmItem.priceCoins);
       setShop((prev) => ({
-        coinBalance: Math.max(0, prev.coinBalance - confirmItem.priceCoins),
+        coinBalance: nextCoins,
         items: prev.items.map((it) =>
           it.id === confirmItem.id ? { ...it, stock: Math.max(0, (it.stock || 1) - 1) } : it
         ),
         history: [
           {
-            id: `ord-${Date.now()}`,
+            id: res?.order?.id || `ord-${Date.now()}`,
             title: confirmItem.title,
             priceCoins: confirmItem.priceCoins,
-            status: 'Buyurtma qabul qilindi',
+            status: res?.order?.status || 'Buyurtma qabul qilindi',
             dateLabel: 'Bugun',
           },
           ...prev.history,
         ],
       }));
-      toast.success(`"${confirmItem.title}" muvaffaqiyatli xarid qilindi!`);
-      setRedeeming(false);
+      toast.success(`"${confirmItem.title}" muvaffaqiyatli xarid qilindi!`, { force: true });
       setConfirmItem(null);
+    } catch (err) {
+      toast.error(err?.message || "Xaridni amalga oshirib bo'lmadi.");
+    } finally {
+      setRedeeming(false);
     }
   };
 

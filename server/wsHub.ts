@@ -105,9 +105,10 @@ async function __recordUserOffline(meta: WsClientMeta, remainingCount: number): 
   }
 }
 
-export async function queryUserActivityReport() {
+export async function queryUserActivityReport(opts?: { includeHidden?: boolean }) {
   const pool = getPgPool();
   if (!pool) return [];
+  const includeHidden = Boolean(opts?.includeHidden);
   const liveUuids = Array.from(socketsByUserUuid.keys()).filter((id) => __UUID_RE.test(id));
   const { rows } = await pool.query(
     `SELECT
@@ -120,6 +121,7 @@ export async function queryUserActivityReport() {
       u.email,
       u.branch_name,
       u.avatar_gcs_url,
+      COALESCE(u.is_hidden, false) AS is_hidden,
       (u.user_id = ANY($1::uuid[]) OR COALESCE(o.is_online, false)) AS is_online,
       CASE
         WHEN u.user_id = ANY($1::uuid[]) THEN GREATEST(COALESCE(o.last_seen_at, now()), now())
@@ -161,11 +163,12 @@ export async function queryUserActivityReport() {
     FROM public.users u
     LEFT JOIN public.user_online_status o ON o.user_id = u.user_id
     WHERE u.is_active = true
+      AND ($2::boolean = true OR COALESCE(u.is_hidden, false) = false)
     ORDER BY
       (u.user_id = ANY($1::uuid[]) OR COALESCE(o.is_online, false)) DESC,
       COALESCE(o.last_seen_at, u.last_login_at) DESC NULLS LAST
     LIMIT 300`,
-    [liveUuids]
+    [liveUuids, includeHidden]
   );
   return rows.map((r: any) => ({
     ...r,

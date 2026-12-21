@@ -6,6 +6,7 @@ import { socketService } from '../../services/socket';
 import { sortChatsWithPins } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 const PIN_STORAGE_KEY = 'blue_student_pinned_chats';
 
@@ -95,7 +96,7 @@ export default function StudentChatScreen() {
         .map((m) => m.id);
       if (unreadIds.length > 0) {
         const token = localStorage.getItem('bis_access_token') || '';
-        fetch(`/api/chat/${encodeURIComponent(chatKey)}/read`, {
+        fetch(resolveApiUrl(`/api/chat/${encodeURIComponent(chatKey)}/read`), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -179,7 +180,7 @@ export default function StudentChatScreen() {
     setMessages((prev) => [...prev, optimistic]);
     try {
       const token = localStorage.getItem('bis_access_token') || '';
-      const resp = await fetch(`/api/chat/${encodeURIComponent(selectedChat.chatKey)}/messages`, {
+      const resp = await fetch(resolveApiUrl(`/api/chat/${encodeURIComponent(selectedChat.chatKey)}/messages`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

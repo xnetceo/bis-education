@@ -72,13 +72,7 @@ export async function initAiEngineBridge(): Promise<{
     };
 
     try {
-      if (fs.existsSync(pythonEntry)) {
-        aiProcess = spawn('python3', [pythonEntry], {
-          cwd: path.dirname(pythonEntry),
-          env: childEnv,
-          stdio: ['ignore', 'pipe', 'pipe'],
-        });
-      } else if (fs.existsSync(rustBinary)) {
+      if (fs.existsSync(rustBinary)) {
         try {
           fs.chmodSync(rustBinary, 0o755);
         } catch {
@@ -86,6 +80,12 @@ export async function initAiEngineBridge(): Promise<{
         }
         aiProcess = spawn(rustBinary, [], {
           cwd: path.dirname(rustBinary),
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      } else if (fs.existsSync(pythonEntry)) {
+        aiProcess = spawn('python3', [pythonEntry], {
+          cwd: path.dirname(pythonEntry),
           env: childEnv,
           stdio: ['ignore', 'pipe', 'pipe'],
         });

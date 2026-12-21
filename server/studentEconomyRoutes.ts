@@ -589,11 +589,15 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         body: `${strVal(core.user?.full_name || "O'quvchi")} ${priceCoins} coin evaziga "${strVal(item.title)}" buyurtma qildi.`,
       });
 
-      broadcastWsEvent('student.shop.order_created', {
-        orderId,
-        studentId: ctx.studentId,
-        itemTitle: strVal(item.title),
-      });
+      broadcastWsEvent(
+        'student.shop.order_created',
+        {
+          orderId,
+          studentId: ctx.studentId,
+          itemTitle: strVal(item.title),
+        },
+        [ctx.studentId]
+      );
 
       return res.status(201).json({
         ok: true,

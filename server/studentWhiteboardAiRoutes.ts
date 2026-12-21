@@ -14,7 +14,7 @@
 
 import express, { type Express, type Request, type Response } from 'express';
 import { GoogleGenAI, Type } from '@google/genai';
-import { callNvidiaChat, getNvidiaApiKey } from './nvidiaClient.ts';
+import { callNvidiaChat, hasAnyLlmProviderConfigured } from './nvidiaClient.ts';
 import { strVal } from './supabaseFallbackHelpers.ts';
 import { resolveStudentActor, type StudentPortalRouteDeps } from './studentPortalRoutes.ts';
 
@@ -662,18 +662,11 @@ export function registerStudentWhiteboardAiRoutes(
 
       let rawText = '';
 
-      if (strVal(process.env.GEMINI_API_KEY)) {
-        try {
-          rawText = await generateWhiteboardViaGemini(question, historyText);
-        } catch {
-          rawText = '';
-        }
-      }
-
-      if (!rawText && getNvidiaApiKey()) {
+      if (hasAnyLlmProviderConfigured()) {
         try {
           const aiRes = await callNvidiaChat({
-            maxTokens: 900,
+            task: 'reasoning',
+            maxTokens: 950,
             temperature: 0.3,
             messages: [
               { role: 'system', content: SMART_BOARD_SYSTEM_PROMPT },

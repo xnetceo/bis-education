@@ -442,7 +442,7 @@ export async function processParentTelegramUpdate(params: {
   branchName: string;
   update: any;
 }): Promise<boolean> {
-  const { botToken, channelId, update } = params;
+  const { botToken, channelId, branchName, update } = params;
   if (!update || !botToken) return false;
 
   // Handle Inline Callback Buttons
@@ -756,6 +756,7 @@ export async function processParentTelegramUpdate(params: {
   // Handle active Reception / Schedule Change request
   if ((sess.state === 'chat_reception' || sess.state === 'change_request') && text) {
     const child = sess.active_student_id ? await loadChildFullContext(sess.active_student_id) : null;
+    const reqType = sess.state === 'change_request' ? 'schedule_change' : 'support';
     await sbRest(
       'POST',
       'parent_change_requests',
@@ -766,12 +767,33 @@ export async function processParentTelegramUpdate(params: {
         parent_telegram_chat_id: chatId,
         parent_name: sess.parent_name || senderName,
         parent_phone: sess.linked_phone,
-        request_type: sess.state === 'change_request' ? 'schedule_change' : 'support',
+        request_type: reqType,
         message_text: text,
         status: 'open',
       },
       'return=minimal'
     ).catch(() => {});
+    await sbRest(
+      'POST',
+      'parent_telegram_messages',
+      {
+        id: crypto.randomUUID(),
+        chat_id: chatId,
+        student_id: child?.studentId || null,
+        group_id: child?.group?.id || null,
+        channel_id: isUUID(channelId) ? channelId : null,
+        branch_name: branchName || '',
+        parent_name: sess.parent_name || senderName,
+        parent_phone: sess.linked_phone || '',
+        direction: 'inbound',
+        message_type: reqType,
+        message_text: text,
+        telegram_message_id: String(msg.message_id || ''),
+        is_read: false,
+      },
+      'return=minimal'
+    ).catch(() => {});
+    broadcastDataChanged('tickets', { action: 'parent_tg_inbound', chatId });
     sess.state = 'idle';
     await saveBotSession(sess);
     await notifyStaffUsers({
@@ -780,9 +802,9 @@ export async function processParentTelegramUpdate(params: {
       type: 'parent_request',
       title: `Ota-ona murojaati: ${child?.fullName || senderName}`,
       body: text,
-      actionUrl: '/reception/tickets',
+      actionUrl: '/reception/messages?tab=parent_tg',
     });
-    await sendMenuMessage(botToken, chatId, "✅ So'rovingiz Reception bo'limiga yuborildi. Tez orada javob berishadi!");
+    await sendMenuMessage(botToken, chatId, "✅ So'rovingiz Reception bo'limiga yuborildi. Tez orada shu botga javob berishadi!");
     return true;
   }
 
@@ -930,6 +952,47 @@ export async function processParentTelegramUpdate(params: {
       chatId,
       "Yana bir farzandingizni bog'lash uchun uning yoki ota-onaning telefon raqamini yuboring:",
       PHONE_REQUEST_KEYBOARD
+    );
+    return true;
+  }
+
+  // Save any free-text message or reply to payment reminder straight into Reception's Telegram Inbox!
+  if (text && !text.startsWith('/')) {
+    const child = sess.active_student_id ? await loadChildFullContext(sess.active_student_id) : null;
+    const isReply = Boolean(msg.reply_to_message);
+    await sbRest(
+      'POST',
+      'parent_telegram_messages',
+      {
+        id: crypto.randomUUID(),
+        chat_id: chatId,
+        student_id: child?.studentId || null,
+        group_id: child?.group?.id || null,
+        channel_id: isUUID(channelId) ? channelId : null,
+        branch_name: branchName || '',
+        parent_name: sess.parent_name || senderName,
+        parent_phone: sess.linked_phone || '',
+        direction: 'inbound',
+        message_type: isReply ? 'reminder_reply' : 'general',
+        message_text: text,
+        telegram_message_id: String(msg.message_id || ''),
+        is_read: false,
+      },
+      'return=minimal'
+    ).catch(() => {});
+    broadcastDataChanged('tickets', { action: 'parent_tg_inbound', chatId });
+    await notifyStaffUsers({
+      studentId: child?.studentId,
+      groupId: child?.group?.id,
+      type: 'parent_request',
+      title: `Ota-ona (TG): ${child?.fullName || sess.parent_name || senderName}`,
+      body: text.slice(0, 240),
+      actionUrl: '/reception/messages?tab=parent_tg',
+    });
+    await sendMenuMessage(
+      botToken,
+      chatId,
+      "✅ Xabaringiz Reception bo'limiga yetkazildi. Tez orada shu yerga javob yozishadi!"
     );
     return true;
   }

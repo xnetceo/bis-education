@@ -5,6 +5,31 @@ services:
     image: pgvector/pgvector:pg17
     container_name: blue-postgres
     restart: unless-stopped
+    mem_limit: 4g
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=2GB
+      - -c
+      - effective_cache_size=6GB
+      - -c
+      - maintenance_work_mem=256MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - statement_timeout=15000
+      - -c
+      - idle_in_transaction_session_timeout=15000
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-blue_edu}
       POSTGRES_USER: ${POSTGRES_USER:-blue_admin}
@@ -26,6 +51,7 @@ services:
     image: pgsty/minio:latest
     container_name: blue-minio
     restart: unless-stopped
+    mem_limit: 1g
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-blue_storage_admin}
@@ -68,10 +94,13 @@ services:
       dockerfile: Dockerfile
     container_name: blue-app
     restart: unless-stopped
+    mem_limit: 3g
     env_file:
       - .env.selfhost
     environment:
       NODE_ENV: production
+      NODE_OPTIONS: "--max-old-space-size=2048"
+      PG_POOL_MAX: "50"
       PORT: "3000"
       TZ: Asia/Tashkent
       DATABASE_URL: postgresql://${POSTGRES_USER:-blue_admin}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-blue_edu}
@@ -107,6 +136,7 @@ services:
     image: caddy:2-alpine
     container_name: blue-caddy
     restart: unless-stopped
+    mem_limit: 512m
     depends_on:
       app:
         condition: service_healthy

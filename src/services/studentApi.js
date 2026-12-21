@@ -271,6 +271,28 @@ export const studentApi = {
   getStudentActivityAudit(studentId) {
     return request(`/api/teacher/students/${encodeURIComponent(studentId)}/activity-audit`);
   },
+
+  // 8. Bilingual UZ/EN Real Voice AI (Groq Whisper STT + Multi-Provider LLM + TTS)
+  transcribeVoice(payload) {
+    return request('/api/student/voice/transcribe', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  speakVoice(payload) {
+    return request('/api/student/voice/speak', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  sendVoiceTurn(payload) {
+    return request('/api/student/voice/turn', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
 };
 
 export default studentApi;

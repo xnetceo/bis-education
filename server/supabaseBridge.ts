@@ -89,7 +89,17 @@ export async function spawnGoServerIfNeeded(): Promise<boolean> {
     goRuntimeMissing = true;
     goReady = false;
     console.log(
-      '[Go Backend Gateway] Go kompilyatori/binary topilmadi — barcha /api/* so‘rovlari to‘g‘ridan-to‘g‘ri Node -> Supabase rejimida ishlaydi.'
+      '[Go Backend Gateway] Go kompilyatori/binary topilmadi — barcha /api/* so‘rovlari to‘g‘ridan-to‘g‘ri Node -> PostgreSQL rejimida ishlaydi.'
+    );
+    return false;
+  }
+
+  // Safety guard: Go's legacy platformStore still expects Supabase Cloud REST for WS/auth sessions.
+  // Keep compiled binary ready at backend/bin/bis-api and opt-in explicitly via ENABLE_GO_SIDECAR=true.
+  if (String(process.env.ENABLE_GO_SIDECAR || '').toLowerCase() !== 'true') {
+    goReady = false;
+    console.log(
+      `[Go Backend Gateway] Binary tayyor (${resolved.cmd}), lekin local PostgreSQL + AI Governance + Admin uchun Node asosiy rejimda ishlamoqda (ENABLE_GO_SIDECAR=true bilan yoqiladi).`
     );
     return false;
   }

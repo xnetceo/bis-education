@@ -23,6 +23,7 @@ import {
   ExternalLink,
   Download,
   XCircle,
+  Sparkles,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import Select from '../../shared/components/ui/Select';
@@ -39,8 +40,7 @@ const TABS = [
   { key: 'history', label: "To'lovlar tarixi" },
   { key: 'coins', label: 'Tangalar' },
   { key: 'paid', label: "To'laganlar" },
-  { key: 'debtors', label: 'Qarzdorlar' },
-  { key: 'red_list', label: 'Red List' },
+  { key: 'debtors', label: 'Black List · Qarzdorlar' },
 ];
 
 const MONTHS_COVERED_OPTIONS = [
@@ -132,12 +132,20 @@ export default function ReceptionFinancePage() {
   const [paySaving, setPaySaving] = useState(false);
   const [payForm, setPayForm] = useState({
     studentId: '',
+    groupId: '',
     amountUzs: '',
     method: 'cash',
     billingMonth: currentMonthIso(),
     monthsCovered: '1',
     note: '',
   });
+  const [remindingId, setRemindingId] = useState('');
+  const [remindingAll, setRemindingAll] = useState(false);
+  const [autoPreviewOpen, setAutoPreviewOpen] = useState(false);
+  const [autoPoolCoins, setAutoPoolCoins] = useState('200');
+  const [autoTopN, setAutoTopN] = useState('5');
+  const [autoPreviewItems, setAutoPreviewItems] = useState([]);
+  const [autoBusy, setAutoBusy] = useState(false);
 
   // Telegram payment receipts queue + preview + decision ConfirmModal
   const [receipts, setReceipts] = useState([]);
@@ -269,6 +277,7 @@ export default function ReceptionFinancePage() {
   const openPaymentForStudent = (studentRow) => {
     setPayForm({
       studentId: studentRow?.studentId || '',
+      groupId: studentRow?.groupId || '',
       amountUzs:
         studentRow?.debtAmountUzs > 0
           ? String(studentRow.debtAmountUzs)
@@ -281,6 +290,62 @@ export default function ReceptionFinancePage() {
       note: '',
     });
     setPayOpen(true);
+  };
+
+  const handleRemindUnpaid = async (studentId = '') => {
+    if (studentId) setRemindingId(studentId);
+    else setRemindingAll(true);
+    try {
+      const res = await receptionApi.remindUnpaidParents({
+        ...(studentId ? { studentId } : {}),
+        month,
+      });
+      toast.success(res?.message || 'Eslatma yuborildi.', { force: true });
+    } catch (err) {
+      toast.error(err?.message || 'Telegram eslatma yuborilmadi.');
+    } finally {
+      setRemindingId('');
+      setRemindingAll(false);
+    }
+  };
+
+  const handlePreviewAutoCoins = async () => {
+    setAutoBusy(true);
+    setAutoPreviewOpen(true);
+    try {
+      const res = await receptionApi.autoDistributeCoins({
+        month,
+        poolCoins: Number(autoPoolCoins) || 200,
+        topN: Number(autoTopN) || 5,
+        dryRun: true,
+      });
+      setAutoPreviewItems(Array.isArray(res?.items) ? res.items : []);
+      if (!res?.items?.length) toast.info(res?.message || "Faol natijalar topilmadi.");
+    } catch (err) {
+      toast.error(err?.message || "Hisoblab bo'lmadi.");
+    } finally {
+      setAutoBusy(false);
+    }
+  };
+
+  const handleConfirmAutoCoins = async () => {
+    setAutoBusy(true);
+    try {
+      const res = await receptionApi.autoDistributeCoins({
+        month,
+        poolCoins: Number(autoPoolCoins) || 200,
+        topN: Number(autoTopN) || 5,
+        dryRun: false,
+      });
+      toast.success(res?.message || 'Tangalar avto tarqatildi!', { force: true });
+      setAutoPreviewOpen(false);
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Avto tarqatishda xatolik.");
+    } finally {
+      setAutoBusy(false);
+    }
   };
 
   const openCardSettings = async () => {
@@ -382,6 +447,7 @@ export default function ReceptionFinancePage() {
     try {
       const res = await receptionApi.recordPayment({
         studentId: payForm.studentId,
+        groupId: payForm.groupId || undefined,
         amountUzs: amt,
         method: payForm.method,
         billingMonth: payForm.billingMonth || month,
@@ -537,8 +603,7 @@ export default function ReceptionFinancePage() {
     history: finance.recentPayments.length,
     coins: coinsData.totalBudgetCoins ?? 1000,
     paid: finance.paidStudents.length,
-    debtors: finance.debtorStudents.length,
-    red_list: finance.redListStudents.length,
+    debtors: finance.blackListStudents?.length ?? finance.debtorStudents.length,
   };
 
   const renderStudentFinanceTable = (rows, emptyText) => {
@@ -616,14 +681,36 @@ export default function ReceptionFinancePage() {
                   )}
                 </td>
                 <td className="py-3.5 px-4 text-right">
-                  <button
-                    type="button"
-                    onClick={() => openPaymentForStudent(row)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-white text-[12px] font-semibold hover:opacity-95 transition cursor-pointer"
-                  >
-                    <Plus size={13} strokeWidth={1.8} />
-                    To&apos;lov
-                  </button>
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    {row.debtAmountUzs > 0 && (
+                      <button
+                        type="button"
+                        disabled={remindingId === row.studentId}
+                        onClick={() => handleRemindUnpaid(row.studentId)}
+                        title={
+                          row.hasTelegramBot
+                            ? "Ota-onaga Telegram bot orqali to'lov eslatmasi yuborish"
+                            : "Ota-ona Telegram botga hali ulanmagan"
+                        }
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] text-[11.5px] font-semibold hover:border-[var(--accent-primary)] transition cursor-pointer disabled:opacity-50"
+                      >
+                        {remindingId === row.studentId ? (
+                          <Loader2 size={12} className="animate-spin" />
+                        ) : (
+                          <Send size={12} className="text-[var(--accent-primary)]" />
+                        )}
+                        <span>Eslatish</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openPaymentForStudent(row)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-white text-[12px] font-semibold hover:opacity-95 transition cursor-pointer"
+                    >
+                      <Plus size={13} strokeWidth={1.8} />
+                      To&apos;lov
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -701,7 +788,7 @@ export default function ReceptionFinancePage() {
             {formatUzs(summary.totalDebtUzs)}
           </div>
           <div className="text-[12px] text-[var(--text-secondary)] mt-1 tabular-nums">
-            Qarzdor: {summary.debtorCount ?? 0} · Red List: {summary.redListCount ?? 0}
+            Black List (to&apos;lamaganlar): {summary.blackListCount ?? summary.debtorCount ?? 0} nafar
           </div>
         </div>
 
@@ -1113,6 +1200,15 @@ export default function ReceptionFinancePage() {
                 </button>
                 <button
                   type="button"
+                  onClick={handlePreviewAutoCoins}
+                  disabled={autoBusy}
+                  className="h-9 px-3.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-primary)] text-[var(--text-primary)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles size={13} className="text-[var(--accent-primary)]" />
+                  <span>Top o&apos;quvchilarga avto</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setCoinForm({
                       teacherId: coinsData.teacherAllocations?.[0]?.teacherId || '',
@@ -1213,10 +1309,27 @@ export default function ReceptionFinancePage() {
           </div>
         ) : tab === 'paid' ? (
           renderStudentFinanceTable(finance.paidStudents, "Bu oyda to'lov qilgan o'quvchilar hali yo'q.")
-        ) : tab === 'debtors' ? (
-          renderStudentFinanceTable(finance.debtorStudents, "Hozircha qarzdor o'quvchilar yo'q.")
         ) : (
-          renderStudentFinanceTable(finance.redListStudents, "Red List ro'yxatida o'quvchi yo'q.")
+          <div className="space-y-3">
+            <div className="px-4 pt-4 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-[var(--text-secondary)]">
+                Black List — to&apos;lov muddati o&apos;tgan yoki to&apos;lamagan o&apos;quvchilar (Red List esa faqat dars/vazifa bo&apos;yicha O&apos;quvchilar bo&apos;limida).
+              </div>
+              <button
+                type="button"
+                disabled={remindingAll || !(finance.blackListStudents?.length || finance.debtorStudents?.length)}
+                onClick={() => handleRemindUnpaid('')}
+                className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {remindingAll ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />}
+                <span>Barchasiga TG eslatma</span>
+              </button>
+            </div>
+            {renderStudentFinanceTable(
+              finance.blackListStudents?.length ? finance.blackListStudents : finance.debtorStudents,
+              "Hozircha Black List / qarzdor o'quvchilar yo'q."
+            )}
+          </div>
         )}
       </div>
 
@@ -1250,11 +1363,17 @@ export default function ReceptionFinancePage() {
                   value={payForm.studentId}
                   onChange={(val) => {
                     const stu = allStudents.find((s) => s.id === val);
+                    const suggested =
+                      stu?.debtAmountSom > 0
+                        ? String(stu.debtAmountSom)
+                        : stu?.monthlyPriceSom > 0
+                          ? String(stu.monthlyPriceSom)
+                          : '';
                     setPayForm((p) => ({
                       ...p,
                       studentId: val,
-                      amountUzs:
-                        p.amountUzs || (stu?.debtAmountSom > 0 ? String(stu.debtAmountSom) : ''),
+                      groupId: stu?.primaryGroupId || stu?.groupId || '',
+                      amountUzs: suggested || p.amountUzs,
                     }));
                   }}
                   options={studentSelectOptions}
@@ -1815,6 +1934,119 @@ export default function ReceptionFinancePage() {
           </div>
         )}
       </ConfirmModal>
+
+      {/* Auto-Distribute Coins to Top Students Modal */}
+      {autoPreviewOpen && (
+        <div
+          className="fixed inset-0 z-[340] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !autoBusy) setAutoPreviewOpen(false);
+          }}
+        >
+          <div className="w-full max-w-lg bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
+              <div className="flex items-center gap-2">
+                <Sparkles size={16} className="text-[var(--accent-primary)]" />
+                <h2 className="text-[15px] font-bold text-[var(--text-primary)]">
+                  Eng faol o&apos;quvchilarga avto tanga tarqatish ({month})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoPreviewOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className={LABEL_CLS}>Jami tarqatiladigan tanga</label>
+                  <input
+                    type="number"
+                    min={10}
+                    step={10}
+                    value={autoPoolCoins}
+                    onChange={(e) => setAutoPoolCoins(e.target.value)}
+                    className={`${INPUT_CLS} tabular-nums`}
+                  />
+                </div>
+                <div>
+                  <label className={LABEL_CLS}>Top nechta o&apos;quvchi</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={autoTopN}
+                    onChange={(e) => setAutoTopN(e.target.value)}
+                    className={`${INPUT_CLS} tabular-nums`}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handlePreviewAutoCoins}
+                  disabled={autoBusy}
+                  className="h-8 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs font-semibold cursor-pointer"
+                >
+                  Ro&apos;yxatni qayta hisoblash
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto space-y-2">
+                {autoBusy && autoPreviewItems.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-secondary)] flex items-center justify-center gap-2">
+                    <Loader2 size={14} className="animate-spin" /> Hisoblanmoqda...
+                  </div>
+                ) : autoPreviewItems.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-[var(--text-secondary)]">
+                    Ushbu oy uchun yetarli davomat/baho ma&apos;lumotlari topilmadi.
+                  </div>
+                ) : (
+                  autoPreviewItems.map((it) => (
+                    <div
+                      key={it.studentId}
+                      className="rounded-xl px-3.5 py-2.5 bg-[var(--bg-secondary)] border border-[var(--border-primary)] flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">
+                          #{it.rank} {stripRoleParentheses(it.fullName)}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                          Davomat: {it.attPct}% · Faollik: {it.avgGrade}/5 · Reyting: {it.ratingPct}%
+                        </div>
+                      </div>
+                      <span className="px-2 py-1 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-primary)] font-bold tabular-nums shrink-0">
+                        +{it.coinsToAward} tanga
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAutoPreviewOpen(false)}
+                  className="h-9 px-4 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs font-semibold cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="button"
+                  disabled={autoBusy || autoPreviewItems.length === 0}
+                  onClick={handleConfirmAutoCoins}
+                  className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {autoBusy && <Loader2 size={13} className="animate-spin" />}
+                  <span>Tasdiqlash va tarqatish</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

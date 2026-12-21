@@ -185,10 +185,10 @@ export default function ReceptionChannelsPage() {
     setTestingId(id);
     try {
       const res = await receptionApi.testChannel(id);
-      toast.success(res?.message || "Sinov lidi yaratildi", { force: true });
+      toast.success(res?.message || 'Kanal ulanishi muvaffaqiyatli tekshirildi.', { force: true });
       await loadChannels();
     } catch (err) {
-      toast.error(err?.message || "Sinov lidini yuborib bo'lmadi");
+      toast.error(err?.message || "Kanal ulanishini tekshirib bo'lmadi.");
     } finally {
       setTestingId('');
     }

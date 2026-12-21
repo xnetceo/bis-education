@@ -76,13 +76,10 @@ export function getDefaultHomeRoute(user: Partial<AuthUser> | null | undefined):
   if (dbRole === 'student' || dbRole === "o'quvchi" || dbRole === 'oquvchi') {
     return '/student/home';
   }
-  if (
-    dbRole === 'reception' ||
-    dbRole === 'admin' ||
-    dbRole === 'director' ||
-    dbRole === 'super_admin' ||
-    dbRole === 'owner'
-  ) {
+  if (dbRole === 'admin' || dbRole === 'super_admin' || dbRole === 'owner') {
+    return '/admin';
+  }
+  if (dbRole === 'reception' || dbRole === 'director') {
     return '/reception/dashboard';
   }
   if (dbRole === 'support_teacher' || dbRole.includes('support') || dbRole.includes('yordamchi')) {

@@ -8,21 +8,33 @@ import { useToast } from '../../shared/hooks/useToast';
 export default function StudentReferralScreen() {
   const { isDark } = useTheme();
   const { toast } = useToast();
-  const [data, setData] = useState(DEMO_REFERRALS);
+  const [data, setData] = useState({
+    inviteCode: '',
+    inviteUrl: '',
+    bonusPerActiveFriend: 0,
+    totalEarnedCoins: 0,
+    friends: [],
+  });
 
   useEffect(() => {
     let active = true;
     studentApi
       .getReferrals()
       .then((res) => {
-        if (!active) return;
-        if (res?.inviteCode || Array.isArray(res?.friends)) {
-          setData((prev) => ({
-            ...prev,
-            ...res,
-            friends: Array.isArray(res.friends) ? res.friends : prev.friends,
-          }));
-        }
+        if (!active || !res) return;
+        const code = res.referralCode || res.inviteCode || '';
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        setData({
+          inviteCode: code,
+          inviteUrl: res.inviteUrl || (code ? `${origin}/?ref=${encodeURIComponent(code)}` : ''),
+          bonusPerActiveFriend: res.bonusPerActiveFriendCoins ?? res.bonusPerActiveFriend ?? 0,
+          totalEarnedCoins: res.stats?.totalBonusCoinsEarned ?? res.totalEarnedCoins ?? 0,
+          friends: Array.isArray(res.referrals)
+            ? res.referrals
+            : Array.isArray(res.friends)
+              ? res.friends
+              : [],
+        });
       })
       .catch(() => {});
     return () => {

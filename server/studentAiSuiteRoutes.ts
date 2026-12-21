@@ -15,7 +15,7 @@
 
 import express, { type Express, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
-import { callNvidiaChat, callNvidiaTts, getNvidiaApiKey, sanitizeUzbekAiReply } from './nvidiaClient.ts';
+import { callNvidiaChat, callNvidiaTts, hasAnyLlmProviderConfigured, sanitizeUzbekAiReply, synthesizeSpeechMultiProvider } from './nvidiaClient.ts';
 import { numVal, sbOptionalGet, sbRest, strVal } from './supabaseFallbackHelpers.ts';
 import {
   loadStudentCoreContext,
@@ -1367,48 +1367,29 @@ export function registerStudentAiSuiteRoutes(
         return res.json({ ok: true, ...fallback });
       }
 
-      // Optionally enrich with Gemini / Nvidia for custom questions not matched by specialized templates
+      // Use live multi-provider AI router (Groq -> ExpLabs -> NVIDIA) for real answers
       let payload = fallback;
-      const lower = question.toLowerCase();
-      const hasRichLocalTemplate =
-        lower.includes('past simple') ||
-        lower.includes('present perfect') ||
-        lower.includes('have got') ||
-        lower.includes('has got') ||
-        lower.includes('passive') ||
-        lower.includes('spoke') ||
-        lower.includes('tarix') ||
-        lower.includes('history');
-
-      if (!hasRichLocalTemplate && (strVal(process.env.GEMINI_API_KEY) || getNvidiaApiKey())) {
+      let aiSource: 'ai' | 'fallback' = 'fallback';
+      if (hasAnyLlmProviderConfigured()) {
         try {
           const prompt = [
-            "Sen Blue o'quv markazining ingliz tili doska ustozisan. O'quvchining savolini 5 ta aniq bosqichda (1: Tekshirish, 2: Xatoni topamiz, 3: Qoida, 4: Misol, 5: Yakun) qisqa konspekt qilib JSON qaytar.",
+            "Sen Blue o'quv markazining ingliz va o'zbek tili doska ustozisan. O'quvchining savolini 5 ta aniq bosqichda (1: Tekshirish, 2: Xatoni topamiz, 3: Qoida, 4: Misol, 5: Yakun) qisqa konspekt qilib JSON qaytar.",
             "Har bir stage da speechUz (o'zbekcha 1-2 jumla), label va boardActions (1-2 qisqa qadam, <=62 belgi) bo'lsin.",
             `Savol: ${question}`,
             'FAQAT JSON qaytar: { "title": "...", "topic": "...", "chatReply": "...", "notes": ["..."], "stages": [{ "label": "Tekshirish", "speechUz": "...", "boardActions": [{ "type": "write_heading|cross_out|draw_box|underline|write_line|highlight", "color": "blue|red|green|black|yellow", "text": "...", "subtext": "..." }] }] }',
           ].join('\n');
 
-          let rawText = '';
-          if (strVal(process.env.GEMINI_API_KEY)) {
-            const ai = new GoogleGenAI({ apiKey: strVal(process.env.GEMINI_API_KEY) });
-            const r = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: prompt,
-              config: { responseMimeType: 'application/json' },
-            });
-            rawText = strVal(r.text);
-          } else if (getNvidiaApiKey()) {
-            const r = await callNvidiaChat({
-              maxTokens: 900,
-              temperature: 0.3,
-              messages: [{ role: 'user', content: prompt }],
-            });
-            rawText = extractRawLlmText(r);
-          }
+          const r = await callNvidiaChat({
+            task: 'reasoning',
+            maxTokens: 950,
+            temperature: 0.3,
+            messages: [{ role: 'user', content: prompt }],
+          });
+          const rawText = extractRawLlmText(r);
 
           const parsed = extractJsonObject(rawText);
           if (parsed && Array.isArray(parsed.stages) && parsed.stages.length >= 3) {
+            aiSource = 'ai';
             const normalizedStages: WhiteboardStage[] = parsed.stages
               .slice(0, 5)
               .map((st: any, idx: number) => ({
@@ -1532,7 +1513,7 @@ export function registerStudentAiSuiteRoutes(
       let fluencyScore = fallback.fluencyScore;
       let suggestedReplies = fallback.suggestedReplies;
 
-      if (getNvidiaApiKey()) {
+      if (hasAnyLlmProviderConfigured()) {
         try {
           const aiRes = await callNvidiaChat({
             task: 'chat',
@@ -1568,7 +1549,9 @@ export function registerStudentAiSuiteRoutes(
             if (Array.isArray(parsed.suggestedReplies) && parsed.suggestedReplies.length > 0) {
               suggestedReplies = parsed.suggestedReplies.map((s: any) => strVal(s, 180)).filter(Boolean).slice(0, 3);
             }
-            if (parsed.correction && typeof parsed.correction === 'object') {
+            if (parsed.correction === null) {
+              correction = null;
+            } else if (parsed.correction && typeof parsed.correction === 'object') {
               const w = strVal(parsed.correction.wrong, 140);
               const r = strVal(parsed.correction.right, 160);
               if (w && r && w.toLowerCase() !== r.toLowerCase()) {
@@ -1590,10 +1573,10 @@ export function registerStudentAiSuiteRoutes(
       let audioMimeType: string | undefined;
       if (includeTts && replyEn) {
         try {
-          const tts = await callNvidiaTts(replyEn.slice(0, 420));
-          if (tts?.buffer && tts.buffer.length > 0) {
+          const tts = await synthesizeSpeechMultiProvider({ text: replyEn.slice(0, 420), lang: 'en' });
+          if (tts?.buffer && !tts.fallbackWebSpeech && tts.buffer.length > 0) {
             audioBase64 = tts.buffer.toString('base64');
-            audioMimeType = tts.mimeType || 'audio/mpeg';
+            audioMimeType = tts.mimeType || 'audio/wav';
           }
         } catch {
           // Browser speech synthesis fallback
@@ -1634,11 +1617,11 @@ export function registerStudentAiSuiteRoutes(
       const ctx = await resolveStudentActor(req, res, deps.verifyBearerWithGo);
       if (!ctx) return;
 
-      const customVocabRes = await sbOptionalGet<any[]>(
+      const customVocabRows = await sbOptionalGet(
         `student_vocab_mastery?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=word,translation_uz,phonetic&order=wrong_count.desc&limit=4`
       );
       const deck = PRONUNCIATION_DECK.map(({ acceptedForms: _a, wrongTraps: _w, ...card }) => card);
-      const extraFromUnits = (customVocabRes.rows || [])
+      const extraFromUnits = (Array.isArray(customVocabRows) ? customVocabRows : [])
         .filter((r: any) => strVal(r?.word) && !deck.some((d) => d.word.toLowerCase() === strVal(r.word).toLowerCase()))
         .slice(0, 2)
         .map((r: any, idx: number) => ({
@@ -1708,19 +1691,20 @@ export function registerStudentAiSuiteRoutes(
         ? strVal(req.query.view, 12)
         : 'day';
 
-      const groupIds = (core.groups || []).map((g: any) => strVal(g?.group_id || g?.id)).filter(Boolean);
-      const groupById = new Map((core.groups || []).map((g: any) => [strVal(g?.group_id || g?.id), g]));
+      const enrolledGroups = Array.isArray(core.enrolledGroups) ? core.enrolledGroups : [];
+      const groupIds = enrolledGroups.map((g: any) => strVal(g?.id || g?.group_id)).filter(Boolean);
+      const groupById = new Map(enrolledGroups.map((g: any) => [strVal(g?.id || g?.group_id), g]));
 
-      const [schedRes, supportRes, eventsRes] = await Promise.all([
+      const [schedRows, supportRows, eventsRows] = await Promise.all([
         groupIds.length > 0
-          ? sbOptionalGet<any[]>(
-              `group_lesson_schedule?group_id=in.(${groupIds.map(encodeURIComponent).join(',')})&select=schedule_id,group_id,lesson_date,category,lesson_status,planned_start_at,planned_end_at&order=lesson_date.asc&limit=90`
+          ? sbOptionalGet(
+              `group_lesson_schedule?group_id=in.(${groupIds.map(encodeURIComponent).join(',')})&select=schedule_id,group_id,lesson_date,category,lesson_status&order=lesson_date.asc&limit=90`
             )
-          : Promise.resolve({ rows: [] as any[] }),
-        sbOptionalGet<any[]>(
-          `support_bookings?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=id,scheduled_date,slot_time,topic,status,teacher_name&order=scheduled_date.asc&limit=40`
+          : Promise.resolve([] as any[]),
+        sbOptionalGet(
+          `support_slots?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=slot_id,slot_date,slot_time,weak_topic,status&order=slot_date.asc&limit=40`
         ),
-        sbOptionalGet<any[]>(
+        sbOptionalGet(
           `center_events?is_active=eq.true&select=id,title,event_type,location,starts_at,ends_at&order=starts_at.asc&limit=30`
         ),
       ]);
@@ -1738,37 +1722,37 @@ export function registerStudentAiSuiteRoutes(
       }> = [];
 
       // 1. Scheduled group lessons
-      for (const row of schedRes.rows || []) {
+      for (const row of Array.isArray(schedRows) ? schedRows : []) {
         const g: any = groupById.get(strVal(row.group_id));
         const dateStr = strVal(row.lesson_date).slice(0, 10);
         if (!dateStr) continue;
-        const startT = strVal(g?.lesson_start_time, 5) || strVal(row.planned_start_at).slice(11, 16) || '15:00';
-        const endT = strVal(g?.lesson_end_time, 5) || strVal(row.planned_end_at).slice(11, 16) || '16:30';
+        const startT = strVal(g?.startTime || g?.lesson_start_time, 5) || '15:00';
+        const endT = strVal(g?.endTime || g?.lesson_end_time, 5) || '16:30';
         const isLive = strVal(row.lesson_status).toLowerCase() === 'live';
         items.push({
           id: `ls-${strVal(row.schedule_id)}`,
           date: dateStr,
           startTime: startT,
           endTime: endT,
-          title: `${strVal(g?.group_code || g?.name || 'Asosiy dars')} · ${strVal(g?.level || 'Ingliz tili')}`,
-          subtitle: strVal(g?.main_teacher_name || 'Asosiy ustoz'),
+          title: `${strVal(g?.groupCode || g?.group_code || g?.name || 'Asosiy dars')} · ${strVal(g?.level || 'Ingliz tili')}`,
+          subtitle: strVal(g?.mainTeacherName || g?.main_teacher_name || 'Asosiy ustoz'),
           kind: 'lesson',
           status: isLive ? 'starting_soon' : 'lesson',
-          room: strVal(g?.room_number || 'Xona 2'),
+          room: strVal(g?.room || g?.room_number || 'Xona 2'),
         });
       }
 
-      // 2. If group has recurring schedule_type (odd/even/daily) and selectedDate has no row in group_lesson_schedule, project weekly timetable accurately
-      if (items.length === 0 && (core.groups || []).length > 0) {
+      // 2. Recurring schedule projection when selected week has no materialized schedule rows
+      if (items.length === 0 && enrolledGroups.length > 0) {
         const baseD = new Date(`${selectedDate}T00:00:00Z`);
-        const dow = baseD.getUTCDay(); // 0=Sun..6=Sat
+        const dow = baseD.getUTCDay();
         const mondayOffset = dow === 0 ? -6 : 1 - dow;
         for (let offset = 0; offset < 7; offset++) {
           const d = new Date(baseD.getTime() + (mondayOffset + offset) * 86400_000);
           const dIso = d.toISOString().slice(0, 10);
-          const dayNum = d.getUTCDay(); // 1=Mon,2=Tue,3=Wed,4=Thu,5=Fri,6=Sat
-          for (const g of core.groups || []) {
-            const stype = strVal(g?.schedule_type || g?.schedule).toLowerCase();
+          const dayNum = d.getUTCDay();
+          for (const g of enrolledGroups) {
+            const stype = strVal(g?.scheduleType || g?.schedule_type || g?.schedule).toLowerCase();
             const isOddDay = dayNum === 1 || dayNum === 3 || dayNum === 5;
             const isEvenDay = dayNum === 2 || dayNum === 4 || dayNum === 6;
             const matches =
@@ -1779,40 +1763,42 @@ export function registerStudentAiSuiteRoutes(
                   : isOddDay;
             if (!matches) continue;
             items.push({
-              id: `rec-${strVal(g.group_id || g.id)}-${dIso}`,
+              id: `rec-${strVal(g.id || g.group_id)}-${dIso}`,
               date: dIso,
-              startTime: strVal(g.lesson_start_time, 5) || '15:00',
-              endTime: strVal(g.lesson_end_time, 5) || '16:30',
-              title: `${strVal(g.group_code || g.name || 'Guruh darsi')} · ${strVal(g.level || 'Ingliz tili')}`,
-              subtitle: strVal(g.main_teacher_name || 'Asosiy ustoz'),
+              startTime: strVal(g.startTime || g.lesson_start_time, 5) || '15:00',
+              endTime: strVal(g.endTime || g.lesson_end_time, 5) || '16:30',
+              title: `${strVal(g.groupCode || g.group_code || g.name || 'Guruh darsi')} · ${strVal(g.level || 'Ingliz tili')}`,
+              subtitle: strVal(g.mainTeacherName || g.main_teacher_name || 'Asosiy ustoz'),
               kind: 'lesson',
               status: 'lesson',
-              room: strVal(g.room_number || 'Asosiy xona'),
+              room: strVal(g.room || g.room_number || 'Asosiy xona'),
             });
           }
         }
       }
 
-      // 3. Support sessions
-      for (const s of supportRes.rows || []) {
-        const dIso = strVal(s.scheduled_date).slice(0, 10);
+      // 3. Support sessions (from real support_slots table)
+      for (const s of Array.isArray(supportRows) ? supportRows : []) {
+        const dIso = strVal(s.slot_date).slice(0, 10);
         if (!dIso) continue;
         const slot = strVal(s.slot_time, 5) || '17:00';
+        const st = strVal(s.status).toLowerCase();
+        if (st === 'cancelled') continue;
         items.push({
-          id: `sup-${strVal(s.id)}`,
+          id: `sup-${strVal(s.slot_id)}`,
           date: dIso,
           startTime: slot,
           endTime: slot,
-          title: `Support dars: ${strVal(s.topic) || 'Shaxsiy mashg‘ulot'}`,
-          subtitle: strVal(s.teacher_name) || 'Support ustoz',
+          title: `Support dars: ${strVal(s.weak_topic) || 'Shaxsiy mashg‘ulot'}`,
+          subtitle: 'Support ustoz',
           kind: 'support',
-          status: strVal(s.status) === 'confirmed' ? 'starting_soon' : 'pending',
+          status: st === 'booked' || st === 'confirmed' ? 'starting_soon' : 'pending',
           room: 'Support xonasi',
         });
       }
 
       // 4. Center events
-      for (const ev of eventsRes.rows || []) {
+      for (const ev of Array.isArray(eventsRows) ? eventsRows : []) {
         const startsAt = strVal(ev.starts_at);
         if (!startsAt) continue;
         const dIso = startsAt.slice(0, 10);
@@ -1863,16 +1849,19 @@ export function registerStudentAiSuiteRoutes(
       const evaluation = evaluateDialogueAnswers(pack, answers);
 
       // Update student crystal/coin balance when earned
-      const userRes = await sbOptionalGet<any[]>(
-        `users?user_id=eq.${encodeURIComponent(ctx.studentId)}&select=user_id,full_name,total_crystals,total_stars&limit=1`
+      const userRows = await sbOptionalGet(
+        `users?user_id=eq.${encodeURIComponent(ctx.studentId)}&select=user_id,full_name,total_crystals,total_coins,total_stars&limit=1`
       );
-      const uRow = userRes.rows[0];
+      const uRow = Array.isArray(userRows) ? userRows[0] : null;
       const prevCrystals = numVal(uRow?.total_crystals, 0);
       const nextCrystals = prevCrystals + evaluation.crystalsEarned;
+      const prevCoins = numVal(uRow?.total_coins, 0);
+      const nextCoins = prevCoins + evaluation.coinsEarned;
 
       if (uRow) {
         await sbRest('PATCH', `users?user_id=eq.${encodeURIComponent(ctx.studentId)}`, {
           total_crystals: nextCrystals,
+          total_coins: nextCoins,
         }).catch(() => {});
       }
 

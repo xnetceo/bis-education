@@ -495,7 +495,12 @@ export default function PlatformOverlays() {
                   onClick={async () => {
                     setIsSavingDebtorPayment(true);
                     try {
-                      await recordStudentPayment(s.id);
+                      await recordStudentPayment(s.id, {
+                        amount: Number(s.price) || undefined,
+                        method: 'cash',
+                        monthsCovered: 1,
+                        note: "Oylik to'lov (ustoz tomonidan qabul qilindi)",
+                      });
                       closeModal();
                     } finally {
                       setIsSavingDebtorPayment(false);

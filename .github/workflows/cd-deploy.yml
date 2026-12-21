@@ -1,0 +1,64 @@
+name: CD Deploy Production
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag to deploy"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Production VPS via SSH
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployment secrets
+        id: check
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_USER" ] || [ -z "$SSH_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping SSH deploy: set DEPLOY_SSH_HOST, DEPLOY_SSH_USER, DEPLOY_SSH_KEY (and optional DEPLOY_PATH) in GitHub Repository Secrets."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy Docker stack over SSH
+        if: steps.check.outputs.configured == 'true'
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/home/ubuntu/bis-education' }}
+          TARGET_REF: ${{ inputs.ref || 'main' }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -i ~/.ssh/id_deploy "$SSH_USER@$SSH_HOST" bash -s <<EOF
+            set -e
+            cd "$DEPLOY_PATH"
+            git fetch origin
+            git checkout "$TARGET_REF"
+            git pull origin "$TARGET_REF"
+            docker compose --env-file .env.selfhost up -d --build app
+            docker compose --env-file .env.selfhost ps app
+            for i in \$(seq 1 12); do
+              if curl -sf https://bis-edu.duckdns.org/api/health >/dev/null; then
+                echo "DEPLOY_HEALTH_OK"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "DEPLOY_HEALTH_TIMEOUT"
+            exit 1
+          EOF
+

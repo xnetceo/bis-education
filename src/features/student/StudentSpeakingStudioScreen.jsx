@@ -5,21 +5,27 @@ import {
   CheckCircle2,
   Mic,
   MicOff,
+  Pause,
+  Phone,
+  PhoneOff,
+  Play,
   Radio,
   Send,
-  Sparkles,
   Subtitles,
+  Trash2,
   Users,
   Volume2,
   VolumeX,
-  Waves,
+  MessageCircle,
+  Loader2,
+  Sparkles,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { useToast } from '../../shared/hooks/useToast';
 import PronunciationDrillCard from './components/PronunciationDrillCard';
-import { TactileButton } from './components/StudentPrimitives';
 
-// Statically imported photorealistic waist-up studio portraits (8 real-life roles)
+// Full-environment photorealistic portraits (role-matched backgrounds: hospital, airport, cafe, office, hotel, store, street, exam room)
 import doctorPortrait from '../../assets/images/speaking_doctor_portrait_1797171068239.jpg';
 import airportPortrait from '../../assets/images/speaking_airport_portrait_1797171071501.jpg';
 import cafePortrait from '../../assets/images/speaking_cafe_portrait_1797171069030.jpg';
@@ -29,1102 +35,1347 @@ import ieltsPortrait from '../../assets/images/speaking_ielts_portrait_179717107
 import hotelPortrait from '../../assets/images/speaking_hotel_portrait_1797171126413.jpg';
 import shopPortrait from '../../assets/images/speaking_shop_portrait_1797171140557.jpg';
 
-const ROLE_PORTRAITS = {
-  doctor: doctorPortrait,
-  airport: airportPortrait,
-  cafe: cafePortrait,
-  interview: interviewPortrait,
-  police: policePortrait,
-  ielts: ieltsPortrait,
-  hotel: hotelPortrait,
-  shop: shopPortrait,
-};
-
-const MOODS = [
-  {
-    id: 'friendly',
-    labelUz: "Do'stona",
-    upperLabel: "DO'STONA",
-    taglineUz: "Iliq va qo'llab-quvvatlovchi suhbatdosh",
-    stageBg: '#1FA97C',
-    stageDark: '#14845F',
-    ringColor: 'rgba(255,255,255,0.28)',
-    openingEn: 'Hey! How are you doing today? Tell me something interesting about your week!',
-    openingUz: "Salom! Bugun qalaysiz? Haftangizdagi biror qiziqarli voqea haqida aytib bering!",
-  },
-  {
-    id: 'strict',
-    labelUz: "Qattiqqo'l",
-    upperLabel: "QATTIQQO'L",
-    taglineUz: "Talabchan va xatoni darhol tuzatadigan murabbiy",
-    stageBg: '#E4523E',
-    stageDark: '#BD3725',
-    ringColor: 'rgba(255,255,255,0.28)',
-    openingEn: "Focus up! Give me a clear, complete English sentence right now — no lazy one-word answers!",
-    openingUz: "Diqqatni jamlang! Hozir menga aniq va to'liq inglizcha gap ayting — bir so'zli javoblar o'tmaydi!",
-  },
-  {
-    id: 'witty',
-    labelUz: 'Hazilkash',
-    upperLabel: 'HAZILKASH',
-    taglineUz: "Quvnoq va yengil yumorli muloqot sherigi",
-    stageBg: '#4A52CC',
-    stageDark: '#373EA8',
-    ringColor: 'rgba(255,255,255,0.28)',
-    openingEn: 'Welcome! If your alarm clock could talk every morning, what would it tell you?',
-    openingUz: "Xush kelibsiz! Agar budilnigingiz har tong gapira olganida, sizga nima degan bo'lardi?",
-  },
-];
-
 const ROLES = [
   {
     id: 'doctor',
-    nameEn: 'Dr. Sarah Miller',
-    roleUz: 'Shifokor',
+    name: 'Dr. Sarah Miller',
+    roleUz: 'Shifokor / Hamshira',
     locationUz: 'Shahar klinikasi',
-    badgeUz: 'Tibbiyot',
+    badgeUz: 'Shifoxona',
+    photo: doctorPortrait,
+    accent: '#0EA5A4',
     openingEn: 'Good morning! Please have a seat. What symptoms are bothering you today?',
     openingUz: "Xayrli tong! Marhamat, o'tiring. Bugun sizni qanday shikoyatlar bezovta qilyapti?",
-    suggestedReplies: [
-      'I have had a sore throat and mild fever since yesterday.',
-      'My head aches whenever I study late at night.',
-      'Could you recommend medicine so I recover quickly?',
-    ],
-  },
-  {
-    id: 'airport',
-    nameEn: 'Agent Claire Bennett',
-    roleUz: 'Aeroport nazorati',
-    locationUz: 'Xalqaro terminal',
-    badgeUz: 'Sayohat',
-    openingEn: 'Good afternoon! May I see your passport and boarding pass? What is the purpose of your trip?',
-    openingUz: "Xayrli kun! Pasportingiz va qo'nish taloningizni ko'rsata olasizmi? Safar maqsadingiz nima?",
-    suggestedReplies: [
-      'Here is my passport. I am traveling to London for a summer course.',
-      'I plan to stay for two weeks at a student residence.',
-      'I only have one carry-on suitcase with me.',
+    hints: [
+      'I have had a sore throat since yesterday.',
+      'My head aches when I study late.',
     ],
   },
   {
     id: 'cafe',
-    nameEn: 'Marco Rossi',
+    name: 'Marco Rossi',
     roleUz: 'Barista',
     locationUz: 'Shahar qahvaxonasi',
     badgeUz: 'Kafe',
-    openingEn: 'Welcome in! What can I brew for you today — coffee, matcha, or a fresh croissant?',
+    photo: cafePortrait,
+    accent: '#B45309',
+    openingEn: 'Welcome in! What can I brew for you today — coffee, matcha, or a warm croissant?',
     openingUz: "Xush kelibsiz! Bugun nima tayyorlab beray — qahva, matcha yoki yangi kruassanmi?",
-    suggestedReplies: [
-      'I would like a medium iced latte with oat milk, please.',
-      'Could I also have a warm almond croissant for here?',
-      'Thank you! Can I pay with my bank card?',
+    hints: [
+      'A medium iced latte with oat milk, please.',
+      'Can I also get a warm croissant for here?',
+    ],
+  },
+  {
+    id: 'airport',
+    name: 'Claire Bennett',
+    roleUz: 'Aeroport nazorati',
+    locationUz: 'Xalqaro terminal',
+    badgeUz: 'Sayohat',
+    photo: airportPortrait,
+    accent: '#2563EB',
+    openingEn: 'Good afternoon! May I see your passport? What is the purpose of your trip today?',
+    openingUz: "Xayrli kun! Pasportingizni ko'rsata olasizmi? Safar maqsadingiz nima?",
+    hints: [
+      'I am traveling to London for a summer course.',
+      'I will stay for two weeks.',
     ],
   },
   {
     id: 'interview',
-    nameEn: 'Elena Vance',
+    name: 'Elena Vance',
     roleUz: 'HR Menejer',
-    locationUz: 'Xalqaro ofis',
-    badgeUz: 'Karyera',
-    openingEn: 'Thank you for joining me today. Could you briefly introduce yourself and your key strengths?',
-    openingUz: "Bugun suhbatga kelganingiz uchun rahmat. O'zingiz va kuchli tomonlaringiz haqida qisqacha ayting.",
-    suggestedReplies: [
-      'I am a quick learner who loves building reliable software in a team.',
-      'My strongest skill is solving difficult problems calmly under deadlines.',
-      'I want to grow professionally in an international English-speaking team.',
+    locationUz: 'Zamonaviy ofis',
+    badgeUz: 'Ish suhbati',
+    photo: interviewPortrait,
+    accent: '#4F46E5',
+    openingEn: 'Thank you for coming in today. Could you briefly tell me about yourself and your strengths?',
+    openingUz: "Bugun suhbatga kelganingiz uchun rahmat. O'zingiz va kuchli tomonlaringiz haqida ayting.",
+    hints: [
+      'I am a fast learner who loves solving problems in a team.',
+      'I want to grow in an international company.',
     ],
   },
   {
     id: 'police',
-    nameEn: 'Officer Daniel Brooks',
-    roleUz: 'Politsiyachi',
+    name: 'Officer Daniel Brooks',
+    roleUz: 'Politsiya ofitseri',
     locationUz: 'Shahar markazi',
-    badgeUz: "Yo'l so'rash",
-    openingEn: 'Hello there, Officer Brooks here. Is everything alright? How can I assist you today?',
+    badgeUz: "Yo'l / Yordam",
+    photo: policePortrait,
+    accent: '#1D4ED8',
+    openingEn: 'Hello there, Officer Brooks here. Is everything alright? How can I help you today?',
     openingUz: "Salom, men ofitser Bruksman. Hammasi joyidami? Sizga qanday yordam bera olaman?",
-    suggestedReplies: [
-      'Excuse me, I lost my black backpack near the metro station.',
-      'Could you tell me the quickest walking route to the museum?',
-      'My notebook and student card were inside the front pocket.',
+    hints: [
+      'Excuse me, how do I walk to the city museum?',
+      'I lost my black backpack near the metro station.',
     ],
   },
   {
     id: 'hotel',
-    nameEn: 'Hannah Sterling',
+    name: 'Hannah Sterling',
     roleUz: 'Mehmonxona qabulxonasi',
-    locationUz: 'Grand Hotel',
+    locationUz: 'Grand Hotel lobbi',
     badgeUz: 'Check-in',
+    photo: hotelPortrait,
+    accent: '#7C3AED',
     openingEn: 'Good evening and welcome to Grand Hotel! Do you have a reservation under your name?',
     openingUz: "Xayrli kech, Grand Hotelga xush kelibsiz! Ismingizga xona band qilinganmi?",
-    suggestedReplies: [
-      'Yes, I booked a single room for three nights under my name.',
-      'Could I request a quiet room on a higher floor with breakfast?',
-      'What time is check-out tomorrow morning?',
+    hints: [
+      'Yes, I booked a single room for three nights.',
+      'What time is breakfast served?',
     ],
   },
   {
     id: 'shop',
-    nameEn: 'Liam Carter',
+    name: 'Liam Carter',
     roleUz: 'Sotuvchi konsultant',
     locationUz: 'Savdo markazi',
     badgeUz: 'Xarid',
+    photo: shopPortrait,
+    accent: '#059669',
     openingEn: 'Hi there! Welcome to the store. Are you looking for something specific today?',
     openingUz: "Salom! Do'konimizga xush kelibsiz. Bugun aniq bir narsa izlayapsizmi?",
-    suggestedReplies: [
-      'I am looking for a lightweight jacket in medium size.',
-      'Do you have these sneakers in navy blue, and can I try them on?',
-      'How much is it with the student discount?',
+    hints: [
+      'Do you have this jacket in medium size?',
+      'Can I try these sneakers on?',
     ],
   },
   {
     id: 'ielts',
-    nameEn: 'Prof. Arthur Sterling',
+    name: 'Prof. Arthur Sterling',
     roleUz: 'IELTS Imtihonchisi',
     locationUz: 'Imtihon xonasi',
-    badgeUz: 'IELTS Part 1–3',
-    openingEn: 'Good morning. Let us begin IELTS Speaking Part 1. Do you prefer spending free time indoors or outdoors, and why?',
+    badgeUz: 'IELTS Speaking',
+    photo: ieltsPortrait,
+    accent: '#334155',
+    openingEn: 'Good morning. Let us begin IELTS Speaking Part 1. Do you prefer spending free time indoors or outdoors?',
     openingUz: "Xayrli tong. IELTS Speaking 1-qismni boshlaymiz. Bo'sh vaqtingizni uyda o'tkazasizmi yoki tashqarida?",
-    suggestedReplies: [
-      'I prefer going outdoors because fresh air helps me recharge after studying.',
-      'When it rains, I enjoy reading English articles and listening to podcasts.',
-      'On weekends I usually play football with friends at the park.',
+    hints: [
+      'I prefer outdoors because fresh air clears my mind.',
+      'On weekends I play football with friends.',
     ],
   },
 ];
 
-function formatElapsed(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const mm = Math.floor(s / 60);
-  const ss = s % 60;
-  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+const COACHES = [
+  {
+    id: 'friendly',
+    name: 'Alex',
+    roleUz: "Do'stona suhbatdosh",
+    locationUz: 'Qulay kundalik muloqot',
+    badgeUz: 'Friendly',
+    photo: cafePortrait,
+    accent: '#10B981',
+    openingEn: 'Hey! How is your day going? Tell me something interesting from your week!',
+    openingUz: "Salom! Kuningiz qanday o'tyapti? Haftangizdagi qiziqarli voqeadan aytib bering!",
+    hints: ['My week was busy but great!', 'I am learning English every day.'],
+  },
+  {
+    id: 'strict',
+    name: 'Coach Victor',
+    roleUz: "Talabchan murabbiy",
+    locationUz: 'Xatoni darhol tuzatadi',
+    badgeUz: 'Strict',
+    photo: ieltsPortrait,
+    accent: '#DC2626',
+    openingEn: 'Focus up! Give me one clear, complete English sentence about your goal this month.',
+    openingUz: "Diqqatni jamlang! Shu oydagi maqsadingiz haqida bitta to'liq inglizcha gap ayting.",
+    hints: ['My goal is to speak fluently without fear because I need it for work.'],
+  },
+  {
+    id: 'witty',
+    name: 'Sam',
+    roleUz: 'Hazilkash suhbatdosh',
+    locationUz: 'Yengil va quvnoq suhbat',
+    badgeUz: 'Witty',
+    photo: shopPortrait,
+    accent: '#5E6AD2',
+    openingEn: 'If your alarm clock could talk every morning, what would it say to you?',
+    openingUz: "Agar budilnigingiz har tong gapira olganida, sizga nima degan bo'lardi?",
+    hints: ['It would probably laugh and tell me to get out of bed!'],
+  },
+];
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/**
- * Blue's ORIGINAL kinetic geometric-expressive speaking persona (NOT a copied face).
- * Features gaze tracking, periodic blinks, mood eyebrows, voice-reactive mouth bar, and acoustic wave halo.
- */
-function BlueKineticPersona({ moodId, isListening, isSpeaking, gazeOffset }) {
-  const [blink, setBlink] = useState(false);
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error("Audio o'qib bo'lmadi"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function pickSupportedMime() {
+  if (typeof window === 'undefined' || typeof window.MediaRecorder === 'undefined') return '';
+  const list = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4;codecs=mp4a.40.2',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  for (const t of list) {
+    try {
+      if (window.MediaRecorder.isTypeSupported?.(t)) return t;
+    } catch {}
+  }
+  return '';
+}
+
+function VoiceNoteBubblePlayer({ src, durationSec, isMine }) {
+  const audioRef = useRef(null);
+  const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setBlink(true);
-      window.setTimeout(() => setBlink(false), 150);
-    }, 3600);
-    return () => window.clearInterval(id);
+    return () => {
+      try {
+        audioRef.current?.pause?.();
+      } catch {}
+    };
   }, []);
 
-  const gx = Math.max(-7, Math.min(7, gazeOffset.x));
-  const gy = Math.max(-5, Math.min(5, gazeOffset.y));
-
-  // Mood-distinct brow paths
-  const leftBrow =
-    moodId === 'strict'
-      ? 'M 62 72 L 104 82'
-      : moodId === 'witty'
-        ? 'M 62 74 Q 84 60 104 70'
-        : 'M 62 74 Q 84 68 104 74';
-  const rightBrow =
-    moodId === 'strict'
-      ? 'M 136 82 L 178 72'
-      : moodId === 'witty'
-        ? 'M 136 74 Q 156 72 178 74'
-        : 'M 136 74 Q 156 68 178 74';
-
-  const mouthPath = isSpeaking
-    ? 'M 86 156 Q 120 178 154 156 Q 120 166 86 156 Z'
-    : isListening
-      ? 'M 98 158 Q 120 164 142 158'
-      : moodId === 'strict'
-        ? 'M 94 162 L 146 158'
-        : moodId === 'witty'
-          ? 'M 90 156 Q 124 172 154 148'
-          : 'M 90 154 Q 120 172 150 154';
+  const toggle = () => {
+    const el = audioRef.current;
+    if (!el || !src) return;
+    if (playing) {
+      el.pause();
+      setPlaying(false);
+    } else {
+      el.play().catch(() => setPlaying(false));
+      setPlaying(true);
+    }
+  };
 
   return (
-    <div className="relative flex items-center justify-center my-2 select-none" aria-hidden="true">
-      {/* Subtle acoustic halo rings when listening or speaking */}
-      <div
-        className={`absolute w-52 h-52 sm:w-60 sm:h-60 rounded-full border-2 border-white/25 transition-all duration-300 ${
-          isSpeaking || isListening ? 'scale-110 opacity-100' : 'scale-95 opacity-35'
-        }`}
-      />
-      <div
-        className={`absolute w-64 h-64 sm:w-72 sm:h-72 rounded-full border border-white/15 transition-all duration-500 ${
-          isSpeaking ? 'scale-110 opacity-80' : 'scale-90 opacity-20'
-        }`}
-      />
-
-      <svg
-        viewBox="0 0 240 220"
-        className="relative z-10 w-48 h-44 sm:w-56 sm:h-52 drop-shadow-sm"
+    <div className="flex items-center gap-2.5 min-w-[168px]">
+      {src && (
+        <audio
+          ref={audioRef}
+          src={src}
+          preload="metadata"
+          onTimeUpdate={(e) => {
+            const d = e.currentTarget.duration || durationSec || 1;
+            setProgress(Math.min(100, Math.round((e.currentTarget.currentTime / d) * 100)));
+          }}
+          onEnded={() => {
+            setPlaying(false);
+            setProgress(0);
+          }}
+          onPause={() => setPlaying(false)}
+          className="hidden"
+        />
+      )}
+      <button
+        type="button"
+        onClick={toggle}
+        aria-label={playing ? "To'xtatish" : 'Tinglash'}
+        className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95"
+        style={{
+          background: isMine ? 'rgba(255,255,255,0.22)' : 'var(--st-blue)',
+          color: '#FFFFFF',
+        }}
       >
-        {/* Clean Translucent Architectural Visor Disc */}
-        <rect
-          x="26"
-          y="24"
-          width="188"
-          height="172"
-          rx="54"
-          fill="rgba(15, 23, 42, 0.14)"
-          stroke="rgba(255, 255, 255, 0.35)"
-          strokeWidth="2.5"
-        />
-
-        {/* Expressive Brows */}
-        <path
-          d={leftBrow}
-          stroke="#0F172A"
-          strokeWidth="7.5"
-          strokeLinecap="round"
-          fill="none"
-        />
-        <path
-          d={rightBrow}
-          stroke="#0F172A"
-          strokeWidth="7.5"
-          strokeLinecap="round"
-          fill="none"
-        />
-
-        {/* Architectural Rounded-Pill Eyes (Original Blue Aesthetic) */}
-        <g transform={`translate(${gx}, ${gy})`}>
-          {blink ? (
-            <>
-              <line x1="70" y1="108" x2="98" y2="108" stroke="#0F172A" strokeWidth="6" strokeLinecap="round" />
-              <line x1="142" y1="108" x2="170" y2="108" stroke="#0F172A" strokeWidth="6" strokeLinecap="round" />
-            </>
-          ) : (
-            <>
-              <rect x="69" y="90" width="28" height="36" rx="14" fill="#FFFFFF" />
-              <rect x="143" y="90" width="28" height="36" rx="14" fill="#FFFFFF" />
-              <circle cx={83 + gx * 0.45} cy={108 + gy * 0.45} r="7.5" fill="#0F172A" />
-              <circle cx={157 + gx * 0.45} cy={108 + gy * 0.45} r="7.5" fill="#0F172A" />
-              <circle cx={86 + gx * 0.3} cy={104 + gy * 0.3} r="2.5" fill="#FFFFFF" />
-              <circle cx={160 + gx * 0.3} cy={104 + gy * 0.3} r="2.5" fill="#FFFFFF" />
-            </>
-          )}
-        </g>
-
-        {/* Expressive Mouth */}
-        <path
-          d={mouthPath}
-          stroke="#0F172A"
-          strokeWidth="7"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          fill={isSpeaking ? '#0F172A' : 'none'}
-        />
-
-        {/* Mini Voice Equalizer Bars under Mouth when active */}
-        {(isSpeaking || isListening) && (
-          <g transform="translate(96, 178)">
-            {[0, 12, 24, 36, 48].map((xPos, i) => (
-              <rect
-                key={xPos}
-                x={xPos}
-                y={i % 2 === 0 ? 2 : 0}
-                width="5"
-                height={i % 2 === 0 ? 10 : 14}
-                rx="2.5"
-                fill="rgba(255,255,255,0.85)"
-              />
-            ))}
-          </g>
-        )}
-      </svg>
+        {playing ? <Pause size={14} /> : <Play size={14} className="ml-0.5" />}
+      </button>
+      <div className="flex-1 min-w-[80px] space-y-1">
+        <div
+          className="h-1.5 rounded-full overflow-hidden"
+          style={{ background: isMine ? 'rgba(255,255,255,0.25)' : 'rgba(148,163,184,0.3)' }}
+        >
+          <div
+            className="h-full rounded-full transition-all duration-150"
+            style={{
+              width: `${Math.max(playing ? 4 : 0, progress)}%`,
+              background: isMine ? '#FFFFFF' : 'var(--st-blue)',
+            }}
+          />
+        </div>
+        <div className="text-[10px] tabular-nums opacity-80">
+          {durationSec ? fmtTime(durationSec) : 'Ovozli xabar'}
+        </div>
+      </div>
     </div>
   );
 }
 
 export default function StudentSpeakingStudioScreen() {
   const { isDark } = useTheme();
-  const [activeTab, setActiveTab] = useState('moods'); // 'moods' | 'roles' | 'pronunciation'
+  const { toast } = useToast();
 
-  // Mood Studio state
-  const [selectedMoodId, setSelectedMoodId] = useState('friendly');
-  const [moodStageOpen, setMoodStageOpen] = useState(true);
-  const [freeTalkMode, setFreeTalkMode] = useState(false);
-
-  // Role Coach state
-  const [selectedRoleId, setSelectedRoleId] = useState('doctor');
-  const [streamConfigured, setStreamConfigured] = useState(false);
-
-  // Shared live conversation state (UNLIMITED TIME — count-UP timer only!)
-  const [elapsedSec, setElapsedSec] = useState(0);
+  // Lobby vs Active session (NEVER auto-jumps into AI chat!)
+  const [lobbyTab, setLobbyTab] = useState('roles'); // 'roles' | 'coaches' | 'pronunciation'
+  const [sessionMode, setSessionMode] = useState('lobby'); // 'lobby' | 'chat' | 'call' | 'summary'
+  const [activePersona, setActivePersona] = useState(ROLES[0]);
+  const [langMode, setLangMode] = useState('bilingual'); // 'bilingual' | 'en' | 'uz'
   const [showUzbek, setShowUzbek] = useState(true);
   const [ttsEnabled, setTtsEnabled] = useState(true);
-  const [isListening, setIsListening] = useState(false);
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [draftText, setDraftText] = useState('');
-  const [gazeOffset, setGazeOffset] = useState({ x: 0, y: 0 });
+  const [autoVad, setAutoVad] = useState(true);
+
+  // Active chat/call state
   const [messages, setMessages] = useState([]);
+  const [draftText, setDraftText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSec, setRecordSec] = useState(0);
+  const [waveBars, setWaveBars] = useState(() => Array(18).fill(18));
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [latestCorrection, setLatestCorrection] = useState(null);
-  const [fluencyScore, setFluencyScore] = useState(86);
+  const [sessionSummary, setSessionSummary] = useState(null);
 
-  const recognitionRef = useRef(null);
-  const audioRef = useRef(null);
+  // Refs (guaranteed safe cleanup on unmount / session end)
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const recordTimerRef = useRef(null);
+  const recordStartMsRef = useRef(0);
+  const discardOnStopRef = useRef(false);
+  const startingMicRef = useRef(false);
+  const pendingStopRef = useRef(false);
+  const audioCtxRef = useRef(null);
+  const vadRafRef = useRef(0);
+  const playbackAudioRef = useRef(null);
   const chatEndRef = useRef(null);
+  const objectUrlsRef = useRef([]);
+  const sessionModeRef = useRef('lobby');
+  const autoVadRef = useRef(true);
+  const startRecordingRef = useRef(null);
 
-  const activeMood = MOODS.find((m) => m.id === selectedMoodId) || MOODS[0];
-  const activeRole = ROLES.find((r) => r.id === selectedRoleId) || ROLES[0];
-
-  // Fetch capabilities once (checks if AVATAR_STREAM_ENDPOINT is active)
   useEffect(() => {
-    studentApi
-      .getSpeakingModes()
-      .then((res) => {
-        if (res?.streamConfigured) setStreamConfigured(true);
-      })
-      .catch(() => {
-        // Local studio definitions ready
-      });
+    sessionModeRef.current = sessionMode;
+  }, [sessionMode]);
+
+  useEffect(() => {
+    autoVadRef.current = autoVad;
+  }, [autoVad]);
+
+  const stopAudioMonitoring = useCallback(() => {
+    if (vadRafRef.current) {
+      try { cancelAnimationFrame(vadRafRef.current); } catch {}
+      vadRafRef.current = 0;
+    }
+    if (audioCtxRef.current) {
+      try { audioCtxRef.current.close?.(); } catch {}
+      audioCtxRef.current = null;
+    }
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
   }, []);
 
-  // Reset conversation smoothly when switching tab, mood, or role
-  useEffect(() => {
-    setElapsedSec(0);
-    setLatestCorrection(null);
-    if (activeTab === 'moods') {
-      setMessages([
-        {
-          id: `open-mood-${activeMood.id}`,
-          role: 'assistant',
-          en: activeMood.openingEn,
-          uz: activeMood.openingUz,
-        },
-      ]);
-    } else if (activeTab === 'roles') {
-      setMessages([
-        {
-          id: `open-role-${activeRole.id}`,
-          role: 'assistant',
-          en: activeRole.openingEn,
-          uz: activeRole.openingUz,
-        },
-      ]);
-    }
-  }, [activeTab, activeMood.id, activeMood.openingEn, activeMood.openingUz, activeRole.id, activeRole.openingEn, activeRole.openingUz]);
+  const stopAllMedia = useCallback(() => {
+    pendingStopRef.current = true;
+    startingMicRef.current = false;
+    discardOnStopRef.current = true;
+    stopAudioMonitoring();
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {}
+    mediaRecorderRef.current = null;
+    try { mediaStreamRef.current?.getTracks?.().forEach((t) => t.stop()); } catch {}
+    mediaStreamRef.current = null;
+    try { playbackAudioRef.current?.pause?.(); } catch {}
+    playbackAudioRef.current = null;
+    try { window.speechSynthesis?.cancel?.(); } catch {}
+    setIsRecording(false);
+    setIsSpeaking(false);
+    setRecordSec(0);
+  }, [stopAudioMonitoring]);
 
-  // Count-UP elapsed timer (NEVER locks out or ends session!)
   useEffect(() => {
-    if (activeTab === 'pronunciation') return undefined;
+    return () => {
+      stopAllMedia();
+      for (const u of objectUrlsRef.current) {
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+      objectUrlsRef.current = [];
+    };
+  }, [stopAllMedia]);
+
+  // Call duration clock
+  useEffect(() => {
+    if (sessionMode !== 'call') return undefined;
     const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => window.clearInterval(id);
-  }, [activeTab, selectedMoodId, selectedRoleId]);
+  }, [sessionMode]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, sending]);
+  }, [messages.length, sending]);
 
-  const speakEnglishText = useCallback(
-    (text, audioBase64, audioMimeType) => {
-      if (!ttsEnabled || !text) return;
-      if (audioBase64) {
+  const playReplyVoice = useCallback(
+    (text, lang = 'en', audioDataUrl = null, onDone = null) => {
+      const finish = () => {
+        setIsSpeaking(false);
+        if (typeof onDone === 'function') onDone();
+      };
+      if (!ttsEnabled || !text) {
+        finish();
+        return;
+      }
+      if (audioDataUrl) {
         try {
-          if (audioRef.current) {
-            audioRef.current.pause();
-            audioRef.current = null;
-          }
-          const a = new Audio(`data:${audioMimeType || 'audio/mpeg'};base64,${audioBase64}`);
-          audioRef.current = a;
+          playbackAudioRef.current?.pause?.();
+          const a = new Audio(audioDataUrl);
+          playbackAudioRef.current = a;
           setIsSpeaking(true);
-          a.onended = () => setIsSpeaking(false);
-          a.onerror = () => setIsSpeaking(false);
-          a.play().catch(() => setIsSpeaking(false));
+          a.onended = finish;
+          a.onerror = finish;
+          a.play().catch(finish);
           return;
-        } catch {
-          // Fallback to Web Speech API
-        }
+        } catch {}
       }
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         try {
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(text);
-          u.lang = 'en-US';
+          u.lang = String(lang || 'en').toLowerCase().startsWith('uz') ? 'uz-UZ' : 'en-US';
           u.rate = 0.96;
           setIsSpeaking(true);
-          u.onend = () => setIsSpeaking(false);
-          u.onerror = () => setIsSpeaking(false);
+          u.onend = finish;
+          u.onerror = finish;
           window.speechSynthesis.speak(u);
+          return;
         } catch {
-          setIsSpeaking(false);
+          finish();
+          return;
         }
       }
+      finish();
     },
     [ttsEnabled]
   );
 
   const sendTurn = useCallback(
-    async (rawText) => {
-      const clean = String(rawText || '').trim();
-      if (!clean || sending) return;
+    async ({ text = '', audioBlob = null, durationSec = 0 }) => {
+      const cleanText = String(text || '').trim();
+      if (!cleanText && !audioBlob) return;
+      if (sending) return;
+
+      let localVoiceUrl = '';
+      let mimeType = 'audio/webm';
+      let audioBase64 = '';
+      if (audioBlob) {
+        mimeType = String(audioBlob.type || 'audio/webm').split(';')[0] || 'audio/webm';
+        localVoiceUrl = URL.createObjectURL(audioBlob);
+        objectUrlsRef.current.push(localVoiceUrl);
+        try {
+          audioBase64 = await blobToDataUrl(audioBlob);
+        } catch {
+          toast.error("Ovoz faylini o'qib bo'lmadi.");
+          return;
+        }
+      }
 
       setDraftText('');
       setSending(true);
-      const userEntry = { id: `u-${Date.now()}`, role: 'user', en: clean, uz: '' };
-      setMessages((prev) => [...prev, userEntry]);
-
-      let resp = null;
-      try {
-        resp = await studentApi.sendSpeakingStudioTurn({
-          mode: activeTab === 'moods' ? activeMood.id : undefined,
-          role: activeTab === 'roles' ? activeRole.id : undefined,
-          text: clean,
-          includeTts: false,
-          history: messages.slice(-6).map((m) => ({ role: m.role, content: m.en })),
-        });
-      } catch {
-        resp = null;
-      }
-
-      const replyEn =
-        resp?.replyEn ||
-        (activeTab === 'moods' && activeMood.id === 'strict'
-          ? 'Good start — now expand your sentence with a clear reason using "because"!'
-          : 'Great answer! Could you share one more detail about that?');
-      const replyUz =
-        resp?.replyUz ||
-        (activeTab === 'moods' && activeMood.id === 'strict'
-          ? "Yaxshi boshlanish — endi 'because' ishlatib fikringizni to'liqroq tushuntiring!"
-          : "Ajoyib javob! Shu haqida yana bitta tafsilot aytib bera olasizmi?");
-      const correction = resp?.correction || null;
-      if (resp?.fluencyScore) setFluencyScore(Number(resp.fluencyScore));
-      setLatestCorrection(correction);
-
+      const userMsgId = `u-${Date.now()}`;
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          en: replyEn,
-          uz: replyUz,
-          correction,
+          id: userMsgId,
+          role: 'user',
+          text: cleanText,
+          voiceUrl: localVoiceUrl,
+          durationSec,
+          transcribing: Boolean(audioBlob),
         },
       ]);
-      setSending(false);
-      speakEnglishText(replyEn, resp?.audioBase64, resp?.audioMimeType);
+
+      try {
+        const resp = await studentApi.sendVoiceTurn({
+          text: cleanText || undefined,
+          audioBase64: audioBase64 || undefined,
+          mimeType,
+          langMode,
+          roleId: activePersona.id,
+          scenario: `${activePersona.name} (${activePersona.roleUz}) — ${activePersona.locationUz}`,
+          includeTts: ttsEnabled,
+          history: messages.slice(-6).map((m) => ({
+            role: m.role,
+            text: m.text || m.en || '',
+          })),
+        });
+
+        if (!resp?.ok) {
+          throw new Error(resp?.error || "AI javob qaytarmadi.");
+        }
+
+        const transcript = String(resp.transcript || cleanText).trim();
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsgId ? { ...m, text: transcript, transcribing: false } : m
+          )
+        );
+
+        const mistakes = Array.isArray(resp.mistakes) ? resp.mistakes : [];
+        if (mistakes.length > 0) setLatestCorrection(mistakes[0]);
+
+        const aiText = String(resp.replyText || '').trim();
+        const aiUz = resp.replyLang === 'uz' ? '' : String(resp.translationUz || '').trim();
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant',
+            text: aiText,
+            translationUz: aiUz,
+            lang: resp.replyLang || 'en',
+            audioDataUrl: resp.audioDataUrl || null,
+            mistakes,
+            nextHintUz: resp.nextHintUz || '',
+          },
+        ]);
+
+        // Auto-play reply in Call mode (and when TTS enabled in Chat mode)
+        if (sessionModeRef.current === 'call' || ttsEnabled) {
+          playReplyVoice(aiText, resp.replyLang || 'en', resp.audioDataUrl || null, () => {
+            if (sessionModeRef.current === 'call' && autoVadRef.current) {
+              setTimeout(() => {
+                if (sessionModeRef.current === 'call' && autoVadRef.current) {
+                  startRecordingRef.current?.(true);
+                }
+              }, 350);
+            }
+          });
+        }
+      } catch (err) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === userMsgId
+              ? { ...m, transcribing: false, failed: true, errorMsg: err?.message || 'Xatolik' }
+              : m
+          )
+        );
+        toast.error(err?.message || "AI bilan bog'lanishda xatolik yuz berdi.");
+      } finally {
+        setSending(false);
+      }
     },
-    [activeTab, activeMood.id, activeRole.id, messages, sending, speakEnglishText]
+    [sending, langMode, activePersona, ttsEnabled, messages, playReplyVoice, toast]
   );
 
-  const startVoiceCapture = useCallback(() => {
-    if (isListening) return;
-    const SpeechRec =
-      typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-    if (!SpeechRec) return;
+  const stopRecording = useCallback((discard = false) => {
+    discardOnStopRef.current = discard;
+    pendingStopRef.current = true;
+    stopAudioMonitoring();
     try {
-      const rec = new SpeechRec();
-      recognitionRef.current = rec;
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      setIsListening(true);
-      rec.onresult = (e) => {
-        const spoken = e.results?.[0]?.[0]?.transcript || '';
-        setIsListening(false);
-        if (spoken.trim()) {
-          sendTurn(spoken);
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      } else {
+        setIsRecording(false);
+        setRecordSec(0);
+      }
+    } catch {
+      setIsRecording(false);
+      setRecordSec(0);
+    }
+  }, [stopAudioMonitoring]);
+
+  const startRecording = useCallback(
+    async (enableVadForCall = false) => {
+      if (isRecording || sending || startingMicRef.current) return;
+      if (typeof window === 'undefined' || !navigator?.mediaDevices?.getUserMedia || typeof window.MediaRecorder === 'undefined') {
+        toast.error("Brauzeringiz ovoz yozishni qo'llab-quvvatlamaydi. Matn yozishingiz mumkin.");
+        return;
+      }
+
+      startingMicRef.current = true;
+      pendingStopRef.current = false;
+      discardOnStopRef.current = false;
+
+      // Silence AI voice before recording (prevents echo)
+      try { playbackAudioRef.current?.pause?.(); } catch {}
+      try { window.speechSynthesis?.cancel?.(); } catch {}
+      setIsSpeaking(false);
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        if (pendingStopRef.current) {
+          try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+          startingMicRef.current = false;
+          return;
         }
-      };
-      rec.onerror = () => setIsListening(false);
-      rec.onend = () => setIsListening(false);
-      rec.start();
-    } catch {
-      setIsListening(false);
-    }
-  }, [isListening, sendTurn]);
+        mediaStreamRef.current = stream;
+        const mime = pickSupportedMime();
+        const mr = mime
+          ? new window.MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 128000 })
+          : new window.MediaRecorder(stream);
 
-  const stopVoiceCapture = useCallback(() => {
-    try {
-      recognitionRef.current?.stop?.();
-    } catch {
-      // ignore
-    }
-    setIsListening(false);
-  }, []);
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = mr;
+        recordStartMsRef.current = Date.now();
 
-  // Push-to-talk Spacebar support on Mood stage (when not typing in an input)
+        mr.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+
+        mr.onstop = () => {
+          stopAudioMonitoring();
+          const durationSec = Math.max(1, Math.round((Date.now() - recordStartMsRef.current) / 1000));
+          const shouldDiscard = discardOnStopRef.current;
+          discardOnStopRef.current = false;
+          try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+          mediaStreamRef.current = null;
+          mediaRecorderRef.current = null;
+          setIsRecording(false);
+          setRecordSec(0);
+
+          if (shouldDiscard) {
+            audioChunksRef.current = [];
+            return;
+          }
+          const chunks = audioChunksRef.current;
+          audioChunksRef.current = [];
+          if (!chunks.length) {
+            toast.error("Ovoz yozilmadi — mikrofonga yaqinroq gapiring.");
+            return;
+          }
+          const blob = new Blob(chunks, { type: mr.mimeType || mime || 'audio/webm' });
+          if (blob.size < 300) {
+            toast.error("Ovoz juda qisqa — kamida 1 soniya gapiring.");
+            return;
+          }
+          sendTurn({ audioBlob: blob, durationSec });
+        };
+
+        mr.start(200);
+        startingMicRef.current = false;
+        setIsRecording(true);
+        setRecordSec(0);
+        recordTimerRef.current = window.setInterval(() => {
+          setRecordSec(Math.floor((Date.now() - recordStartMsRef.current) / 1000));
+        }, 250);
+
+        // Live waveform visualization + optional hands-free VAD in Call mode
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            audioCtxRef.current = ctx;
+            const src = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 256;
+            src.connect(analyser);
+            const timeBuf = new Uint8Array(analyser.fftSize);
+            let heardSpeech = false;
+            let lastVoiceMs = Date.now();
+            const startMs = Date.now();
+            let frameIdx = 0;
+
+            const tick = () => {
+              if (!mediaRecorderRef.current || mediaRecorderRef.current.state !== 'recording') return;
+              analyser.getByteTimeDomainData(timeBuf);
+              let sum = 0;
+              for (let i = 0; i < timeBuf.length; i++) {
+                const v = (timeBuf[i] - 128) / 128;
+                sum += v * v;
+              }
+              const rms = Math.sqrt(sum / timeBuf.length);
+              if (frameIdx++ % 3 === 0) {
+                const amp = Math.min(100, Math.max(12, Math.round(rms * 380)));
+                setWaveBars((prev) => [...prev.slice(1), amp]);
+              }
+              if (enableVadForCall && autoVadRef.current) {
+                const now = Date.now();
+                if (rms > 0.025) {
+                  heardSpeech = true;
+                  lastVoiceMs = now;
+                } else if (heardSpeech && now - lastVoiceMs > 1400) {
+                  stopRecording(false);
+                  return;
+                } else if (!heardSpeech && now - startMs > 15000) {
+                  stopRecording(true);
+                  return;
+                }
+              }
+              vadRafRef.current = requestAnimationFrame(tick);
+            };
+            vadRafRef.current = requestAnimationFrame(tick);
+          }
+        } catch {}
+      } catch (err) {
+        startingMicRef.current = false;
+        setIsRecording(false);
+        toast.error(
+          err?.name === 'NotAllowedError'
+            ? "Mikrofonga ruxsat berilmagan. Brauzer manzil satridan ruxsat bering."
+            : "Mikrofonni ishga tushirib bo'lmadi."
+        );
+      }
+    },
+    [isRecording, sending, sendTurn, stopAudioMonitoring, stopRecording, toast]
+  );
+
   useEffect(() => {
-    if (activeTab !== 'moods' || !moodStageOpen) return undefined;
-    const onKeyDown = (e) => {
-      if (e.code === 'Space' && !e.repeat && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
-        startVoiceCapture();
-      }
-    };
-    const onKeyUp = (e) => {
-      if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
-        e.preventDefault();
-        stopVoiceCapture();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [activeTab, moodStageOpen, startVoiceCapture, stopVoiceCapture]);
+    startRecordingRef.current = startRecording;
+  }, [startRecording]);
 
-  const handleStageMouseMove = (e) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = ((e.clientX - rect.left) / rect.width - 0.5) * 14;
-    const ny = ((e.clientY - rect.top) / rect.height - 0.5) * 10;
-    setGazeOffset({ x: nx, y: ny });
+  const startSession = (persona, mode) => {
+    stopAllMedia();
+    setActivePersona(persona);
+    setElapsedSec(0);
+    setLatestCorrection(null);
+    setSessionSummary(null);
+    setMessages([
+      {
+        id: `open-${persona.id}-${Date.now()}`,
+        role: 'assistant',
+        text: langMode === 'uz' ? persona.openingUz : persona.openingEn,
+        translationUz: langMode === 'uz' ? '' : persona.openingUz,
+        lang: langMode === 'uz' ? 'uz' : 'en',
+        nextHintUz: persona.hints?.[0] ? `Masalan: "${persona.hints[0]}"` : '',
+      },
+    ]);
+    setSessionMode(mode);
+
+    if (mode === 'call') {
+      const opening = langMode === 'uz' ? persona.openingUz : persona.openingEn;
+      setTimeout(() => {
+        playReplyVoice(opening, langMode === 'uz' ? 'uz' : 'en', null, () => {
+          if (sessionModeRef.current === 'call' && autoVadRef.current) {
+            startRecordingRef.current?.(true);
+          }
+        });
+      }, 250);
+    }
   };
 
+  const endSession = () => {
+    stopAllMedia();
+    const userTurns = messages.filter((m) => m.role === 'user').length;
+    const correctionsCount = messages.reduce((s, m) => s + (m.mistakes?.length || 0), 0);
+    if (userTurns > 0) {
+      setSessionSummary({
+        persona: activePersona,
+        userTurns,
+        correctionsCount,
+        durationSec: elapsedSec,
+      });
+      setSessionMode('summary');
+    } else {
+      setSessionMode('lobby');
+    }
+  };
+
+  const cardBg = isDark ? 'bg-[#0E1525] border-white/[0.08]' : 'bg-white border-slate-200';
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
-  const softBg = isDark ? 'bg-[#0B1220] border-white/[0.08]' : 'bg-slate-50 border-slate-200';
+  const personaList = lobbyTab === 'coaches' ? COACHES : ROLES;
 
   return (
-    <div className="space-y-5" data-testid="student-speaking-studio">
-      {/* Studio Header + 3 Core Tabs */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h1
-            className="text-xl sm:text-2xl font-extrabold tracking-[-0.02em]"
-            style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
-          >
-            Speaking Studio
-          </h1>
-          <p className={`text-xs sm:text-sm mt-0.5 ${muted}`}>
-            Cheksiz vaqtli jonli inglizcha suhbat · Kayfiyatli suhbat, 8 ta hayotiy rol va talaffuz mashqi
-          </p>
-        </div>
-
-        {/* 3 Clean Mode Tabs */}
-        <div
-          className={`inline-flex rounded-2xl border p-1 gap-1 self-start md:self-auto ${
-            isDark ? 'bg-[#0E1525] border-white/[0.08]' : 'bg-white border-slate-200'
-          }`}
-          role="tablist"
-        >
-          {[
-            { id: 'moods', label: 'Kayfiyatli Suhbat', icon: Waves },
-            { id: 'roles', label: 'Hayotiy Rollar', icon: Users },
-            { id: 'pronunciation', label: '• TALAFFUZ', icon: Radio },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`speaking-tab-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
-                className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                  active
-                    ? 'bg-[var(--st-blue)] text-white'
-                    : isDark
-                      ? 'text-slate-300 hover:bg-white/[0.05]'
-                      : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                <Icon size={14} strokeWidth={2} />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+    <div className="w-full" data-testid="student-speaking-studio">
+      <style>{`
+        @keyframes bisCallBreath {
+          0%, 100% { transform: scale(1.02) translate3d(0, 0, 0); }
+          50% { transform: scale(1.055) translate3d(0, -6px, 0); }
+        }
+        @keyframes bisTalkPulse {
+          0%, 100% { transform: scale(1.045) translate3d(0, -2px, 0); }
+          50% { transform: scale(1.075) translate3d(0, -8px, 0); }
+        }
+        @keyframes bisRingPing {
+          0%, 100% { opacity: 0.45; transform: scale(1); }
+          50% { opacity: 0.9; transform: scale(1.06); }
+        }
+      `}</style>
 
       {/* ====================================================================
-          TAB 1: KAYFIYATLI SUHBAT (Full-Stage Mood Studio — ZERO minute limits)
+          LOBBY — Clean Selection (NEVER auto-enters chat!)
          ==================================================================== */}
-      {activeTab === 'moods' && (
-        <div className="space-y-4" data-testid="speaking-moods-panel">
-          {/* Mood Selector Strip */}
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-            {MOODS.map((m) => {
-              const active = m.id === selectedMoodId;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedMoodId(m.id);
-                    setMoodStageOpen(true);
-                  }}
-                  data-testid={`mood-select-${m.id}`}
-                  className={`rounded-2xl border-2 p-3 sm:p-4 text-left transition-all ${
-                    active
-                      ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)]'
-                      : isDark
-                        ? 'border-white/[0.08] bg-[#111827] hover:border-white/20'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-3.5 h-3.5 rounded-full shrink-0"
-                      style={{ backgroundColor: m.stageBg }}
-                    />
-                    <span className="text-xs sm:text-sm font-extrabold truncate">{m.labelUz}</span>
-                  </div>
-                  <p className={`hidden sm:block text-[11px] mt-1 leading-snug ${muted}`}>
-                    {m.taglineUz}
-                  </p>
-                </button>
-              );
-            })}
+      {sessionMode === 'lobby' && (
+        <div className="space-y-5 pb-8">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h1 className="text-xl sm:text-2xl font-bold tracking-tight">Speaking Studio</h1>
+                <p className={`text-xs sm:text-sm mt-0.5 ${muted}`}>
+                  Avval suhbatdoshni tanlang, so&apos;ng <strong>Ovozli xabar</strong> yoki <strong>Jonli suhbat</strong> ni boshlang
+                </p>
+              </div>
+
+              {/* Language selector */}
+              <div
+                className={`inline-flex rounded-xl border p-0.5 gap-0.5 self-start ${cardBg}`}
+                role="group"
+                aria-label="Suhbat tili"
+              >
+                {[
+                  { id: 'bilingual', label: 'UZ + EN' },
+                  { id: 'en', label: 'EN' },
+                  { id: 'uz', label: 'UZ' },
+                ].map((lm) => (
+                  <button
+                    key={lm.id}
+                    type="button"
+                    onClick={() => setLangMode(lm.id)}
+                    className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                      langMode === lm.id ? 'bg-[var(--st-blue)] text-white' : `${muted} hover:opacity-80`
+                    }`}
+                  >
+                    {lm.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Category tabs (mobile safe scroll) */}
+            <div className={`inline-flex max-w-full overflow-x-auto rounded-xl border p-1 gap-1 self-start ${cardBg}`}>
+              {[
+                { id: 'roles', label: 'Hayotiy rollar (8)', icon: Users },
+                { id: 'coaches', label: 'Suhbatdoshlar (3)', icon: Sparkles },
+                { id: 'pronunciation', label: 'Talaffuz', icon: Radio },
+              ].map((t) => {
+                const Icon = t.icon;
+                const active = lobbyTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setLobbyTab(t.id)}
+                    className={`h-9 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                      active ? 'bg-[var(--st-blue)] text-white' : `${muted} hover:opacity-80`
+                    }`}
+                  >
+                    <Icon size={14} />
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Full-Stage Expressive Mood Canvas */}
-          {moodStageOpen && (
-            <section
-              onMouseMove={handleStageMouseMove}
-              style={{ backgroundColor: activeMood.stageBg }}
-              data-testid="speaking-mood-stage"
-              className="rounded-3xl p-4 sm:p-6 text-white min-h-[540px] flex flex-col justify-between gap-4 transition-colors duration-300"
-            >
-              {/* Top Stage Bar: ← Chiqish | Centered Mood Title | Unlimited Count-Up Timer */}
-              <div className="flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => setMoodStageOpen(false)}
-                  className="h-9 px-3.5 rounded-full bg-white/18 hover:bg-white/28 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors"
+          {lobbyTab === 'pronunciation' ? (
+            <PronunciationDrillCard isDark={isDark} />
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+              {personaList.map((p) => (
+                <article
+                  key={p.id}
+                  className={`rounded-2xl border overflow-hidden flex flex-col ${cardBg}`}
                 >
-                  <ArrowLeft size={14} strokeWidth={2.2} />
-                  <span>Chiqish</span>
-                </button>
-
-                <div className="text-xs sm:text-sm font-extrabold tracking-[0.18em] uppercase">
-                  {activeMood.upperLabel}
-                </div>
-
-                <div
-                  data-testid="speaking-elapsed-timer"
-                  className="h-9 px-3.5 rounded-full bg-white text-slate-900 text-xs font-mono font-extrabold tabular-nums inline-flex items-center gap-2"
-                >
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                  <span>{formatElapsed(elapsedSec)}</span>
-                </div>
-              </div>
-
-              {/* Center Original Kinetic Persona + Status Pill */}
-              <div className="flex flex-col items-center justify-center">
-                <BlueKineticPersona
-                  moodId={activeMood.id}
-                  isListening={isListening}
-                  isSpeaking={isSpeaking}
-                  gazeOffset={gazeOffset}
-                />
-                <div className="mt-1 px-4 py-1.5 rounded-full bg-black/15 text-white text-xs font-bold inline-flex items-center gap-2">
-                  {isListening ? (
-                    <>
-                      <Mic size={13} />
-                      <span>Tinglayapman — gapiring...</span>
-                    </>
-                  ) : isSpeaking ? (
-                    <>
-                      <Volume2 size={13} />
-                      <span>Ustoz gapirmoqda...</span>
-                    </>
-                  ) : (
-                    <>
-                      <MicOff size={13} />
-                      <span>Mikrofon tayyor — bosib turing yoki yozing</span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Speech Bubbles + Instant Correction + Controls */}
-              <div className="max-w-xl w-full mx-auto space-y-3">
-                {/* Live Conversation Stream */}
-                <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
-                  {messages.slice(-4).map((m) => (
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-900">
+                    <img
+                      src={p.photo}
+                      alt={`${p.name} — ${p.locationUz}`}
+                      className="w-full h-full object-cover object-top transition-transform duration-500 hover:scale-105"
+                      loading="lazy"
+                    />
                     <div
-                      key={m.id}
-                      className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
-                    >
-                      <div
-                        className={`max-w-[88%] rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold leading-relaxed ${
-                          m.role === 'user'
-                            ? 'bg-black/22 text-white'
-                            : 'bg-white text-slate-900'
-                        }`}
-                      >
-                        <div>{m.en}</div>
-                        {showUzbek && m.uz && (
-                          <div className="text-[11px] font-medium text-slate-500 mt-1">
-                            {m.uz}
-                          </div>
-                        )}
+                      className="absolute inset-0 pointer-events-none"
+                      style={{
+                        background:
+                          'linear-gradient(to top, rgba(9,13,22,0.88) 0%, rgba(9,13,22,0.22) 48%, rgba(9,13,22,0) 100%)',
+                      }}
+                    />
+                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-black/55 text-white text-[10px] font-semibold">
+                      {p.badgeUz}
+                    </span>
+                    <div className="absolute bottom-2.5 left-3 right-3 text-white">
+                      <div className="text-sm font-bold leading-tight truncate">{p.name}</div>
+                      <div className="text-[11px] text-slate-200 truncate">
+                        {p.roleUz} · {p.locationUz}
                       </div>
                     </div>
-                  ))}
-                  <div ref={chatEndRef} />
-                </div>
-
-                {/* Instant Correction Card */}
-                {latestCorrection && (
-                  <div className="rounded-2xl bg-white text-slate-900 p-3 flex items-start gap-2.5 text-xs">
-                    <AlertCircle size={16} className="text-rose-500 shrink-0 mt-0.5" />
-                    <div className="min-w-0">
-                      <span className="font-extrabold text-rose-600">
-                        {latestCorrection.headlineUz || "Bunday aytilmaydi!"}
-                      </span>{' '}
-                      <span className="line-through text-rose-500">{latestCorrection.wrong}</span>{' '}
-                      <span className="font-extrabold text-emerald-700">
-                        → {latestCorrection.right}
-                      </span>
-                      {latestCorrection.reasonUz && (
-                        <p className="text-slate-600 mt-0.5">{latestCorrection.reasonUz}</p>
-                      )}
-                    </div>
                   </div>
-                )}
 
-                {/* Keyboard Input Fallback */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    sendTurn(draftText);
-                  }}
-                  className="flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    placeholder="Inglizcha javobingizni yozing yoki mikrofonni bosib turing..."
-                    data-testid="speaking-mood-input"
-                    className="flex-1 h-11 px-4 rounded-full bg-white text-slate-900 placeholder:text-slate-500 text-xs sm:text-sm font-medium outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!draftText.trim() || sending}
-                    aria-label="Yuborish"
-                    className="w-11 h-11 rounded-full bg-slate-900 hover:bg-slate-800 disabled:opacity-45 text-white flex items-center justify-center shrink-0"
-                  >
-                    <Send size={16} />
-                  </button>
-                </form>
-
-                {/* Bottom Studio Control Pill Row: Bosib turing (Space) | Erkin suhbat | CC | Sound */}
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onMouseDown={startVoiceCapture}
-                    onMouseUp={stopVoiceCapture}
-                    onTouchStart={startVoiceCapture}
-                    onTouchEnd={stopVoiceCapture}
-                    className={`h-11 px-5 rounded-full text-xs font-extrabold inline-flex items-center gap-2 transition-transform active:scale-95 ${
-                      isListening
-                        ? 'bg-slate-950 text-white'
-                        : 'bg-white/25 hover:bg-white/35 text-white'
-                    }`}
-                  >
-                    <Mic size={15} />
-                    <span>Bosib turing (Space)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !freeTalkMode;
-                      setFreeTalkMode(next);
-                      if (next) startVoiceCapture();
-                      else stopVoiceCapture();
-                    }}
-                    className={`h-11 px-4 rounded-full text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors ${
-                      freeTalkMode
-                        ? 'bg-white text-slate-900'
-                        : 'bg-black/18 hover:bg-black/28 text-white'
-                    }`}
-                  >
-                    <span>Erkin suhbat</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowUzbek((v) => !v)}
-                    aria-label="Tarjima (CC)"
-                    className={`w-11 h-11 rounded-full inline-flex items-center justify-center ${
-                      showUzbek ? 'bg-white text-slate-900' : 'bg-black/20 text-white'
-                    }`}
-                  >
-                    <Subtitles size={17} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setTtsEnabled((v) => !v)}
-                    aria-label="Ovoz"
-                    className={`w-11 h-11 rounded-full inline-flex items-center justify-center ${
-                      ttsEnabled ? 'bg-white text-slate-900' : 'bg-black/20 text-white'
-                    }`}
-                  >
-                    {ttsEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
-                  </button>
-                </div>
-              </div>
-            </section>
+                  <div className="p-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => startSession(p, 'chat')}
+                      className={`h-9 px-2 rounded-xl border text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                        isDark
+                          ? 'bg-white/[0.04] border-white/[0.1] text-white hover:bg-white/[0.09]'
+                          : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <MessageCircle size={13} />
+                      <span>Ovozli xabar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startSession(p, 'call')}
+                      className="h-9 px-2 rounded-xl bg-[var(--st-blue)] text-white text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-95 transition-opacity"
+                    >
+                      <Phone size={13} />
+                      <span>Jonli suhbat</span>
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
           )}
         </div>
       )}
 
       {/* ====================================================================
-          TAB 2: HAYOTIY ROLLAR — 8 Photorealistic Studio Human Coaches
+          MODE 1 — TELEGRAM-STYLE VOICE MESSAGE CHAT
          ==================================================================== */}
-      {activeTab === 'roles' && (
-        <div className="space-y-4" data-testid="speaking-roles-panel">
-          {/* 8 Photorealistic Coach Selector Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-            {ROLES.map((r) => {
-              const active = r.id === selectedRoleId;
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => setSelectedRoleId(r.id)}
-                  data-testid={`role-card-${r.id}`}
-                  className={`rounded-2xl border-2 p-2 text-center transition-all flex flex-col items-center gap-1.5 ${
-                    active
-                      ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)]'
-                      : isDark
-                        ? 'border-white/[0.08] bg-[#111827] hover:border-white/20'
-                        : 'border-slate-200 bg-white hover:border-slate-300'
-                  }`}
-                >
-                  <img
-                    src={ROLE_PORTRAITS[r.id]}
-                    alt={r.nameEn}
-                    className="w-12 h-12 rounded-xl object-cover object-top"
-                  />
-                  <div className="text-[11px] font-extrabold leading-tight truncate w-full">
-                    {r.roleUz}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 2-Column Human Studio Stage (Left Photorealistic Waist-Up Portrait + Right Live Coaching Dialogue) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Photorealistic Studio Portrait Stage */}
-            <div className="lg:col-span-5 student-card overflow-hidden flex flex-col">
-              <div className="relative aspect-[4/5] sm:aspect-[4/4] lg:aspect-[4/5] w-full overflow-hidden bg-[#0B1220]">
-                <img
-                  src={ROLE_PORTRAITS[activeRole.id]}
-                  alt={`${activeRole.nameEn} — ${activeRole.roleUz}`}
-                  data-testid="speaking-role-portrait"
-                  className={`w-full h-full object-cover object-top transition-transform duration-500 ${
-                    isSpeaking
-                      ? 'student-portrait-speaking'
-                      : 'student-portrait-breathe'
-                  }`}
-                />
-
-                {/* Top Overlay: Role Badge + Unlimited Session Timer */}
-                <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
-                  <span className="px-3 py-1 rounded-full bg-slate-950/75 text-white text-[11px] font-extrabold backdrop-blur-sm">
-                    {activeRole.badgeUz} · {activeRole.locationUz}
-                  </span>
-                  <span className="px-3 py-1 rounded-full bg-slate-950/75 text-white text-[11px] font-mono font-bold tabular-nums inline-flex items-center gap-1.5 backdrop-blur-sm">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                    <span>{formatElapsed(elapsedSec)}</span>
-                  </span>
-                </div>
-
-                {/* Bottom Overlay: Coach Identity & Live Audio Ring */}
-                <div className="absolute inset-x-0 bottom-0 p-4 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-transparent text-white">
-                  <div className="flex items-end justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-base sm:text-lg font-extrabold leading-tight truncate">
-                        {activeRole.nameEn}
-                      </div>
-                      <div className="text-xs text-slate-200 mt-0.5">
-                        {activeRole.roleUz} · {streamConfigured ? 'HD Video Stream' : 'Studio Voice Coach'}
-                      </div>
-                    </div>
-                    <div
-                      className={`px-3 py-1.5 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 ${
-                        isSpeaking
-                          ? 'bg-emerald-500 text-white'
-                          : isListening
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white/15 text-white'
-                      }`}
-                    >
-                      <Sparkles size={13} />
-                      <span>{isSpeaking ? 'Gapirmoqda' : isListening ? 'Tinglamoqda' : `Ravonlik ${fluencyScore}%`}</span>
-                    </div>
-                  </div>
+      {sessionMode === 'chat' && (
+        <div
+          className={`flex flex-col rounded-2xl border overflow-hidden h-[calc(100dvh-135px)] min-h-[480px] ${cardBg}`}
+          data-testid="speaking-voice-chat"
+        >
+          {/* Chat Header */}
+          <div
+            className="px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0 border-b"
+            style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0' }}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={endSession}
+                className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer hover:opacity-80"
+                aria-label="Orqaga"
+              >
+                <ArrowLeft size={17} />
+              </button>
+              <img
+                src={activePersona.photo}
+                alt={activePersona.name}
+                className="w-9 h-9 rounded-full object-cover object-top shrink-0 border border-white/20"
+              />
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold truncate">{activePersona.name}</div>
+                <div className={`text-[11px] truncate ${muted}`}>
+                  {activePersona.locationUz} · {langMode.toUpperCase()}
                 </div>
               </div>
             </div>
 
-            {/* Right Interactive Conversation + Coaching Panel */}
-            <div className="lg:col-span-7 student-card p-4 sm:p-5 flex flex-col justify-between gap-4 min-h-[460px]">
-              <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--st-border)]">
-                <div>
-                  <h2 className="text-sm sm:text-base font-extrabold">
-                    {activeRole.roleUz} bilan jonli suhbat
-                  </h2>
-                  <p className={`text-xs ${muted}`}>
-                    Vaqt cheklovisiz mashq qiling — har bir xato darhol ko&apos;rsatiladi
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowUzbek((v) => !v)}
-                    className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 ${
-                      showUzbek
-                        ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] text-[var(--st-blue)]'
-                        : softBg
-                    }`}
-                  >
-                    <Subtitles size={13} />
-                    <span>UZ</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTtsEnabled((v) => !v)}
-                    className={`h-8 w-8 rounded-xl border inline-flex items-center justify-center ${
-                      ttsEnabled
-                        ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] text-[var(--st-blue)]'
-                        : softBg
-                    }`}
-                    aria-label="Ovoz"
-                  >
-                    {ttsEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-                  </button>
-                </div>
-              </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => startSession(activePersona, 'call')}
+                className="h-8 px-2.5 rounded-lg bg-[var(--st-blue)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                title="Jonli ovozli qo'ng'iroqqa o'tish"
+              >
+                <Phone size={12} />
+                <span className="hidden sm:inline">Qo&apos;ng&apos;iroq</span>
+              </button>
+              <button
+                type="button"
+                onClick={endSession}
+                className="h-8 px-2.5 rounded-lg border border-rose-500/30 text-rose-500 text-[11px] font-semibold cursor-pointer"
+              >
+                Tugatish
+              </button>
+            </div>
+          </div>
 
-              {/* Dialogue History */}
-              <div className="flex-1 overflow-y-auto space-y-3 max-h-[290px] pr-1">
-                {messages.map((m) => (
+          {/* Messages Feed */}
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
+            {messages.map((m) => {
+              const isUser = m.role === 'user';
+              return (
+                <div key={m.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                   <div
-                    key={m.id}
-                    className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
+                    className={`max-w-[86%] sm:max-w-[74%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-[13px] space-y-1.5 ${
+                      isUser
+                        ? 'bg-[var(--st-blue)] text-white rounded-br-sm'
+                        : isDark
+                          ? 'bg-[#161F33] text-slate-100 border border-white/[0.08] rounded-bl-sm'
+                          : 'bg-slate-100 text-slate-900 rounded-bl-sm'
+                    }`}
                   >
-                    <div
-                      className={`max-w-[90%] rounded-2xl px-4 py-2.5 text-xs sm:text-sm leading-relaxed ${
-                        m.role === 'user'
-                          ? 'bg-[var(--st-blue)] text-white font-semibold'
-                          : isDark
-                            ? 'bg-[#0B1220] border border-white/[0.08] text-slate-100'
-                            : 'bg-slate-50 border border-slate-200 text-slate-900'
-                      }`}
-                    >
-                      <div>{m.en}</div>
-                      {showUzbek && m.uz && (
-                        <div className={`text-[11px] mt-1 ${muted}`}>{m.uz}</div>
-                      )}
-                    </div>
-                  </div>
-                ))}
-                <div ref={chatEndRef} />
-              </div>
+                    {/* Playable Telegram-style voice bubble */}
+                    {(m.voiceUrl || (!isUser && m.audioDataUrl)) && (
+                      <VoiceNoteBubblePlayer
+                        src={isUser ? m.voiceUrl : m.audioDataUrl}
+                        durationSec={m.durationSec}
+                        isMine={isUser}
+                      />
+                    )}
 
-              {/* Instant Grammar Coach Banner */}
-              {latestCorrection ? (
-                <div
-                  className={`rounded-2xl border p-3 flex items-start gap-2.5 text-xs ${
-                    isDark
-                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
-                      : 'bg-rose-50 border-rose-200 text-rose-900'
-                  }`}
+                    {/* Transcript / main text */}
+                    {m.transcribing ? (
+                      <div className="inline-flex items-center gap-1.5 opacity-85 text-[11px]">
+                        <Loader2 size={12} className="animate-spin" />
+                        <span>Ovoz matnga o&apos;girilmoqda...</span>
+                      </div>
+                    ) : m.text ? (
+                      <div className="leading-relaxed whitespace-pre-wrap break-words">{m.text}</div>
+                    ) : null}
+
+                    {m.failed && (
+                      <div className="inline-flex items-center gap-1 text-[11px] text-rose-200">
+                        <AlertCircle size={12} /> {m.errorMsg || 'Yuborilmadi'}
+                      </div>
+                    )}
+
+                    {/* Uzbek translation toggle for AI replies */}
+                    {!isUser && showUzbek && m.translationUz && (
+                      <div className={`text-[11px] pt-1 border-t ${isDark ? 'border-white/10 text-slate-300' : 'border-slate-200 text-slate-600'}`}>
+                        {m.translationUz}
+                      </div>
+                    )}
+
+                    {/* Grammar mistake correction */}
+                    {!isUser && Array.isArray(m.mistakes) && m.mistakes.length > 0 && (
+                      <div className="mt-1.5 rounded-xl p-2 text-[11px] bg-amber-500/12 border border-amber-500/25 text-amber-700 dark:text-amber-300 space-y-0.5">
+                        {m.mistakes.map((mk, idx) => (
+                          <div key={idx}>
+                            <span className="line-through opacity-75">{mk.wrong}</span>
+                            {' → '}
+                            <strong>{mk.correct}</strong>
+                            {mk.explanationUz ? ` (${mk.explanationUz})` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {!isUser && m.nextHintUz && (
+                      <div className={`text-[10.5px] opacity-75`}>{m.nextHintUz}</div>
+                    )}
+
+                    {!isUser && ttsEnabled && m.text && (
+                      <button
+                        type="button"
+                        onClick={() => playReplyVoice(m.text, m.lang || 'en', m.audioDataUrl)}
+                        className="inline-flex items-center gap-1 text-[10.5px] font-semibold opacity-80 hover:opacity-100 cursor-pointer pt-0.5"
+                      >
+                        <Volume2 size={11} /> Tinglash
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {sending && (
+              <div className="flex justify-start">
+                <div className={`px-3.5 py-2 rounded-2xl text-xs inline-flex items-center gap-2 ${isDark ? 'bg-[#161F33] text-slate-300' : 'bg-slate-100 text-slate-600'}`}>
+                  <Loader2 size={13} className="animate-spin" />
+                  <span>Javob tayyorlanmoqda...</span>
+                </div>
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Telegram-Style Bottom Input / Voice Recorder */}
+          <div
+            className="p-2.5 sm:p-3 shrink-0 border-t"
+            style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0' }}
+          >
+            {isRecording ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => stopRecording(true)}
+                  aria-label="Bekor qilish"
+                  className="w-10 h-10 rounded-full bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0 cursor-pointer"
                 >
-                  <AlertCircle size={16} className="text-rose-500 shrink-0 mt-0.5" />
-                  <div className="min-w-0">
-                    <div className="font-extrabold">
-                      {latestCorrection.headlineUz || "Bunday aytilmaydi!"}
-                    </div>
-                    <div className="mt-0.5">
-                      <span className="line-through text-rose-500">{latestCorrection.wrong}</span>{' '}
-                      <span className="font-extrabold text-emerald-500">→ {latestCorrection.right}</span>
-                    </div>
-                    <p className={`mt-0.5 ${muted}`}>{latestCorrection.reasonUz}</p>
+                  <Trash2 size={17} />
+                </button>
+                <div className={`flex-1 h-10 px-3 rounded-full flex items-center gap-2 overflow-hidden ${isDark ? 'bg-[#161F33]' : 'bg-slate-100'}`}>
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 animate-pulse" />
+                  <div className="flex-1 flex items-center gap-[3px] h-6 overflow-hidden">
+                    {waveBars.map((h, i) => (
+                      <span
+                        key={i}
+                        className="flex-1 max-w-[4px] rounded-full bg-[var(--st-blue)] transition-all duration-100"
+                        style={{ height: `${Math.max(14, h)}%` }}
+                      />
+                    ))}
                   </div>
+                  <span className="text-xs font-bold tabular-nums shrink-0">{fmtTime(recordSec)}</span>
                 </div>
-              ) : (
-                messages.length > 1 && (
-                  <div
-                    className={`rounded-2xl border px-3.5 py-2.5 flex items-center gap-2 text-xs font-bold ${
-                      isDark
-                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                    }`}
-                  >
-                    <CheckCircle2 size={15} className="text-emerald-500 shrink-0" />
-                    <span>Oxirgi gapingiz tabiiy va to&apos;g&apos;ri aytildi! Davom eting.</span>
-                  </div>
-                )
-              )}
-
-              {/* Suggested Natural Replies */}
-              <div className="flex flex-wrap gap-1.5">
-                {activeRole.suggestedReplies.map((sug) => (
-                  <button
-                    key={sug}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => sendTurn(sug)}
-                    className={`px-3 py-1.5 rounded-xl border text-[11px] font-bold text-left transition-colors hover:border-[var(--st-blue)] hover:text-[var(--st-blue)] ${softBg}`}
-                  >
-                    {sug}
-                  </button>
-                ))}
+                <button
+                  type="button"
+                  onClick={() => stopRecording(false)}
+                  aria-label="Ovozli xabarni yuborish"
+                  className="w-10 h-10 rounded-full bg-[var(--st-blue)] text-white flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <Send size={16} />
+                </button>
               </div>
-
-              {/* Voice + Text Reply Form */}
+            ) : (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  sendTurn(draftText);
+                  if (draftText.trim()) sendTurn({ text: draftText.trim() });
                 }}
-                className="flex items-center gap-2 pt-2 border-t border-[var(--st-border)]"
+                className="flex items-center gap-2"
               >
                 <button
                   type="button"
-                  onClick={isListening ? stopVoiceCapture : startVoiceCapture}
-                  aria-label="Mikrofon"
-                  className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 transition-colors ${
-                    isListening
-                      ? 'bg-rose-600 text-white'
-                      : 'bg-[var(--st-blue-soft)] text-[var(--st-blue)] border border-[var(--st-blue)]/30'
+                  onClick={() => setShowUzbek((v) => !v)}
+                  aria-label="Tarjima"
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer border ${
+                    showUzbek
+                      ? 'bg-[var(--st-blue)]/15 text-[var(--st-blue)] border-[var(--st-blue)]/30'
+                      : isDark
+                        ? 'border-white/10 text-slate-400'
+                        : 'border-slate-200 text-slate-500'
                   }`}
                 >
-                  {isListening ? <MicOff size={18} /> : <Mic size={18} />}
+                  <Subtitles size={16} />
                 </button>
                 <input
                   type="text"
                   value={draftText}
                   onChange={(e) => setDraftText(e.target.value)}
-                  placeholder="Inglizcha javobingizni yozing yoki gapiring..."
-                  data-testid="speaking-role-input"
-                  className={`flex-1 h-11 px-3.5 rounded-2xl border text-sm outline-none focus:border-[var(--st-blue)] ${softBg}`}
+                  placeholder="Yozing yoki mikrofonni bosing..."
+                  className={`flex-1 h-10 px-3.5 rounded-full text-xs sm:text-sm outline-none border ${
+                    isDark
+                      ? 'bg-[#161F33] border-white/10 text-white placeholder:text-slate-400'
+                      : 'bg-slate-100 border-slate-200 text-slate-900 placeholder:text-slate-500'
+                  }`}
                 />
-                <TactileButton
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={!draftText.trim() || sending}
-                >
-                  <Send size={15} />
-                  <span className="hidden sm:inline">Yuborish</span>
-                </TactileButton>
+                {draftText.trim() ? (
+                  <button
+                    type="submit"
+                    disabled={sending}
+                    aria-label="Yuborish"
+                    className="w-10 h-10 rounded-full bg-[var(--st-blue)] text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Send size={16} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={() => startRecording(false)}
+                    aria-label="Ovozli xabar yozish"
+                    className="w-10 h-10 rounded-full bg-[var(--st-blue)] text-white flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Mic size={18} />
+                  </button>
+                )}
               </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          MODE 2 — FULL-SCREEN LIVING VIDEO CALL STAGE (Hands-Free VAD Loop)
+         ==================================================================== */}
+      {sessionMode === 'call' && (
+        <div
+          className="relative w-full h-[calc(100dvh-130px)] min-h-[520px] rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex flex-col justify-between"
+          data-testid="speaking-live-call"
+        >
+          {/* Full-bleed living role environment with organic breathing / speaking motion */}
+          <img
+            src={activePersona.photo}
+            alt={`${activePersona.name} — ${activePersona.locationUz}`}
+            className="absolute inset-0 w-full h-full object-cover object-top"
+            style={{
+              animation: isSpeaking
+                ? 'bisTalkPulse 1.15s ease-in-out infinite'
+                : 'bisCallBreath 7s ease-in-out infinite',
+            }}
+          />
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'linear-gradient(to bottom, rgba(9,13,22,0.72) 0%, rgba(9,13,22,0.08) 38%, rgba(9,13,22,0.88) 100%)',
+            }}
+          />
+
+          {/* Top Call Bar */}
+          <div className="relative z-10 p-4 flex items-center justify-between gap-2 text-white">
+            <div className="min-w-0">
+              <div className="text-sm sm:text-base font-bold truncate">{activePersona.name}</div>
+              <div className="text-[11px] text-slate-200 tabular-nums truncate">
+                {activePersona.locationUz} · {fmtTime(elapsedSec)} · {langMode.toUpperCase()}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => startSession(activePersona, 'chat')}
+              className="h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            >
+              <MessageCircle size={13} />
+              <span>Chatga o&apos;tish</span>
+            </button>
+          </div>
+
+          {/* Bottom Subtitles + Live Status + Call Controls */}
+          <div className="relative z-10 p-4 space-y-3 text-white">
+            {/* Latest correction chip */}
+            {latestCorrection && (
+              <div className="max-w-md mx-auto rounded-xl px-3 py-2 bg-amber-500/20 border border-amber-400/40 text-xs text-amber-100 text-center">
+                <span className="line-through opacity-75">{latestCorrection.wrong}</span>
+                {' → '}
+                <strong>{latestCorrection.correct}</strong>
+              </div>
+            )}
+
+            {/* Latest spoken subtitle */}
+            {(() => {
+              const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
+              if (!lastAi) return null;
+              return (
+                <div className="max-w-xl mx-auto text-center space-y-1">
+                  <p className="text-sm sm:text-base font-semibold leading-snug drop-shadow">
+                    {lastAi.text}
+                  </p>
+                  {showUzbek && lastAi.translationUz && (
+                    <p className="text-xs text-slate-200">{lastAi.translationUz}</p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Live Acoustic Status Pill */}
+            <div className="flex justify-center">
+              <div
+                className="px-4 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-2 bg-black/45 border border-white/15"
+                style={
+                  isListeningOrRec(isRecording, isSpeaking)
+                    ? { animation: 'bisRingPing 1.6s ease-in-out infinite' }
+                    : undefined
+                }
+              >
+                {sending ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>Tahlil qilinmoqda...</span>
+                  </>
+                ) : isRecording ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-rose-500" />
+                    <span>Tinglayapman — gapiring ({fmtTime(recordSec)})</span>
+                  </>
+                ) : isSpeaking ? (
+                  <>
+                    <Volume2 size={13} />
+                    <span>Gapirmoqda...</span>
+                  </>
+                ) : (
+                  <>
+                    <Mic size={13} />
+                    <span>Gapirish uchun mikrofonni bosing</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Call Controls */}
+            <div className="flex items-center justify-center gap-2.5 sm:gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowUzbek((v) => !v)}
+                aria-label="Tarjima (CC)"
+                className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer border ${
+                  showUzbek ? 'bg-white text-slate-900 border-white' : 'bg-white/15 text-white border-white/20'
+                }`}
+              >
+                <Subtitles size={17} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((v) => !v)}
+                aria-label="Ovoz"
+                className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer border ${
+                  ttsEnabled ? 'bg-white/20 text-white border-white/25' : 'bg-black/50 text-slate-300 border-white/15'
+                }`}
+              >
+                {ttsEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
+              </button>
+
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => (isRecording ? stopRecording(false) : startRecording(autoVad))}
+                aria-label={isRecording ? "To'xtatish va yuborish" : 'Gapirish'}
+                className={`w-14 h-14 rounded-full flex items-center justify-center cursor-pointer transition-transform active:scale-95 disabled:opacity-50 ${
+                  isRecording ? 'bg-rose-600 text-white' : 'bg-white text-slate-950'
+                }`}
+              >
+                {isRecording ? <MicOff size={22} /> : <Mic size={22} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAutoVad((v) => !v)}
+                className={`h-11 px-3 rounded-full text-[11px] font-semibold cursor-pointer border ${
+                  autoVad ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100' : 'bg-white/10 border-white/20 text-slate-200'
+                }`}
+                title="Gap tugagach avtomatik yuborish"
+              >
+                {autoVad ? 'Avto ON' : 'Avto OFF'}
+              </button>
+
+              <button
+                type="button"
+                onClick={endSession}
+                aria-label="Suhbatni tugatish"
+                className="w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-center cursor-pointer"
+              >
+                <PhoneOff size={20} />
+              </button>
             </div>
           </div>
         </div>
       )}
 
       {/* ====================================================================
-          TAB 3: • TALAFFUZ — High-Contrast Pronunciation Drill Studio
+          SESSION SUMMARY (Clean return to lobby after clicking Tugatish!)
          ==================================================================== */}
-      {activeTab === 'pronunciation' && (
-        <div data-testid="speaking-pronunciation-panel">
-          <PronunciationDrillCard />
+      {sessionMode === 'summary' && sessionSummary && (
+        <div className={`max-w-md mx-auto my-8 rounded-2xl border p-6 text-center space-y-4 ${cardBg}`}>
+          <CheckCircle2 size={36} className="mx-auto text-emerald-500" />
+          <div>
+            <h2 className="text-lg font-bold">Suhbat yakunlandi!</h2>
+            <p className={`text-xs mt-1 ${muted}`}>
+              {sessionSummary.persona.name} · {sessionSummary.persona.locationUz}
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className={`rounded-xl p-2.5 border ${cardBg}`}>
+              <div className="text-base font-bold tabular-nums">{sessionSummary.userTurns}</div>
+              <div className={`text-[10px] ${muted}`}>Javoblaringiz</div>
+            </div>
+            <div className={`rounded-xl p-2.5 border ${cardBg}`}>
+              <div className="text-base font-bold tabular-nums">{sessionSummary.correctionsCount}</div>
+              <div className={`text-[10px] ${muted}`}>Tuzatishlar</div>
+            </div>
+            <div className={`rounded-xl p-2.5 border ${cardBg}`}>
+              <div className="text-base font-bold tabular-nums">{fmtTime(sessionSummary.durationSec)}</div>
+              <div className={`text-[10px] ${muted}`}>Davomiylik</div>
+            </div>
+          </div>
+          <div className="flex gap-2 justify-center pt-1">
+            <button
+              type="button"
+              onClick={() => setSessionMode('lobby')}
+              className={`h-10 px-4 rounded-xl border text-xs font-semibold cursor-pointer ${
+                isDark ? 'border-white/15 text-white' : 'border-slate-200 text-slate-800'
+              }`}
+            >
+              Rollarga qaytish
+            </button>
+            <button
+              type="button"
+              onClick={() => startSession(sessionSummary.persona, 'chat')}
+              className="h-10 px-4 rounded-xl bg-[var(--st-blue)] text-white text-xs font-semibold cursor-pointer"
+            >
+              Yana boshlash
+            </button>
+          </div>
         </div>
       )}
     </div>
   );
+}
+
+function isListeningOrRec(isRec, isSpk) {
+  return Boolean(isRec || isSpk);
 }

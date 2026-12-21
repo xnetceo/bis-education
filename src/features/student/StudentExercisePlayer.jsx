@@ -256,8 +256,8 @@ export default function StudentExercisePlayer({
         <div className="flex-1 min-w-0">
           <SegmentedProgress
             total={exercises.length || 1}
-            completed={index + (checked ? 1 : 0)}
-            activeIndex={index}
+            current={index + (checked ? 1 : 0)}
+            isDark={isDark}
           />
         </div>
 
@@ -496,17 +496,16 @@ export default function StudentExercisePlayer({
           {/* Tactile Feedback Sheet OR Check CTA */}
           {checked ? (
             <FeedbackSheet
-              status={checked.isCorrect ? 'correct' : 'wrong'}
-              title={
+              isCorrect={Boolean(checked.isCorrect)}
+              isDark={isDark}
+              explanation={
                 checked.isCorrect
-                  ? "To'g'ri!"
-                  : `To'g'ri variant: ${checked.correctDisplay}`
+                  ? current.explanationUz || "Ajoyib! To'g'ri javob."
+                  : `To'g'ri variant: ${checked.correctDisplay}${current.explanationUz ? ` — ${current.explanationUz}` : ''}`
               }
-              message={current.explanationUz}
-              actionLabel={index + 1 < exercises.length ? 'Davom etish' : 'Natijani ko‘rish'}
-              onAction={handleNext}
-              secondaryLabel="Doska AI'da tushuntir"
-              onSecondary={handleAskWhiteboard}
+              continueLabel={index + 1 < exercises.length ? 'Davom etish' : 'Natijani ko‘rish'}
+              onContinue={handleNext}
+              onExplainOnBoard={handleAskWhiteboard}
             />
           ) : (
             <div className="flex items-center justify-end pt-2 border-t border-[var(--st-border)]">

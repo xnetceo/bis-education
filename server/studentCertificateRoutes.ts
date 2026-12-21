@@ -217,16 +217,15 @@ export function registerStudentCertificateRoutes(
         }
       }
 
-      // Compute current level progress %
-      let currentUnitProgressPct = 64;
+      // Compute real current level progress % (ZERO fake 64% or auto-issued 96% certificates!)
+      let currentUnitProgressPct = 0;
       if (unitRows.length > 0) {
         const avg =
           unitRows.reduce((acc, r) => acc + numVal(r.progress_pct, strVal(r.status) === 'completed' ? 100 : 0), 0) /
           unitRows.length;
-        currentUnitProgressPct = Math.max(15, Math.min(100, Math.round(avg)));
+        currentUnitProgressPct = Math.max(0, Math.min(100, Math.round(avg)));
       }
 
-      // Ensure completed lower levels automatically have an official issued certificate ready
       const roadmap = computeLevelCertificateRoadmap({
         studentId: ctx.studentId,
         studentName,
@@ -235,39 +234,6 @@ export function registerStudentCertificateRoutes(
         teacherName,
         existingCerts: mergedCerts,
       });
-
-      // Auto-issue eligible completed level certs on first load so completed levels are 100% open
-      for (const item of roadmap) {
-        if (item.status === 'eligible' && !item.certificate) {
-          const code = generateCertificateCode(2026);
-          const nowIso = new Date().toISOString();
-          const scorePct = 96;
-          const record = {
-            id: crypto.randomUUID(),
-            student_id: ctx.studentId,
-            level_name: item.levelName,
-            score_pct: scorePct,
-            certificate_code: code,
-            teacher_name: teacherName,
-            center_name: 'Blue',
-            issued_at: nowIso,
-          };
-          issuedCertMemoryCache.set(`${ctx.studentId}:${item.levelName}`, record);
-          await sbRest('POST', 'student_certificates', record, 'return=minimal').catch(() => null);
-          item.status = 'issued';
-          item.certificate = {
-            id: record.id,
-            studentId: ctx.studentId,
-            studentName,
-            levelName: item.levelName,
-            scorePct,
-            certificateCode: code,
-            teacherName,
-            centerName: 'Blue',
-            issuedAt: nowIso,
-          };
-        }
-      }
 
       return res.json({
         ok: true,

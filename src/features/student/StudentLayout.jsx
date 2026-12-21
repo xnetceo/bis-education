@@ -305,7 +305,6 @@ export default function StudentLayout() {
               }`}
             >
               <MessageCircle size={17} strokeWidth={1.65} />
-              <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#2563EB] border-2 border-current" />
             </Link>
 
             <Link

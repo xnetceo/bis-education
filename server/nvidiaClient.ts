@@ -5,6 +5,11 @@
  */
 
 import { selectPlatformGuideForMode } from './aiPlatformGuide.ts';
+import {
+  checkAiLimitBeforeCall,
+  getActiveProviderKeys,
+  logAiUsage,
+} from './aiGovernance.ts';
 
 export const EMPTY_DATA_UZ = "Hozircha bu ma'lumot tizimga kiritilmagan.";
 export const OTHER_TEACHER_REFUSAL_UZ =
@@ -72,16 +77,17 @@ const SLOT_LIVE_FALLBACK_PATTERNS: Record<
   string[]
 > = {
   chat: [
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    'qwen/qwen4-35b-a3b',
+    'z-ai/glm-5.3-flash',
     'google/gemma-4',
     'mistralai/mistral-large',
-    'google/gemma-3',
-    'google/gemma-2',
     'meta/llama-3.3-70b-instruct',
     'meta/llama-3.1-70b-instruct',
-    'qwen/qwen2.5-72b-instruct',
-    'nvidia/llama-3.1-nemotron-70b-instruct',
+    'google/gemma-3',
   ],
   reasoning: [
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     'deepseek-ai/deepseek-v4',
     'moonshotai/kimi-k3',
     'nvidia/nemotron-3-ultra',
@@ -89,14 +95,13 @@ const SLOT_LIVE_FALLBACK_PATTERNS: Record<
     'deepseek-ai/deepseek-r1',
     'mistralai/mistral-large',
     'meta/llama-3.3-70b-instruct',
-    'qwen/qwen2.5-72b-instruct',
   ],
   fast_router: [
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+    'nvidia/nemotron-3.5-lightning',
     'nvidia/nemotron-3.5-bolt',
-    'z-ai/glm',
-    'nvidia/nemotron-3.5-super-vl',
+    'z-ai/glm-5.3-flash',
     'google/gemma-4',
-    'google/gemma-3',
     'meta/llama-3.1-8b-instruct',
     'mistralai/mistral-small',
   ],
@@ -1039,40 +1044,146 @@ function __hasVisionPayload(messages: Array<{ content: any }>): boolean {
   );
 }
 
+interface ProviderTelemetry {
+  requests: number;
+  ok: number;
+  errors: number;
+  totalLatencyMs: number;
+  lastStatus: number | null;
+  lastError: string;
+  lastUsedAt: string | null;
+  lastTask: string;
+}
+
+const aiProviderStats = new Map<string, ProviderTelemetry>();
+
+function recordAiStat(id: string, ok: boolean, status: number | null, latencyMs: number, task: string, err = '') {
+  const cur = aiProviderStats.get(id) || {
+    requests: 0,
+    ok: 0,
+    errors: 0,
+    totalLatencyMs: 0,
+    lastStatus: null,
+    lastError: '',
+    lastUsedAt: null,
+    lastTask: '',
+  };
+  cur.requests += 1;
+  if (ok) cur.ok += 1;
+  else cur.errors += 1;
+  cur.totalLatencyMs += Math.max(0, latencyMs);
+  cur.lastStatus = status;
+  cur.lastError = err ? err.slice(0, 120) : '';
+  cur.lastUsedAt = new Date().toISOString();
+  cur.lastTask = task;
+  aiProviderStats.set(id, cur);
+}
+
+export function getAiRouterStatus() {
+  const expConfigured = Boolean(String(process.env.EXPLABS_API_KEY || '').trim());
+  const groqConfigured = Boolean(String(process.env.GROQ_API_KEY || '').trim());
+  const nvidiaConfigured = Boolean(getNvidiaApiKey());
+  const statsObj: Record<string, any> = {};
+  for (const [id, st] of aiProviderStats.entries()) {
+    statsObj[id] = {
+      requests: st.requests,
+      ok: st.ok,
+      errors: st.errors,
+      avgLatencyMs: st.requests > 0 ? Math.round(st.totalLatencyMs / st.requests) : 0,
+      lastStatus: st.lastStatus,
+      lastError: st.lastError || undefined,
+      lastUsedAt: st.lastUsedAt,
+      lastTask: st.lastTask,
+      coolingDown: __isModelCoolingDown(id),
+    };
+  }
+  return {
+    providers: {
+      groq: {
+        configured: groqConfigured,
+        primaryRoles: ['fast_chat', 'reasoning_backup', 'tool_calling_backup', 'stt_whisper_uz_en', 'tts_english_orpheus'],
+      },
+      explabs: {
+        configured: expConfigured,
+        primaryRoles: ['agent_tool_calling', 'vision', 'reasoning_backup'],
+      },
+      nvidia: {
+        configured: nvidiaConfigured,
+        primaryRoles: ['reasoning_fallback', 'chat_fallback', 'tts_english_magpie'],
+      },
+    },
+    routing: {
+      fast: ['groq:qwen/qwen3.8-27b', 'groq:openai/gpt-oss-20b', 'explabs:gpt-6-luna:free', 'nvidia:nemotron-3-nano-omni-30b-a3b-reasoning'],
+      tools: ['explabs:gpt-6-luna:free', 'groq:openai/gpt-oss-120b', 'groq:qwen/qwen3.8-27b', 'explabs:deepseek-flash-latest:free', 'nvidia'],
+      reasoning: ['groq:openai/gpt-oss-120b', 'explabs:deepseek-flash-latest:free', 'explabs:gpt-6-luna:free', 'nvidia:nemotron-3-nano-omni-30b-a3b-reasoning'],
+      stt: ['groq:whisper-large-v3-turbo', 'groq:whisper-large-v3'],
+      tts_en: ['groq:canopylabs/orpheus-v1-english', 'nvidia:magpie-tts', 'browser_speech_synthesis'],
+      tts_uz: ['browser_speech_synthesis'],
+    },
+    telemetry: statsObj,
+  };
+}
+
 async function __tryExternalAiProviders(params: {
   task: 'chat' | 'reasoning' | 'fast_router' | 'omni_audio';
   messages: Array<{ role: 'system' | 'user' | 'assistant' | 'tool'; content: any; tool_call_id?: string; tool_calls?: any[] }>;
   maxTokens?: number;
   temperature?: number;
   tools?: any[];
-}): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[] } | null> {
+}): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[]; providerUsed?: string } | null> {
   const expKey = String(process.env.EXPLABS_API_KEY || '').trim();
   const expBase = String(process.env.EXPLABS_BASE_URL || 'https://api.experientiallabs.ai/v1').replace(/\/+$/, '');
   const groqKey = String(process.env.GROQ_API_KEY || '').trim();
   const groqBase = 'https://api.groq.com/openai/v1';
 
+  const dbKeys = await getActiveProviderKeys().catch(() => []);
+  const dbGroqKeys = dbKeys.filter((k) => k.provider === 'groq');
+  const dbExpKeys = dbKeys.filter((k) => k.provider === 'explabs');
+  const dbCustomKeys = dbKeys.filter((k) => k.provider === 'openai' || k.provider === 'custom');
+
   const hasTools = Boolean(params.tools && params.tools.length > 0);
   const isVision = __hasVisionPayload(params.messages);
-  const isHard = hasTools || params.task === 'reasoning';
 
   type Candidate = { id: string; baseUrl: string; apiKey: string; model: string; timeoutMs: number };
   const candidates: Candidate[] = [];
 
+  // Custom / OpenAI-compatible keys explicitly added by Admin take top priority when configured
+  for (const ck of dbCustomKeys) {
+    const base = ck.baseUrl || (ck.provider === 'openai' ? 'https://api.openai.com/v1' : '');
+    const mdl = ck.defaultModel || (ck.provider === 'openai' ? 'gpt-4o-mini' : '');
+    if (base && mdl) {
+      candidates.push({ id: `${ck.provider}:${mdl}`, baseUrl: base, apiKey: ck.apiKey, model: mdl, timeoutMs: 20000 });
+    }
+  }
+  // Extra Admin-added Groq/ExpLabs keys join the rotation pool live!
+  const effectiveExpKey = dbExpKeys[0]?.apiKey || expKey;
+  const effectiveExpBase = dbExpKeys[0]?.baseUrl || expBase;
+  const effectiveGroqKey = dbGroqKeys[0]?.apiKey || groqKey;
+  const extraGroqKeys = dbGroqKeys.map((k) => k.apiKey).filter((k) => k !== effectiveGroqKey);
+  if (groqKey && effectiveGroqKey !== groqKey) extraGroqKeys.push(groqKey);
+
   if (isVision) {
-    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 22000 });
-  } else if (isHard) {
-    // Agent, Reception, tugma bosish va murakkab tahlil -> eng kuchli tool-calling modellari
-    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 20000 });
-    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
-    if (expKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: expBase, apiKey: expKey, model: 'deepseek-flash-latest:free', timeoutMs: 18000 });
-    if (groqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: groqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 14000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'gpt-6-luna:free', timeoutMs: 22000 });
+  } else if (hasTools) {
+    // Agents / Reception / Teacher tools -> strongest verified tool-calling models
+    if (effectiveExpKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'gpt-6-luna:free', timeoutMs: 20000 });
+    if (effectiveGroqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
+    if (effectiveGroqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 12000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'deepseek-flash-latest:free', timeoutMs: 18000 });
+  } else if (params.task === 'reasoning') {
+    // Deep reasoning (lesson plans, analysis, whiteboard) -> ultra-fast 120b + DeepSeek Flash
+    if (effectiveGroqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'openai/gpt-oss-120b', timeoutMs: 18000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'deepseek-flash-latest:free', timeoutMs: 20000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'gpt-6-luna:free', timeoutMs: 20000 });
+    if (effectiveGroqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 12000 });
   } else {
-    // Oddiy tezkor savollar va o'quvchilar AI -> tez + limiti keng modellar
-    if (groqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: groqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 12000 });
-    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-20b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-20b', timeoutMs: 12000 });
-    if (expKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: expBase, apiKey: expKey, model: 'gpt-6-luna:free', timeoutMs: 18000 });
-    if (expKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: expBase, apiKey: expKey, model: 'deepseek-flash-latest:free', timeoutMs: 16000 });
-    if (groqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: groqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
+    // Fast chat, student tutor, bilingual voice turns -> 43-87ms Groq Qwen first!
+    if (effectiveGroqKey) candidates.push({ id: 'groq:qwen/qwen3.8-27b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'qwen/qwen3.8-27b', timeoutMs: 10000 });
+    if (extraGroqKeys.length > 0) candidates.push({ id: 'groq:qwen/qwen3.8-27b#backup', baseUrl: groqBase, apiKey: extraGroqKeys[0], model: 'qwen/qwen3.8-27b', timeoutMs: 10000 });
+    if (effectiveGroqKey) candidates.push({ id: 'groq:openai/gpt-oss-20b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'openai/gpt-oss-20b', timeoutMs: 12000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:gpt-6-luna:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'gpt-6-luna:free', timeoutMs: 18000 });
+    if (effectiveExpKey) candidates.push({ id: 'explabs:deepseek-flash-latest:free', baseUrl: effectiveExpBase, apiKey: effectiveExpKey, model: 'deepseek-flash-latest:free', timeoutMs: 16000 });
+    if (effectiveGroqKey) candidates.push({ id: 'groq:openai/gpt-oss-120b', baseUrl: groqBase, apiKey: effectiveGroqKey, model: 'openai/gpt-oss-120b', timeoutMs: 16000 });
   }
 
   for (const c of candidates) {
@@ -1088,8 +1199,9 @@ async function __tryExternalAiProviders(params: {
       reqPayload.tools = params.tools;
       reqPayload.tool_choice = 'auto';
     }
+    const t0 = Date.now();
     try {
-      let resp = await fetch(`${c.baseUrl}/chat/completions`, {
+      const resp = await fetch(`${c.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${c.apiKey}`,
@@ -1099,32 +1211,89 @@ async function __tryExternalAiProviders(params: {
         body: JSON.stringify(reqPayload),
         signal: AbortSignal.timeout(c.timeoutMs),
       });
+      const latency = Date.now() - t0;
       if ((resp.status === 400 || resp.status === 422) && reqPayload.tools) {
         __markModelCooldown(c.id, 429);
+        recordAiStat(c.id, false, resp.status, latency, params.task, 'tool_calling_rejected');
         console.warn(`[AI Router] ${c.id} tool-calling rad etdi (${resp.status}) -> keyingi agent modeliga o'tilmoqda`);
         continue;
       }
       if (resp.ok) {
         const data: any = await resp.json().catch(() => ({}));
         const msg = data?.choices?.[0]?.message;
-        if (!msg) continue;
+        if (!msg) {
+          recordAiStat(c.id, false, 200, latency, params.task, 'empty_message');
+          continue;
+        }
         const parsedToolCalls = parseToolCallsFromMessage(msg);
+        const usageObj = data?.usage && typeof data.usage === 'object' ? data.usage : null;
+        const estPromptTok = Math.max(
+          1,
+          Math.ceil(JSON.stringify(params.messages || []).length / 4)
+        );
+        const estCompTok = Math.max(
+          1,
+          Math.ceil(
+            (String(msg.content || '').length +
+              (parsedToolCalls.length ? JSON.stringify(parsedToolCalls).length : 0)) /
+              4
+          )
+        );
+        const promptTok = Number(usageObj?.prompt_tokens) > 0 ? Number(usageObj.prompt_tokens) : estPromptTok;
+        const compTok = Number(usageObj?.completion_tokens) > 0 ? Number(usageObj.completion_tokens) : estCompTok;
+        const totalTok = Number(usageObj?.total_tokens) > 0 ? Number(usageObj.total_tokens) : promptTok + compTok;
+        const isEst = !(Number(usageObj?.total_tokens) > 0 || Number(usageObj?.prompt_tokens) > 0);
+        const provName = c.id.split(':')[0] || 'external';
+
         if (parsedToolCalls.length > 0) {
-          return { text: '', message: msg, parsedToolCalls };
+          recordAiStat(c.id, true, 200, latency, 'tools');
+          logAiUsage({
+            provider: provName,
+            model: c.model,
+            task: 'tools',
+            promptTokens: promptTok,
+            completionTokens: compTok,
+            totalTokens: totalTok,
+            isEstimated: isEst,
+            latencyMs: latency,
+            isError: false,
+            statusCode: 200,
+          });
+          return { text: '', message: msg, parsedToolCalls, providerUsed: c.id };
         }
         const rawContent = Array.isArray(msg.content)
           ? msg.content.map((part: any) => part?.text || '').join('')
           : String(msg.content || '');
         const clean = sanitizeUzbekAiReply(rawContent);
-        if (clean) return { text: clean, message: msg, parsedToolCalls: [] };
-      } else if (resp.status === 429 || resp.status === 402 || resp.status >= 500) {
-        __markModelCooldown(c.id, resp.status);
+        if (clean) {
+          recordAiStat(c.id, true, 200, latency, params.task);
+          logAiUsage({
+            provider: provName,
+            model: c.model,
+            task: params.task,
+            promptTokens: promptTok,
+            completionTokens: compTok,
+            totalTokens: totalTok,
+            isEstimated: isEst,
+            latencyMs: latency,
+            isError: false,
+            statusCode: 200,
+          });
+          return { text: clean, message: msg, parsedToolCalls: [], providerUsed: c.id };
+        }
+        recordAiStat(c.id, false, 200, latency, params.task, 'empty_content');
+      } else if (resp.status === 429 || resp.status === 402 || resp.status >= 500 || resp.status === 404) {
+        __markModelCooldown(c.id, resp.status === 404 ? 402 : resp.status);
+        recordAiStat(c.id, false, resp.status, latency, params.task, `HTTP ${resp.status}`);
+        logAiUsage({ provider: c.id.split(':')[0] || 'external', model: c.model, task: params.task, latencyMs: latency, isError: true, statusCode: resp.status });
         console.warn(`[AI Router] ${c.id} HTTP ${resp.status} -> keyingi modelga o'tilmoqda`);
       } else if (resp.status === 401 || resp.status === 403) {
         __markModelCooldown(c.id, 402);
+        recordAiStat(c.id, false, resp.status, latency, params.task, `HTTP ${resp.status}`);
       }
-    } catch {
+    } catch (e: any) {
       __markModelCooldown(c.id, 503);
+      recordAiStat(c.id, false, 503, Date.now() - t0, params.task, e?.message || 'timeout');
     }
   }
   return null;
@@ -1136,18 +1305,26 @@ export async function callNvidiaChat(params: {
   maxTokens?: number;
   temperature?: number;
   tools?: any[];
-}): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[] } | null> {
+}): Promise<{ text: string; message?: any; parsedToolCalls?: ParsedToolCall[]; providerUsed?: string } | null> {
+  const limitCheck = await checkAiLimitBeforeCall('chat');
+  if (!limitCheck.allowed) {
+    console.warn(`[AI Limiter] Blocked chat: ${limitCheck.reason}`);
+    return null;
+  }
   const extResp = await __tryExternalAiProviders(params);
   if (extResp) return extResp;
 
   const apiKey = getNvidiaApiKey();
   if (!apiKey) return null;
 
-  const models = getModelChain(params.task).slice(0, 3);
+  const models = getModelChain(params.task).slice(0, 4);
   const baseUrl = getNvidiaBaseUrl();
 
   for (let idx = 0; idx < models.length; idx++) {
     const model = models[idx];
+    const nvId = `nvidia:${model}`;
+    if (__isModelCoolingDown(nvId)) continue;
+    const nvStart = Date.now();
     const reqPayload: Record<string, any> = {
       model,
       messages: params.messages,
@@ -1195,22 +1372,42 @@ export async function callNvidiaChat(params: {
       }
 
       if (resp.ok) {
+        const latencyMs = Date.now() - nvStart;
         const data: any = await resp.json().catch(() => ({}));
         const msg = data?.choices?.[0]?.message;
         if (!msg) continue;
         const parsedToolCalls = parseToolCallsFromMessage(msg);
+        const usageObj = data?.usage && typeof data.usage === 'object' ? data.usage : null;
+        const estP = Math.max(1, Math.ceil(JSON.stringify(params.messages || []).length / 4));
+        const estC = Math.max(1, Math.ceil((String(msg.content || '').length + (parsedToolCalls.length ? JSON.stringify(parsedToolCalls).length : 0)) / 4));
+        const pTok = Number(usageObj?.prompt_tokens) > 0 ? Number(usageObj.prompt_tokens) : estP;
+        const cTok = Number(usageObj?.completion_tokens) > 0 ? Number(usageObj.completion_tokens) : estC;
+        const tTok = Number(usageObj?.total_tokens) > 0 ? Number(usageObj.total_tokens) : pTok + cTok;
+        const isEst = !(Number(usageObj?.total_tokens) > 0 || Number(usageObj?.prompt_tokens) > 0);
         if (parsedToolCalls.length > 0) {
-          return { text: '', message: msg, parsedToolCalls };
+          recordAiStat(nvId, true, 200, latencyMs, 'tools');
+          logAiUsage({ provider: 'nvidia', model, task: 'tools', promptTokens: pTok, completionTokens: cTok, totalTokens: tTok, isEstimated: isEst, latencyMs, isError: false, statusCode: 200 });
+          return { text: '', message: msg, parsedToolCalls, providerUsed: nvId };
         }
         const rawContent = Array.isArray(msg.content)
           ? msg.content.map((p: any) => p?.text || '').join('')
           : String(msg.content || '');
         const clean = sanitizeUzbekAiReply(rawContent);
-        if (clean) return { text: clean, message: msg, parsedToolCalls: [] };
+        if (clean) {
+          recordAiStat(nvId, true, 200, latencyMs, params.task);
+          logAiUsage({ provider: 'nvidia', model, task: params.task, promptTokens: pTok, completionTokens: cTok, totalTokens: tTok, isEstimated: isEst, latencyMs, isError: false, statusCode: 200 });
+          return { text: clean, message: msg, parsedToolCalls: [], providerUsed: nvId };
+        }
+      } else if (resp.status === 404) {
+        __markModelCooldown(nvId, 402);
+        recordAiStat(nvId, false, 404, 0, params.task, 'model_404');
+        continue;
       } else if (resp.status === 401 || resp.status === 403) {
+        recordAiStat(nvId, false, resp.status, 0, params.task, `HTTP ${resp.status}`);
         break;
       } else if (resp.status === 429 || resp.status >= 500) {
-        // Explicit automatic failover to next NVIDIA model on 429 / 5xx
+        __markModelCooldown(nvId, resp.status);
+        recordAiStat(nvId, false, resp.status, 0, params.task, `HTTP ${resp.status}`);
         continue;
       }
     } catch {
@@ -1508,6 +1705,179 @@ export async function callNvidiaTts(text: string): Promise<{ buffer: Buffer; mim
     }
   }
   return null;
+}
+
+/**
+ * Real Groq Whisper Speech-to-Text supporting Uzbek (`uz`), English (`en`), Russian (`ru`), or auto-detect.
+ */
+export async function transcribeAudioGroq(params: {
+  audioBuffer: Buffer;
+  fileName?: string;
+  mimeType?: string;
+  language?: string;
+}): Promise<{ ok: boolean; text: string; language: string; provider?: string; latencyMs: number; error?: string; status?: number }> {
+  const limitCheck = await checkAiLimitBeforeCall('stt');
+  if (!limitCheck.allowed) {
+    return {
+      ok: false,
+      text: '',
+      language: '',
+      latencyMs: 0,
+      status: limitCheck.status || 429,
+      error: limitCheck.reason || "Ovozli AI limitingiz tugadi.",
+    };
+  }
+  const groqKey = String(process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) {
+    return { ok: false, text: '', language: '', latencyMs: 0, error: "GROQ_API_KEY sozlanmagan." };
+  }
+  if (!params.audioBuffer || params.audioBuffer.length < 100) {
+    return { ok: false, text: '', language: '', latencyMs: 0, error: "Audio fayl juda qisqa yoki bo'sh." };
+  }
+  const models = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+  const langHint = ['uz', 'en', 'ru'].includes(String(params.language || '').toLowerCase())
+    ? String(params.language).toLowerCase()
+    : '';
+  const mime = String(params.mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+  const ext = mime.includes('mp4') || mime.includes('m4a')
+    ? 'm4a'
+    : mime.includes('ogg')
+      ? 'ogg'
+      : mime.includes('wav')
+        ? 'wav'
+        : mime.includes('mpeg') || mime.includes('mp3')
+          ? 'mp3'
+          : 'webm';
+  const fileName = params.fileName || `voice.${ext}`;
+
+  for (const model of models) {
+    const id = `groq:${model}`;
+    if (__isModelCoolingDown(id)) continue;
+    const t0 = Date.now();
+    try {
+      const fd = new FormData();
+      fd.append('file', new Blob([new Uint8Array(params.audioBuffer)], { type: mime }), fileName);
+      fd.append('model', model);
+      fd.append('response_format', 'verbose_json');
+      if (langHint) fd.append('language', langHint);
+      const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${groqKey}` },
+        body: fd,
+        signal: AbortSignal.timeout(20000),
+      });
+      const latencyMs = Date.now() - t0;
+      const json: any = await resp.json().catch(() => null);
+      if (resp.ok && json) {
+        recordAiStat(id, true, 200, latencyMs, 'stt');
+        const audioSec = Number(json.duration) > 0 ? Number(json.duration) : Math.max(0.5, params.audioBuffer.length / 16000);
+        logAiUsage({
+          provider: 'groq',
+          model,
+          task: 'stt',
+          audioSeconds: audioSec,
+          charsCount: String(json.text || '').length,
+          latencyMs,
+          isError: false,
+          statusCode: 200,
+        });
+        return {
+          ok: true,
+          text: String(json.text || '').trim(),
+          language: String(json.language || langHint || 'auto'),
+          provider: id,
+          latencyMs,
+        };
+      }
+      recordAiStat(id, false, resp.status, latencyMs, 'stt', String(json?.error?.message || `HTTP ${resp.status}`));
+      logAiUsage({ provider: 'groq', model, task: 'stt', latencyMs, isError: true, statusCode: resp.status });
+      if (resp.status === 429 || resp.status >= 500) __markModelCooldown(id, resp.status);
+    } catch (err: any) {
+      const latencyMs = Date.now() - t0;
+      recordAiStat(id, false, 503, latencyMs, 'stt', err?.message || 'timeout');
+      __markModelCooldown(id, 503);
+    }
+  }
+  return { ok: false, text: '', language: '', latencyMs: 0, error: "Ovozni matnga o'girishda xatolik yuz berdi." };
+}
+
+/**
+ * Multi-provider TTS:
+ *  - English: Groq Orpheus (`canopylabs/orpheus-v1-english`) -> NVIDIA Magpie TTS -> graceful browser TTS fallback.
+ *  - Uzbek: honest browser TTS fallback (zero fake audio).
+ */
+export async function synthesizeSpeechMultiProvider(params: {
+  text: string;
+  lang?: string;
+  voice?: string;
+}): Promise<{
+  buffer: Buffer | null;
+  mimeType: string;
+  provider?: string;
+  fallbackWebSpeech: boolean;
+  reason?: string;
+}> {
+  const cleanText = String(params.text || '').trim().slice(0, 1200);
+  if (!cleanText) return { buffer: null, mimeType: '', fallbackWebSpeech: true, reason: 'empty_text' };
+
+  const lang = String(params.lang || 'en').toLowerCase();
+  if (lang.startsWith('uz')) {
+    return { buffer: null, mimeType: '', fallbackWebSpeech: true, reason: 'uz_browser_tts' };
+  }
+  const ttsLimit = await checkAiLimitBeforeCall('tts');
+  if (!ttsLimit.allowed) {
+    return { buffer: null, mimeType: '', fallbackWebSpeech: true, reason: 'limit_exceeded' };
+  }
+
+  const groqKey = String(process.env.GROQ_API_KEY || '').trim();
+  const groqTtsId = 'groq:canopylabs/orpheus-v1-english';
+  if (groqKey && !__isModelCoolingDown(groqTtsId)) {
+    const t0 = Date.now();
+    try {
+      const resp = await fetch('https://api.groq.com/openai/v1/audio/speech', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${groqKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'canopylabs/orpheus-v1-english',
+          input: cleanText,
+          voice: params.voice || 'autumn',
+          response_format: 'wav',
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const latencyMs = Date.now() - t0;
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.length > 200) {
+          recordAiStat(groqTtsId, true, 200, latencyMs, 'tts_en');
+          logAiUsage({ provider: 'groq', model: 'canopylabs/orpheus-v1-english', task: 'tts_en', charsCount: cleanText.length, latencyMs, isError: false, statusCode: 200 });
+          return {
+            buffer: buf,
+            mimeType: String(resp.headers.get('content-type') || 'audio/wav').split(';')[0],
+            provider: groqTtsId,
+            fallbackWebSpeech: false,
+          };
+        }
+      } else {
+        const errTxt = await resp.text().catch(() => '');
+        const needsTerms = /requires terms acceptance/i.test(errTxt);
+        __markModelCooldown(groqTtsId, needsTerms ? 402 : resp.status);
+        recordAiStat(groqTtsId, false, resp.status, latencyMs, 'tts_en', needsTerms ? 'terms_required' : `HTTP ${resp.status}`);
+      }
+    } catch (err: any) {
+      __markModelCooldown(groqTtsId, 503);
+      recordAiStat(groqTtsId, false, 503, Date.now() - t0, 'tts_en', err?.message || 'timeout');
+    }
+  }
+
+  const nvTts = await callNvidiaTts(cleanText);
+  if (nvTts) {
+    return { buffer: nvTts.buffer, mimeType: nvTts.mimeType, provider: 'nvidia:magpie-tts', fallbackWebSpeech: false };
+  }
+  return { buffer: null, mimeType: '', fallbackWebSpeech: true, reason: 'provider_unavailable' };
 }
 
 export interface ParsedMultipartFile {

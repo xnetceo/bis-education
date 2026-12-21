@@ -186,6 +186,12 @@ export default function StudentBattleScreen() {
     [room, currentQuestion, submittingAnswer, answerFeedback, questionIndex, toast]
   );
 
+  // Keep latest submit callback in a ref so WS room updates NEVER reset the 10s countdown!
+  const submitAnswerRef = useRef(submitCurrentAnswer);
+  useEffect(() => {
+    submitAnswerRef.current = submitCurrentAnswer;
+  }, [submitCurrentAnswer]);
+
   // Strict 10-second per-question countdown timer
   useEffect(() => {
     if (!room || room.status !== 'active' || !currentQuestion || answerFeedback) {
@@ -203,12 +209,12 @@ export default function StudentBattleScreen() {
       if (remaining <= 0 && !autoSubmittedRef.current) {
         autoSubmittedRef.current = true;
         clearInterval(timer);
-        submitCurrentAnswer('');
+        submitAnswerRef.current?.('');
       }
     }, 100);
 
     return () => clearInterval(timer);
-  }, [room?.id, room?.status, questionIndex, currentQuestion, answerFeedback, room?.questionTimerSec, submitCurrentAnswer]);
+  }, [room?.id, room?.status, questionIndex, Boolean(answerFeedback), room?.questionTimerSec]);
 
   const handleStartRoom = async (targetMode, targetStudentId = null) => {
     setBusyAction(true);

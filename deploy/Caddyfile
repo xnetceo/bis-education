@@ -16,6 +16,12 @@
 		-Server
 	}
 
+	# Immutable caching for hashed Vite bundles (lowers CPU & bandwidth dramatically)
+	@hashedAssets {
+		path /assets/*
+	}
+	header @hashedAssets Cache-Control "public, max-age=31536000, immutable"
+
 	# Real-time WebSocket endpoint (/api/ws) — transparent upgrade & long-lived proxy
 	@websocket {
 		path /api/ws*

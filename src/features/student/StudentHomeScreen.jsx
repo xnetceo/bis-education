@@ -90,26 +90,38 @@ export default function StudentHomeScreen() {
         const boot = bootRes.status === 'fulfilled' ? bootRes.value : null;
         const rank = rankRes.status === 'fulfilled' ? rankRes.value : null;
 
-        if (Array.isArray(rank?.leaders) && rank.leaders.length > 0) {
+        const rawRankList = Array.isArray(rank?.entries)
+          ? rank.entries
+          : Array.isArray(rank?.leaders)
+            ? rank.leaders
+            : [];
+        if (rawRankList.length > 0) {
           const palette = ['#0EA5A4', '#2563EB', '#6366F1', '#10B981'];
           setLeaderboardTop4(
-            rank.leaders.slice(0, 4).map((item, idx) => ({
+            rawRankList.slice(0, 4).map((item, idx) => ({
               id: item.studentId || item.id || `l-${idx}`,
               name: item.fullName || item.name || "O'quvchi",
               initials: getInitials(item.fullName || item.name),
-              coins: Number(item.coins || item.points || 0),
+              coins: Number(item.totalCoins ?? item.coins ?? item.points ?? 0),
               bg: palette[idx % palette.length],
             }))
           );
-          if (rank.myRank) setMyRank(Number(rank.myRank));
+          if (rank.myRank && Number(rank.myRank) > 0) setMyRank(Number(rank.myRank));
         }
 
         setFeed((prev) => {
           const basePrev = prev || { student: {}, stories: [], events: [], currentUnit: {} };
+          const walletCoins =
+            typeof apiFeed?.wallet?.coins === 'number'
+              ? apiFeed.wallet.coins
+              : typeof apiFeed?.student?.coins === 'number'
+                ? apiFeed.student.coins
+                : boot?.student?.total_coins ?? basePrev.student?.coins ?? 0;
           const mergedStudent = {
             ...(basePrev.student || {}),
             ...(boot?.student || {}),
             ...(apiFeed?.student || {}),
+            coins: Number(walletCoins || 0),
             name:
               apiFeed?.student?.name ||
               boot?.student?.full_name ||
@@ -237,8 +249,9 @@ export default function StudentHomeScreen() {
   const initials = getInitials(feed.student?.name || user?.name);
   const nextEvent = feed.events?.[0] || null;
   const activeStory = activeStoryIndex !== null ? feed.stories?.[activeStoryIndex] : null;
+  const payDaysLeft = Number(feed.paymentReminder?.daysUntilPayment ?? feed.paymentReminder?.daysUntilDue);
   const showPaymentCard =
-    feed.paymentReminder && Number(feed.paymentReminder.daysUntilPayment) <= 10;
+    feed.paymentReminder && Number.isFinite(payDaysLeft) && payDaysLeft <= 10;
 
   return (
     <div className="space-y-6" data-testid="student-home-screen">
@@ -513,7 +526,7 @@ export default function StudentHomeScreen() {
 
             <div className="flex items-center justify-between text-xs pt-1 border-t border-white/10">
               <span className="text-slate-300">
-                Sizning o&apos;rningiz: <strong className="text-white tabular-nums">#{myRank}</strong>
+                Sizning o&apos;rningiz: <strong className="text-white tabular-nums">{myRank ? `#${myRank}` : '—'}</strong>
               </span>
               <span className="inline-flex items-center gap-1 font-bold text-amber-300 tabular-nums">
                 <Coins size={13} />
@@ -542,16 +555,16 @@ export default function StudentHomeScreen() {
             className="text-lg sm:text-xl font-bold leading-snug tracking-[-0.015em]"
             style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
           >
-            {feed.currentUnit?.title}
+            {feed.currentUnit?.title || (feed.currentUnit?.unitNumber ? `Unit ${feed.currentUnit.unitNumber}` : 'Darsingizni boshlang')}
           </h2>
           <p className={`text-xs sm:text-sm tabular-nums ${muted}`}>
-            {feed.currentUnit?.completedSteps}/{feed.currentUnit?.totalSteps} mashq bajarildi ·{' '}
-            {feed.currentUnit?.bookTitle}
+            {feed.currentUnit?.completedSteps ?? 0}/{feed.currentUnit?.totalSteps ?? 0} mashq bajarildi
+            {feed.currentUnit?.bookTitle ? ` · ${feed.currentUnit.bookTitle}` : ''}
           </p>
           <div className={`h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-white/[0.08]' : 'bg-slate-100'}`}>
             <div
               className="h-full rounded-full bg-[#2563EB] transition-all duration-300"
-              style={{ width: `${Math.max(8, feed.currentUnit?.progressPct || 0)}%` }}
+              style={{ width: `${Math.max(0, Math.min(100, feed.currentUnit?.progressPct || 0))}%` }}
             />
           </div>
         </div>

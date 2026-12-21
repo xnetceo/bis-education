@@ -1966,6 +1966,13 @@ export function PlatformProvider({ children }) {
           showToast(errMsg, 'error');
           return { ok: false, error: errMsg, group: null };
         }
+        if (d?.pendingApproval === true) {
+          showToast(
+            d?.message || "Yangi guruh so'rovi Receptionga yuborildi. Tasdiqlanib, o'quvchilar to'lgach ishga tushiriladi.",
+            'success'
+          );
+          return { ok: true, pendingApproval: true, group: d?.group || null, message: d?.message || '' };
+        }
         if (d?.state) {
           applyBackendState(d.state);
         } else if (d?.group) {
@@ -1977,7 +1984,7 @@ export function PlatformProvider({ children }) {
               : [...list, d.group];
           });
         }
-        return { ok: true, group: d?.group || null };
+        return { ok: true, pendingApproval: false, group: d?.group || null };
       } catch {
         const errMsg = "Saqlanmadi, internetni tekshirib qayta urinib ko'ring";
         showToast(errMsg, 'error');
@@ -4793,6 +4800,7 @@ export function PlatformProvider({ children }) {
     journalOnlyNotDone,
     setJournalOnlyNotDone,
     createGroup,
+    teacherFetch,
     updateGroup,
     saveGroupCurriculum,
     toggleGroupPin,

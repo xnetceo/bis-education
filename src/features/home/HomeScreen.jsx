@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { usePlatform } from '../platform/PlatformContext';
 import { STATUS_CARDS_META } from '../platform/mockData';
+import TeacherTrialsCard from './TeacherTrialsCard';
 import {
   computeHomeKpiCounts,
   evaluateLessonStartEligibility,
@@ -572,6 +573,8 @@ export default function HomeScreen() {
           );
         })}
       </div>
+
+      <TeacherTrialsCard />
 
       {platformLoadError && (
         <div

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import InstallAppCard from '../../shared/components/InstallAppCard';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -553,6 +554,10 @@ export default function ReceptionCabinetPage() {
             </div>
           </div>
         </div>
+      </div>
+
+      <div className="mt-5">
+        <InstallAppCard compact />
       </div>
 
       <ConfirmModal

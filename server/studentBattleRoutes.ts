@@ -785,7 +785,7 @@ async function creditBattleCoins(participant: BattleParticipantState, room: Batt
     'POST',
     'coins_ledger',
     {
-      entry_id: crypto.randomUUID(),
+      ledger_id: crypto.randomUUID(),
       student_id: participant.studentId,
       group_id: room.groupId || null,
       delta_coins: participant.coinsAwarded,
@@ -1120,22 +1120,24 @@ export function registerStudentBattleRoutes(
         const memberIds = groupEnrollments
           .map((e) => strVal(e.student_id))
           .filter((id) => id && id !== ctx.studentId);
-        broadcastWsEvent(
-          'battle:group_open',
-          {
-            roomId,
-            mode: 'group',
-            lobbyType,
-            groupId: primaryGroup.id,
-            groupCode: primaryGroup.groupCode,
-            hostStudentId: ctx.studentId,
-            hostName,
-            participantCount: 1,
-            commonUnits,
-            createdAt: nowIso,
-          },
-          memberIds.length > 0 ? memberIds : undefined
-        );
+        if (memberIds.length > 0) {
+          broadcastWsEvent(
+            'battle:group_open',
+            {
+              roomId,
+              mode: 'group',
+              lobbyType,
+              groupId: primaryGroup.id,
+              groupCode: primaryGroup.groupCode,
+              hostStudentId: ctx.studentId,
+              hostName,
+              participantCount: 1,
+              commonUnits,
+              createdAt: nowIso,
+            },
+            memberIds
+          );
+        }
       }
 
       return res.status(201).json({

@@ -31,7 +31,11 @@ async function request(path, options = {}) {
   }
 
   if (!res.ok || data?.ok === false) {
-    throw new Error(data?.error || data?.message || "So'rovni bajarishda xatolik yuz berdi.");
+    const err = new Error(data?.error || data?.message || "So'rovni bajarishda xatolik yuz berdi.");
+    err.status = res.status;
+    err.data = data;
+    err.needsConfirm = Boolean(data?.needsConfirm);
+    throw err;
   }
   return data;
 }
@@ -150,6 +154,27 @@ export const receptionApi = {
   deleteGroup(id) {
     return request(`/api/reception/groups/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  },
+
+  approveGroup(id, payload = {}) {
+    return request(`/api/reception/groups/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  rejectGroup(id, payload = {}) {
+    return request(`/api/reception/groups/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  launchGroup(id, payload = {}) {
+    return request(`/api/reception/groups/${encodeURIComponent(id)}/launch`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 
@@ -380,6 +405,13 @@ export const receptionApi = {
     });
   },
 
+  sendInstagramDirect(payload) {
+    return request('/api/reception/instagram/send-direct', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   getLeads(params = {}, options = {}) {
     const qs = new URLSearchParams();
     if (params.source && params.source !== 'all') qs.set('source', params.source);
@@ -480,6 +512,93 @@ export const receptionApi = {
 
   linkStudentParentBot(studentId, payload) {
     return request(`/api/reception/students/${encodeURIComponent(studentId)}/link-parent-bot`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getMonthlyReport(month = '', months = 6) {
+    const params = new URLSearchParams();
+    if (month) params.set('month', month);
+    params.set('months', String(months));
+    return request(`/api/reception/reports/monthly?${params.toString()}`);
+  },
+
+  remindUnpaidParents(payload = {}) {
+    return request('/api/reception/finance/remind-unpaid', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  autoDistributeCoins(payload = {}) {
+    return request('/api/reception/coins/auto-distribute', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getParentTelegramThreads() {
+    return request('/api/reception/parent-telegram/threads');
+  },
+
+  getParentTelegramMessages(chatId) {
+    return request(`/api/reception/parent-telegram/threads/${encodeURIComponent(chatId)}/messages`);
+  },
+
+  replyParentTelegramThread(chatId, text) {
+    return request(`/api/reception/parent-telegram/threads/${encodeURIComponent(chatId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
+  },
+
+  getStudentAttendanceHistory(studentId) {
+    return request(`/api/reception/students/${encodeURIComponent(studentId)}/attendance-history`);
+  },
+
+  notifyParentAttendance(payload) {
+    return request('/api/reception/attendance/notify-parent', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getNotifications() {
+    return request('/api/reception/notifications');
+  },
+
+  markNotificationRead(id) {
+    return request(`/api/reception/notifications/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+    });
+  },
+
+  markAllNotificationsRead() {
+    return request('/api/reception/notifications/read-all', {
+      method: 'POST',
+    });
+  },
+
+  deleteNotification(id) {
+    return request(`/api/reception/notifications/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getParentTelegramDirectory() {
+    return request('/api/reception/parent-telegram/directory');
+  },
+
+  linkParentTelegramSession(payload) {
+    return request('/api/reception/parent-telegram/link-session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  sendParentTelegramToStudent(payload) {
+    return request('/api/reception/parent-telegram/send-to-student', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

@@ -259,14 +259,14 @@ export default function StudentCertificatesScreen() {
   const { user } = useAuth();
   const { toast } = useToast();
 
-  const [levels, setLevels] = useState(FALLBACK_LEVELS);
+  const [levels, setLevels] = useState([]);
   const [studentMeta, setStudentMeta] = useState({
     fullName: user?.name || "O'quvchi",
-    currentLevel: 'Elementary',
-    teacherName: 'Blue Academic Board',
+    currentLevel: '—',
+    teacherName: 'Blue',
     centerName: 'Blue',
   });
-  const [selectedLevelName, setSelectedLevelName] = useState('Beginner');
+  const [selectedLevelName, setSelectedLevelName] = useState('');
   const [loading, setLoading] = useState(true);
   const [issuingLevel, setIssuingLevel] = useState(null);
 
@@ -282,25 +282,15 @@ export default function StudentCertificatesScreen() {
           data.levels.find((l) => l.status === 'eligible') ||
           data.levels[0];
         if (firstIssued) setSelectedLevelName(firstIssued.levelName);
+      } else {
+        setLevels([]);
       }
     } catch {
-      setLevels((prev) =>
-        prev.map((lvl) =>
-          lvl.certificate
-            ? {
-                ...lvl,
-                certificate: {
-                  ...lvl.certificate,
-                  studentName: user?.name || lvl.certificate.studentName,
-                },
-              }
-            : lvl
-        )
-      );
+      setLevels([]);
     } finally {
       setLoading(false);
     }
-  }, [user?.name]);
+  }, []);
 
   useEffect(() => {
     loadCertificates();

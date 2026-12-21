@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type Request, type Response } from 'express';
-import { callNvidiaChat, callNvidiaTts, sanitizeUzbekAiReply } from './nvidiaClient.ts';
+import { callNvidiaChat, callNvidiaTts, hasAnyLlmProviderConfigured, sanitizeUzbekAiReply, synthesizeSpeechMultiProvider } from './nvidiaClient.ts';
 import { resolveStudentActor } from './studentPortalRoutes.ts';
 import { detectHeuristicCorrections, detectPronunciationTips } from './studentAiSpeaker.ts';
 import { extractJsonObject, extractRawLlmText } from './studentAiWhiteboard.ts';
@@ -732,7 +732,7 @@ export function registerStudentSpeakingAvatarRoutes(
       let suggestedReplies = spec.suggestedReplies.slice(0, 3);
       let fluencyScore = Math.min(96, Math.max(58, 66 + transcript.split(/\s+/).length * 3 - (liveCorrection ? 10 : 0)));
 
-      if (process.env.NVIDIA_API_KEY) {
+      if (hasAnyLlmProviderConfigured()) {
         try {
           const aiResp = await callNvidiaChat({
             task: 'chat',

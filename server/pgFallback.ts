@@ -70,11 +70,16 @@ function getPool(): Pool | null {
   }
 
   const isLocal = /@(localhost|127\.0\.0\.1|::1)(:|\/)/i.test(url);
+  const envMax = Number(process.env.PG_POOL_MAX || 0);
+  const poolMax = Number.isFinite(envMax) && envMax >= 10 && envMax <= 200 ? Math.round(envMax) : 50;
   sharedPool = new Pool({
     connectionString: url,
-    max: 10,
+    max: poolMax,
+    min: 4,
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 6_000,
+    connectionTimeoutMillis: 5_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     ssl: (isLocal || process.env.PGSSLMODE === "disable" || process.env.DATABASE_SSL === "false") ? undefined : { rejectUnauthorized: false },
   });
   sharedPool.on('error', (err) => {
@@ -1149,6 +1154,37 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )`,
+      `CREATE TABLE IF NOT EXISTS public.parent_telegram_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        chat_id TEXT NOT NULL,
+        student_id UUID,
+        group_id UUID,
+        channel_id UUID,
+        branch_name TEXT DEFAULT '',
+        parent_name TEXT DEFAULT '',
+        parent_phone TEXT DEFAULT '',
+        direction VARCHAR(16) NOT NULL DEFAULT 'inbound',
+        message_type VARCHAR(32) NOT NULL DEFAULT 'general',
+        message_text TEXT NOT NULL,
+        telegram_message_id TEXT DEFAULT '',
+        sent_by_user_id UUID,
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_parent_tg_msg_chat ON public.parent_telegram_messages (chat_id, created_at DESC)`,
+      `ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lead_code VARCHAR(32)`,
+      `ALTER TABLE public.trial_lessons ADD COLUMN IF NOT EXISTS absence_reason TEXT DEFAULT ''`,
+      `ALTER TABLE public.trial_lessons ADD COLUMN IF NOT EXISTS next_decision VARCHAR(32) DEFAULT ''`,
+      `ALTER TABLE public.trial_lessons ADD COLUMN IF NOT EXISTS next_trial_date DATE`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS approval_status VARCHAR(32) NOT NULL DEFAULT 'active'`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS requested_by_teacher_id UUID`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS approved_by_user_id UUID`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS launched_at TIMESTAMPTZ`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS rejection_reason TEXT DEFAULT ''`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS proposal_note TEXT DEFAULT ''`,
+      `ALTER TABLE public.groups ADD COLUMN IF NOT EXISTS min_students_to_launch INTEGER NOT NULL DEFAULT 4`,
+      `CREATE INDEX IF NOT EXISTS idx_groups_approval_status ON public.groups (approval_status)`,
       `CREATE TABLE IF NOT EXISTS public.user_online_status (
         user_id UUID PRIMARY KEY REFERENCES public.users(user_id) ON DELETE CASCADE,
         is_online BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1191,6 +1227,98 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
       )`,
       `CREATE INDEX IF NOT EXISTS idx_homework_submissions_assignment_id
         ON public.homework_submissions (assignment_id, submitted_at DESC)`,
+      `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE`,
+      `CREATE TABLE IF NOT EXISTS public.ai_usage_logs (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID,
+        user_name TEXT NOT NULL DEFAULT '',
+        user_role VARCHAR(32) NOT NULL DEFAULT 'unknown',
+        provider VARCHAR(32) NOT NULL DEFAULT 'unknown',
+        model VARCHAR(140) NOT NULL DEFAULT 'unknown',
+        task VARCHAR(40) NOT NULL DEFAULT 'chat',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        is_estimated BOOLEAN NOT NULL DEFAULT FALSE,
+        audio_seconds NUMERIC(8,2) NOT NULL DEFAULT 0,
+        chars_count INTEGER NOT NULL DEFAULT 0,
+        estimated_cost_usd NUMERIC(12,6) NOT NULL DEFAULT 0,
+        latency_ms INTEGER NOT NULL DEFAULT 0,
+        is_error BOOLEAN NOT NULL DEFAULT FALSE,
+        status_code INTEGER NOT NULL DEFAULT 200,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_created ON public.ai_usage_logs (created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_user_created ON public.ai_usage_logs (user_id, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_ai_usage_logs_model_created ON public.ai_usage_logs (provider, model, created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS public.ai_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        global_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        disabled_message TEXT NOT NULL DEFAULT 'AI tizimi administrator tomonidan vaqtincha to''xtatilgan.',
+        usd_to_uzs_rate NUMERIC(12,2) NOT NULL DEFAULT 12800,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by UUID
+      )`,
+      `INSERT INTO public.ai_settings (id, global_enabled, usd_to_uzs_rate) VALUES (1, TRUE, 12800) ON CONFLICT (id) DO NOTHING`,
+      `CREATE TABLE IF NOT EXISTS public.ai_limits (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        scope_type VARCHAR(16) NOT NULL CHECK (scope_type IN ('role', 'user')),
+        scope_key VARCHAR(64) NOT NULL,
+        daily_token_limit INTEGER NOT NULL DEFAULT 0,
+        monthly_token_limit INTEGER NOT NULL DEFAULT 0,
+        daily_voice_turns_limit INTEGER NOT NULL DEFAULT 0,
+        monthly_voice_turns_limit INTEGER NOT NULL DEFAULT 0,
+        daily_requests_limit INTEGER NOT NULL DEFAULT 0,
+        is_blocked BOOLEAN NOT NULL DEFAULT FALSE,
+        block_reason TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by UUID,
+        UNIQUE (scope_type, scope_key)
+      )`,
+      `INSERT INTO public.ai_limits (scope_type, scope_key, daily_token_limit, monthly_token_limit, daily_voice_turns_limit, monthly_voice_turns_limit, daily_requests_limit)
+       VALUES
+         ('role', 'student', 60000, 1000000, 30, 500, 120),
+         ('role', 'main_teacher', 200000, 4000000, 60, 1000, 400),
+         ('role', 'support_teacher', 150000, 3000000, 60, 1000, 300),
+         ('role', 'reception', 200000, 4000000, 40, 800, 400),
+         ('role', 'director', 0, 0, 0, 0, 0)
+       ON CONFLICT (scope_type, scope_key) DO NOTHING`,
+      `CREATE TABLE IF NOT EXISTS public.ai_provider_keys (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        provider VARCHAR(32) NOT NULL,
+        label VARCHAR(100) NOT NULL DEFAULT '',
+        api_key_enc TEXT NOT NULL,
+        api_key_hint VARCHAR(32) NOT NULL DEFAULT '',
+        base_url TEXT NOT NULL DEFAULT '',
+        default_model VARCHAR(140) NOT NULL DEFAULT '',
+        priority INTEGER NOT NULL DEFAULT 10,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        last_test_ok BOOLEAN,
+        last_test_at TIMESTAMPTZ,
+        last_test_error TEXT NOT NULL DEFAULT '',
+        created_by UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.platform_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        center_name TEXT NOT NULL DEFAULT 'Blue Education',
+        support_phone TEXT NOT NULL DEFAULT '',
+        telegram_bot_url TEXT NOT NULL DEFAULT '',
+        instagram_url TEXT NOT NULL DEFAULT '',
+        working_hours TEXT NOT NULL DEFAULT '08:00 – 20:00',
+        default_monthly_price BIGINT NOT NULL DEFAULT 550000,
+        default_min_students INTEGER NOT NULL DEFAULT 4,
+        maintenance_mode BOOLEAN NOT NULL DEFAULT FALSE,
+        announcement_banner TEXT NOT NULL DEFAULT '',
+        app_android_apk_url TEXT NOT NULL DEFAULT '',
+        app_windows_exe_url TEXT NOT NULL DEFAULT '',
+        app_macos_dmg_url TEXT NOT NULL DEFAULT '',
+        app_ios_url TEXT NOT NULL DEFAULT '',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by UUID
+      )`,
+      `INSERT INTO public.platform_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
     ];
     for (const stmt of statements) {
       try {

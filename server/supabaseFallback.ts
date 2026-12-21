@@ -227,7 +227,8 @@ export function resolvePortalType(role: unknown): PortalType {
 export function resolveRoleRedirectPath(role: unknown): string {
   const r = strVal(role).toLowerCase();
   if (r === 'student') return '/student/home';
-  if (r === 'reception' || ['admin', 'director', 'super_admin', 'owner'].includes(r)) {
+  if (['admin', 'super_admin', 'owner'].includes(r)) return '/admin';
+  if (r === 'reception' || r === 'director') {
     return '/reception/dashboard';
   }
   if (r === 'support_teacher') return '/app/support';
@@ -267,9 +268,11 @@ export function nextRoleDisplayCode(role: string, existingCodes: string[], roleC
         ? 'S-'
         : r === 'reception'
           ? `RC-${year}`
-          : r === 'admin' || r === 'director'
-            ? `AD-${year}`
-            : String(year);
+          : r === 'director' || r === 'owner'
+            ? `DR-${year}`
+            : r === 'admin' || r === 'super_admin'
+              ? `AD-${year}`
+              : `TC-${year}`;
 
   for (let i = Math.max(1, roleCount + 1); i < roleCount + 5000; i++) {
     const candidate = r === 'student' ? `S-${100000 + i}` : `${prefix}${String(i).padStart(2, '0')}`;
@@ -870,11 +873,17 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
   };
   const userMap = new Map<string, any>();
   const staffUsers: any[] = [];
+  const viewerRow =
+    allUsers.find((u) => strVal(u.user_id) === teacherUUID || strVal(u.display_code) === teacherUUID) || {};
+  const viewerIsSuperAdmin = ['admin', 'super_admin', 'owner'].includes(strVal(viewerRow.role).toLowerCase());
+
   for (const u of allUsers) {
     const uid = strVal(u.user_id);
     if (uid) userMap.set(uid, u);
     const displayCode = strVal(u.display_code);
     const role = strVal(u.role).toLowerCase();
+    // Strictly cloak hidden admin accounts from everyone except super-admins themselves
+    if (u.is_hidden === true && !viewerIsSuperAdmin && uid !== teacherUUID) continue;
     const isOnlineNow = liveOnlineSet.has(uid) || (Boolean(displayCode) && liveOnlineSet.has(displayCode));
     const statusRow = onlineStatusMap.get(uid);
     const lastSeenIso = statusRow?.lastSeenAt || strVal(u.last_login_at);

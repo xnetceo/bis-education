@@ -110,13 +110,12 @@ pub async fn load_role_scoped_context(
             }
             CanonicalRole::Teacher if !user_uuid.is_empty() => {
                 let encoded = urlencoding::encode(&user_uuid);
+                let payouts_path = format!(
+                    "teacher_monthly_payouts?teacher_id=eq.{}&select=*&order=created_at.desc&limit=12",
+                    encoded
+                );
                 let (p, s, r) = tokio::join!(
-                    query_rest(
-                        client,
-                        &sb_url,
-                        &sb_key,
-                        &format!("teacher_monthly_payouts?teacher_id=eq.{}&select=*&order=created_at.desc&limit=12", encoded)
-                    ),
+                    query_rest(client, &sb_url, &sb_key, &payouts_path),
                     query_rest(client, &sb_url, &sb_key, "group_lesson_schedule?select=*&order=lesson_date.desc&limit=20"),
                     query_rest(client, &sb_url, &sb_key, "lesson_student_records?select=*&order=created_at.desc&limit=20"),
                 );

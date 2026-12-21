@@ -97,9 +97,6 @@ func (c *Config) Validate() error {
 	if c.DatabaseURL == "" && (c.SupabaseURL == "" || c.SupabaseServiceRoleKey == "") {
 		return fmt.Errorf("missing database configuration: set DATABASE_URL or SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY")
 	}
-	if c.SupabaseURL == "" {
-		return fmt.Errorf("missing required environment variable: SUPABASE_URL")
-	}
 	return nil
 }
 

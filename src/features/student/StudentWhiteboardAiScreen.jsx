@@ -13,6 +13,7 @@ import {
 import ClassroomBoardCanvas from './components/ClassroomBoardCanvas';
 import { studentApi } from '../../services/studentApi';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { useToast } from '../../shared/hooks/useToast';
 
 const QUICK_CHIPS = [
   { label: 'I spokes English?', prompt: '"I spokes English" gapidagi xatoni tushuntir' },
@@ -232,8 +233,20 @@ export default function StudentWhiteboardAiScreen() {
   const [mobileTab, setMobileTab] = useState('chat');
   const [showHistory, setShowHistory] = useState(false);
 
+  const { toast } = useToast();
   const chatEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const mediaStreamRef = useRef(null);
+  const audioChunksRef = useRef([]);
+
+  useEffect(() => {
+    return () => {
+      try { recognitionRef.current?.stop?.(); } catch {}
+      try { mediaRecorderRef.current?.stop?.(); } catch {}
+      try { mediaStreamRef.current?.getTracks?.().forEach((t) => t.stop()); } catch {}
+    };
+  }, []);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -307,19 +320,83 @@ export default function StudentWhiteboardAiScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incomingQuestion]);
 
-  const handleVoiceToggle = () => {
+  const handleVoiceToggle = async () => {
     if (listening) {
-      recognitionRef.current?.stop();
+      try {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
+      } catch {}
+      try { recognitionRef.current?.stop?.(); } catch {}
       setListening(false);
       return;
     }
+
+    // Primary: Groq Whisper STT (auto-detects BOTH Uzbek & English accurately!)
+    if (typeof window !== 'undefined' && navigator?.mediaDevices?.getUserMedia && typeof window.MediaRecorder !== 'undefined') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const preferredMime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg']
+          .find((t) => window.MediaRecorder.isTypeSupported?.(t)) || '';
+        const mr = preferredMime
+          ? new window.MediaRecorder(stream, { mimeType: preferredMime })
+          : new window.MediaRecorder(stream);
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = mr;
+
+        mr.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+        mr.onstop = async () => {
+          try { stream.getTracks().forEach((t) => t.stop()); } catch {}
+          mediaStreamRef.current = null;
+          const chunks = audioChunksRef.current;
+          audioChunksRef.current = [];
+          if (!chunks.length) return;
+          const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+          if (blob.size < 400) return;
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const dataUrl = String(reader.result || '');
+            if (!dataUrl) return;
+            try {
+              const stt = await studentApi.transcribeVoice({
+                audioBase64: dataUrl,
+                mimeType: blob.type || 'audio/webm',
+                lang: 'auto',
+              });
+              if (stt?.ok && stt.text?.trim()) {
+                askWhiteboardTutor(stt.text.trim());
+              } else {
+                toast.error(stt?.error || "Ovoz eshitilmadi. Qaytadan gapiring.");
+              }
+            } catch (err) {
+              toast.error(err?.message || "Ovozni matnga o'girib bo'lmadi.");
+            }
+          };
+          reader.readAsDataURL(blob);
+        };
+        mr.start(250);
+        setListening(true);
+        return;
+      } catch (err) {
+        toast.error(err?.name === 'NotAllowedError' ? "Mikrofonga ruxsat berilmagan." : "Mikrofonni yoqib bo'lmadi.");
+        setListening(false);
+        return;
+      }
+    }
+
     const SpeechRec =
       typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      toast.error("Brauzeringiz ovoz kiritishni qo'llab-quvvatlamaydi.");
+      return;
+    }
     try {
       const rec = new SpeechRec();
       recognitionRef.current = rec;
-      rec.lang = 'uz-UZ';
+      rec.lang = 'en-US';
       rec.interimResults = false;
       setListening(true);
       rec.onresult = (e) => {
@@ -327,7 +404,10 @@ export default function StudentWhiteboardAiScreen() {
         setListening(false);
         if (transcript.trim()) askWhiteboardTutor(transcript);
       };
-      rec.onerror = () => setListening(false);
+      rec.onerror = () => {
+        setListening(false);
+        toast.error("Ovoz eshitilmadi yoki ruxsat yo'q.");
+      };
       rec.onend = () => setListening(false);
       rec.start();
     } catch {

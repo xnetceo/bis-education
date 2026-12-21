@@ -12,11 +12,39 @@ import {
   Loader2,
   ChevronRight,
   Trash2,
+  CheckCircle2,
+  XCircle,
+  Rocket,
+  Hourglass,
+  UserPlus,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
-import { stripRoleParentheses } from '../../shared/utils/validation';
+import { stripRoleParentheses, formatLevelUz, normalizeRoomKey } from '../../shared/utils/validation';
+
+const STANDARD_SLOTS = [
+  ['08:00', '09:30'],
+  ['09:30', '11:00'],
+  ['11:00', '12:30'],
+  ['14:00', '15:30'],
+  ['15:30', '17:00'],
+  ['17:00', '18:30'],
+  ['18:30', '20:00'],
+];
+
+function parseHHMM(raw) {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function getSchedDays(sched) {
+  const s = String(sched || '').toLowerCase();
+  if (s.includes('even') || s.includes('juft')) return [2, 4, 6];
+  if (s.includes('daily') || s.includes('har')) return [1, 2, 3, 4, 5, 6];
+  return [1, 3, 5];
+}
 
 const SCHEDULE_OPTIONS = [
   { value: 'odd', label: 'Dushanba · Chorshanba · Juma (Toq)' },
@@ -47,6 +75,8 @@ const EMPTY_FORM = {
   roomNumber: '101',
   monthlyPriceSom: '550000',
   maxStudents: '15',
+  minStudentsToLaunch: '4',
+  startAsRecruiting: false,
   startDate: '',
   isActive: true,
 };
@@ -71,6 +101,35 @@ export default function ReceptionGroupsPage() {
   // Delete group confirmation
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Proposal workflow tabs & modals
+  const urlTab = String(searchParams.get('tab') || '').toLowerCase();
+  const [activeTab, setActiveTab] = useState(() =>
+    ['active', 'recruiting', 'requests', 'rejected'].includes(urlTab) ? urlTab : 'active'
+  );
+  useEffect(() => {
+    if (['active', 'recruiting', 'requests', 'rejected'].includes(urlTab) && urlTab !== activeTab) {
+      setActiveTab(urlTab);
+    }
+  }, [urlTab, activeTab]);
+  const switchTab = (tab) => {
+    setActiveTab(tab);
+    const next = new URLSearchParams(searchParams);
+    if (tab === 'active') next.delete('tab');
+    else next.set('tab', tab);
+    setSearchParams(next, { replace: true });
+  };
+
+  const [approveTarget, setApproveTarget] = useState(null);
+  const [approveForm, setApproveForm] = useState({ roomNumber: '', supportTeacherId: '', minStudentsToLaunch: '4', maxStudents: '15' });
+  const [approving, setApproving] = useState(false);
+
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejecting, setRejecting] = useState(false);
+
+  const [launchConfirmTarget, setLaunchConfirmTarget] = useState(null);
+  const [launchingId, setLaunchingId] = useState('');
 
   // Side Drawer for selected group
   const [selectedGroup, setSelectedGroup] = useState(null);
@@ -168,6 +227,8 @@ export default function ReceptionGroupsPage() {
       roomNumber: g.roomNumber || '',
       monthlyPriceSom: String(g.monthlyPriceSom || 550000),
       maxStudents: String(g.maxStudents || 15),
+      minStudentsToLaunch: String(g.minStudentsToLaunch || 4),
+      startAsRecruiting: g.approvalStatus === 'recruiting',
       startDate: g.startDate || '',
       isActive: g.isActive !== false,
     });
@@ -181,19 +242,29 @@ export default function ReceptionGroupsPage() {
       return;
     }
     const maxStu = Math.max(1, Math.min(60, Number(form.maxStudents) || 15));
+    const minLaunch = Math.max(1, Math.min(maxStu, Number(form.minStudentsToLaunch) || 4));
     setSaving(true);
     try {
       const payload = {
         ...form,
         monthlyPriceSom: Number(form.monthlyPriceSom) || 0,
         maxStudents: maxStu,
+        minStudentsToLaunch: minLaunch,
+        approvalStatus: !editingId && form.startAsRecruiting ? 'recruiting' : undefined,
+        startAsRecruiting: !editingId && Boolean(form.startAsRecruiting),
       };
       if (editingId) {
         await receptionApi.updateGroup(editingId, payload);
         toast.success('Guruh sozlamalari saqlandi', { force: true });
       } else {
         await receptionApi.createGroup(payload);
-        toast.success('Yangi guruh yaratildi', { force: true });
+        toast.success(
+          form.startAsRecruiting
+            ? "Guruh o'quvchilar yig'ish bosqichida yaratildi"
+            : 'Yangi guruh yaratildi',
+          { force: true }
+        );
+        if (form.startAsRecruiting) switchTab('recruiting');
       }
       setModalOpen(false);
       await loadData();
@@ -270,6 +341,102 @@ export default function ReceptionGroupsPage() {
     }
   };
 
+  const openApproveModal = (g, e) => {
+    e?.stopPropagation();
+    setApproveTarget(g);
+    setApproveForm({
+      roomNumber: g.roomNumber || '',
+      supportTeacherId: g.supportTeacherId || '',
+      minStudentsToLaunch: String(g.minStudentsToLaunch || 4),
+      maxStudents: String(g.maxStudents || 15),
+    });
+  };
+
+  const handleConfirmApprove = async (e) => {
+    e.preventDefault();
+    if (!approveTarget?.id) return;
+    setApproving(true);
+    try {
+      const maxS = Math.max(1, Math.min(60, Number(approveForm.maxStudents) || 15));
+      const minS = Math.max(1, Math.min(maxS, Number(approveForm.minStudentsToLaunch) || 4));
+      const res = await receptionApi.approveGroup(approveTarget.id, {
+        roomNumber: approveForm.roomNumber.trim(),
+        supportTeacherId: approveForm.supportTeacherId || '',
+        maxStudents: maxS,
+        minStudentsToLaunch: minS,
+      });
+      toast.success(res.message || "Guruh tasdiqlandi — o'quvchilar yig'ish bosqichiga o'tdi", { force: true });
+      setApproveTarget(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+      switchTab('recruiting');
+    } catch (err) {
+      toast.error(err?.message || 'Guruhni tasdiqlashda xatolik.');
+    } finally {
+      setApproving(false);
+    }
+  };
+
+  const handleConfirmReject = async (e) => {
+    e.preventDefault();
+    if (!rejectTarget?.id) return;
+    setRejecting(true);
+    try {
+      const res = await receptionApi.rejectGroup(rejectTarget.id, {
+        reason: rejectReason.trim() || "Hozircha bu vaqt/xona uchun yangi guruh ochish imkoni yo'q.",
+      });
+      toast.success(res.message || "Guruh so'rovi rad etildi", { force: true });
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "So'rovni rad etishda xatolik.");
+    } finally {
+      setRejecting(false);
+    }
+  };
+
+  const handleLaunchGroup = async (g, forceLaunch = false) => {
+    if (!g?.id) return;
+    setLaunchingId(g.id);
+    try {
+      const res = await receptionApi.launchGroup(g.id, { forceLaunch });
+      toast.success(res.message || `${g.groupCode} ishga tushirildi!`, { force: true });
+      setLaunchConfirmTarget(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+      switchTab('active');
+    } catch (err) {
+      if (err?.needsConfirm || err?.data?.needsConfirm || (err?.status === 409 && String(err?.message || '').includes('Baribir ishga tushirasizmi'))) {
+        setLaunchConfirmTarget({
+          ...g,
+          warningMessage: err.message,
+        });
+      } else {
+        toast.error(err?.message || "Guruhni ishga tushirishda xatolik.");
+      }
+    } finally {
+      setLaunchingId('');
+    }
+  };
+
+  const activeGroupsList = groups.filter(
+    (g) => (g.approvalStatus || 'active') === 'active' && g.isActive !== false
+  );
+  const recruitingGroupsList = groups.filter((g) => g.approvalStatus === 'recruiting');
+  const pendingRequestsList = groups.filter((g) => g.approvalStatus === 'pending_approval');
+  const rejectedGroupsList = groups.filter((g) => g.approvalStatus === 'rejected');
+
+  const visibleTableGroups =
+    activeTab === 'recruiting'
+      ? recruitingGroupsList
+      : activeTab === 'requests'
+        ? pendingRequestsList
+        : activeTab === 'rejected'
+          ? rejectedGroupsList
+          : activeGroupsList;
+
   const mainTeacherOptions = [
     { value: '', label: 'Belgilanmagan' },
     ...teachers
@@ -306,14 +473,54 @@ export default function ReceptionGroupsPage() {
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-groups-page">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-          Jami {groups.length} guruh
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl"
+          style={{
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border-primary)',
+          }}
+        >
+          {[
+            { id: 'active', label: 'Faol', count: activeGroupsList.length },
+            { id: 'recruiting', label: "Yig'ilmoqda", count: recruitingGroupsList.length },
+            { id: 'requests', label: "So'rovlar", count: pendingRequestsList.length, highlight: pendingRequestsList.length > 0 },
+            { id: 'rejected', label: 'Rad etilgan', count: rejectedGroupsList.length },
+          ].map((t) => {
+            const isSel = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => switchTab(t.id)}
+                className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                style={{
+                  background: isSel ? 'var(--bg-card)' : 'transparent',
+                  color: isSel ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  border: isSel ? '1px solid var(--border-primary)' : '1px solid transparent',
+                }}
+              >
+                <span>{t.label}</span>
+                <span
+                  className="px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums"
+                  style={{
+                    background: t.highlight
+                      ? 'var(--accent-primary)'
+                      : 'var(--bg-secondary)',
+                    color: t.highlight ? '#FFFFFF' : 'var(--text-secondary)',
+                  }}
+                >
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <button
           type="button"
           onClick={openCreate}
-          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5"
+          className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           style={{ background: 'var(--accent-primary)' }}
         >
           <Plus size={15} strokeWidth={2.2} />
@@ -321,15 +528,241 @@ export default function ReceptionGroupsPage() {
         </button>
       </div>
 
+      {activeTab !== 'requests' && pendingRequestsList.length > 0 && (
+        <div
+          className="rounded-xl px-4 py-3 flex items-center justify-between gap-3 flex-wrap"
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-primary)',
+          }}
+        >
+          <div className="flex items-center gap-2 text-xs font-medium">
+            <Hourglass size={15} style={{ color: 'var(--accent-primary)' }} />
+            <span>
+              Ustozlardan <strong>{pendingRequestsList.length} ta</strong> yangi guruh ochish so&apos;rovi tasdiqlashni kutmoqda.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => switchTab('requests')}
+            className="h-8 px-3 rounded-lg text-white text-xs font-semibold cursor-pointer"
+            style={{ background: 'var(--accent-primary)' }}
+          >
+            So&apos;rovlarni ko&apos;rish
+          </button>
+        </div>
+      )}
+
+      {/* Requests / Recruiting / Rejected Clean Card Views */}
+      {activeTab === 'requests' || activeTab === 'recruiting' || activeTab === 'rejected' ? (
+        loading ? (
+          <div className="rounded-2xl p-10 text-center text-sm" style={{ ...cardStyle, color: 'var(--text-secondary)' }}>
+            Yuklanmoqda...
+          </div>
+        ) : visibleTableGroups.length === 0 ? (
+          <div className="rounded-2xl p-10 text-center" style={cardStyle}>
+            <Layers size={26} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
+            <div className="text-sm font-semibold">
+              {activeTab === 'requests'
+                ? "Yangi guruh so'rovlari yo'q"
+                : activeTab === 'recruiting'
+                  ? "O'quvchilar yig'ilayotgan guruhlar yo'q"
+                  : "Rad etilgan so'rovlar yo'q"}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {visibleTableGroups.map((g) => {
+              const count = Number(g.studentsCount || 0);
+              const minNeed = Math.max(1, Number(g.minStudentsToLaunch || 4));
+              const maxCap = Math.max(minNeed, Number(g.maxStudents || 15));
+              const fillPct = Math.min(100, Math.round((count / minNeed) * 100));
+              const isReady = activeTab === 'recruiting' && count >= minNeed;
+              return (
+                <div
+                  key={g.id}
+                  onClick={() => {
+                    if (activeTab === 'recruiting') openGroupDrawer(g);
+                  }}
+                  className={`rounded-2xl p-4 flex flex-col gap-3 ${activeTab === 'recruiting' ? 'cursor-pointer' : ''}`}
+                  style={cardStyle}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-base font-bold truncate">{g.groupCode}</div>
+                      <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                        {formatLevelUz(g.level)} · {stripRoleParentheses(g.mainTeacherName)}
+                      </div>
+                    </div>
+                    <span
+                      className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                      style={{
+                        background:
+                          activeTab === 'rejected'
+                            ? 'var(--danger-soft)'
+                            : isReady
+                              ? 'var(--accent-primary)'
+                              : 'var(--bg-secondary)',
+                        color:
+                          activeTab === 'rejected'
+                            ? 'var(--danger)'
+                            : isReady
+                              ? '#FFFFFF'
+                              : 'var(--text-primary)',
+                      }}
+                    >
+                      {activeTab === 'requests'
+                        ? 'Kutilmoqda'
+                        : activeTab === 'rejected'
+                          ? 'Rad etilgan'
+                          : isReady
+                            ? 'Tayyor!'
+                            : "Yig'ilmoqda"}
+                    </span>
+                  </div>
+
+                  <div className="text-xs space-y-1 tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                    <div>
+                      Jadval: <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{g.scheduleLabel}</span> · {g.lessonStartTime}–{g.lessonEndTime}
+                    </div>
+                    <div>
+                      Xona: <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{g.roomNumber || '—'}</span> · Min: {minNeed} / Maks: {maxCap}
+                    </div>
+                    {g.proposalNote && (
+                      <div
+                        className="rounded-lg p-2 mt-1 text-[11.5px]"
+                        style={{ background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                      >
+                        {g.proposalNote}
+                      </div>
+                    )}
+                    {activeTab === 'rejected' && g.rejectionReason && (
+                      <div
+                        className="rounded-lg p-2 mt-1 text-[11.5px]"
+                        style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                      >
+                        Sabab: {g.rejectionReason}
+                      </div>
+                    )}
+                  </div>
+
+                  {activeTab === 'recruiting' && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span style={{ color: 'var(--text-secondary)' }}>O&apos;quvchilar to&apos;lishi</span>
+                        <span className="font-semibold">
+                          {count} / {minNeed} (maks. {maxCap})
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--bg-secondary)' }}>
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${fillPct}%`,
+                            background: 'var(--accent-primary)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    className="flex flex-wrap items-center gap-2 pt-1 mt-auto"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {activeTab === 'requests' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => openApproveModal(g, e)}
+                          className="flex-1 h-9 px-3 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          style={{ background: 'var(--accent-primary)' }}
+                        >
+                          <CheckCircle2 size={14} />
+                          <span>Tasdiqlash</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectTarget(g);
+                            setRejectReason('');
+                          }}
+                          className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                        >
+                          <XCircle size={14} />
+                          <span>Rad etish</span>
+                        </button>
+                      </>
+                    )}
+
+                    {activeTab === 'recruiting' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => navigate('/reception/students?new=1')}
+                          className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          style={inputStyle}
+                        >
+                          <UserPlus size={13} />
+                          <span>O&apos;quvchi qo&apos;shish</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={count === 0 || launchingId === g.id}
+                          onClick={() => handleLaunchGroup(g, false)}
+                          title={count === 0 ? "Avval guruhga o'quvchi qo'shing" : "Guruhni rasman ishga tushirish"}
+                          className="flex-1 h-9 px-3 rounded-xl text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+                          style={{ background: 'var(--accent-primary)' }}
+                        >
+                          {launchingId === g.id ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <Rocket size={13} />
+                          )}
+                          <span>{count === 0 ? "O'quvchi kerak" : 'Ishga tushirish'}</span>
+                        </button>
+                      </>
+                    )}
+
+                    {activeTab === 'rejected' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => openApproveModal(g, e)}
+                          className="flex-1 h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          style={inputStyle}
+                        >
+                          <CheckCircle2 size={13} />
+                          <span>Qayta tasdiqlash</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(g)}
+                          className="h-9 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center cursor-pointer"
+                          style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}
+                          aria-label="O'chirish"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
       <div className="rounded-2xl overflow-hidden" style={cardStyle}>
         {loading ? (
           <div className="p-10 text-center text-sm" style={{ color: 'var(--text-secondary)' }}>
             Yuklanmoqda...
           </div>
-        ) : groups.length === 0 ? (
+        ) : visibleTableGroups.length === 0 ? (
           <div className="p-10 text-center">
             <Layers size={26} className="mx-auto mb-2" style={{ color: 'var(--text-tertiary)' }} />
-            <div className="text-sm font-semibold">Guruhlar hali yaratilmagan</div>
+            <div className="text-sm font-semibold">Faol guruhlar hali yo&apos;q</div>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -353,7 +786,7 @@ export default function ReceptionGroupsPage() {
                 </tr>
               </thead>
               <tbody>
-                {groups.map((g) => {
+                {visibleTableGroups.map((g) => {
                   const maxCap = Number(g.maxStudents || 15);
                   const isFull = Number(g.studentsCount || 0) >= maxCap;
                   return (
@@ -376,7 +809,7 @@ export default function ReceptionGroupsPage() {
                           )}
                         </div>
                         <div className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {g.level}
+                          {formatLevelUz(g.level)}
                         </div>
                       </td>
                       <td className="py-3.5 px-4 text-xs">
@@ -480,6 +913,7 @@ export default function ReceptionGroupsPage() {
           </div>
         )}
       </div>
+      )}
 
       {/* Group Detail Slide-over Drawer */}
       {selectedGroup && (
@@ -731,10 +1165,18 @@ export default function ReceptionGroupsPage() {
                   value={toGroupId}
                   onChange={setToGroupId}
                   options={groups
-                    .filter((g) => g.id !== selectedGroup.id)
+                    .filter(
+                      (g) =>
+                        g.id !== selectedGroup.id &&
+                        g.approvalStatus !== 'pending_approval' &&
+                        g.approvalStatus !== 'rejected'
+                    )
                     .map((g) => ({
                       value: g.id,
-                      label: `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
+                      label:
+                        g.approvalStatus === 'recruiting'
+                          ? `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (Yig'ilmoqda: ${g.studentsCount}/${g.minStudentsToLaunch || 4})`
+                          : `${g.groupCode} · ${stripRoleParentheses(g.mainTeacherName)} (${g.studentsCount}/${g.maxStudents || 15})`,
                     }))}
                   placeholder="Guruhni tanlang..."
                   fullWidth
@@ -858,6 +1300,120 @@ export default function ReceptionGroupsPage() {
                 />
               </div>
 
+              {/* Live Teacher Free-Slot & Room Conflict Assistant (mirrors TimetableScreen clarity!) */}
+              {(() => {
+                const candDays = new Set(getSchedDays(form.scheduleType));
+                const candRoom = normalizeRoomKey(form.roomNumber);
+                const selectedTeachers = new Set([form.mainTeacherId, form.supportTeacherId, form.thirdTeacherId].filter(Boolean));
+                const sameDayGroups = groups.filter((g) => {
+                  if (editingId && g.id === editingId) return false;
+                  if (g.approvalStatus === 'rejected') return false;
+                  if (g.isActive === false && g.approvalStatus !== 'pending_approval' && g.approvalStatus !== 'recruiting') return false;
+                  const gDays = getSchedDays(g.scheduleType);
+                  return gDays.some((d) => candDays.has(d));
+                });
+                const teacherBusy = selectedTeachers.size > 0
+                  ? sameDayGroups.filter((g) =>
+                      [g.mainTeacherId, g.supportTeacherId, g.thirdTeacherId].some((tid) => tid && selectedTeachers.has(tid))
+                    )
+                  : [];
+                const candStart = parseHHMM(form.lessonStartTime);
+                const candEnd = parseHHMM(form.lessonEndTime);
+                const slotConflict =
+                  candStart !== null && candEnd !== null && candEnd > candStart
+                    ? sameDayGroups.find((g) => {
+                        const gs = parseHHMM(g.lessonStartTime);
+                        const ge = parseHHMM(g.lessonEndTime) || (gs !== null ? gs + 90 : null);
+                        if (gs === null || ge === null || !(candStart < ge && gs < candEnd)) return false;
+                        const tHit = [g.mainTeacherId, g.supportTeacherId, g.thirdTeacherId].some((tid) => tid && selectedTeachers.has(tid));
+                        const rHit = candRoom && normalizeRoomKey(g.roomNumber) === candRoom;
+                        return tHit || rHit;
+                      })
+                    : null;
+                const slotConflictType = slotConflict
+                  ? [slotConflict.mainTeacherId, slotConflict.supportTeacherId, slotConflict.thirdTeacherId].some((tid) => tid && selectedTeachers.has(tid))
+                    ? 'teacher'
+                    : 'room'
+                  : '';
+
+                return (
+                  <div
+                    className="rounded-xl p-3 space-y-2 text-xs"
+                    style={{
+                      background: 'var(--bg-secondary)',
+                      border: slotConflict ? '1px solid var(--danger, #EF4444)' : '1px solid var(--border-primary)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {selectedTeachers.size > 0
+                          ? "Ustozning bo'sh va band vaqtlari"
+                          : "Bo'sh vaqtni tekshirish uchun ustozni tanlang"}
+                      </span>
+                      {teacherBusy.length > 0 && (
+                        <span className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                          {teacherBusy.length} band
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedTeachers.size > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {STANDARD_SLOTS.map(([st, en]) => {
+                          const sM = parseHHMM(st);
+                          const eM = parseHHMM(en);
+                          const busyGrp = teacherBusy.find((g) => {
+                            const gs = parseHHMM(g.lessonStartTime);
+                            const ge = parseHHMM(g.lessonEndTime) || (gs !== null ? gs + 90 : null);
+                            return gs !== null && ge !== null && sM < ge && gs < eM;
+                          });
+                          const isPicked = form.lessonStartTime === st && form.lessonEndTime === en;
+                          return (
+                            <button
+                              key={`${st}-${en}`}
+                              type="button"
+                              disabled={Boolean(busyGrp)}
+                              onClick={() => setForm((p) => ({ ...p, lessonStartTime: st, lessonEndTime: en }))}
+                              title={busyGrp ? `Band: ${busyGrp.groupCode} (${busyGrp.lessonStartTime}–${busyGrp.lessonEndTime})` : "Bo'sh — yangi guruh ochsa bo'ladi!"}
+                              className="h-7 px-2.5 rounded-lg text-[11px] font-semibold tabular-nums transition-colors"
+                              style={{
+                                cursor: busyGrp ? 'not-allowed' : 'pointer',
+                                opacity: busyGrp ? 0.5 : 1,
+                                background: busyGrp
+                                  ? 'var(--bg-card)'
+                                  : isPicked
+                                    ? 'var(--accent-primary)'
+                                    : 'rgba(16,185,129,0.12)',
+                                color: busyGrp
+                                  ? 'var(--text-tertiary)'
+                                  : isPicked
+                                    ? '#FFFFFF'
+                                    : '#10B981',
+                                border: busyGrp
+                                  ? '1px dashed var(--border-primary)'
+                                  : isPicked
+                                    ? '1px solid var(--accent-primary)'
+                                    : '1px solid rgba(16,185,129,0.3)',
+                              }}
+                            >
+                              {st}–{en} {busyGrp ? `(${busyGrp.groupCode})` : '· Bo‘sh'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {slotConflict && (
+                      <div className="text-[11.5px] font-semibold" style={{ color: 'var(--danger, #EF4444)' }}>
+                        {slotConflictType === 'teacher'
+                          ? `Bu ustoz ${slotConflict.lessonStartTime}–${slotConflict.lessonEndTime} da ${slotConflict.groupCode} guruhi bilan band! Boshqa bo'sh vaqt tanlang.`
+                          : `${form.roomNumber}-xona ${slotConflict.lessonStartTime}–${slotConflict.lessonEndTime} da ${slotConflict.groupCode} bilan band! Boshqa xona yoki vaqt tanlang.`}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Boshlanish</label>
@@ -908,7 +1464,7 @@ export default function ReceptionGroupsPage() {
                   <input
                     type="number"
                     min={1}
-                    max={200}
+                    max={60}
                     value={form.maxStudents}
                     onChange={(e) => setForm({ ...form, maxStudents: e.target.value })}
                     className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
@@ -943,14 +1499,39 @@ export default function ReceptionGroupsPage() {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 text-xs pt-1 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(form.isActive)}
-                  onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
-                />
-                <span>Faol guruh</span>
-              </label>
+              {!editingId ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Ishga tushirish uchun min. o&apos;quvchi</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={form.minStudentsToLaunch}
+                      onChange={(e) => setForm({ ...form, minStudentsToLaunch: e.target.value })}
+                      className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                      style={inputStyle}
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs pt-4 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.startAsRecruiting)}
+                      onChange={(e) => setForm({ ...form, startAsRecruiting: e.target.checked })}
+                    />
+                    <span>Avval o&apos;quvchi yig&apos;ish bosqichida yaratish</span>
+                  </label>
+                </div>
+              ) : (
+                <label className="flex items-center gap-2 text-xs pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.isActive)}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                  />
+                  <span>Faol guruh</span>
+                </label>
+              )}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
@@ -972,6 +1553,184 @@ export default function ReceptionGroupsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Approve Group Proposal Modal */}
+      {approveTarget && (
+        <div
+          className="fixed inset-0 z-[335] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setApproveTarget(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl p-5 space-y-4" style={cardStyle}>
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-semibold">Guruh so&apos;rovini tasdiqlash</h3>
+                <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                  {approveTarget.groupCode} · {formatLevelUz(approveTarget.level)} · {stripRoleParentheses(approveTarget.mainTeacherName)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setApproveTarget(null)} aria-label="Yopish">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              Tasdiqlangach guruh <strong>Yig&apos;ilmoqda</strong> bosqichiga o&apos;tadi. O&apos;quvchilar to&apos;lgach <strong>Ishga tushirish</strong> tugmasi bilan faollashtirasiz.
+            </p>
+            <form onSubmit={handleConfirmApprove} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Xona</label>
+                  <input
+                    type="text"
+                    value={approveForm.roomNumber}
+                    onChange={(e) => setApproveForm({ ...approveForm, roomNumber: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Support ustoz</label>
+                  <Select
+                    value={approveForm.supportTeacherId}
+                    onChange={(v) => setApproveForm({ ...approveForm, supportTeacherId: v })}
+                    options={supportTeacherOptions}
+                    fullWidth
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Min. o&apos;quvchi (ishga tushirish)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={approveForm.minStudentsToLaunch}
+                    onChange={(e) => setApproveForm({ ...approveForm, minStudentsToLaunch: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                    style={inputStyle}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Maks. o&apos;quvchi</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={approveForm.maxStudents}
+                    onChange={(e) => setApproveForm({ ...approveForm, maxStudents: e.target.value })}
+                    className="w-full h-10 px-3 rounded-xl text-sm tabular-nums"
+                    style={inputStyle}
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setApproveTarget(null)}
+                  className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                  style={inputStyle}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={approving}
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--accent-primary)' }}
+                >
+                  {approving && <Loader2 size={13} className="animate-spin" />}
+                  <span>Tasdiqlash</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Group Proposal Modal */}
+      {rejectTarget && (
+        <div
+          className="fixed inset-0 z-[335] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setRejectTarget(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl p-5 space-y-4" style={cardStyle}>
+            <h3 className="text-base font-semibold">So&apos;rovni rad etish</h3>
+            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+              <strong>{rejectTarget.groupCode}</strong> ({stripRoleParentheses(rejectTarget.mainTeacherName)}) so&apos;rovini rad etish sababini yozing — ustozga xabar boradi.
+            </p>
+            <form onSubmit={handleConfirmReject} className="space-y-3">
+              <textarea
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Masalan: Bu vaqtda bo'sh xona yo'q, boshqa vaqt taklif qiling."
+                className="w-full p-3 rounded-xl text-xs resize-none"
+                style={inputStyle}
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRejectTarget(null)}
+                  className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                  style={inputStyle}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={rejecting}
+                  className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--danger)' }}
+                >
+                  {rejecting && <Loader2 size={13} className="animate-spin" />}
+                  <span>Rad etish</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Early Launch Confirmation Modal */}
+      {launchConfirmTarget && (
+        <div
+          className="fixed inset-0 z-[335] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLaunchConfirmTarget(null);
+          }}
+        >
+          <div className="w-full max-w-sm rounded-2xl p-5 space-y-4" style={cardStyle}>
+            <h3 className="text-base font-semibold">Guruhni muddatidan oldin ishga tushirish</h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+              {launchConfirmTarget.warningMessage ||
+                `${launchConfirmTarget.groupCode} guruhida hozir ${launchConfirmTarget.studentsCount || 0} / ${launchConfirmTarget.minStudentsToLaunch || 4} nafar o'quvchi bor. Baribir ishga tushirasizmi?`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLaunchConfirmTarget(null)}
+                className="h-9 px-4 rounded-xl text-xs font-medium cursor-pointer"
+                style={inputStyle}
+              >
+                Yo&apos;q, kutamiz
+              </button>
+              <button
+                type="button"
+                disabled={launchingId === launchConfirmTarget.id}
+                onClick={() => handleLaunchGroup(launchConfirmTarget, true)}
+                className="h-9 px-4 rounded-xl text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                style={{ background: 'var(--accent-primary)' }}
+              >
+                {launchingId === launchConfirmTarget.id && <Loader2 size={13} className="animate-spin" />}
+                <span>Ha, ishga tushirish</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

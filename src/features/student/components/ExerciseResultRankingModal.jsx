@@ -48,7 +48,11 @@ export default function ExerciseResultRankingModal({
       .getRanking({ scope: 'group', metric: 'crystals' })
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.leaders) ? res.leaders : [];
+        const list = Array.isArray(res?.entries)
+          ? res.entries
+          : Array.isArray(res?.leaders)
+            ? res.leaders
+            : [];
         if (list.length === 0) {
           setRankingRows([]);
           return;

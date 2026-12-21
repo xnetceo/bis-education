@@ -14,6 +14,7 @@ import {
   Clock,
   RefreshCw,
   CheckCircle2,
+  UserX,
   X,
   Loader2,
 } from 'lucide-react';
@@ -156,15 +157,31 @@ export default function ReceptionDashboard() {
       value: attendanceDisplay,
       sub: attendanceSub,
       icon: PhoneCall,
-      tone: (kpis.unexcusedCount || 0) > 0 ? 'danger' : 'neutral',
-      onClick: () => navigate('/reception/calls'),
+      tone: 'neutral',
+      onClick: () => navigate('/reception/calls?filter=all'),
+    },
+    {
+      label: 'Kelganlar',
+      value: String((kpis.presentCount ?? 0) + (kpis.lateCount ?? 0)),
+      sub: (kpis.lateCount ?? 0) > 0 ? `${kpis.presentCount ?? 0} vaqtida · ${kpis.lateCount} kechikkan` : 'Bugun darsda',
+      icon: CheckCircle2,
+      tone: 'neutral',
+      onClick: () => navigate('/reception/calls?filter=present'),
+    },
+    {
+      label: 'Kelmaganlar',
+      value: String((kpis.unexcusedCount ?? 0) + (kpis.excusedCount ?? 0)),
+      sub: `${kpis.unexcusedCount ?? 0} besabab · ${kpis.excusedCount ?? 0} sababli`,
+      icon: UserX,
+      tone: 'neutral',
+      onClick: () => navigate('/reception/calls?filter=unexcused'),
     },
     {
       label: 'Red List',
       value: String(kpis.redListCount ?? redListStudents.length ?? 0),
       sub: "Vazifa bajarmagan va qizil ro'yxat",
       icon: ShieldAlert,
-      tone: (kpis.redListCount ?? redListStudents.length ?? 0) > 0 ? 'danger' : 'neutral',
+      tone: 'neutral',
       onClick: () => navigate('/reception/students?status=red_list'),
     },
     {
@@ -172,7 +189,7 @@ export default function ReceptionDashboard() {
       value: String(kpis.churnRiskCount ?? kpis.riskStudentsCount ?? 0),
       sub: `${kpis.watchlistCount ?? 0} nazoratda`,
       icon: AlertTriangle,
-      tone: (kpis.churnRiskCount ?? 0) > 0 ? 'warning' : 'neutral',
+      tone: 'neutral',
       onClick: () => navigate('/reception/students?status=churn_risk'),
     },
     {
@@ -183,7 +200,7 @@ export default function ReceptionDashboard() {
           ? `${Number(kpis.totalDebtUzs).toLocaleString('uz-UZ')} so'm`
           : "Qarzdorlik yo'q",
       icon: Wallet,
-      tone: (kpis.debtorsCount || 0) > 0 ? 'warning' : 'neutral',
+      tone: 'neutral',
       onClick: () => navigate('/reception/finance'),
     },
     {
@@ -191,18 +208,17 @@ export default function ReceptionDashboard() {
       value: String(kpis.excellentCount ?? 0),
       sub: '85%+ reyting',
       icon: Award,
-      tone: 'accent',
+      tone: 'neutral',
       onClick: () => navigate('/reception/students?status=excellent'),
     },
   ];
 
-  const getToneStyle = (tone) => {
-    if (tone === 'danger') return { background: 'var(--danger-soft)', color: 'var(--danger)' };
-    if (tone === 'warning') return { background: 'var(--warning-soft)', color: 'var(--warning)' };
-    if (tone === 'success') return { background: 'var(--success-soft)', color: 'var(--success)' };
-    if (tone === 'accent') return { background: 'var(--accent-soft)', color: 'var(--accent-primary)' };
-    return { background: 'var(--bg-secondary)', color: 'var(--text-secondary)' };
-  };
+  // Strictly monochrome matte icon tiles on the main dashboard (zero bright colors per DESIGN.md)
+  const getToneStyle = () => ({
+    background: 'var(--bg-secondary)',
+    color: 'var(--text-secondary)',
+    border: '1px solid var(--border-primary)',
+  });
 
   const cardStyle = {
     background: 'var(--bg-card)',
@@ -252,8 +268,8 @@ export default function ReceptionDashboard() {
         </div>
       )}
 
-      {/* 8 Matte KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+      {/* 10 Monochrome Matte KPI Cards (including Kelganlar & Kelmaganlar) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
         {kpiCards.map((kpi) => {
           const Icon = kpi.icon;
           const iconTone = getToneStyle(kpi.tone);

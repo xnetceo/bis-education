@@ -62,6 +62,22 @@ jobs:
       - name: Build Go API binary
         run: go build -o /tmp/bis-api ./cmd/api
 
+  rust-ai-router:
+    name: Rust AI Router Check & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-engine/rust
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release
+
   python-ai-engine:
     name: Python AI Engine Lint & Router Tests
     runs-on: ubuntu-latest

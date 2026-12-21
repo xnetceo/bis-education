@@ -219,6 +219,7 @@ function sanitizeChannelForClient(ch: Record<string, any>, baseUrl: string) {
 function formatLeadForClient(row: Record<string, any>) {
   return {
     id: strVal(row.id),
+    leadCode: strVal(row.lead_code || ''),
     branchName: firstNonEmpty(row.branch_name, 'Asosiy filial'),
     channelId: strVal(row.channel_id),
     fullName: stripRoleParentheses(strVal(row.full_name)) || 'Yangi mijoz',
@@ -442,9 +443,16 @@ export async function ingestIncomingLead(params: {
     return { ok: true, lead: { ...existing, ...leadPatch }, duplicate: true };
   }
 
+  const existingCodesRows = await sbOptionalGet('leads?select=lead_code&limit=5000');
+  const usedLeadCodes = new Set(existingCodesRows.map((r) => strVal(r.lead_code).toUpperCase()).filter(Boolean));
+  let leadSeq = 100001 + usedLeadCodes.size;
+  while (usedLeadCodes.has(`LD-${leadSeq}`)) leadSeq++;
+  const leadCode = `LD-${leadSeq}`;
+
   const leadId = crypto.randomUUID();
   const payload = {
     id: leadId,
+    lead_code: leadCode,
     branch_name: branchName,
     channel_id: nullIfEmpty(params.channelId),
     full_name: fullName,
@@ -1290,10 +1298,17 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const text = strVal(req.body?.text).trim();
       if (!text) return res.status(400).json({ ok: false, error: 'Javob matnini kiriting.' });
 
+      const lastThreadRows = await sbOptionalGet(
+        `channel_messages?platform=eq.instagram_dm&external_thread_id=eq.${encodeURIComponent(threadId)}&select=channel_id,lead_id,sender_username&order=created_at.desc&limit=1`
+      );
+      const lastThreadMsg = lastThreadRows[0] || {};
+      const preferredChannelId = strVal(lastThreadMsg.channel_id);
       const igChannels = await sbOptionalGet(
         'lead_channels?channel_type=eq.instagram_dm&is_active=eq.true&select=*&order=updated_at.desc'
       );
-      const ch = igChannels.find((c) => strVal(c.access_token) && strVal(c.external_page_id));
+      const ch =
+        (preferredChannelId && igChannels.find((c) => strVal(c.id) === preferredChannelId && strVal(c.access_token))) ||
+        igChannels.find((c) => strVal(c.access_token) && strVal(c.external_page_id));
       if (!ch) {
         return res.status(400).json({
           ok: false,
@@ -1324,20 +1339,93 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const row = {
         id: crypto.randomUUID(),
         channel_id: strVal(ch.id),
+        lead_id: nullIfEmpty(lastThreadMsg.lead_id),
         platform: 'instagram_dm',
         external_thread_id: threadId,
         external_message_id: strVal(sendJson?.message_id),
         sender_id: strVal(ch.external_page_id),
+        sender_username: strVal(lastThreadMsg.sender_username),
         sender_name: stripRoleParentheses(strVal(actor.name || 'Reception')),
         direction: 'outbound',
         message_text: text,
         delivery_status: 'sent',
       };
-      await sbRest('POST', 'channel_messages', row, 'return=minimal').catch(() => {});
+      const saveRes = await sbRest('POST', 'channel_messages', row, 'return=minimal');
+      if (!saveRes.ok) {
+        console.error('[IG reply save failed]:', saveRes.status, saveRes.errorText);
+      }
       broadcastDataChanged('leads', { action: 'ig_dm_reply', threadId });
       return res.json({ ok: true, message: row });
     } catch (err: any) {
       return res.status(500).json({ ok: false, error: err?.message || 'Instagram javob yuborishda xatolik.' });
+    }
+  });
+
+  // Start a new outbound Instagram Direct message (by recipient IGSID)
+  app.post('/api/reception/instagram/send-direct', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
+      if (!actor) return;
+      const recipientId = strVal(req.body?.recipientId || req.body?.threadId).trim();
+      const recipientUsername = strVal(req.body?.username || '').trim().replace(/^@+/, '');
+      const recipientName = firstNonEmpty(req.body?.recipientName, recipientUsername, recipientId ? `Instagram #${recipientId.slice(-4)}` : 'Instagram foydalanuvchi');
+      const text = strVal(req.body?.text || req.body?.message).trim();
+      if (!recipientId || !text) {
+        return res.status(400).json({ ok: false, error: 'Qabul qiluvchi ID (IGSID) va xabar matnini kiriting.' });
+      }
+      const igChannels = await sbOptionalGet(
+        'lead_channels?channel_type=eq.instagram_dm&is_active=eq.true&select=*&order=updated_at.desc'
+      );
+      const ch = igChannels.find((c) => strVal(c.access_token) && strVal(c.external_page_id));
+      if (!ch) {
+        return res.status(400).json({
+          ok: false,
+          notConnected: true,
+          error: "Instagram API ulanmagan — avval Kanallar bo'limida Meta Page Access Token va IG Business Account ID ulang.",
+        });
+      }
+      const sendResp = await fetch(
+        `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(strVal(ch.access_token))}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            recipient: { id: recipientId },
+            message: { text },
+          }),
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const sendJson: any = await sendResp.json().catch(() => null);
+      if (!sendResp.ok || sendJson?.error) {
+        return res.status(400).json({
+          ok: false,
+          error: `Meta API javob bermadi: ${strVal(sendJson?.error?.message || `HTTP ${sendResp.status}`)}`,
+        });
+      }
+      const row = {
+        id: crypto.randomUUID(),
+        channel_id: strVal(ch.id),
+        platform: 'instagram_dm',
+        external_thread_id: recipientId,
+        external_message_id: strVal(sendJson?.message_id),
+        sender_id: strVal(ch.external_page_id),
+        sender_username: recipientUsername,
+        sender_name: recipientName,
+        direction: 'outbound',
+        message_text: text,
+        delivery_status: 'sent',
+      };
+      await sbRest('POST', 'channel_messages', row, 'return=minimal').catch(() => {});
+      broadcastDataChanged('leads', { action: 'ig_dm_direct', threadId: recipientId });
+      return res.json({
+        ok: true,
+        threadId: recipientId,
+        message: 'Instagram Direct xabar yuborildi!',
+        item: row,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Instagram Direct xabar yuborishda xatolik.' });
     }
   });
 

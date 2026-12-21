@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCircle } from 'lucide-react';
+import { Calendar, Clock, Plus, Users, X, ArrowUpRight, BookOpen, Lock, AlertCircle, Send, Hourglass, CheckCircle2, XCircle } from 'lucide-react';
 import { usePlatform } from '../platform/PlatformContext';
+import { socketService } from '../../services/socket';
 import { WEEKDAYS_UZ } from '../../shared/utils/constants';
 import { findGroupTimeConflict } from '../finance/financeUtils';
 import Select from '../../shared/components/ui/Select';
@@ -80,8 +81,49 @@ function normalizeTimeKey(timeStr) {
 }
 
 export default function TimetableScreen() {
-  const { groups, students, lessonPlans, jumpToJournalGroup, createGroup, openCurriculumEditorModal } = usePlatform();
+  const { groups, students, lessonPlans, jumpToJournalGroup, createGroup, teacherFetch, openCurriculumEditorModal } = usePlatform();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [groupRequests, setGroupRequests] = useState([]);
+
+  const loadGroupRequests = useCallback(async () => {
+    if (typeof teacherFetch !== 'function') return;
+    try {
+      const res = await teacherFetch('/api/groups/my-requests');
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(d?.items)) {
+        setGroupRequests(d.items);
+      }
+    } catch {
+      // ignore background poll errors
+    }
+  }, [teacherFetch]);
+
+  useEffect(() => {
+    loadGroupRequests();
+    const unsub = socketService.onPlatformEvent((evt) => {
+      if (
+        evt?.type === 'data:changed' &&
+        (!evt?.payload?.domain || evt.payload.domain === 'groups' || evt.payload.domain === 'students')
+      ) {
+        loadGroupRequests();
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [loadGroupRequests, groups?.length]);
+
+  const activeRequestGroupsForConflicts = useMemo(() => {
+    const reserved = (groupRequests || [])
+      .filter((r) => r.approvalStatus === 'pending_approval' || r.approvalStatus === 'recruiting')
+      .map((r) => ({
+        id: r.groupCode,
+        name: r.groupCode,
+        daysList: r.daysList || [],
+        time: r.time || '09:00 – 10:30',
+      }));
+    return [...(groups || []), ...reserved];
+  }, [groups, groupRequests]);
 
   const todayReal = WEEKDAYS_UZ[new Date().getDay()];
   const todayDayObj =
@@ -103,6 +145,8 @@ export default function TimetableScreen() {
   const [customEnd, setCustomEnd] = useState('09:30');
   const [newScheduleMode, setNewScheduleMode] = useState('odd');
   const [newSelectedDay, setNewSelectedDay] = useState('Dushanba');
+  const [minStudentsToLaunch, setMinStudentsToLaunch] = useState('6');
+  const [proposalNote, setProposalNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
@@ -126,8 +170,8 @@ export default function TimetableScreen() {
   }, [newScheduleMode, newSelectedDay]);
 
   const availableTimeSlots = useMemo(
-    () => timeColumns.filter((slot) => !findGroupTimeConflict(groups, candidateDaysList, slot)),
-    [timeColumns, groups, candidateDaysList]
+    () => timeColumns.filter((slot) => !findGroupTimeConflict(activeRequestGroupsForConflicts, candidateDaysList, slot)),
+    [timeColumns, activeRequestGroupsForConflicts, candidateDaysList]
   );
 
   // When schedule mode / day changes while modal is open, keep dropdown strictly on a free slot
@@ -147,8 +191,8 @@ export default function TimetableScreen() {
     : normalizeTimeKey(newTime || availableTimeSlots[0] || '08:00 – 09:30');
 
   const activeConflict = useMemo(
-    () => findGroupTimeConflict(groups, candidateDaysList, activeCandidateTime),
-    [groups, candidateDaysList, activeCandidateTime]
+    () => findGroupTimeConflict(activeRequestGroupsForConflicts, candidateDaysList, activeCandidateTime),
+    [activeRequestGroupsForConflicts, candidateDaysList, activeCandidateTime]
   );
 
   // Count students per group
@@ -173,8 +217,8 @@ export default function TimetableScreen() {
 
     let targetTime = slotStr ? normalizeTimeKey(slotStr) : BASE_TIME_SLOTS[0];
     // If opening from the top button, auto-pick the first free slot so it doesn't start on a conflict
-    if (source === 'button' && findGroupTimeConflict(groups, defaultDays, targetTime)) {
-      const freeSlot = timeColumns.find((s) => !findGroupTimeConflict(groups, defaultDays, s));
+    if (source === 'button' && findGroupTimeConflict(activeRequestGroupsForConflicts, defaultDays, targetTime)) {
+      const freeSlot = timeColumns.find((s) => !findGroupTimeConflict(activeRequestGroupsForConflicts, defaultDays, s));
       if (freeSlot) targetTime = freeSlot;
     }
     const parts = targetTime.split('–').map((s) => s.trim());
@@ -187,6 +231,8 @@ export default function TimetableScreen() {
     setCustomEnd(parts[1] || '09:30');
     setNewSelectedDay(targetDay.name);
     setNewScheduleMode(defaultSched);
+    setMinStudentsToLaunch('6');
+    setProposalNote('');
     setSubmitError('');
     setCreateModal({
       source,
@@ -235,13 +281,14 @@ export default function TimetableScreen() {
         : 'odd';
     }
 
-    if (findGroupTimeConflict(groups, daysList, resolvedTime)) {
+    if (findGroupTimeConflict(activeRequestGroupsForConflicts, daysList, resolvedTime)) {
       return;
     }
 
     setIsSubmitting(true);
     setSubmitError('');
     try {
+      const minTarget = Math.max(1, Math.min(30, Number(minStudentsToLaunch) || 6));
       const result = await createGroup({
         id: cleanCode,
         name: cleanCode,
@@ -253,9 +300,12 @@ export default function TimetableScreen() {
         sched,
         room: assignedTeacherRoom,
         price: 500000,
+        minStudentsToLaunch: minTarget,
+        proposalNote: proposalNote.trim(),
       });
       if (result && result.ok === true) {
         setCreateModal(null);
+        await loadGroupRequests();
       } else {
         setSubmitError(result?.error || 'Qaytadan urining');
       }
@@ -271,7 +321,7 @@ export default function TimetableScreen() {
       <div className="section-header-bar tt-header-bar">
         <div className="tt-header-copy">
           <div className="page-subtitle tt-desktop-subtitle">
-            Bo&apos;sh katakchani bosib o&apos;sha kun va vaqtga yangi guruh qo&apos;shishingiz mumkin
+            Bo&apos;sh katakchani bosib Receptionga yangi guruh ochish so&apos;rovini yuborishingiz mumkin
           </div>
         </div>
 
@@ -280,10 +330,121 @@ export default function TimetableScreen() {
           className="btn btn-indigo tt-new-group-btn"
           onClick={() => handleOpenCreateModal('button', todayDayObj, BASE_TIME_SLOTS[0])}
         >
-          <Plus size={16} strokeWidth={2.4} />
-          <span>Yangi guruh ochish</span>
+          <Send size={15} strokeWidth={2.2} />
+          <span>Guruh so&apos;rovi yuborish</span>
         </button>
       </div>
+
+      {/* ==================== USTOZNING GURUH SO'ROVLARI HOLATI ==================== */}
+      {groupRequests.length > 0 && (
+        <div
+          className="rounded-2xl p-4 mb-4 space-y-3"
+          style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-primary)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
+              Receptionga yuborilgan guruh so&apos;rovlari ({groupRequests.length})
+            </div>
+            <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+              Tasdiqlanib, o&apos;quvchilar to&apos;lgach jadvalga faol qo&apos;shiladi
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {groupRequests.map((req) => {
+              const st = req.approvalStatus;
+              const isRecruiting = st === 'recruiting';
+              const isRejected = st === 'rejected';
+              const pct = Math.min(
+                100,
+                Math.round(((Number(req.studentsCount) || 0) / Math.max(1, Number(req.minStudentsToLaunch) || 4)) * 100)
+              );
+              return (
+                <div
+                  key={req.id}
+                  className="rounded-xl p-3 space-y-2"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold truncate">{req.groupCode}</div>
+                      <div className="text-[11.5px] truncate" style={{ color: 'var(--text-secondary)' }}>
+                        {req.level} · {req.daysUz} · {req.time}
+                      </div>
+                    </div>
+                    <span
+                      className="shrink-0 px-2 py-0.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1"
+                      style={{
+                        background: isRejected
+                          ? 'rgba(220,38,38,0.12)'
+                          : isRecruiting
+                            ? 'var(--accent-soft)'
+                            : 'rgba(245,158,11,0.14)',
+                        color: isRejected
+                          ? 'var(--danger, #DC2626)'
+                          : isRecruiting
+                            ? 'var(--accent-primary)'
+                            : '#B45309',
+                      }}
+                    >
+                      {isRejected ? (
+                        <XCircle size={11} />
+                      ) : isRecruiting ? (
+                        <CheckCircle2 size={11} />
+                      ) : (
+                        <Hourglass size={11} />
+                      )}
+                      <span>
+                        {isRejected
+                          ? 'Rad etildi'
+                          : isRecruiting
+                            ? "O'quvchilar yig'ilmoqda"
+                            : 'Kutilmoqda'}
+                      </span>
+                    </span>
+                  </div>
+
+                  {isRecruiting && (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                        <span>O&apos;quvchilar to&apos;lishi</span>
+                        <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                          {req.studentsCount} / {req.minStudentsToLaunch} (maks. {req.maxStudents})
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border-primary)' }}>
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: `${pct}%`,
+                            background: 'var(--accent-primary)',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {req.proposalNote && !isRejected && (
+                    <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Izoh: {req.proposalNote}
+                    </div>
+                  )}
+                  {isRejected && req.rejectionReason && (
+                    <div className="text-[11px]" style={{ color: 'var(--danger, #DC2626)' }}>
+                      Sabab: {req.rejectionReason}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* ==================== UNIFIED SWIPEABLE MATRIX (6 DAYS x TIME SLOTS) ==================== */}
       <div className="timetable-matrix-card">
@@ -340,10 +501,16 @@ export default function TimetableScreen() {
                       const matchedGroups = dayGroups.filter(
                         (g) => normalizeTimeKey(g.time) === slot
                       );
+                      const matchedRequests = (groupRequests || []).filter(
+                        (r) =>
+                          (r.approvalStatus === 'pending_approval' || r.approvalStatus === 'recruiting') &&
+                          (r.daysList || []).includes(dayObj.name) &&
+                          normalizeTimeKey(r.time) === slot
+                      );
 
                       return (
                         <td key={`${dayObj.name}-${slot}`} className="tt-slot-td">
-                          {matchedGroups.length > 0 ? (
+                          {matchedGroups.length > 0 || matchedRequests.length > 0 ? (
                             <div className="tt-slot-groups-stack">
                               {matchedGroups.map((g) => {
                                 const stCount =
@@ -388,16 +555,46 @@ export default function TimetableScreen() {
                                   </div>
                                 );
                               })}
+                              {matchedRequests.map((r) => (
+                                <div
+                                  key={`req-${r.id}`}
+                                  className="tt-lesson-card"
+                                  style={{
+                                    border: '1px dashed var(--border-primary)',
+                                    background: 'var(--bg-secondary)',
+                                    color: 'var(--text-primary)',
+                                    cursor: 'default',
+                                  }}
+                                  title={
+                                    r.approvalStatus === 'recruiting'
+                                      ? `Tasdiqlandi — o'quvchilar yig'ilmoqda (${r.studentsCount}/${r.minStudentsToLaunch})`
+                                      : 'Reception tasdig‘i kutilmoqda'
+                                  }
+                                >
+                                  <div className="tt-lesson-top">
+                                    <span className="tt-lesson-code">{r.groupCode}</span>
+                                    <Hourglass size={12} style={{ color: 'var(--text-secondary)' }} />
+                                  </div>
+                                  <div className="tt-lesson-level">{r.level}</div>
+                                  <div className="tt-lesson-footer" style={{ color: 'var(--text-secondary)' }}>
+                                    <span>
+                                      {r.approvalStatus === 'recruiting'
+                                        ? `Yig'ilmoqda (${r.studentsCount}/${r.minStudentsToLaunch})`
+                                        : 'Kutilmoqda'}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
                             </div>
                           ) : (
                             <button
                               type="button"
                               onClick={() => handleOpenCreateModal('slot', dayObj, slot)}
                               className="tt-empty-slot-btn"
-                              title={`${dayObj.name} (${slot}) uchun yangi guruh qo'shish`}
+                              title={`${dayObj.name} (${slot}) uchun Receptionga guruh so'rovi yuborish`}
                             >
-                              <Plus size={15} className="tt-empty-plus" />
-                              <span className="tt-empty-label">Guruh ochish</span>
+                              <Send size={13} className="tt-empty-plus" />
+                              <span className="tt-empty-label">So&apos;rov</span>
                             </button>
                           )}
                         </td>
@@ -427,21 +624,20 @@ export default function TimetableScreen() {
             <div className="tt-modal-header">
               <div>
                 <h3 className="tt-modal-title" id="ttModalTitle">
-                  Yangi guruh ochish
+                  Receptionga guruh so&apos;rovi yuborish
                 </h3>
                 <p className="tt-modal-sub">
+                  Reception so&apos;rovni tasdiqlab, o&apos;quvchilar to&apos;lgach guruhni ishga tushiradi.
                   {createModal.source === 'slot' ? (
                     <>
-                      Tanlangan katak: <strong>{newSelectedDay}</strong> •{' '}
+                      {' '}Tanlangan: <strong>{newSelectedDay}</strong> •{' '}
                       <strong>
                         {isCustomTime
                           ? `${customStart || '08:00'} – ${customEnd || '09:30'}`
                           : newTime}
                       </strong>
                     </>
-                  ) : (
-                    <>Guruh ma&apos;lumotlari va dars vaqtini kiriting</>
-                  )}
+                  ) : null}
                 </p>
               </div>
               <button
@@ -591,6 +787,29 @@ export default function TimetableScreen() {
                 </div>
               </div>
 
+              <div className="tt-form-grid-2">
+                <label className="tt-field">
+                  <span>Ishga tushirish uchun min. o&apos;quvchi</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={minStudentsToLaunch}
+                    onChange={(e) => setMinStudentsToLaunch(e.target.value)}
+                  />
+                </label>
+
+                <label className="tt-field">
+                  <span>Reception uchun izoh (ixtiyoriy)</span>
+                  <input
+                    type="text"
+                    value={proposalNote}
+                    onChange={(e) => setProposalNote(e.target.value)}
+                    placeholder="Masalan: 5 ta o'quvchi ro'yxatdan o'tmoqchi"
+                  />
+                </label>
+              </div>
+
               {submitError && (
                 <div
                   style={{
@@ -620,7 +839,7 @@ export default function TimetableScreen() {
                   className="btn btn-indigo"
                   disabled={isSubmitting || Boolean(activeConflict)}
                 >
-                  {isSubmitting ? "Qo'shilmoqda..." : "Jadvalga qo'shish"}
+                  {isSubmitting ? 'Yuborilmoqda...' : 'Receptionga yuborish'}
                 </button>
               </div>
             </form>

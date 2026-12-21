@@ -23,6 +23,7 @@ import {
   formatUzPhoneInput,
   isValidStrictUzPhone,
   normalizeStrictUzPhone,
+  formatLevelUz,
 } from '../../shared/utils/validation';
 
 const TABS = [
@@ -30,6 +31,9 @@ const TABS = [
   { key: 'scheduled', label: 'Rejalashtirilgan' },
   { key: 'attended', label: 'Sinovga kelgan' },
   { key: 'absent', label: 'Kelmagan' },
+  { key: 'follow_up', label: 'Qayta sinov' },
+  { key: 'thinking', label: "O'ylab ko'raman" },
+  { key: 'declined', label: 'Rad etdi' },
   { key: 'not_contacted', label: "Bog'lanilmagan" },
   { key: 'enrolled', label: "O'quvchi bo'lgan" },
 ];
@@ -48,7 +52,8 @@ const STATUS_OPTIONS = [
   { value: 'scheduled', label: 'Rejalashtirilgan' },
   { value: 'attended', label: 'Sinovga keldi' },
   { value: 'absent', label: 'Sinovga kelmadi' },
-  { value: 'follow_up', label: 'Qayta aloqa kerak' },
+  { value: 'follow_up', label: 'Qayta sinov' },
+  { value: 'thinking', label: "O'ylab ko'raman" },
   { value: 'declined', label: 'Rad etdi' },
 ];
 
@@ -85,6 +90,18 @@ function getStatusBadge(trial) {
       cls: 'bg-slate-500/12 text-slate-600 dark:text-slate-300 border border-slate-500/20',
     };
   }
+  if (trial.status === 'follow_up') {
+    return {
+      label: 'Qayta sinov',
+      cls: 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25',
+    };
+  }
+  if (trial.status === 'thinking') {
+    return {
+      label: "O'ylab ko'raman",
+      cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25',
+    };
+  }
   if (trial.status === 'absent' || trial.attendedTrial === false) {
     return {
       label: 'Kelmadi',
@@ -95,12 +112,6 @@ function getStatusBadge(trial) {
     return {
       label: 'Keldi',
       cls: 'bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/25',
-    };
-  }
-  if (trial.status === 'follow_up') {
-    return {
-      label: 'Qayta aloqa',
-      cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border border-amber-500/25',
     };
   }
   return {
@@ -168,6 +179,68 @@ export default function ReceptionTrialsPage() {
   const [enrolledCreds, setEnrolledCreds] = useState(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
+  // Quick 3-outcome No-Show / Absent follow-up modal
+  const [absentTarget, setAbsentTarget] = useState(null);
+  const [absentReason, setAbsentReason] = useState('');
+  const [absentDecision, setAbsentDecision] = useState('reschedule'); // 'reschedule' | 'thinking' | 'decline'
+  const [absentNextDate, setAbsentNextDate] = useState(todayIsoLocal());
+  const [absentSaving, setAbsentSaving] = useState(false);
+
+  const handleQuickMarkAttended = async (trial) => {
+    try {
+      await receptionApi.updateTrial(trial.id, { attendedTrial: true, status: 'attended' });
+      toast.success(`${trial.studentName}: sinov darsiga KELDI deb belgilandi.`, { force: true });
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Saqlab bo'lmadi.");
+    }
+  };
+
+  const openAbsentFollowupModal = (trial) => {
+    setAbsentTarget(trial);
+    setAbsentReason(trial.absenceReason || '');
+    setAbsentDecision(
+      trial.nextDecision === 'thinking' || trial.nextDecision === 'decline'
+        ? trial.nextDecision
+        : 'reschedule'
+    );
+    setAbsentNextDate(trial.nextTrialDate || todayIsoLocal());
+  };
+
+  const handleSubmitAbsentFollowup = async (e) => {
+    e.preventDefault();
+    if (!absentTarget?.id) return;
+    if (!absentReason.trim()) {
+      toast.error("Kelmashlik sababini kiriting.");
+      return;
+    }
+    setAbsentSaving(true);
+    try {
+      await receptionApi.updateTrial(absentTarget.id, {
+        attendedTrial: false,
+        absenceReason: absentReason.trim(),
+        nextDecision: absentDecision,
+        nextTrialDate: absentDecision === 'reschedule' ? absentNextDate : undefined,
+        contactNote: absentReason.trim(),
+        contacted: true,
+      });
+      const msgMap = {
+        reschedule: "Qayta sinov darsiga belgilandi!",
+        thinking: "O'ylab ko'rish holatiga o'tkazildi.",
+        decline: "Rad etilganlar ro'yxatiga olindi.",
+      };
+      toast.success(msgMap[absentDecision] || "Saqlandi.", { force: true });
+      setAbsentTarget(null);
+      await loadData();
+      outlet.triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Saqlab bo'lmadi.");
+    } finally {
+      setAbsentSaving(false);
+    }
+  };
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -217,7 +290,8 @@ export default function ReceptionTrialsPage() {
     return groups.filter(
       (g) =>
         g.mainTeacherId === createForm.teacherId ||
-        g.supportTeacherId === createForm.teacherId
+        g.supportTeacherId === createForm.teacherId ||
+        g.thirdTeacherId === createForm.teacherId
     );
   }, [groups, createForm.teacherId]);
 
@@ -227,7 +301,7 @@ export default function ReceptionTrialsPage() {
       ...filteredGroupsForCreate.map((g) => ({
         value: g.id,
         label: g.groupCode,
-        description: [g.level, g.scheduleLabel || g.lessonDays, g.lessonStartTime].filter(Boolean).join(' · '),
+        description: [formatLevelUz(g.level), g.scheduleLabel || g.lessonDays, g.lessonStartTime].filter(Boolean).join(' · '),
       })),
     ],
     [filteredGroupsForCreate]
@@ -239,7 +313,7 @@ export default function ReceptionTrialsPage() {
       ...groups.map((g) => ({
         value: g.id,
         label: g.groupCode,
-        description: [g.level, g.mainTeacherName, g.lessonStartTime].filter(Boolean).join(' · '),
+        description: [formatLevelUz(g.level), g.mainTeacherName, g.lessonStartTime].filter(Boolean).join(' · '),
       })),
     ],
     [groups]
@@ -588,6 +662,16 @@ export default function ReceptionTrialsPage() {
                           )}
                           {badge.label}
                         </span>
+                        {trial.absenceReason && (
+                          <p className="text-[11.5px] text-rose-600 dark:text-rose-400 mt-1 max-w-[220px] line-clamp-2">
+                            Sabab: {trial.absenceReason}
+                          </p>
+                        )}
+                        {trial.nextTrialDate && trial.status === 'follow_up' && (
+                          <p className="text-[11px] text-indigo-600 dark:text-indigo-400 mt-0.5 tabular-nums">
+                            Qayta sinov: {trial.nextTrialDate}
+                          </p>
+                        )}
                         {trial.teacherFeedback && (
                           <p className="text-[11.5px] text-[var(--text-secondary)] mt-1.5 max-w-[220px] line-clamp-2">
                             {trial.teacherFeedback}
@@ -637,14 +721,34 @@ export default function ReceptionTrialsPage() {
                       </td>
 
                       <td className="py-3.5 px-4 align-top text-right">
-                        <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {!isEnrolled && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleQuickMarkAttended(trial)}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[12px] font-semibold cursor-pointer hover:opacity-90"
+                              >
+                                <CheckCircle2 size={13} />
+                                Keldi
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openAbsentFollowupModal(trial)}
+                                className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[12px] font-semibold cursor-pointer hover:opacity-90"
+                              >
+                                <XCircle size={13} />
+                                Kelmadi
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditModal(trial)}
                             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[12px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition cursor-pointer"
                           >
                             <SlidersHorizontal size={13} strokeWidth={1.65} />
-                            Natija / Aloqa
+                            Natija
                           </button>
                           {!isEnrolled && (
                             <button
@@ -1102,6 +1206,109 @@ export default function ReceptionTrialsPage() {
                 </div>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* 3-Outcome Absent Trial Follow-up Modal */}
+      {absentTarget && (
+        <div
+          className="fixed inset-0 z-[350] bg-black/60 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !absentSaving) setAbsentTarget(null);
+          }}
+        >
+          <div className="w-full max-w-md bg-[var(--bg-card)] border border-[var(--border-primary)] rounded-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-primary)]">
+              <div>
+                <h2 className="text-[15px] font-bold text-[var(--text-primary)]">
+                  Sinov darsiga kelmadi — Qo&apos;ng&apos;iroq natijasi
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  {absentTarget.studentName}
+                  {absentTarget.studentPhone && (
+                    <>
+                      {' · '}
+                      <a href={`tel:${absentTarget.studentPhone}`} className="underline text-[var(--accent-primary)]">
+                        {absentTarget.studentPhone}
+                      </a>
+                    </>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAbsentTarget(null)}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] cursor-pointer"
+                aria-label="Yopish"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitAbsentFollowup} className="p-5 space-y-4">
+              <div>
+                <label className={LABEL_CLS}>Nima sababdan kelmadi? *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={absentReason}
+                  onChange={(e) => setAbsentReason(e.target.value)}
+                  placeholder="Masalan: Ishdan ulgurmadi, betob, vaqti to'g'ri kelmadi..."
+                  className="w-full p-3 rounded-lg text-[13px] bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className={LABEL_CLS}>Keyingi darsga kelasizmi?</label>
+                <div className="grid grid-cols-1 gap-2">
+                  {[
+                    { id: 'reschedule', label: 'Ha, boraman (Qayta sinovga yozish)' },
+                    { id: 'thinking', label: "O'ylab ko'raman (Qayta aloqa)" },
+                    { id: 'decline', label: "Yo'q, o'qimayman (Rad etdi)" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAbsentDecision(opt.id)}
+                      className="h-10 px-3.5 rounded-xl text-left text-xs font-semibold cursor-pointer transition-colors"
+                      style={{
+                        background: absentDecision === opt.id ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                        border: absentDecision === opt.id ? '1px solid var(--accent-primary)' : '1px solid var(--border-primary)',
+                        color: absentDecision === opt.id ? '#FFFFFF' : 'var(--text-primary)',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {absentDecision === 'reschedule' && (
+                <div>
+                  <label className={LABEL_CLS}>Qayta sinov sanasi</label>
+                  <input
+                    type="date"
+                    value={absentNextDate}
+                    onChange={(e) => setAbsentNextDate(e.target.value)}
+                    className={INPUT_CLS}
+                  />
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-primary)]">
+                <button
+                  type="button"
+                  onClick={() => setAbsentTarget(null)}
+                  className="h-9 px-4 rounded-lg border border-[var(--border-primary)] text-xs font-semibold cursor-pointer"
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={absentSaving}
+                  className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {absentSaving ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

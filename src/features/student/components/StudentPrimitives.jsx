@@ -29,6 +29,7 @@ import {
 export function TactileButton({
   variant = 'primary',
   size = 'md',
+  fullWidth = false,
   className = '',
   children,
   type = 'button',
@@ -44,7 +45,7 @@ export function TactileButton({
   return (
     <button
       type={type}
-      className={`su-tactile-btn su-tactile-btn--${variant} ${sizeClass} ${className}`}
+      className={`su-tactile-btn su-tactile-btn--${variant} ${sizeClass} ${fullWidth ? 'w-full' : ''} ${className}`}
       {...props}
     >
       {children}

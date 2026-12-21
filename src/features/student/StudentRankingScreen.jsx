@@ -28,6 +28,7 @@ export default function StudentRankingScreen() {
   const [scope, setScope] = useState('group');
   const [metric, setMetric] = useState('crystals');
   const [rows, setRows] = useState([]);
+  const [serverMyRank, setServerMyRank] = useState(null);
   const [loading, setLoading] = useState(true);
   const [countdown, setCountdown] = useState(() => computeWeeklySprintCountdown());
 
@@ -41,16 +42,33 @@ export default function StudentRankingScreen() {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    const apiScope = scope === 'global' ? 'overall' : scope;
     studentApi
-      .getRanking({ scope, metric })
+      .getRanking({ scope: apiScope, metric })
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.items) ? res.items : [];
-        setRows(list);
+        const rawList = Array.isArray(res?.entries)
+          ? res.entries
+          : Array.isArray(res?.items)
+            ? res.items
+            : [];
+        const normalized = rawList.map((r, idx) => ({
+          id: r.studentId || r.id || `r-${idx}`,
+          name: r.fullName || r.name || "O'quvchi",
+          group: r.groupCode || r.group || '',
+          coins: Number(r.totalCoins ?? r.coins ?? 0),
+          crystals: Number(r.totalCrystals ?? r.crystals ?? 0),
+          stars: Number(r.totalStars ?? r.stars ?? 0),
+          streak: Number(r.streakDays ?? r.streak ?? 0),
+          isMe: Boolean(r.isCurrentUser || r.isMe),
+        }));
+        setRows(normalized);
+        setServerMyRank(typeof res?.myRank === 'number' && res.myRank > 0 ? res.myRank : null);
       })
       .catch(() => {
         if (!active) return;
         setRows([]);
+        setServerMyRank(null);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -65,17 +83,20 @@ export default function StudentRankingScreen() {
   }, [rows, metric]);
 
   const myIndex = sortedRows.findIndex((r) => r.isMe);
-  const myRank = myIndex >= 0 ? myIndex + 1 : sortedRows.length;
+  const myRank = serverMyRank || (myIndex >= 0 ? myIndex + 1 : 0);
   const myScore = myIndex >= 0 ? Number(sortedRows[myIndex][metric] || 0) : 0;
   const top10Threshold =
     sortedRows.length >= 10
       ? Number(sortedRows[9][metric] || 0)
       : Number(sortedRows[0]?.[metric] || 100);
-  const top10Remaining = myRank <= 10 ? 0 : Math.max(1, top10Threshold - myScore + 1);
+  const top10Remaining =
+    myRank === 0 ? 0 : myRank <= 10 ? 0 : Math.max(1, top10Threshold - myScore + 1);
   const top10Pct =
-    myRank <= 10
-      ? 100
-      : Math.max(14, Math.min(96, Math.round((myScore / Math.max(1, top10Threshold)) * 100)));
+    myRank === 0
+      ? 0
+      : myRank <= 10
+        ? 100
+        : Math.max(0, Math.min(96, Math.round((myScore / Math.max(1, top10Threshold)) * 100)));
 
   const top3 = sortedRows.slice(0, 3);
   const podiumOrder = [top3[1], top3[0], top3[2]].filter(Boolean);

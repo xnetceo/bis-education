@@ -27,6 +27,10 @@ import {
   Inbox,
   Plug,
   Activity,
+  BarChart3,
+  Bell,
+  CheckCheck,
+  Trash2,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import PlatformOverlays from '../platform/PlatformOverlays';
@@ -60,7 +64,7 @@ const NAV_GROUPS = [
     section: "O'QUV JARAYONI",
     items: [
       { to: '/reception/students', label: "O'quvchilar", icon: Users },
-      { to: '/reception/groups', label: 'Guruhlar', icon: Layers },
+      { to: '/reception/groups', label: 'Guruhlar', icon: Layers, badgeKey: 'groups' },
       { to: '/reception/teachers', label: 'Ustozlar', icon: GraduationCap },
       { to: '/reception/library', label: 'Kutubxona', icon: BookOpen },
     ],
@@ -68,6 +72,7 @@ const NAV_GROUPS = [
   {
     section: 'MOLIYA VA NAZORAT',
     items: [
+      { to: '/reception/reports', label: 'Oylik hisobotlar', icon: BarChart3, directorOnly: true },
       { to: '/reception/finance', label: 'Moliya va Oylik', icon: Wallet },
       { to: '/reception/tickets', label: 'Shikoyat & Support', icon: Headphones },
       { to: '/reception/sms', label: 'SMS & Kirish', icon: MessageSquareText },
@@ -78,6 +83,7 @@ const NAV_GROUPS = [
 
 const SCREEN_TITLES = {
   '/reception/dashboard': 'Boshqaruv markazi',
+  '/reception/reports': 'Oylik hisobotlar va Tushumlar',
   '/reception/schedule': 'Bugungi darslar',
   '/reception/leads': 'Lidlar',
   '/reception/messages': 'Xabarlar',
@@ -208,7 +214,54 @@ export default function ReceptionLayout() {
   const [unexcusedCount, setUnexcusedCount] = useState(0);
   const [uncontactedTrialsCount, setUncontactedTrialsCount] = useState(0);
   const [newLeadsCount, setNewLeadsCount] = useState(0);
+  const [pendingGroupRequestsCount, setPendingGroupRequestsCount] = useState(0);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [notifUnread, setNotifUnread] = useState(0);
+  const [notifLoading, setNotifLoading] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+
+  const loadNotifications = useCallback(async () => {
+    setNotifLoading(true);
+    try {
+      const res = await receptionApi.getNotifications();
+      const items = Array.isArray(res?.items) ? res.items : [];
+      setNotifications(items);
+      setNotifUnread(Number(res?.unreadCount ?? items.filter((i) => !i.isRead).length));
+    } catch {
+      // ignore transient errors
+    } finally {
+      setNotifLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadNotifications();
+  }, [loadNotifications, refreshTick]);
+
+  const handleOpenNotif = async (n) => {
+    setNotifOpen(false);
+    if (!n.isRead) {
+      setNotifications((prev) => prev.map((x) => (x.id === n.id ? { ...x, isRead: true } : x)));
+      setNotifUnread((c) => Math.max(0, c - 1));
+      receptionApi.markNotificationRead(n.id).catch(() => {});
+    }
+    if (n.actionUrl && n.actionUrl.startsWith('/')) navigate(n.actionUrl);
+  };
+
+  const handleReadAllNotifs = async () => {
+    setNotifications((prev) => prev.map((x) => ({ ...x, isRead: true })));
+    setNotifUnread(0);
+    await receptionApi.markAllNotificationsRead().catch(() => {});
+  };
+
+  const handleDeleteNotif = async (e, id) => {
+    e.stopPropagation();
+    const wasUnread = notifications.find((x) => x.id === id && !x.isRead);
+    setNotifications((prev) => prev.filter((x) => x.id !== id));
+    if (wasUnread) setNotifUnread((c) => Math.max(0, c - 1));
+    await receptionApi.deleteNotification(id).catch(() => {});
+  };
 
   const isChatRoute = location.pathname === '/reception/messages';
   const isDirectorRole = ['director', 'owner', 'super_admin'].includes(
@@ -258,6 +311,7 @@ export default function ReceptionLayout() {
       ]);
       setUnexcusedCount(Number(overviewRes?.kpis?.unexcusedCount || 0));
       setUncontactedTrialsCount(Number(overviewRes?.kpis?.uncontactedTrialsCount || 0));
+      setPendingGroupRequestsCount(Number(overviewRes?.kpis?.pendingGroupRequestsCount || 0));
       if (leadsRes?.countsByStage) {
         setNewLeadsCount(Number(leadsRes.countsByStage.new || 0));
       }
@@ -288,6 +342,7 @@ export default function ReceptionLayout() {
       if (!evt?.type) return;
       if (
         evt.type === 'data:changed' ||
+        evt.type === 'notification:new' ||
         evt.type === 'lead:new' ||
         evt.type === 'reception:data_changed' ||
         evt.type === 'reception:call_logged' ||
@@ -379,6 +434,7 @@ export default function ReceptionLayout() {
     if (badgeKey === 'calls') return unexcusedCount;
     if (badgeKey === 'trials') return uncontactedTrialsCount;
     if (badgeKey === 'leads') return newLeadsCount;
+    if (badgeKey === 'groups') return pendingGroupRequestsCount;
     return 0;
   };
 
@@ -483,7 +539,9 @@ export default function ReceptionLayout() {
                     ) : (
                       <div className="bis-rail-divider" />
                     )}
-                    {group.items.map((item) => {
+                    {group.items
+                      .filter((item) => !item.directorOnly || isDirectorRole)
+                      .map((item) => {
                       const Icon = item.icon;
                       const active = location.pathname === item.to;
                       const badge = getBadgeCount(item.badgeKey);
@@ -677,6 +735,114 @@ export default function ReceptionLayout() {
               <span className="hidden sm:inline">Yangi o&apos;quvchi</span>
             </button>
 
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen((p) => {
+                    const next = !p;
+                    if (next) loadNotifications();
+                    return next;
+                  });
+                }}
+                className="header-icon-btn relative"
+                title="Bildirishnomalar"
+                aria-label="Bildirishnomalar"
+                data-testid="reception-notifications-btn"
+              >
+                <Bell size={16} strokeWidth={1.65} />
+                {notifUnread > 0 && (
+                  <span
+                    className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center tabular-nums"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    {notifUnread > 99 ? '99+' : notifUnread}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <>
+                  <div className="fixed inset-0 z-[290]" onClick={() => setNotifOpen(false)} />
+                  <div
+                    className="absolute right-0 mt-2 w-[330px] sm:w-[370px] max-w-[92vw] rounded-2xl overflow-hidden z-[300] flex flex-col max-h-[460px]"
+                    style={{
+                      background: 'var(--bg-card)',
+                      border: '1px solid var(--border-primary)',
+                    }}
+                  >
+                    <div
+                      className="px-4 py-3 flex items-center justify-between gap-2 shrink-0"
+                      style={{ borderBottom: '1px solid var(--border-primary)' }}
+                    >
+                      <div className="text-sm font-semibold">
+                        Bildirishnomalar {notifUnread > 0 ? `(${notifUnread})` : ''}
+                      </div>
+                      {notifUnread > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleReadAllNotifs}
+                          className="text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          style={{ color: 'var(--accent-primary)' }}
+                        >
+                          <CheckCheck size={13} />
+                          <span>Barchasini o&apos;qilgan</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--border-primary)' }}>
+                      {notifLoading && notifications.length === 0 ? (
+                        <div className="p-6 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>Yuklanmoqda...</div>
+                      ) : notifications.length === 0 ? (
+                        <div className="p-8 text-center text-xs" style={{ color: 'var(--text-secondary)' }}>
+                          Hozircha bildirishnomalar yo&apos;q.
+                        </div>
+                      ) : (
+                        notifications.map((n) => (
+                          <div
+                            key={n.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => handleOpenNotif(n)}
+                            onKeyDown={(e) => { if (e.key === 'Enter') handleOpenNotif(n); }}
+                            className="px-4 py-3 flex items-start gap-2.5 cursor-pointer transition-colors"
+                            style={{
+                              background: n.isRead ? 'transparent' : 'var(--bg-secondary)',
+                            }}
+                          >
+                            <span
+                              className="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                              style={{ background: n.isRead ? 'transparent' : 'var(--accent-primary)' }}
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="text-xs font-semibold leading-snug">{n.title}</div>
+                              {n.body && (
+                                <div className="text-[11.5px] leading-snug line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
+                                  {n.body}
+                                </div>
+                              )}
+                              <div className="text-[10.5px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                                {n.createdAt ? fmtTime(n.createdAt) : ''}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => handleDeleteNotif(e, n.id)}
+                              className="w-6 h-6 rounded flex items-center justify-center shrink-0 cursor-pointer"
+                              style={{ color: 'var(--text-secondary)' }}
+                              aria-label="O'chirish"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={openActivityModal}
@@ -805,16 +971,18 @@ export default function ReceptionLayout() {
               </button>
             </div>
 
-            {NAV_GROUPS.map((group) => (
+            {NAV_GROUPS.map((group, gIdx) => (
               <div key={group.section} className="space-y-1.5">
                 <div
                   className="text-[11px] font-semibold uppercase tracking-wider px-1"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
-                  {group.section}
+                  {gIdx === 0 ? workspaceSectionTitle : group.section}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
-                  {group.items.map((item) => {
+                  {group.items
+                    .filter((item) => !item.directorOnly || isDirectorRole)
+                    .map((item) => {
                     const Icon = item.icon;
                     const active = location.pathname === item.to;
                     return (

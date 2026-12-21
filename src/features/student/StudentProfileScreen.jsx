@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import InstallAppCard from '../../shared/components/InstallAppCard';
 import {
   User,
   Sun,
@@ -21,6 +22,7 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
+import { useI18n } from '../../shared/i18n/I18nContext';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 const QUICK_LINKS = [
@@ -38,27 +40,23 @@ export default function StudentProfileScreen() {
   const { user, logout } = useAuth();
   const { isDark, setTheme } = useTheme();
   const { toast } = useToast();
+  const { lang: appLang, setLang: setAppLang } = useI18n();
   const navigate = useNavigate();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
-  const [lang, setLang] = useState(() => {
-    try {
-      return localStorage.getItem('bis_student_lang') || 'UZ';
-    } catch {
-      return 'UZ';
-    }
-  });
+  const lang = String(appLang || 'uz').toUpperCase();
 
   const handleLanguageChange = (nextLang) => {
-    setLang(nextLang);
+    const code = String(nextLang || 'uz').toLowerCase();
+    setAppLang(code);
     try {
-      localStorage.setItem('bis_student_lang', nextLang);
+      localStorage.setItem('bis_student_lang', String(nextLang || 'UZ').toUpperCase());
     } catch {
       // Ignore storage quota errors
     }
-    toast.success(`Til ${nextLang} sifatida saqlandi`);
+    toast.success(`Til ${String(nextLang || 'UZ').toUpperCase()} sifatida saqlandi`, { force: true });
   };
 
   const handlePasswordChange = async (e) => {
@@ -326,6 +324,9 @@ export default function StudentProfileScreen() {
           </button>
         </form>
       </section>
+
+      {/* Install App (iOS / Android / Windows / macOS) */}
+      <InstallAppCard compact />
 
       {/* Logout */}
       <button

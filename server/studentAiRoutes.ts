@@ -11,7 +11,7 @@
 
 import crypto from 'node:crypto';
 import express, { type Express, type Request, type Response } from 'express';
-import { callNvidiaChat, sanitizeUzbekAiReply } from './nvidiaClient.ts';
+import { callNvidiaChat, hasAnyLlmProviderConfigured, sanitizeUzbekAiReply } from './nvidiaClient.ts';
 import {
   numVal,
   sbRest,
@@ -435,7 +435,7 @@ export function registerStudentAiRoutes(app: Express, deps: StudentPortalRouteDe
       const effectiveTopic = topic || question.slice(0, 90);
       let rawAiText = '';
 
-      if (process.env.NVIDIA_API_KEY) {
+      if (hasAnyLlmProviderConfigured()) {
         try {
           const aiRes = await callNvidiaChat({
             task: 'chat',

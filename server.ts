@@ -60,6 +60,9 @@ import { registerStudentLearningRoutes } from './server/studentLearningRoutes.ts
 import { registerStudentEconomyRoutes } from './server/studentEconomyRoutes.ts';
 import { registerStudentBattleRoutes } from './server/studentBattleRoutes.ts';
 import { registerStudentCertificateRoutes } from './server/studentCertificateRoutes.ts';
+import { registerStudentVoiceAiRoutes } from './server/studentVoiceAiRoutes.ts';
+import { registerAdminRoutes } from './server/adminRoutes.ts';
+import { checkAiLimitBeforeCall, runWithAiContext } from './server/aiGovernance.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
   isPublicAvatarFileName,
@@ -2098,12 +2101,59 @@ async function startServer() {
       return;
     }
     try {
-      const items = await queryUserActivityReport();
+      const isSuperAdmin = ['admin', 'super_admin', 'owner'].includes(role);
+      const items = await queryUserActivityReport({ includeHidden: isSuperAdmin });
       res.json({ ok: true, items });
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Faollik hisobotini olishda xato' });
     }
   });
+
+  // Global AI Governance Middleware: tags EVERY authenticated AI call with user_id/role/task via AsyncLocalStorage
+  // and enforces global kill-switch + role/user token & voice limits cleanly BEFORE calling LLMs.
+  const AI_PATH_RE = /^\/api\/(ai|ai-assistant|reception\/ai|student\/ai|student\/voice|student\/whiteboard|rag\/|teacher\/ai|homework\/ai|lessons\/generate)/i;
+  app.use(async (req, res, next) => {
+    if (!AI_PATH_RE.test(req.path)) return next();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const actor = authHeader ? await verifyBearerWithGo(authHeader).catch(() => null) : null;
+    const isVoice = /\/voice\/(turn|transcribe)/i.test(req.path);
+    const isTts = /\/voice\/speak/i.test(req.path);
+    const task = isVoice
+      ? req.path.includes('transcribe') ? 'stt' : 'voice_turn'
+      : isTts
+        ? 'tts_en'
+        : req.path.includes('/reception/ai')
+          ? 'reception_agent'
+          : req.path.includes('/student/whiteboard')
+            ? 'whiteboard_ai'
+            : req.path.includes('/student/ai')
+              ? 'student_ai'
+              : 'teacher_ai';
+
+    const ctx = {
+      userId: actor ? String(actor.uuid || actor.user_id || '') : undefined,
+      userName: actor ? String(actor.full_name || actor.name || '') : undefined,
+      userRole: actor ? String(actor.dbRole || actor.role || '') : undefined,
+      task,
+    };
+
+    if (req.method === 'POST' && actor) {
+      const checkKind: 'chat' | 'stt' | 'tts' = isVoice ? 'stt' : isTts ? 'tts' : 'chat';
+      const allowed = await runWithAiContext(ctx, () => checkAiLimitBeforeCall(checkKind));
+      if (!allowed.allowed) {
+        res.status(allowed.status || 429).json({
+          ok: false,
+          limitExceeded: true,
+          limitType: allowed.limitType || 'limit',
+          error: allowed.reason || "Bugungi AI limitingiz tugadi.",
+        });
+        return;
+      }
+    }
+    runWithAiContext(ctx, () => next());
+  });
+
+  registerAdminRoutes(app, { verifyBearerWithGo });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
@@ -2115,6 +2165,7 @@ async function startServer() {
   registerStudentEconomyRoutes(app, { verifyBearerWithGo });
   registerStudentBattleRoutes(app, { verifyBearerWithGo });
   registerStudentCertificateRoutes(app, { verifyBearerWithGo });
+  registerStudentVoiceAiRoutes(app, { verifyBearerWithGo });
   registerSupportTeacherRoutes(app, { verifyBearerWithGo });
 
   // Register ultra-fast Supabase REST hot-path handlers BEFORE Go proxy
@@ -2172,8 +2223,22 @@ async function startServer() {
     app.use(viteServer.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    // Hashed Vite assets cached 1 year (massive bandwidth & CPU savings at 3,000+ users)
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        maxAge: '1h',
+        index: false,
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -2200,6 +2265,7 @@ async function startServer() {
 
   const stopScheduler = startNotificationScheduler();
   const stopLiveLessonScheduler = startLiveLessonAutoFinishScheduler(30_000);
+  startTelegramBotPollingLoop();
 
   let shuttingDown = false;
   const shutdown = () => {

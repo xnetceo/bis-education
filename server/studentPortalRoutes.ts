@@ -14,6 +14,7 @@ import {
   formatSupabaseError,
   getTashkentTimeMeta,
   isMissingColumnErr,
+  isUUID,
   nullIfEmpty,
   numVal,
   sbOptionalGet,
@@ -658,23 +659,15 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
       const core = await loadStudentCoreContext(ctx.studentId);
       const groupIds = new Set(core.enrolledGroups.map((g) => g.id));
 
-      const [libraryBooks, catalogBooks, groupBooks] = await Promise.all([
+      const [libraryBooks, catalogBooks] = await Promise.all([
         sbOptionalGet('library_books?select=*&order=created_at.desc&limit=100'),
         sbOptionalGet('catalog_books?select=*&order=order_index.asc&limit=50'),
-        sbOptionalGet('group_books?select=*&limit=100'),
       ]);
-
-      const attachedBookIds = new Set(
-        groupBooks
-          .filter((gb) => groupIds.has(strVal(gb.group_id)))
-          .map((gb) => strVal(gb.book_id))
-      );
 
       const items: any[] = [];
       for (const b of libraryBooks) {
         const bid = strVal(b.book_id || b.id);
         const matchesGroup =
-          attachedBookIds.has(bid) ||
           groupIds.has(strVal(b.group_id)) ||
           b.is_center_book === true;
         if (!matchesGroup) continue;
@@ -693,12 +686,12 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
       if (items.length === 0) {
         for (const cb of catalogBooks) {
           items.push({
-            id: strVal(cb.id || cb.slug),
+            id: strVal(cb.slug || cb.id),
             title: firstNonEmpty(cb.title, cb.name, 'Darslik'),
             level: firstNonEmpty(cb.level, 'English'),
             variant: strVal(cb.variant || 'sb'),
-            totalPages: numVal(cb.total_pages, 0),
-            pdfUrl: strVal(cb.pdf_url || cb.r2_url || ''),
+            totalPages: numVal(cb.total_printed_pages || cb.total_pages, 0),
+            pdfUrl: cb.slug ? `/api/catalog/books/${encodeURIComponent(strVal(cb.slug))}/pdf` : strVal(cb.pdf_url || ''),
             storagePath: strVal(cb.r2_key || ''),
             source: 'catalog',
           });
@@ -800,14 +793,19 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
         return res.status(httpStatus).json({ ok: false, error: message });
       }
 
-      broadcastWsEvent('support:booked', {
-        slotId,
-        studentId: ctx.studentId,
-        supportTeacherId,
-        slotDate,
-        slotTime,
-        weakTopic,
-      });
+      const targetUsers = [ctx.studentId, supportTeacherId].filter((id) => id && isUUID(id));
+      broadcastWsEvent(
+        'support:booked',
+        {
+          slotId,
+          studentId: ctx.studentId,
+          supportTeacherId,
+          slotDate,
+          slotTime,
+          weakTopic,
+        },
+        targetUsers.length > 0 ? targetUsers : [ctx.studentId]
+      );
 
       return res.json({
         ok: true,
@@ -817,6 +815,36 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
     } catch (err: any) {
       console.error('[POST /api/student/support/book]:', err?.message || err);
       return res.status(500).json({ ok: false, error: "Support darsiga yozilishda xatolik." });
+    }
+  });
+
+  // Cancel student's own support booking (real DB update — no fake optimistic cancel!)
+  app.post('/api/student/support/:bookingId/cancel', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const ctx = await resolveStudentActor(req, res, deps.verifyBearerWithGo);
+      if (!ctx) return;
+      const bookingId = strVal(req.params.bookingId);
+      if (!bookingId || !isUUID(bookingId)) {
+        return res.status(400).json({ ok: false, error: "Noto'g'ri booking ID." });
+      }
+      const rows = await sbOptionalGet(
+        `support_slots?slot_id=eq.${encodeURIComponent(bookingId)}&student_id=eq.${encodeURIComponent(ctx.studentId)}&limit=1`
+      );
+      if (!rows || rows.length === 0) {
+        return res.status(404).json({ ok: false, error: 'Support yozuvi topilmadi.' });
+      }
+      const upd = await sbRest(
+        'PATCH',
+        `support_slots?slot_id=eq.${encodeURIComponent(bookingId)}&student_id=eq.${encodeURIComponent(ctx.studentId)}`,
+        { status: 'cancelled' },
+        'return=minimal'
+      );
+      if (!upd.ok) {
+        return res.status(500).json({ ok: false, error: "Bekor qilib bo'lmadi." });
+      }
+      return res.json({ ok: true, message: 'Support darsi bekor qilindi.' });
+    } catch (err: any) {
+      return res.status(500).json({ ok: false, error: err?.message || 'Xatolik.' });
     }
   });
 

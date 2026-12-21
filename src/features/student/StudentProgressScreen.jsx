@@ -112,7 +112,7 @@ export default function StudentProgressScreen() {
                           )}
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                          {row.score !== null && (
+                          {row.score !== null && row.score !== undefined && (
                             <span className="text-xs font-semibold tabular-nums">{row.score} ball</span>
                           )}
                           <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${st.cls}`}>

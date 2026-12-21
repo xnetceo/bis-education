@@ -217,3 +217,46 @@ export function formatCardNumberDisplay(raw) {
   if (!digits) return '';
   return digits.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
 }
+
+/**
+ * Formats raw DB CEFR level enums (e.g., `B1_pre_intermediate`) cleanly for UI.
+ */
+export function formatLevelUz(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '—';
+  const map = {
+    a1_beginner: 'Beginner (A1)',
+    beginner: 'Beginner (A1)',
+    a2_elementary: 'Elementary (A2)',
+    elementary: 'Elementary (A2)',
+    b1_pre_intermediate: 'Pre-Intermediate (B1)',
+    pre_intermediate: 'Pre-Intermediate (B1)',
+    b1_intermediate: 'Intermediate (B1+)',
+    b2_intermediate: 'Intermediate (B2)',
+    intermediate: 'Intermediate (B1–B2)',
+    b2_upper_intermediate: 'Upper-Intermediate (B2)',
+    upper_intermediate: 'Upper-Intermediate (B2)',
+    c1_advanced: 'Advanced (C1)',
+    advanced: 'Advanced (C1)',
+    ielts: 'IELTS',
+    kids: 'Kids English',
+    general: 'General English',
+  };
+  const key = s.toLowerCase().replace(/[\s-]+/g, '_');
+  if (map[key]) return map[key];
+  return s
+    .replace(/_/g, ' ')
+    .replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Normalizes a room string so "101", "101-xona", and "Xona 101" collide accurately.
+ */
+export function normalizeRoomKey(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]*xona\b/g, '')
+    .replace(/\b(room|xona)[\s_-]*/g, '')
+    .replace(/\s+/g, '');
+}

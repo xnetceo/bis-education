@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
 import {
   Phone,
   Copy,
@@ -8,6 +8,7 @@ import {
   Loader2,
   Calendar,
   PhoneCall,
+  Send,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
@@ -52,13 +53,41 @@ const CALL_OUTCOME_LABELS = {
 export default function ReceptionAttendanceCalls() {
   const { toast } = useToast();
   const outlet = useOutletContext() || {};
+  const [searchParams, setSearchParams] = useSearchParams();
+  const validFilters = new Set(['unexcused', 'excused', 'late', 'present', 'all']);
+  const initialFilter = validFilters.has(searchParams.get('filter')) ? searchParams.get('filter') : 'unexcused';
 
   const [date, setDate] = useState('');
-  const [filter, setFilter] = useState('unexcused');
+  const [filter, setFilter] = useState(initialFilter);
   const [items, setItems] = useState([]);
   const [counts, setCounts] = useState({});
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState('');
+  const [notifyingId, setNotifyingId] = useState('');
+
+  useEffect(() => {
+    const p = searchParams.get('filter');
+    if (p && validFilters.has(p) && p !== filter) setFilter(p);
+  }, [searchParams]);
+
+  const handleNotifyTg = async (row) => {
+    setNotifyingId(row.id);
+    try {
+      const res = await receptionApi.notifyParentAttendance({
+        studentId: row.studentId,
+        groupId: row.groupId,
+        groupCode: row.groupCode,
+        lessonDate: date || row.date,
+        status: row.status,
+        reason: row.reason || '',
+      });
+      toast.success(res?.message || "Ota-onaga Telegram bot orqali xabar yuborildi.", { force: true });
+    } catch (err) {
+      toast.error(err?.message || "Telegram xabar yuborilmadi.");
+    } finally {
+      setNotifyingId('');
+    }
+  };
 
   // Modal state
   const [selected, setSelected] = useState(null);
@@ -149,7 +178,12 @@ export default function ReceptionAttendanceCalls() {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilter(tab.id)}
+                onClick={() => {
+                  setFilter(tab.id);
+                  const next = new URLSearchParams(searchParams);
+                  next.set('filter', tab.id);
+                  setSearchParams(next, { replace: true });
+                }}
                 className="h-9 px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
                 style={{
                   background: active ? 'var(--accent-primary)' : 'var(--bg-card)',
@@ -297,20 +331,43 @@ export default function ReceptionAttendanceCalls() {
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelected(row);
-                            setOutcome(row.status === 'absent' ? 'excused' : 'resolved');
-                            setExcuseReason(row.reason || '');
-                            setNotes('');
-                            setSendSms(false);
-                          }}
-                          className="h-8 px-3 rounded-lg text-white text-xs font-semibold transition-colors cursor-pointer"
-                          style={{ background: 'var(--accent-primary)' }}
-                        >
-                          Qayd etish
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {(row.status === 'absent' || row.status === 'excused' || row.status === 'late') && (
+                            <button
+                              type="button"
+                              disabled={notifyingId === row.id}
+                              onClick={() => handleNotifyTg(row)}
+                              title="Ota-onaga Telegram bot orqali xabar yuborish"
+                              className="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50"
+                              style={{
+                                background: 'var(--bg-secondary)',
+                                border: '1px solid var(--border-primary)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              {notifyingId === row.id ? (
+                                <Loader2 size={12} className="animate-spin" />
+                              ) : (
+                                <Send size={12} />
+                              )}
+                              <span>TG xabar</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelected(row);
+                              setOutcome(row.status === 'absent' ? 'excused' : 'resolved');
+                              setExcuseReason(row.reason || '');
+                              setNotes('');
+                              setSendSms(false);
+                            }}
+                            className="h-8 px-3 rounded-lg text-white text-xs font-semibold transition-colors cursor-pointer"
+                            style={{ background: 'var(--accent-primary)' }}
+                          >
+                            Qayd etish
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );

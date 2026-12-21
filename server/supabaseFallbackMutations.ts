@@ -351,6 +351,14 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     const nextLive = explicitLive !== null ? explicitLive : !isCurrentlyLive;
     const groupCode = firstNonEmpty(grpRow.group_code, groupRef);
 
+    if (nextLive && (grpRow.is_active === false || String(grpRow.approval_status || 'active').toLowerCase() !== 'active')) {
+      res.status(400).json({
+        ok: false,
+        error: "Bu guruh hali ishga tushirilmagan. Avval Reception tasdiqlashi va o'quvchilar to'lishi kerak.",
+      });
+      return true;
+    }
+
     // Idempotency guard: if auto-start arrives for a group that is already live, do not duplicate notifications/messages
     if (isAutoStart && nextLive && isCurrentlyLive) {
       await respondFreshState(res, teacherUUID, {
@@ -1547,6 +1555,35 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       res.status(404).json({ ok: false, error: "O'quvchi topilmadi" });
       return true;
     }
+    const ledger: Record<string, any> = {
+      ledger_id: crypto.randomUUID(),
+      student_id: studentUUID,
+      awarded_by_teacher_id: teacherUUID,
+      delta_coins: delta,
+      reason_text: firstNonEmpty(body.reason, 'Darsdagi faollik bonusi'),
+    };
+    if (enrollment?.group_id) ledger.group_id = strVal(enrollment.group_id);
+    // Check teacher monthly coin allocation when awarding positive coins
+    const currentMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
+    if (delta > 0 && (userRole === 'main_teacher' || userRole === 'support_teacher')) {
+      try {
+        const [ovRows, spentRows] = await Promise.all([
+          sbOptionalGet(`teacher_coin_allocations?budget_month=eq.${encodeURIComponent(currentMonth)}&teacher_id=eq.${encodeURIComponent(teacherUUID)}&is_manual_override=eq.true&select=allocated_coins&limit=1`),
+          sbOptionalGet(`student_coin_ledger?budget_month=eq.${encodeURIComponent(currentMonth)}&teacher_id=eq.${encodeURIComponent(teacherUUID)}&select=delta_coins`),
+        ]);
+        const spent = spentRows.reduce((s, r) => s + Math.max(0, numVal(r.delta_coins, 0)), 0);
+        const cap = ovRows[0] ? numVal(ovRows[0].allocated_coins, 0) : null;
+        if (cap !== null && spent + delta > cap) {
+          res.status(400).json({
+            ok: false,
+            error: `Oylik tanga limitingiz yetarli emas (qoldiq: ${Math.max(0, cap - spent)} tanga). Reception bilan bog'laning.`,
+          });
+          return true;
+        }
+      } catch {
+        // non-blocking if allocation table absent
+      }
+    }
     const nextTotal = Math.max(0, numVal(uRows[0].total_coins, 0) + delta);
     const coinRes = await sbRest(
       'PATCH',
@@ -1557,14 +1594,21 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
     if (!sbWriteOrFail(res, coinRes, 'POST /api/students/coins', "Coinlarni saqlab bo'lmadi")) {
       return true;
     }
-    const ledger: Record<string, any> = {
-      student_id: studentUUID,
-      awarded_by_teacher_id: teacherUUID,
-      delta_coins: delta,
-      reason_text: firstNonEmpty(body.reason, 'Darsdagi faollik bonusi'),
-    };
-    if (enrollment?.group_id) ledger.group_id = strVal(enrollment.group_id);
-    sbRest('POST', 'coins_ledger', ledger, 'return=minimal').catch(() => {});
+    await sbRest('POST', 'coins_ledger', ledger, 'return=minimal').catch(() => {});
+    await sbRest(
+      'POST',
+      'student_coin_ledger',
+      {
+        id: crypto.randomUUID(),
+        student_id: studentUUID,
+        teacher_id: teacherUUID,
+        group_id: enrollment?.group_id ? strVal(enrollment.group_id) : null,
+        budget_month: currentMonth,
+        delta_coins: delta,
+        reason: firstNonEmpty(body.reason, 'Darsdagi faollik bonusi'),
+      },
+      'return=minimal'
+    ).catch(() => {});
 
     await respondFreshState(res, teacherUUID, { totalCoins: nextTotal, message: 'Coinlar yangilandi' });
     return true;
@@ -1643,47 +1687,46 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       discountPct = Math.round(((expectedAmount - amount) / expectedAmount) * 100);
     }
     const todayIso = getTashkentTimeMeta().tashkentDateIso;
-    const billingMonth = firstNonEmpty(body.billingMonth, todayIso.slice(0, 7));
+    const rawBillingMonth = firstNonEmpty(body.billingMonth, todayIso.slice(0, 7));
+    const billingMonthYm = /^\d{4}-\d{2}/.test(rawBillingMonth) ? rawBillingMonth.slice(0, 7) : todayIso.slice(0, 7);
+    const billingMonthDate = `${billingMonthYm}-01`;
+    const monthsCovered = Math.max(1, Math.min(24, Number(body.monthsCovered || 1) || 1));
+    const prevDueStr = strVal(enr.paid_until_date).slice(0, 10);
+    const baseMs = Math.max(
+      Date.now(),
+      /^\d{4}-\d{2}-\d{2}$/.test(prevDueStr) ? Date.parse(`${prevDueStr}T00:00:00Z`) || 0 : 0
+    );
     const paidUntil = firstNonEmpty(
       body.paidUntil,
-      new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString().slice(0, 10)
+      new Date(baseMs + monthsCovered * 30 * 24 * 3600 * 1000).toISOString().slice(0, 10)
     );
     const groupTeacherUUID = firstNonEmpty(grp.main_teacher_id, teacherUUID);
-
-    const enrPayRes = await sbRest(
-      'PATCH',
-      `group_enrollments?student_id=eq.${encodeURIComponent(studentUUID)}`,
-      {
-        payment_status: 'paid',
-        paid_until_date: paidUntil,
-        last_payment_date: todayIso,
-        remaining_paid_lessons: nextRem,
-        monthly_lessons_quota: quota,
-        debt_amount_som: 0,
-      },
-      'return=minimal'
-    );
-    if (!sbWriteOrFail(res, enrPayRes, 'POST /api/students/payment enrollment', "To'lov holatini saqlab bo'lmadi")) {
+    const enrollmentId = strVal(enr.enrollment_id);
+    if (!enrollmentId) {
+      res.status(400).json({ ok: false, error: "O'quvchining guruhga yozilish yozuvi topilmadi" });
       return true;
     }
 
+    // Step 1 (Atomic-safe): write tuition payment ledger FIRST before mutating enrollment debt!
     const payBody: Record<string, any> = {
+      payment_id: crypto.randomUUID(),
       student_id: studentUUID,
       group_id: groupUUID,
+      enrollment_id: enrollmentId,
       teacher_id: groupTeacherUUID,
-      billing_month: billingMonth,
+      billing_month: billingMonthDate,
       expected_amount_som: Math.round(expectedAmount),
       discount_pct: discountPct,
       paid_amount_som: Math.round(amount),
-      payment_method: firstNonEmpty(body.method, 'card'),
+      payment_method: firstNonEmpty(body.method, 'cash'),
       payment_status: 'paid',
       coverage_start_date: todayIso,
       coverage_end_date: paidUntil,
       receipt_note: firstNonEmpty(body.note, "Oylik to'lov"),
       recorded_by_user_id: teacherUUID,
-      recorded_by_role: 'main_teacher',
+      recorded_by_role: userRole || 'main_teacher',
+      paid_at: new Date().toISOString(),
     };
-    if (strVal(enr.enrollment_id)) payBody.enrollment_id = strVal(enr.enrollment_id);
     if (strVal(grp.branch_id)) payBody.branch_id = strVal(grp.branch_id);
 
     const payRes = await sbRest('POST', 'student_tuition_payments', payBody, 'return=minimal');
@@ -1691,6 +1734,28 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       sbWriteOrFail(res, payRes, 'POST /api/students/payment ledger', "To'lov chekini bazaga yozib bo'lmadi");
       return true;
     }
+
+    // Step 2: update ONLY the specific enrollment (never wipe other groups!)
+    const prevDebt = Math.max(0, numVal(enr.debt_amount_som, 0));
+    const effectiveCovered = Math.round(amount);
+    const nextDebt = prevDebt > 0 ? Math.max(0, prevDebt - effectiveCovered) : 0;
+    const enrPayRes = await sbRest(
+      'PATCH',
+      `group_enrollments?enrollment_id=eq.${encodeURIComponent(enrollmentId)}`,
+      {
+        payment_status: nextDebt > 0 ? 'overdue_locked' : 'paid',
+        paid_until_date: paidUntil,
+        last_payment_date: todayIso,
+        remaining_paid_lessons: nextRem,
+        monthly_lessons_quota: quota,
+        debt_amount_som: nextDebt,
+      },
+      'return=minimal'
+    );
+    if (!sbWriteOrFail(res, enrPayRes, 'POST /api/students/payment enrollment', "To'lov holatini saqlab bo'lmadi")) {
+      return true;
+    }
+
     if (payRes.ok || isMissingTableErr(payRes.errorText)) {
       let sharePct = numVal(grp.teacher_share_pct, 0);
       if (sharePct <= 0) {
@@ -1700,7 +1765,7 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
         sharePct = numVal(tRows[0]?.base_salary_share_pct, 0);
       }
       const monthPayments = await sbOptionalGet(
-        `student_tuition_payments?group_id=eq.${encodeURIComponent(groupUUID)}&billing_month=eq.${encodeURIComponent(billingMonth)}&select=paid_amount_som,payment_status`
+        `student_tuition_payments?group_id=eq.${encodeURIComponent(groupUUID)}&billing_month=eq.${encodeURIComponent(billingMonthDate)}&select=paid_amount_som,payment_status`
       );
       let gross = 0;
       let refunded = 0;
@@ -1715,12 +1780,12 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
       }
       const teacherAmt = computeTeacherPayoutAmount(gross, refunded, sharePct);
       const existingPayout = await sbOptionalGet(
-        `teacher_monthly_payouts?teacher_id=eq.${encodeURIComponent(groupTeacherUUID)}&group_id=eq.${encodeURIComponent(groupUUID)}&billing_month=eq.${encodeURIComponent(billingMonth)}&select=payout_id&limit=1`
+        `teacher_monthly_payouts?teacher_id=eq.${encodeURIComponent(groupTeacherUUID)}&group_id=eq.${encodeURIComponent(groupUUID)}&billing_month=eq.${encodeURIComponent(billingMonthDate)}&select=payout_id&limit=1`
       );
       const payoutPayload: Record<string, any> = {
         teacher_id: groupTeacherUUID,
         group_id: groupUUID,
-        billing_month: billingMonth,
+        billing_month: billingMonthDate,
         applied_share_pct: sharePct,
         gross_collected_som: Math.round(gross),
         refunded_som: Math.round(refunded),

@@ -66,23 +66,8 @@ export default function StudentSupportScreen() {
       toast.success(res.message || 'Support darsiga yozildingiz', { force: true });
       setWeakTopic('');
       await loadData();
-    } catch {
-      // Optimistic fallback if backend is offline
-      setSlots((prev) => [
-        {
-          id: `sup-${Date.now()}`,
-          weakTopic: weakTopic.trim(),
-          slotDate: slotDate || 'Bugun',
-          slotTime,
-          roomNumber: BRANCH_OPTIONS.find((b) => b.value === branch)?.label || 'Asosiy filial',
-          supportTeacherName:
-            teachers.find((t) => t.id === supportTeacherId)?.name || 'Support ustoz',
-          status: 'scheduled',
-        },
-        ...prev,
-      ]);
-      setWeakTopic('');
-      toast.success('Support darsiga yozildingiz');
+    } catch (err) {
+      toast.error(err?.message || "Support darsiga yozilib bo'lmadi.");
     } finally {
       setBooking(false);
     }
@@ -92,14 +77,14 @@ export default function StudentSupportScreen() {
     setCancellingId(slotId);
     try {
       await studentApi.cancelSupport(slotId);
-    } catch {
-      // Optimistic cancel update
-    } finally {
       setSlots((prev) =>
         prev.map((item) => (item.id === slotId ? { ...item, status: 'cancelled' } : item))
       );
+      toast.info('Support yozuvi bekor qilindi', { force: true });
+    } catch (err) {
+      toast.error(err?.message || "Support yozuvini bekor qilib bo'lmadi.");
+    } finally {
       setCancellingId(null);
-      toast.info('Support yozuvi bekor qilindi');
     }
   };
 
