@@ -49,23 +49,33 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
   const [blitzLeft, setBlitzLeft] = useState(8);
   const recognitionRef = useRef(null);
 
+  const parsedUnitNumber = (() => {
+    const m = String(unitKey || '').match(/(\d+)/);
+    return m ? Math.max(1, Number(m[1]) || 1) : 1;
+  })();
+
   useEffect(() => {
     let active = true;
     studentApi
-      .getVocabSession({ unitKey, mode })
+      .getVocabSession({ unitNumber: parsedUnitNumber, unitKey, mode })
       .then((res) => {
         if (!active) return;
-        if (Array.isArray(res?.words) && res.words.length) {
-          setWords(res.words);
+        const list = Array.isArray(res?.cards)
+          ? res.cards
+          : Array.isArray(res?.words)
+            ? res.words
+            : [];
+        if (list.length > 0) {
+          setWords(list);
         }
       })
       .catch(() => {
-        // Use deterministic demo vocab words
+        // Keep current deck on transient network failure
       });
     return () => {
       active = false;
     };
-  }, [unitKey, mode]);
+  }, [unitKey, parsedUnitNumber, mode]);
 
   const current = words[idx % words.length];
   const srsMeta = getSrsBoxMeta(current?.srsBox || 0);
@@ -99,10 +109,18 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
       nextLabel: nextState.labelUz,
       note,
     });
+    const apiMode =
+      mode === 'mic' ? 'speak_recall' : mode === 'context' ? 'context' : 'audio_type';
     studentApi
       .verifyVocab({
         wordId: current.id,
-        mode,
+        word: current.word,
+        expectedWord: current.word,
+        translationUz: current.translationUz || current.uz || '',
+        studentInput: typed.trim() || (isCorrect ? current.word : ''),
+        answer: typed.trim() || (isCorrect ? current.word : ''),
+        unitNumber: Number(current.unitNumber) || parsedUnitNumber,
+        mode: apiMode,
         isCorrect,
         nextBox: nextState.box,
       })

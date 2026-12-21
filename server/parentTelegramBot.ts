@@ -528,13 +528,21 @@ export async function processParentTelegramUpdate(params: {
       : msg.document;
     const fileId = strVal(fileObj?.file_id);
     const savedFile = fileId ? await downloadTelegramFile(botToken, fileId, msg.document ? '.pdf' : '.jpg') : null;
+    if (!savedFile?.localUrl) {
+      await sendMenuMessage(
+        botToken,
+        chatId,
+        "⚠️ Chek faylini yuklab bo'lmadi. Iltimos, rasm yoki PDF faylini qaytadan yuboring."
+      );
+      return true;
+    }
     const child = sess.active_student_id ? await loadChildFullContext(sess.active_student_id) : null;
     const months = Math.max(1, Number(sess.state_data?.monthsCovered || 1));
     const expectedAmount = child?.group?.monthlyPrice ? child.group.monthlyPrice * months : child?.debtSom || 0;
     const billingMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
 
     const receiptId = crypto.randomUUID();
-    await sbRest(
+    const receiptIns = await sbRest(
       'POST',
       'payment_receipt_submissions',
       {
@@ -549,14 +557,22 @@ export async function processParentTelegramUpdate(params: {
         billing_month: billingMonth,
         months_covered: months,
         is_prepayment: months > 1,
-        receipt_url: savedFile?.localUrl || '',
-        receipt_storage_path: savedFile?.storagePath || '',
+        receipt_url: savedFile.localUrl,
+        receipt_storage_path: savedFile.storagePath || '',
         telegram_file_id: fileId,
         note: text || `${months} oylik to'lov cheki`,
         status: 'pending',
       },
       'return=minimal'
     );
+    if (!receiptIns.ok) {
+      await sendMenuMessage(
+        botToken,
+        chatId,
+        "⚠️ Chekni bazaga saqlashda xatolik yuz berdi. Iltimos, bir ozdan so'ng qayta urinib ko'ring."
+      );
+      return true;
+    }
 
     sess.state = 'idle';
     sess.state_data = {};
@@ -597,11 +613,24 @@ export async function processParentTelegramUpdate(params: {
     return true;
   }
 
-  // Handle shared contact or phone input for linking / adding child
+  // Handle shared VERIFIED contact for account linking (reject plain-text phone takeover!)
   const rawContactPhone = strVal(msg.contact?.phone_number);
-  const looksLikePhone = rawContactPhone || (/^\+?[\d\s\-()]{7,18}$/.test(text) && digitsOnly(text).length >= 7);
-  if (looksLikePhone && (sess.state === 'idle' || sess.state === 'add_child_phone' || !sess.linked_phone)) {
-    const phone = rawContactPhone || text;
+  const contactOwnerMatches =
+    Boolean(rawContactPhone) &&
+    Number(msg.contact?.user_id || 0) > 0 &&
+    Number(msg.contact?.user_id) === Number(msg.from?.id);
+  const looksLikePhoneText = !rawContactPhone && (/^\+?[\d\s\-()]{7,18}$/.test(text) && digitsOnly(text).length >= 7);
+  if (looksLikePhoneText && (sess.state === 'idle' || sess.state === 'add_child_phone' || !sess.linked_phone)) {
+    await sendMenuMessage(
+      botToken,
+      chatId,
+      "🔒 Xavfsizlik uchun telefon raqamni qo'lda yozmang — pastdagi «Telefon raqamni yuborish» tugmasini bosing (yoki Receptionga murojaat qiling).",
+      PHONE_REQUEST_KEYBOARD
+    );
+    return true;
+  }
+  if (contactOwnerMatches && (sess.state === 'idle' || sess.state === 'add_child_phone' || !sess.linked_phone)) {
+    const phone = rawContactPhone;
     const matches = await findStudentsByPhone(phone);
     if (matches.length > 0) {
       const mergedIds = Array.from(new Set([...(sess.linked_student_ids || []), ...matches.map((m) => m.userId)]));

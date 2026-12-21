@@ -262,7 +262,7 @@ export default function ReceptionLayout() {
   };
 
   const isChatRoute = location.pathname === '/reception/messages';
-  const isDirectorRole = ['director', 'owner', 'super_admin'].includes(
+  const isDirectorRole = ['director', 'admin', 'owner', 'super_admin'].includes(
     String(user?.dbRole || user?.role || '').toLowerCase()
   );
   const roleLabel = isDirectorRole ? 'Direktor' : formatRoleLabelUz(user?.dbRole, user?.role);

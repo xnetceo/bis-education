@@ -444,7 +444,7 @@ export default function StudentBattleScreen() {
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
               type="button"
-              onClick={() => handleStartRoom(room.mode === 'ai' ? 'ai' : 'ai')}
+              onClick={() => handleStartRoom(room.mode || 'ai')}
               className="h-11 px-5 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] border-b-4 border-[#1E40AF] active:translate-y-[2px] active:border-b-2 text-white text-sm font-bold inline-flex items-center gap-2 transition-all"
             >
               <RefreshCw size={15} strokeWidth={2} />

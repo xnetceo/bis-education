@@ -89,7 +89,7 @@ export default function ReceptionCabinetPage() {
   const [confirmPwdModal, setConfirmPwdModal] = useState(false);
   const [confirmLogoutModal, setConfirmLogoutModal] = useState(false);
 
-  const isDirectorRole = ['director', 'owner', 'super_admin'].includes(
+  const isDirectorRole = ['director', 'admin', 'owner', 'super_admin'].includes(
     String(user?.dbRole || user?.role || '').toLowerCase()
   );
 

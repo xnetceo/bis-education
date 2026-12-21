@@ -94,21 +94,23 @@ export default function StudentReferralScreen() {
 
           <div className="flex flex-col sm:flex-row gap-2">
             <div className={`flex-1 h-11 px-3.5 rounded-xl border flex items-center text-sm font-mono truncate ${softBg}`}>
-              {data.inviteUrl}
+              {data.inviteUrl || 'Taklif havolasi tayyorlanmoqda...'}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
+                disabled={!data.inviteUrl}
                 onClick={handleCopy}
-                className="h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="h-11 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45"
               >
                 <Copy size={14} />
                 <span>Nusxalash</span>
               </button>
               <button
                 type="button"
+                disabled={!data.inviteUrl}
                 onClick={handleShare}
-                className={`h-11 px-4 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${softBg}`}
+                className={`h-11 px-4 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-45 ${softBg}`}
               >
                 <Share2 size={14} />
                 <span>Ulashish</span>

@@ -20,6 +20,7 @@ import {
 } from '../../services/nvidiaAiService';
 import { normalizeAssignment, shuffleQuestionsForStudent } from './homeworkUtils';
 import { getExerciseTypeBadge, stripLeadingOptionPrefix } from './exerciseRenderUtils';
+import Select from '../../shared/components/ui/Select';
 
 const TIERS = [
   { id: 'standard', label: 'Standart', hint: 'Asosiy mustahkamlash' },
@@ -367,18 +368,14 @@ export default function FrozenUnitBankPanel({
               >
                 Darslik
               </label>
-              <select
+              <Select
                 id="frozen-bank-book"
                 value={selectedBookId}
-                onChange={(e) => setSelectedBookId(e.target.value)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13px] font-semibold text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-              >
-                {books.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.title}
-                  </option>
-                ))}
-              </select>
+                onChange={setSelectedBookId}
+                options={books.map((b) => ({ value: b.id, label: b.title }))}
+                placeholder="Darslik tanlang"
+                fullWidth
+              />
             </div>
 
             <div>
@@ -388,13 +385,11 @@ export default function FrozenUnitBankPanel({
               >
                 Unit ({kits.length || activeBook?.totalUnits || 1} ta)
               </label>
-              <select
+              <Select
                 id="frozen-bank-unit"
-                value={selectedUnit}
-                onChange={(e) => setSelectedUnit(Number(e.target.value) || 1)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13px] font-semibold text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-              >
-                {(kits.length > 0
+                value={String(selectedUnit)}
+                onChange={(v) => setSelectedUnit(Number(v) || 1)}
+                options={(kits.length > 0
                   ? kits
                   : Array.from({ length: Math.max(1, Number(activeBook?.totalUnits) || 1) }, (_, i) => ({
                       unit_number: i + 1,
@@ -405,16 +400,13 @@ export default function FrozenUnitBankPanel({
                   const titleClean = String(k.unit_title || '')
                     .replace(new RegExp(`^unit\\s*${n}\\s*[:—–-]?\\s*`, 'i'), '')
                     .trim();
-                  return (
-                    <option key={n} value={n}>
-                      Unit {n}
-                      {titleClean && titleClean.toLowerCase() !== `unit ${n}`
-                        ? `: ${titleClean}`
-                        : ''}
-                    </option>
-                  );
+                  return {
+                    value: String(n),
+                    label: `Unit ${n}${titleClean && titleClean.toLowerCase() !== `unit ${n}` ? `: ${titleClean}` : ''}`,
+                  };
                 })}
-              </select>
+                fullWidth
+              />
             </div>
 
             <div>
@@ -471,19 +463,16 @@ export default function FrozenUnitBankPanel({
                   </label>
 
                   {shufflePerStudent && groupStudents.length > 0 && (
-                    <select
-                      aria-label="O'quvchi variantini ko'rish"
+                    <Select
+                      ariaLabel="O'quvchi variantini ko'rish"
                       value={previewStudentId}
-                      onChange={(e) => setPreviewStudentId(e.target.value)}
-                      className="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-2.5 text-[12px] font-semibold text-slate-700 dark:text-slate-200 outline-none"
-                    >
-                      <option value="">Asl tartib ({questions.length} savol)</option>
-                      {groupStudents.slice(0, 15).map((st) => (
-                        <option key={st.id} value={st.id}>
-                          Variant: {st.name}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setPreviewStudentId}
+                      size="sm"
+                      options={[
+                        { value: '', label: `Asl tartib (${questions.length} savol)` },
+                        ...groupStudents.slice(0, 15).map((st) => ({ value: st.id, label: `Variant: ${st.name}` })),
+                      ]}
+                    />
                   )}
                 </div>
 

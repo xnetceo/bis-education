@@ -31,6 +31,7 @@ import {
   buildDefaultAnswerKey,
 } from './libraryUtils';
 import { compressImageToWebP } from './lessonUploadUtils';
+import Select from '../../shared/components/ui/Select';
 
 const LEVELS_ORDER = [
   'Beginner',
@@ -761,7 +762,7 @@ export default function LibraryUploadModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1400] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[3px]"
+      className="fixed inset-0 z-[1400] flex items-center justify-center bg-slate-950/68 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) requestClose();
       }}
@@ -943,32 +944,24 @@ export default function LibraryUploadModal({
 
             <div>
               <label className={LABEL_CLS}>Daraja</label>
-              <select
+              <Select
                 value={currentDraft.level}
-                onChange={(e) => updateDraft(activeKind, { level: e.target.value })}
-                className={INPUT_CLS}
-              >
-                {LEVELS_ORDER.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {LEVEL_TITLES[lvl]}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => updateDraft(activeKind, { level: v })}
+                options={LEVELS_ORDER.map((lvl) => ({ value: lvl, label: LEVEL_TITLES[lvl] }))}
+                ariaLabel="Daraja"
+                fullWidth
+              />
             </div>
 
             <div>
               <label className={LABEL_CLS}>Fan</label>
-              <select
+              <Select
                 value={currentDraft.subject}
-                onChange={(e) => updateDraft(activeKind, { subject: e.target.value })}
-                className={INPUT_CLS}
-              >
-                {SUBJECT_OPTIONS.map((subj) => (
-                  <option key={subj} value={subj}>
-                    {subj}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => updateDraft(activeKind, { subject: v })}
+                options={SUBJECT_OPTIONS.map((subj) => ({ value: subj, label: subj }))}
+                ariaLabel="Fan"
+                fullWidth
+              />
             </div>
           </div>
 

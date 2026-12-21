@@ -148,15 +148,24 @@ export function computePaymentReminder(params: {
   const diffDays = Math.ceil((dueDate.getTime() - now.getTime()) / (24 * 60 * 60 * 1000));
   const earlyBonusEligible = diffDays >= 0 && diffDays <= 10;
 
+  const amountUzs = Math.max(0, numVal(params.monthlyPriceSom, 0));
+  const dueDateIso = dueDate.toISOString().slice(0, 10);
+  const daysUntilDue = Math.max(0, diffDays);
+  const earlyBonusCoins = earlyBonusEligible ? 100 : 0;
+
   return {
-    monthlyPriceSom: Math.max(0, numVal(params.monthlyPriceSom, 0)),
-    dueDateIso: dueDate.toISOString().slice(0, 10),
-    daysUntilDue: Math.max(0, diffDays),
+    monthlyPriceSom: amountUzs,
+    amountUzs,
+    dueDateIso,
+    dueDateLabel: dueDateIso,
+    daysUntilDue,
+    daysUntilPayment: daysUntilDue,
     earlyBonusEligible,
-    earlyBonusCoins: earlyBonusEligible ? 100 : 0,
+    earlyBonusCoins,
+    bonusCoins: earlyBonusCoins,
     messageUz: earlyBonusEligible
-      ? `To'lov muddatigacha ${Math.max(0, diffDays)} kun qoldi. Muddatidan oldin to'lab +100 bonus coin oling!`
-      : `Keyingi oylik to'lov sanasi: ${dueDate.toISOString().slice(0, 10)}.`,
+      ? `To'lov muddatigacha ${daysUntilDue} kun qoldi. Muddatidan oldin to'lab +100 bonus coin oling!`
+      : `Keyingi oylik to'lov sanasi: ${dueDateIso}.`,
   };
 }
 
@@ -271,44 +280,84 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
 
       const activeStories = stories
         .filter((s) => !s.expires_at || Date.parse(strVal(s.expires_at)) > Date.now())
-        .map((s) => ({
-          id: strVal(s.id),
-          title: strVal(s.title),
-          caption: strVal(s.caption),
-          mediaUrl: strVal(s.media_url),
-          mediaType: strVal(s.media_type || 'image'),
-          ctaUrl: strVal(s.cta_url),
-          branchName: strVal(s.branch_name),
-          createdAt: strVal(s.created_at),
-        }));
+        .map((s) => {
+          const ctaUrl = strVal(s.cta_url);
+          return {
+            id: strVal(s.id),
+            title: strVal(s.title),
+            badge: strVal(s.branch_name || 'Yangilik'),
+            headline: strVal(s.title),
+            description: strVal(s.caption),
+            caption: strVal(s.caption),
+            mediaUrl: strVal(s.media_url),
+            mediaType: strVal(s.media_type || 'image'),
+            ctaUrl,
+            ctaAction: ctaUrl ? (ctaUrl.startsWith('/') ? `route:${ctaUrl}` : ctaUrl) : '',
+            ctaLabel: ctaUrl ? "Ko'rish" : 'Yopish',
+            branchName: strVal(s.branch_name),
+            createdAt: strVal(s.created_at),
+          };
+        });
 
       const formattedEvents = events.map((e) => {
         const regStatus = regByEvent.get(strVal(e.id)) || '';
+        const isReg = regStatus === 'registered' || regStatus === 'attended';
+        const cap = numVal(e.capacity, 50);
+        const startsAt = strVal(e.starts_at);
+        const dateLabel = startsAt
+          ? new Date(startsAt).toLocaleString('uz-UZ', {
+              day: '2-digit',
+              month: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'Tez kunda';
         return {
           id: strVal(e.id),
           title: strVal(e.title),
           description: strVal(e.description),
           eventType: strVal(e.event_type || 'speaking_club'),
+          category: strVal(e.event_type || 'speaking_club').replace(/_/g, ' '),
           location: strVal(e.location),
-          startsAt: strVal(e.starts_at),
+          startsAt,
+          dateLabel,
           endsAt: strVal(e.ends_at),
-          capacity: numVal(e.capacity, 50),
+          capacity: cap,
+          seatsLeft: cap,
           coverUrl: strVal(e.cover_url),
-          isRegistered: regStatus === 'registered' || regStatus === 'attended',
+          isRegistered: isReg,
+          rsvped: isReg,
           registrationStatus: regStatus || null,
         };
       });
 
       const currentUnitRow =
         unitProgress.find((u) => strVal(u.status) === 'current') || unitProgress[0] || null;
+      const curUnitNum = numVal(currentUnitRow?.unit_number, 1);
+      const curPct = numVal(currentUnitRow?.progress_pct, 0);
       const currentUnit = currentUnitRow
         ? {
             bookId: strVal(currentUnitRow.book_id),
-            unitNumber: numVal(currentUnitRow.unit_number, 1),
-            progressPct: numVal(currentUnitRow.progress_pct, 0),
+            unitNumber: curUnitNum,
+            unitKey: `${strVal(currentUnitRow.book_id || 'unit')}:${curUnitNum}`,
+            title: `Unit ${curUnitNum}`,
+            bookTitle: strVal(activeGroup?.group?.name || activeGroup?.level || 'Kurs'),
+            completedSteps: Math.round((curPct / 100) * 5),
+            totalSteps: 5,
+            progressPct: curPct,
             status: strVal(currentUnitRow.status || 'current'),
           }
-        : { bookId: null, unitNumber: 1, progressPct: 0, status: 'current' };
+        : {
+            bookId: null,
+            unitNumber: 1,
+            unitKey: '1',
+            title: 'Unit 1',
+            bookTitle: strVal(activeGroup?.group?.name || activeGroup?.level || 'Kurs'),
+            completedSteps: 0,
+            totalSteps: 5,
+            progressPct: 0,
+            status: 'current',
+          };
 
       const paymentReminder = computePaymentReminder({
         monthlyPriceSom: activeGroup?.monthlyPriceSom || 0,
@@ -949,8 +998,8 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
       const activeGroup =
         core.enrolledGroups.find((g) => g.id === strVal(body.groupId)) || core.enrolledGroups[0] || null;
 
-      const amountSom = Math.max(0, Math.round(Number(body.amountSom ?? activeGroup?.monthlyPriceSom ?? 0)));
-      const method = strVal(body.method || 'click').slice(0, 40);
+      const amountSom = Math.max(0, Math.round(Number(body.amountSom ?? body.amountUzs ?? activeGroup?.monthlyPriceSom ?? 0)));
+      const method = strVal(body.method || body.provider || 'click').slice(0, 40);
       const note = strVal(body.note).slice(0, 400);
 
       if (amountSom <= 0) {

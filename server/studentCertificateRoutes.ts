@@ -162,7 +162,7 @@ export function computeLevelCertificateRoadmap(params: {
     }
 
     if (lvl.order === currentOrder) {
-      const pct = Math.max(12, Math.min(100, Math.round(Number(params.currentUnitProgressPct) || 58)));
+      const pct = Math.max(0, Math.min(100, Math.round(Number(params.currentUnitProgressPct) || 0)));
       return {
         ...lvl,
         status: pct >= 100 ? 'eligible' : 'in_progress',
@@ -265,8 +265,8 @@ export function registerStudentCertificateRoutes(
       const core = await loadStudentCoreContext(ctx.studentId);
       const primaryGroup = core.enrolledGroups[0] || null;
       const studentName = firstNonEmpty(core.user?.full_name, ctx.actor?.name, "O'quvchi");
-      const teacherName = firstNonEmpty(body.teacherName, primaryGroup?.mainTeacherName, 'Blue Academic Board');
-      const scorePct = Math.min(100, Math.max(70, Math.round(numVal(body.scorePct, 96))));
+      const teacherName = firstNonEmpty(primaryGroup?.mainTeacherName, 'Blue Academic Board');
+      const currentLevelRaw = firstNonEmpty(primaryGroup?.level, 'Beginner');
 
       // Check if already issued
       const existing = await sbOptionalGet(
@@ -281,7 +281,7 @@ export function registerStudentCertificateRoutes(
             studentId: ctx.studentId,
             studentName,
             levelName: row.level_name,
-            scorePct: numVal(row.score_pct, scorePct),
+            scorePct: numVal(row.score_pct, 0),
             certificateCode: strVal(row.certificate_code),
             teacherName: firstNonEmpty(row.teacher_name, teacherName),
             centerName: firstNonEmpty(row.center_name, 'Blue'),
@@ -289,6 +289,43 @@ export function registerStudentCertificateRoutes(
           },
         });
       }
+
+      // Enforce real server-side eligibility & compute score strictly from DB progress (NEVER trust client scorePct!)
+      const unitRows = await sbOptionalGet(
+        `student_unit_progress?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=progress_pct,status`
+      );
+      const currentUnitProgressPct =
+        unitRows.length > 0
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round(
+                  unitRows.reduce(
+                    (acc, r) =>
+                      acc + numVal(r.progress_pct, strVal(r.status) === 'completed' ? 100 : 0),
+                    0
+                  ) / unitRows.length
+                )
+              )
+            )
+          : 0;
+      const roadmap = computeLevelCertificateRoadmap({
+        studentId: ctx.studentId,
+        studentName,
+        currentLevelRaw,
+        currentUnitProgressPct,
+        teacherName,
+        existingCerts: [],
+      });
+      const targetLvl = roadmap.find((l) => l.levelName === levelName);
+      if (!targetLvl || targetLvl.status !== 'eligible') {
+        return res.status(403).json({
+          ok: false,
+          error: `${levelName} sertifikati uchun bu daraja hali 100% yakunlanmagan (joriy: ${targetLvl?.progressPct ?? 0}%).`,
+        });
+      }
+      const scorePct = Math.max(70, Math.min(100, targetLvl.progressPct || currentUnitProgressPct || 100));
 
       const code = generateCertificateCode(2026);
       const nowIso = new Date().toISOString();

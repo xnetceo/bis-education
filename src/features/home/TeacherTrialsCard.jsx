@@ -4,7 +4,7 @@ import { useToast } from '../../shared/hooks/useToast';
 import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 export default function TeacherTrialsCard() {
-  const toast = useToast();
+  const { toast } = useToast();
   const [items, setItems] = useState([]);
   const [busyId, setBusyId] = useState('');
 

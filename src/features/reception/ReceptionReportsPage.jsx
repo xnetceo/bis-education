@@ -32,7 +32,7 @@ const METHOD_LABELS = {
 };
 
 export default function ReceptionReportsPage() {
-  const toast = useToast();
+  const { toast } = useToast();
   const [month, setMonth] = useState(currentMonthIso);
   const [monthsWindow, setMonthsWindow] = useState(6);
   const [loading, setLoading] = useState(true);
@@ -71,7 +71,12 @@ export default function ReceptionReportsPage() {
       g.collectedUzs,
       g.debtUzs,
     ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const esc = (v) => {
+      const raw = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -95,9 +100,6 @@ export default function ReceptionReportsPage() {
       {/* Header Controls */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            Oylik hisobotlar va Tushumlar
-          </h1>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
             Real PostgreSQL to&apos;lovlari, xarajatlar, lid konversiyasi va guruh kesimi
           </p>

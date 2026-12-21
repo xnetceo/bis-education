@@ -17,6 +17,7 @@ import {
   normalizeEditableUnitPageRanges,
 } from './lessonUploadUtils';
 import { fetchTeacherReusableBooks } from '../../services/nvidiaAiService';
+import Select from '../../shared/components/ui/Select';
 
 const PACING_MODE_OPTIONS = [
   { id: 'balanced', label: 'Muvozanatli (avto — 1 dars = 1 mavzu)' },
@@ -352,7 +353,7 @@ export default function GroupScheduleAndBooksModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Dars jadvali va kitoblar — ${activeGroup?.name || ''}`}
-      className="fixed inset-0 z-[9600] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[4px]"
+      className="fixed inset-0 z-[9600] flex items-center justify-center bg-slate-950/72 p-4"
       onClick={onClose}
     >
       <div
@@ -461,31 +462,32 @@ export default function GroupScheduleAndBooksModal({
                     <span>Oldin yuklangan kitobdan biriktirish</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px_auto] gap-2">
-                    <select
-                      data-testid="select-reusable-book"
+                    <Select
                       value={reuseBookId}
-                      onChange={(e) => setReuseBookId(e.target.value)}
-                      className="h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2.5 text-[12.5px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
-                    >
-                      <option value="">Kitobni tanlang...</option>
-                      {reusableBooks.map((rb) => (
-                        <option key={rb.id} value={rb.id}>
-                          {rb.title} ({Number(rb.total_units) || 1} Unit)
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={reuseStartUnit}
-                      onChange={(e) => setReuseStartUnit(Number(e.target.value) || 1)}
-                      aria-label="Boshlang'ich Unit"
-                      className="h-9 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2 text-[12px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500"
-                    >
-                      {Array.from({ length: 24 }, (_, idx) => idx + 1).map((u) => (
-                        <option key={u} value={u}>
-                          Unit {u} dan
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setReuseBookId}
+                      options={[
+                        { value: '', label: 'Kitobni tanlang...' },
+                        ...reusableBooks.map((rb) => ({
+                          value: rb.id,
+                          label: `${rb.title} (${Number(rb.total_units) || 1} Unit)`,
+                        })),
+                      ]}
+                      placeholder="Kitobni tanlang..."
+                      ariaLabel="Kitobni tanlang"
+                      fullWidth
+                      size="sm"
+                    />
+                    <Select
+                      value={String(reuseStartUnit)}
+                      onChange={(v) => setReuseStartUnit(Number(v) || 1)}
+                      options={Array.from({ length: 24 }, (_, idx) => idx + 1).map((u) => ({
+                        value: String(u),
+                        label: `Unit ${u} dan`,
+                      }))}
+                      ariaLabel="Boshlang'ich Unit"
+                      fullWidth
+                      size="sm"
+                    />
                     <button
                       type="button"
                       data-testid="btn-attach-reusable-book"
@@ -546,17 +548,13 @@ export default function GroupScheduleAndBooksModal({
                         placeholder="Kitob nomi (masalan: Laser A2+)"
                         className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 placeholder:text-slate-400 outline-none focus:border-indigo-500 transition"
                       />
-                      <select
+                      <Select
                         value={row.bookType}
-                        onChange={(e) => handleRowFieldChange(row.id, 'bookType', e.target.value)}
-                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition cursor-pointer"
-                      >
-                        {BOOK_TYPES.map((bt) => (
-                          <option key={bt.id} value={bt.id}>
-                            {bt.label}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(v) => handleRowFieldChange(row.id, 'bookType', v)}
+                        options={BOOK_TYPES.map((bt) => ({ value: bt.id, label: bt.label }))}
+                        ariaLabel="Kitob turi"
+                        fullWidth
+                      />
                     </div>
 
                     <div className="flex items-center justify-between gap-3 pt-0.5">
@@ -566,21 +564,16 @@ export default function GroupScheduleAndBooksModal({
                       >
                         Bu kitobni qaysi Unitdan boshlaysiz?
                       </label>
-                      <select
+                      <Select
                         id={`starting-unit-${row.id}`}
-                        data-testid={`book-starting-unit-${idx}`}
-                        value={row.startingUnit || 1}
-                        onChange={(e) =>
-                          handleRowFieldChange(row.id, 'startingUnit', Number(e.target.value) || 1)
-                        }
-                        className="h-8 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-2.5 text-[12.5px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 cursor-pointer"
-                      >
-                        {Array.from({ length: 30 }, (_, n) => n + 1).map((u) => (
-                          <option key={u} value={u}>
-                            Unit {u} {u === 1 ? '(Boshidan)' : ''}
-                          </option>
-                        ))}
-                      </select>
+                        value={String(row.startingUnit || 1)}
+                        onChange={(v) => handleRowFieldChange(row.id, 'startingUnit', Number(v) || 1)}
+                        options={Array.from({ length: 30 }, (_, n) => n + 1).map((u) => ({
+                          value: String(u),
+                          label: `Unit ${u}${u === 1 ? ' (Boshidan)' : ''}`,
+                        }))}
+                        size="sm"
+                      />
                     </div>
                   </div>
                 ))}
@@ -630,52 +623,42 @@ export default function GroupScheduleAndBooksModal({
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Daraja (Level)
                   </label>
-                  <select
+                  <Select
                     value={level}
-                    onChange={(e) => setLevel(e.target.value)}
-                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
-                  >
-                    {LEVEL_OPTIONS.map((lvl) => (
-                      <option key={lvl} value={lvl}>
-                        {lvl}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setLevel}
+                    options={LEVEL_OPTIONS.map((lvl) => ({ value: lvl, label: lvl }))}
+                    ariaLabel="Daraja"
+                    fullWidth
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Dars kunlari
                   </label>
-                  <select
+                  <Select
                     value={sched}
-                    onChange={(e) => setSched(e.target.value)}
-                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
-                  >
-                    {SCHED_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSched}
+                    options={SCHED_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
+                    ariaLabel="Dars kunlari"
+                    fullWidth
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Joriy Unit (Bugungi dars)
                   </label>
-                  <select
-                    data-testid="modal-current-unit-select"
-                    value={selectedUnitNum}
-                    onChange={(e) => setSelectedUnitNum(Number(e.target.value) || 1)}
-                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
-                  >
-                    {Array.from({ length: maxSelectableUnits }, (_, idx) => idx + 1).map((uNum) => (
-                      <option key={uNum} value={uNum}>
-                        Unit {uNum}
-                      </option>
-                    ))}
-                  </select>
+                  <Select
+                    value={String(selectedUnitNum)}
+                    onChange={(v) => setSelectedUnitNum(Number(v) || 1)}
+                    options={Array.from({ length: maxSelectableUnits }, (_, idx) => idx + 1).map((uNum) => ({
+                      value: String(uNum),
+                      label: `Unit ${uNum}`,
+                    }))}
+                    ariaLabel="Joriy Unit"
+                    fullWidth
+                  />
                 </div>
 
                 <div>
@@ -716,18 +699,13 @@ export default function GroupScheduleAndBooksModal({
                   <label className="block text-[12px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
                     Mavzu taqsimoti (guruh tempi)
                   </label>
-                  <select
-                    data-testid="modal-pacing-mode-select"
+                  <Select
                     value={pacingMode}
-                    onChange={(e) => setPacingMode(e.target.value)}
-                    className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
-                  >
-                    {PACING_MODE_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setPacingMode}
+                    options={PACING_MODE_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
+                    ariaLabel="Mavzu taqsimoti"
+                    fullWidth
+                  />
                 </div>
               </div>
 
@@ -776,20 +754,16 @@ export default function GroupScheduleAndBooksModal({
                       <label className="block text-[11.5px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                         Kitob
                       </label>
-                      <select
+                      <Select
                         value={selectedBookIdForUnits}
-                        onChange={(e) => setSelectedBookIdForUnits(e.target.value)}
-                        className="w-full h-10 rounded-lg border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0D111C] px-3 py-0 text-[13px] font-semibold text-slate-900 dark:text-slate-100 outline-none focus:border-indigo-500 transition"
-                      >
-                        {groupBooks.map((b) => {
+                        onChange={setSelectedBookIdForUnits}
+                        options={groupBooks.map((b) => {
                           const meta = getBookTypeMeta(b.bookType || b.book_type);
-                          return (
-                            <option key={b.id} value={b.id}>
-                              {b.title} ({meta.shortLabel})
-                            </option>
-                          );
+                          return { value: b.id, label: `${b.title} (${meta.shortLabel})` };
                         })}
-                      </select>
+                        ariaLabel="Kitob"
+                        fullWidth
+                      />
                     </div>
 
                     <div>

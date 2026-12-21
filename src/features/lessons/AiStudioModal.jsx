@@ -32,6 +32,7 @@ import {
   getExerciseTypeBadge,
   stripLeadingOptionPrefix,
 } from '../homework/exerciseRenderUtils';
+import Select from '../../shared/components/ui/Select';
 
 const STUDIO_MODES = [
   {
@@ -443,7 +444,7 @@ export default function AiStudioModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 sm:p-4"
+      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/68 p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={isLessonPlanOnly ? 'Sinf dars rejasi' : 'Test, Uyga vazifa va Dictation studiyasi'}
@@ -556,20 +557,14 @@ export default function AiStudioModal({
                 <label className="block text-[12.5px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                   Qaysi kitobdan
                 </label>
-                <select
+                <Select
                   value={selectedBook?.id || ''}
-                  onChange={(e) => setSelectedBookId(e.target.value)}
-                  className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                >
-                  {availableBooks.length === 0 && (
-                    <option value="">Kitob topilmadi</option>
-                  )}
-                  {availableBooks.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.title}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedBookId}
+                  options={availableBooks.map((b) => ({ value: b.id, label: b.title }))}
+                  placeholder="Kitob topilmadi"
+                  ariaLabel="Qaysi kitobdan"
+                  fullWidth
+                />
               </div>
 
               {/* Scope switcher + Unit or Page Range */}
@@ -605,18 +600,16 @@ export default function AiStudioModal({
                 </div>
 
                 {scopeMode === 'unit' ? (
-                  <select
-                    value={selectedUnit}
-                    onChange={(e) => setSelectedUnit(Number(e.target.value) || 1)}
-                    className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1117] px-3 text-[13.5px] text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-                  >
-                    {Array.from({ length: totalUnits }).map((_, i) => (
-                      <option key={i + 1} value={i + 1}>
-                        Unit {i + 1}
-                        {selectedBook?.unitTitles?.[i] ? `: ${selectedBook.unitTitles[i]}` : ''}
-                      </option>
-                    ))}
-                  </select>
+                  <Select
+                    value={String(selectedUnit)}
+                    onChange={(v) => setSelectedUnit(Number(v) || 1)}
+                    options={Array.from({ length: totalUnits }).map((_, i) => ({
+                      value: String(i + 1),
+                      label: `Unit ${i + 1}${selectedBook?.unitTitles?.[i] ? `: ${selectedBook.unitTitles[i]}` : ''}`,
+                    }))}
+                    ariaLabel="Unit tanlash"
+                    fullWidth
+                  />
                 ) : (
                   <div className="grid grid-cols-2 gap-2">
                     <div className="relative">

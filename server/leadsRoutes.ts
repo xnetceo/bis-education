@@ -551,11 +551,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         ? req.body
         : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}), 'utf8');
       const appSecret = strVal(process.env.META_APP_SECRET);
-      if (appSecret) {
-        const sigHeader = strVal(req.headers['x-hub-signature-256']);
-        if (!verifyMetaSignature(rawBuf, sigHeader, appSecret)) {
-          return res.status(403).json({ ok: false, error: 'Invalid Meta signature' });
-        }
+      if (!appSecret) {
+        return res.status(503).json({ ok: false, error: 'META_APP_SECRET not configured' });
+      }
+      const sigHeader = strVal(req.headers['x-hub-signature-256']);
+      if (!verifyMetaSignature(rawBuf, sigHeader, appSecret)) {
+        return res.status(403).json({ ok: false, error: 'Invalid Meta signature' });
       }
 
       let body: any = {};

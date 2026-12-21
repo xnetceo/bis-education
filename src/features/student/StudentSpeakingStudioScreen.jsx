@@ -535,6 +535,7 @@ export default function StudentSpeakingStudioScreen() {
             audioDataUrl: resp.audioDataUrl || null,
             mistakes,
             nextHintUz: resp.nextHintUz || '',
+            suggestedRepliesEn: Array.isArray(resp.suggestedRepliesEn) ? resp.suggestedRepliesEn : [],
           },
         ]);
 
@@ -754,15 +755,31 @@ export default function StudentSpeakingStudioScreen() {
     }
   };
 
+  const switchSessionMode = (nextMode) => {
+    stopAllMedia();
+    setSessionMode(nextMode);
+    if (nextMode === 'call' && autoVadRef.current) {
+      setTimeout(() => {
+        if (sessionModeRef.current === 'call') {
+          startRecordingRef.current?.(true);
+        }
+      }, 250);
+    }
+  };
+
   const endSession = () => {
     stopAllMedia();
     const userTurns = messages.filter((m) => m.role === 'user').length;
-    const correctionsCount = messages.reduce((s, m) => s + (m.mistakes?.length || 0), 0);
+    const allCorrections = messages.flatMap((m) =>
+      Array.isArray(m.mistakes) ? m.mistakes : []
+    );
+    const correctionsCount = allCorrections.length;
     if (userTurns > 0) {
       setSessionSummary({
         persona: activePersona,
         userTurns,
         correctionsCount,
+        corrections: allCorrections,
         durationSec: elapsedSec,
       });
       setSessionMode('summary');
@@ -958,7 +975,22 @@ export default function StudentSpeakingStudioScreen() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => startSession(activePersona, 'call')}
+                onClick={() => setShowUzbek((v) => !v)}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                  showUzbek
+                    ? 'bg-[var(--st-blue)]/15 border-[var(--st-blue)]/35 text-[var(--st-blue)]'
+                    : isDark
+                      ? 'border-white/15 text-slate-300'
+                      : 'border-slate-200 text-slate-600'
+                }`}
+                title="O'zbekcha tarjimani ko'rsatish"
+              >
+                <Subtitles size={12} />
+                <span className="hidden sm:inline">Nima dedi?</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchSessionMode('call')}
                 className="h-8 px-2.5 rounded-lg bg-[var(--st-blue)] text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                 title="Jonli ovozli qo'ng'iroqqa o'tish"
               >
@@ -1064,10 +1096,44 @@ export default function StudentSpeakingStudioScreen() {
             <div ref={chatEndRef} />
           </div>
 
+          {/* Dynamic Quick-Reply Chips (Duolingo/Speak scaffold — updates every turn via suggestedRepliesEn) */}
+          {!isRecording && (() => {
+            const lastAi = [...messages].reverse().find((m) => m.role === 'assistant');
+            const dynamicChips =
+              Array.isArray(lastAi?.suggestedRepliesEn) && lastAi.suggestedRepliesEn.length > 0
+                ? lastAi.suggestedRepliesEn
+                : Array.isArray(activePersona?.hints)
+                  ? activePersona.hints
+                  : [];
+            if (dynamicChips.length === 0) return null;
+            return (
+              <div
+                className="px-2.5 sm:px-3 pt-2 flex items-center gap-1.5 overflow-x-auto shrink-0 border-t"
+                style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0' }}
+              >
+                <span className={`text-[10.5px] font-semibold shrink-0 ${muted}`}>Javob namunasi:</span>
+                {dynamicChips.map((hint, hIdx) => (
+                  <button
+                    key={hIdx}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => sendTurn({ text: hint })}
+                    className={`h-7 px-2.5 rounded-full text-[11px] font-medium shrink-0 whitespace-nowrap border cursor-pointer transition-colors disabled:opacity-50 ${
+                      isDark
+                        ? 'bg-white/[0.04] border-white/15 text-slate-200 hover:bg-white/[0.09]'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {hint}
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+
           {/* Telegram-Style Bottom Input / Voice Recorder */}
           <div
-            className="p-2.5 sm:p-3 shrink-0 border-t"
-            style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#E2E8F0' }}
+            className="p-2.5 sm:p-3 shrink-0"
           >
             {isRecording ? (
               <div className="flex items-center gap-2">
@@ -1197,7 +1263,7 @@ export default function StudentSpeakingStudioScreen() {
             </div>
             <button
               type="button"
-              onClick={() => startSession(activePersona, 'chat')}
+              onClick={() => switchSessionMode('chat')}
               className="h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
               <MessageCircle size={13} />
@@ -1305,7 +1371,7 @@ export default function StudentSpeakingStudioScreen() {
               <button
                 type="button"
                 onClick={() => setAutoVad((v) => !v)}
-                className={`h-11 px-3 rounded-full text-[11px] font-semibold cursor-pointer border ${
+                className={`h-10 px-2.5 sm:px-3 rounded-full text-[10.5px] sm:text-[11px] font-semibold cursor-pointer border whitespace-nowrap shrink-0 ${
                   autoVad ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100' : 'bg-white/10 border-white/20 text-slate-200'
                 }`}
                 title="Gap tugagach avtomatik yuborish"
@@ -1352,6 +1418,24 @@ export default function StudentSpeakingStudioScreen() {
               <div className={`text-[10px] ${muted}`}>Davomiylik</div>
             </div>
           </div>
+          {Array.isArray(sessionSummary.corrections) && sessionSummary.corrections.length > 0 && (
+            <div className={`text-left rounded-xl p-3 border space-y-2 max-h-56 overflow-y-auto ${isDark ? 'bg-amber-500/10 border-amber-500/25' : 'bg-amber-50 border-amber-200'}`}>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                Suhbatdagi tuzatishlar
+              </div>
+              {sessionSummary.corrections.map((mk, i) => (
+                <div key={i} className="text-xs leading-relaxed">
+                  <span className="line-through opacity-70">{mk.wrong}</span>
+                  {' → '}
+                  <strong className="text-emerald-700 dark:text-emerald-300">{mk.correct}</strong>
+                  {mk.explanationUz && (
+                    <div className={`text-[11px] ${muted}`}>{mk.explanationUz}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex gap-2 justify-center pt-1">
             <button
               type="button"

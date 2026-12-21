@@ -257,7 +257,14 @@ function AppRoutes() {
           <Route path="groups" element={<ReceptionGroupsPage />} />
           <Route path="library" element={<ReceptionLibraryPage />} />
           <Route path="finance" element={<ReceptionFinancePage />} />
-          <Route path="reports" element={<ReceptionReportsPage />} />
+          <Route
+            path="reports"
+            element={
+              <ProtectedRoute allowedDbRoles={['director', 'admin', 'super_admin', 'owner']}>
+                <ReceptionReportsPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
           <Route path="cabinet" element={<ReceptionCabinetPage />} />

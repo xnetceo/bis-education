@@ -145,7 +145,7 @@ export default function AdminCatalogR2Modal({ open, isAdmin = false, onClose, on
 
   return (
     <div
-      className="fixed inset-0 z-[1490] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-3 sm:p-5"
+      className="fixed inset-0 z-[1490] flex items-center justify-center bg-slate-950/68 p-3 sm:p-5"
       data-testid="admin-catalog-r2-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget && !uploadingSlug) onClose();

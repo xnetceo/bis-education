@@ -266,6 +266,7 @@ export function getReceptionAiToolDefinitions(): any[] {
               type: 'string',
               enum: [
                 '/reception/dashboard',
+                '/reception/reports',
                 '/reception/schedule',
                 '/reception/leads',
                 '/reception/channels',

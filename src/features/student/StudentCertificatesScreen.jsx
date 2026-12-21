@@ -304,7 +304,7 @@ export default function StudentCertificatesScreen() {
   const handleIssueCertificate = async (levelName) => {
     setIssuingLevel(levelName);
     try {
-      const res = await studentBattleApi.issueCertificate({ levelName, scorePct: 96 });
+      const res = await studentBattleApi.issueCertificate({ levelName });
       if (res?.certificate) {
         setLevels((prev) =>
           prev.map((l) =>

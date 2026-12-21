@@ -33,6 +33,7 @@ import {
   requestTtsAudio,
 } from '../../services/nvidiaAiService';
 import { normalizeGroupBook } from './curriculumPlanner';
+import Select from '../../shared/components/ui/Select';
 import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 
 const LEVEL_GRADIENTS = {
@@ -880,22 +881,14 @@ export default function BookDetailPage() {
               >
                 Qaysi guruh uchun
               </label>
-              <select
+              <Select
                 id="extraHwGroupSelect"
                 value={targetGroupId}
-                onChange={(e) => setTargetGroupId(e.target.value)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] font-medium text-slate-900 dark:text-white outline-none focus:border-indigo-500"
-              >
-                {groupList.length === 0 ? (
-                  <option value="">Guruh topilmadi</option>
-                ) : (
-                  groupList.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} ({g.level || 'Guruh'})
-                    </option>
-                  ))
-                )}
-              </select>
+                onChange={setTargetGroupId}
+                options={groupList.map((g) => ({ value: g.id, label: `${g.name} (${g.level || 'Guruh'})` }))}
+                placeholder="Guruh topilmadi"
+                fullWidth
+              />
             </div>
 
             <div className="md:col-span-4 space-y-1.5">
@@ -935,18 +928,13 @@ export default function BookDetailPage() {
               >
                 Savollar soni
               </label>
-              <select
+              <Select
                 id="extraHwCountSelect"
-                value={questionCount}
-                onChange={(e) => setQuestionCount(Number(e.target.value) || 8)}
-                className="w-full h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D1117] px-3 text-[13.5px] font-semibold text-slate-900 dark:text-white tabular-nums outline-none focus:border-indigo-500"
-              >
-                {[6, 8, 10, 12, 15].map((n) => (
-                  <option key={n} value={n}>
-                    {n} ta savol
-                  </option>
-                ))}
-              </select>
+                value={String(questionCount)}
+                onChange={(v) => setQuestionCount(Number(v) || 8)}
+                options={[6, 8, 10, 12, 15].map((n) => ({ value: String(n), label: `${n} ta savol` }))}
+                fullWidth
+              />
             </div>
           </div>
 

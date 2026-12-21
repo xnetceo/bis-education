@@ -217,7 +217,7 @@ export default function CatalogBookPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/55 backdrop-blur-[2px] p-3 sm:p-5"
+      className="fixed inset-0 z-[1480] flex items-center justify-center bg-slate-950/65 p-3 sm:p-5"
       data-testid="catalog-book-picker-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget && !attachingSlug) onClose();

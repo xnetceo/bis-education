@@ -3839,7 +3839,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           type: 'group_assigned',
           title: `Yangi guruh biriktirildi: ${groupCode}`,
           body: `${payload.level} · ${scheduleLabelUz(scheduleType)} (${payload.lesson_start_time})`,
-          actionUrl: '/app/groups',
+          actionUrl: '/app/students/groups',
         });
       }
 
@@ -4043,7 +4043,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           type: 'group_removed',
           title: `Guruh o'chirildi: ${strVal(grp.group_code)}`,
           body: `${strVal(grp.group_code)} guruhi Reception tomonidan yopildi.`,
-          actionUrl: '/app/groups',
+          actionUrl: '/app/students/groups',
         });
       }
 
@@ -4733,7 +4733,11 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       return res.json({
         ok: result.ok,
         sms: result,
-        message: result.ok ? 'SMS qayta yuborildi.' : result.error || 'SMS qayta yuborilmadi.',
+        message: result.ok
+          ? result.status === 'simulated_queued'
+            ? "SMS navbatga yozildi (gateway kaliti kiritilmagan — simulyatsiya rejimi)."
+            : 'SMS qayta yuborildi.'
+          : result.error || 'SMS qayta yuborilmadi.',
       });
     } catch (err: any) {
       console.error('[POST /api/reception/sms/:id/retry]:', err?.message || err);
@@ -6118,6 +6122,20 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return res.status(400).json({ ok: false, error: "Tanga miqdorini to'g'ri kiriting." });
       }
 
+      // Teachers may only award/adjust coins for students enrolled in their own groups
+      if (actorRole === 'main_teacher' || actorRole === 'support_teacher') {
+        const myUuid = strVal(actor.uuid);
+        const [enrs, myGroups] = await Promise.all([
+          sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&left_at=is.null&select=group_id`),
+          sbOptionalGet(`groups?or=(main_teacher_id.eq.${encodeURIComponent(myUuid)},support_teacher_id.eq.${encodeURIComponent(myUuid)},third_teacher_id.eq.${encodeURIComponent(myUuid)})&select=group_id`),
+        ]);
+        const myGroupIds = new Set(myGroups.map((g) => strVal(g.group_id)));
+        const teachesStudent = enrs.some((e) => myGroupIds.has(strVal(e.group_id)));
+        if (!teachesStudent) {
+          return res.status(403).json({ ok: false, error: "Faqat o'z guruhingizdagi o'quvchilarga tanga bera olasiz." });
+        }
+      }
+
       // Enforce teacher monthly coin budget allocation when awarding positive coins
       if (deltaCoins > 0 && teacherId) {
         const [ovRows, spentRows] = await Promise.all([
@@ -6623,21 +6641,6 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
   });
 
   // ============================================================================
-  // GET /api/admin/user-activity — Live Online Status & Session Duration Tracker
-  // ============================================================================
-  app.get('/api/admin/user-activity', async (req: Request, res: Response) => {
-    try {
-      const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
-      if (!actor) return;
-      const report = await queryUserActivityReport();
-      return res.json({ ok: true, items: report });
-    } catch (err: any) {
-      console.error('[GET /api/admin/user-activity]:', err?.message || err);
-      return res.status(500).json({ ok: false, error: "Foydalanuvchilar faolligini yuklab bo'lmadi." });
-    }
-  });
-
-  // ============================================================================
   // GET / PATCH /api/reception/parent-change-requests (Telegram Bot Schedule/Group Requests)
   // ============================================================================
   app.get('/api/reception/parent-change-requests', async (req: Request, res: Response) => {
@@ -6728,6 +6731,10 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     try {
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
+      const actorRole = strVal(actor.dbRole || actor.role).toLowerCase();
+      if (!['director', 'admin', 'super_admin', 'owner'].includes(actorRole)) {
+        return res.status(403).json({ ok: false, error: "Oylik moliyaviy hisobotlar faqat Direktor va Admin uchun ochiq." });
+      }
       const defaultMonth = getTashkentTimeMeta().tashkentDateIso.slice(0, 7);
       const rawMonth = strVal(req.query.month || defaultMonth);
       const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : defaultMonth;
@@ -7425,7 +7432,33 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
     try {
       const actor = await deps.verifyBearerWithGo(String(req.headers.authorization || '').trim());
       if (!actor) return res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi.' });
+      const role = strVal(actor.dbRole || actor.role).toLowerCase();
+      const tid = strVal(actor.uuid || actor.user_id);
+      const isPrivileged = isReceptionOrAdminRole(role);
+      const isTeacher = ['main_teacher', 'support_teacher', 'teacher', 'head_teacher'].includes(role);
+      if (!isPrivileged && !isTeacher) {
+        return res.status(403).json({ ok: false, error: "Sinov davomatini faqat ustoz yoki qabulxona belgilay oladi." });
+      }
       const trialId = strVal(req.params.id);
+      if (!isPrivileged) {
+        const trialRows = await sbOptionalGet(`trial_lessons?id=eq.${encodeURIComponent(trialId)}&select=id,teacher_id,group_id&limit=1`);
+        const trial = trialRows[0];
+        if (!trial) return res.status(404).json({ ok: false, error: 'Sinov darsi topilmadi.' });
+        let ownsTrial = strVal(trial.teacher_id) === tid;
+        if (!ownsTrial && trial.group_id) {
+          const grpRows = await sbOptionalGet(`groups?group_id=eq.${encodeURIComponent(strVal(trial.group_id))}&select=main_teacher_id,support_teacher_id,third_teacher_id&limit=1`);
+          const grp = grpRows[0];
+          ownsTrial = Boolean(
+            grp &&
+              (strVal(grp.main_teacher_id) === tid ||
+                strVal(grp.support_teacher_id) === tid ||
+                strVal(grp.third_teacher_id) === tid)
+          );
+        }
+        if (!ownsTrial) {
+          return res.status(403).json({ ok: false, error: "Faqat o'z guruhingizdagi sinov davomatini belgilashingiz mumkin." });
+        }
+      }
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const attended = Boolean(body.attended);
       const patch: Record<string, any> = {

@@ -235,7 +235,7 @@ export default function StudentChatScreen() {
         </div>
         <button
           type="button"
-          onClick={() => navigate('/student/speaker')}
+          onClick={() => navigate('/student/speaking')}
           className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto"
         >
           <Mic size={14} />

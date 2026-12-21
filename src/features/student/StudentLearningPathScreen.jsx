@@ -53,7 +53,10 @@ export default function StudentLearningPathScreen() {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const initialTab = searchParams.get('tab') === 'vocab' ? 'vocab' : 'path';
+  const initialTab =
+    searchParams.get('tab') === 'vocab' || searchParams.get('skill') === 'vocabulary'
+      ? 'vocab'
+      : 'path';
   const [activeTab, setActiveTab] = useState(initialTab);
   const [pathData, setPathData] = useState(DEMO_LEARNING_PATH);
   const [activeNode, setActiveNode] = useState(null);
@@ -65,11 +68,48 @@ export default function StudentLearningPathScreen() {
       .then((res) => {
         if (!active) return;
         if (Array.isArray(res?.units) && res.units.length) {
-          setPathData(res);
+          // Normalize flat server units (`{ unitNumber, unitTitle, unitKey, progressPct, status }`)
+          // into the grouped `unit.nodes` shape expected by the roadmap renderer.
+          const normalizedUnits = res.units.map((u, idx) => {
+            if (Array.isArray(u.nodes) && u.nodes.length > 0) return u;
+            const unitNum = Number(u.unitNumber ?? idx + 1);
+            const uKey = String(u.unitKey || `${res.bookId || 'unit'}:${unitNum}`);
+            const pct = Math.max(0, Math.min(100, Number(u.progressPct ?? 0)));
+            const status = u.status || (pct >= 100 ? 'completed' : idx === 0 ? 'current' : 'locked');
+            return {
+              id: uKey,
+              title: u.unitTitle || u.title || `Unit ${unitNum}`,
+              subtitle: u.subtitle || res.bookTitle || '',
+              nodes: [
+                {
+                  id: uKey,
+                  unitKey: uKey,
+                  title: u.unitTitle || u.title || `Unit ${unitNum}`,
+                  type: 'lesson',
+                  status,
+                  progressPct: pct,
+                  xpReward: Number(u.xpReward || 25),
+                },
+              ],
+            };
+          });
+          setPathData({
+            ...res,
+            level: res.level || res.groupLevel || res.bookTitle || '',
+            overallProgressPct: Number(
+              res.overallProgressPct ??
+                Math.round(
+                  res.units.reduce((s, u) => s + Number(u.progressPct || 0), 0) /
+                    Math.max(1, res.units.length)
+                )
+            ),
+            redListWarning: res.redListWarning || (res.redListStatus?.inRedList ? res.redListStatus : null),
+            units: normalizedUnits,
+          });
         }
       })
       .catch(() => {
-        // Use deterministic fallback path
+        // Use fallback path on transient network failure
       });
     return () => {
       active = false;

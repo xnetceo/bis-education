@@ -70,6 +70,7 @@ export default function StudentExercisePlayer({
 
   // Check state
   const [checked, setChecked] = useState(null);
+  const [answersLog, setAnswersLog] = useState([]);
   const [correctCount, setCorrectCount] = useState(0);
   const [finished, setFinished] = useState(false);
 
@@ -80,10 +81,14 @@ export default function StudentExercisePlayer({
       .getUnitExercises(unitKey)
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res?.exercises) && res.exercises.length ? res.exercises : null;
-        if (list) {
-          setExercises(list);
-          setSessionTitle(res.title || unitTitle || 'Mashqlar');
+        const apiList = Array.isArray(res?.pack?.exercises)
+          ? res.pack.exercises
+          : Array.isArray(res?.exercises)
+            ? res.exercises
+            : [];
+        if (apiList.length > 0) {
+          setExercises(apiList);
+          setSessionTitle(res?.pack?.title || res?.title || unitTitle || 'Mashqlar');
         } else {
           const fallback = DEMO_UNIT_EXERCISES[unitKey] || DEMO_UNIT_EXERCISES.default;
           setExercises(fallback.exercises);
@@ -152,6 +157,10 @@ export default function StudentExercisePlayer({
     const answer = getCurrentAnswer();
     const result = evaluateExerciseAnswer(current, answer);
     setChecked(result);
+    setAnswersLog((prev) => [
+      ...prev,
+      { exerciseId: current.id, answer, isCorrect: result.isCorrect },
+    ]);
     if (result.isCorrect) {
       setCorrectCount((c) => c + 1);
     }
@@ -182,6 +191,7 @@ export default function StudentExercisePlayer({
     setFinished(true);
     studentApi
       .completeUnit(unitKey, {
+        answers: answersLog,
         correctCount,
         totalCount: exercises.length,
         elapsedSec,

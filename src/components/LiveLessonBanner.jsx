@@ -242,7 +242,7 @@ export default function LiveLessonBanner() {
           data-testid="live-lesson-confirm-modal"
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[1550] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[3px]"
+          className="fixed inset-0 z-[1550] flex items-center justify-center bg-slate-950/68 p-4"
           onClick={() => setConfirmOpen(false)}
         >
           <div

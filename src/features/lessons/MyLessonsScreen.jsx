@@ -2558,7 +2558,7 @@ export default function MyLessonsScreen() {
       {/* Add Extra Unit Modal */}
       {extraModalOpen && (
         <div
-          className="fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[1475] flex items-center justify-center bg-slate-950/68 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setExtraModalOpen(false);
           }}

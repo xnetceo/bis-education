@@ -162,7 +162,8 @@ export default function StudentHomeScreen() {
   }, [user?.name, refreshTick]);
 
   const handleToggleRsvp = async (ev) => {
-    const nextGoing = !ev.rsvped;
+    const prevGoing = Boolean(ev.rsvped);
+    const nextGoing = !prevGoing;
     setRsvpBusyId(ev.id);
     setFeed((prev) => ({
       ...prev,
@@ -177,25 +178,44 @@ export default function StudentHomeScreen() {
       ),
     }));
     try {
-      await studentApi.rsvpEvent(ev.id, { going: nextGoing });
-    } catch {
-      // Keep optimistic toggle
-    } finally {
-      setRsvpBusyId(null);
+      const res = await studentApi.rsvpEvent(ev.id, { going: nextGoing });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "Yozilishda xatolik yuz berdi.");
+      }
       toast.success(
         nextGoing
           ? `"${ev.title}" tadbiriga yozildingiz`
           : `"${ev.title}" ro‘yxatidan chiqdingiz`
       );
+    } catch (err) {
+      // Roll back optimistic state honestly — never fake success!
+      setFeed((prev) => ({
+        ...prev,
+        events: prev.events.map((item) =>
+          item.id === ev.id
+            ? {
+                ...item,
+                rsvped: prevGoing,
+                seatsLeft: Math.max(0, (item.seatsLeft || 0) + (prevGoing ? -1 : 1)),
+              }
+            : item
+        ),
+      }));
+      toast.error(err?.message || "Tadbirga yozilib bo'lmadi.");
+    } finally {
+      setRsvpBusyId(null);
     }
   };
 
   const handlePaymentSubmit = async () => {
     setPaymentSubmitting(true);
     try {
+      const amt = Number(feed?.paymentReminder?.amountUzs ?? feed?.paymentReminder?.monthlyPriceSom ?? 0);
       const res = await studentApi.createPaymentIntent({
+        method: paymentProvider,
         provider: paymentProvider,
-        amountUzs: feed?.paymentReminder?.amountUzs || 0,
+        amountSom: amt,
+        amountUzs: amt,
       });
       if (!res || res.ok === false) {
         toast.error(res?.error || "To'lov so'rovini yaratib bo'lmadi.");
@@ -273,19 +293,19 @@ export default function StudentHomeScreen() {
               Salom, {firstName}!
             </h1>
             <p className={`text-xs truncate ${muted}`}>
-              {feed.student.groupName} · {feed.student.coins || 0} tanga
+              {feed.student.groupName ? `${feed.student.groupName} · ` : ''}{feed.student.coins || 0} tanga
             </p>
           </div>
         </button>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => navigate('/student/speaking')}
             data-testid="home-speaking-btn"
-            className="st-btn st-btn--emerald h-10 px-4 text-xs"
+            className="st-btn st-btn--emerald h-10 px-3 sm:px-4 text-xs"
           >
-            <span>Speaking Studio</span>
+            <span>Speaking</span>
             <ArrowUpRight size={14} strokeWidth={2.2} />
           </button>
           <button
@@ -293,7 +313,7 @@ export default function StudentHomeScreen() {
             onClick={() => navigate('/student/whiteboard')}
             aria-label="Doska AI"
             data-testid="home-doska-btn"
-            className="st-btn st-btn--primary h-10 px-4 text-xs"
+            className="st-btn st-btn--primary h-10 px-3 sm:px-4 text-xs"
           >
             <Lightbulb size={15} strokeWidth={2} />
             <span>Doska AI</span>
@@ -306,7 +326,6 @@ export default function StudentHomeScreen() {
             className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition-colors ${cardBg}`}
           >
             <MessageCircle size={18} strokeWidth={1.8} />
-            <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-rose-500" />
           </button>
         </div>
       </header>
@@ -360,8 +379,8 @@ export default function StudentHomeScreen() {
                 <div
                   className="w-full rounded-xl transition-all duration-500"
                   style={{
-                    height: `${Math.max(14, skill.pct)}%`,
-                    backgroundColor: skill.color,
+                    height: `${Math.max(4, skill.pct)}%`,
+                    backgroundColor: skill.pct > 0 ? skill.color : 'rgba(148,163,184,0.35)',
                   }}
                 />
               </div>
@@ -628,12 +647,12 @@ export default function StudentHomeScreen() {
             </div>
             <div className="min-w-0">
               <div className="text-sm font-bold leading-snug">
-                To&apos;lovga {feed.paymentReminder.daysUntilPayment} kun qoldi — hozir to&apos;lov
-                qilib +{feed.paymentReminder.bonusCoins} tanga oling
+                To&apos;lovga {feed.paymentReminder.daysUntilPayment ?? feed.paymentReminder.daysUntilDue ?? 0} kun qoldi — hozir to&apos;lov
+                qilib +{feed.paymentReminder.bonusCoins ?? feed.paymentReminder.earlyBonusCoins ?? 0} tanga oling
               </div>
               <p className={`text-xs mt-1 tabular-nums ${muted}`}>
-                Keyingi sana: {feed.paymentReminder.dueDateLabel} ·{' '}
-                {Number(feed.paymentReminder.amountUzs || 0).toLocaleString('uz-UZ')} so&apos;m
+                Keyingi sana: {feed.paymentReminder.dueDateLabel || feed.paymentReminder.dueDateIso || '—'} ·{' '}
+                {Number(feed.paymentReminder.amountUzs ?? feed.paymentReminder.monthlyPriceSom ?? 0).toLocaleString('uz-UZ')} so&apos;m
               </p>
             </div>
           </div>
@@ -835,8 +854,8 @@ export default function StudentHomeScreen() {
               <div>
                 <h3 className="text-base font-bold">Oylik to&apos;lov</h3>
                 <p className={`text-xs mt-0.5 tabular-nums ${muted}`}>
-                  Summa: {Number(feed.paymentReminder.amountUzs).toLocaleString('uz-UZ')} so&apos;m
-                  · Bonus: +{feed.paymentReminder.bonusCoins} tanga
+                  Summa: {Number(feed.paymentReminder.amountUzs ?? feed.paymentReminder.monthlyPriceSom ?? 0).toLocaleString('uz-UZ')} so&apos;m
+                  · Bonus: +{feed.paymentReminder.bonusCoins ?? feed.paymentReminder.earlyBonusCoins ?? 0} tanga
                 </p>
               </div>
               <button

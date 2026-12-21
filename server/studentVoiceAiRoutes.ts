@@ -252,11 +252,12 @@ export function registerStudentVoiceAiRoutes(app: Express, deps: VoiceAiDeps) {
       `IMPORTANT: Act like a REAL living human inside that exact place (clinic, airport, cafe, office, hotel, street, exam room). Never say "As an AI language model". Keep the conversation moving naturally with 1 short realistic follow-up question.`,
       langRule,
       `Javobni FAQAT quyidagi JSON formatida qaytar (boshqa matn yozma):`,
-      `{"replyText":"...","replyLang":"en|uz","translationUz":"...","mistakes":[{"wrong":"...","correct":"...","explanationUz":"..."}],"nextHintUz":"..."}`,
+      `{"replyText":"...","replyLang":"en|uz","translationUz":"...","mistakes":[{"wrong":"...","correct":"...","explanationUz":"..."}],"nextHintUz":"...","suggestedRepliesEn":["short natural reply 1","short natural reply 2"]}`,
       `Qoidalar:`,
       `- replyText 1-3 ta tabiiy, jonli jumla bo'lsin (ovozli o'qish uchun qulay, markdown/emoji ishlatma).`,
       `- Agar o'quvchi grammatika yoki so'z xatosi qilgan bo'lsa, mistakes ro'yxatiga aniq yoz (bo'lmasa [] qaytar).`,
       `- nextHintUz: o'quvchi keyin nima deyishi mumkinligi haqida qisqa o'zbekcha namuna.`,
+      `- suggestedRepliesEn: o'quvchi darajasiga mos 2 ta qisqa inglizcha javob varianti (har biri 3-10 so'z).`,
     ].join('\n');
 
     const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
@@ -307,6 +308,12 @@ export function registerStudentVoiceAiRoutes(app: Express, deps: VoiceAiDeps) {
           }))
       : [];
     const nextHintUz = String(parsed?.nextHintUz || '').trim();
+    const suggestedRepliesEn = Array.isArray(parsed?.suggestedRepliesEn)
+      ? parsed.suggestedRepliesEn
+          .map((s: any) => String(s || '').trim())
+          .filter((s: string) => s.length >= 2 && s.length <= 120)
+          .slice(0, 3)
+      : [];
 
     let audioDataUrl: string | null = null;
     let fallbackWebSpeech = true;
@@ -332,6 +339,7 @@ export function registerStudentVoiceAiRoutes(app: Express, deps: VoiceAiDeps) {
       translationUz,
       mistakes,
       nextHintUz,
+      suggestedRepliesEn,
       audioDataUrl,
       fallbackWebSpeech,
       ttsProvider,

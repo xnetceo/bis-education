@@ -24,7 +24,7 @@ const ATT_LABELS = {
 };
 
 export default function StudentHistoryDrawer({ studentId, studentName, onClose }) {
-  const toast = useToast();
+  const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
   const [tab, setTab] = useState('monthly'); // 'monthly' | 'yearly' | 'events' | 'payments'
@@ -55,6 +55,11 @@ export default function StudentHistoryDrawer({ studentId, studentName, onClose }
       return;
     }
     const headers = ['Sana', 'Guruh', 'Holat', 'Kechikish (daq)', 'Faollik (1-5)', 'Lugat (10)', 'Izoh'];
+    const esc = (v) => {
+      const raw = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const rows = evs.map((e) => [
       e.date,
       e.groupCode,
@@ -62,9 +67,9 @@ export default function StudentHistoryDrawer({ studentId, studentName, onClose }
       e.lateMinutes || 0,
       e.grade ?? '',
       e.vocabScore ?? '',
-      `"${String(e.reason || '').replace(/"/g, '""')}"`,
+      e.reason || '',
     ]);
-    const csv = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

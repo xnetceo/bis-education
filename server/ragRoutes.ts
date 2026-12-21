@@ -1652,6 +1652,11 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
   });
 
+  const canWriteCurriculum = (u: any): boolean => {
+    const r = String(u?.dbRole || u?.role || '').trim().toLowerCase();
+    return ['admin', 'director', 'super_admin', 'owner', 'reception', 'main_teacher', 'support_teacher', 'teacher', 'head_teacher'].includes(r);
+  };
+
   // ==========================================================================
   // 1B. FROZEN BOOK INTELLIGENCE (Analyzes ONCE, caches in DB permanently)
   //     POST /api/library/books/:bookId/analyze
@@ -1660,6 +1665,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    if (!canWriteCurriculum(user)) {
+      res.status(403).json({ ok: false, error: "Bu amal faqat ustoz va ma'muriyat uchun ruxsat etilgan." });
       return;
     }
     const bookId = String(req.params.bookId || '').trim();
@@ -2130,6 +2139,13 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
+    const userRoleLow = String(user?.dbRole || user?.role || '').toLowerCase();
+    const canEditAnyGroup = ['admin', 'director', 'super_admin', 'owner', 'reception'].includes(userRoleLow);
+    const isTeacherRole = ['main_teacher', 'support_teacher', 'teacher', 'head_teacher'].includes(userRoleLow);
+    if (!canEditAnyGroup && !isTeacherRole) {
+      res.status(403).json({ ok: false, error: "Unit progressini faqat ustoz yoki admin o'zgartira oladi" });
+      return;
+    }
     const teacherId = resolveTeacherUuid(user);
     const groupId = String(req.params.groupId || '').trim();
     if (!groupId) {
@@ -2138,6 +2154,21 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     }
     const body = req.body || {};
     const cfg = deps.resolveSupabaseConfig();
+    if (!canEditAnyGroup && (__bisHasDb() || (cfg.url && cfg.serviceKey))) {
+      const encGid = encodeURIComponent(groupId);
+      const qFilter = isUuid(groupId) ? `group_id=eq.${encGid}` : `group_code=eq.${encGid}`;
+      const gCheck = await sbRest(cfg, 'GET', `groups?${qFilter}&select=main_teacher_id,support_teacher_id,third_teacher_id&limit=1`);
+      const gRow = Array.isArray(gCheck.data) ? gCheck.data[0] : null;
+      if (
+        !gRow ||
+        (String(gRow.main_teacher_id || '') !== teacherId &&
+          String(gRow.support_teacher_id || '') !== teacherId &&
+          String(gRow.third_teacher_id || '') !== teacherId)
+      ) {
+        res.status(403).json({ ok: false, error: "Faqat o'z guruhingizdagi Unit progressini yangilashingiz mumkin" });
+        return;
+      }
+    }
     const progress = await upsertGroupUnitProgress(cfg, teacherId, {
       groupId,
       bookId: body.bookId ?? body.book_id,
@@ -2158,8 +2189,6 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
           : `Unit ${progress.current_unit}`;
       const encGid = encodeURIComponent(groupId);
       const encTid = encodeURIComponent(teacherId);
-      const userRoleLow = String(user?.dbRole || user?.role || '').toLowerCase();
-      const canEditAnyGroup = ['admin', 'director', 'super_admin', 'owner', 'reception'].includes(userRoleLow);
       const groupFilter = isUuid(groupId)
         ? (canEditAnyGroup ? `group_id=eq.${encGid}` : `group_id=eq.${encGid}&main_teacher_id=eq.${encTid}`)
         : (canEditAnyGroup ? `group_code=eq.${encGid}` : `group_code=eq.${encGid}&main_teacher_id=eq.${encTid}`);
@@ -2232,6 +2261,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    if (!canWriteCurriculum(user)) {
+      res.status(403).json({ ok: false, error: "Darslik yuklash faqat ustoz va ma'muriyat uchun." });
       return;
     }
     const teacherId = resolveTeacherUuid(user);
@@ -3459,6 +3492,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
+    if (!canWriteCurriculum(user)) {
+      res.status(403).json({ ok: false, error: "Kitobni guruhga biriktirish faqat ustoz va ma'muriyat uchun." });
+      return;
+    }
     const teacherId = resolveTeacherUuid(user);
     const sourceBookId = String(req.params.bookId || '').trim();
     const targetGroupId = String(req.body?.groupId || req.body?.group_id || '').trim();
@@ -4198,6 +4235,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
       return;
     }
+    if (!canWriteCurriculum(user)) {
+      res.status(403).json({ ok: false, error: "Material yaratish faqat ustoz va ma'muriyat uchun." });
+      return;
+    }
     const teacherId = resolveTeacherUuid(user);
     const {
       bookId,
@@ -4914,6 +4955,10 @@ export function registerRagAndHomeworkRoutes(app: Express, deps: RagRouteDeps): 
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    if (!canWriteCurriculum(user)) {
+      res.status(403).json({ ok: false, error: "Vazifa yaratish faqat ustoz va ma'muriyat uchun." });
       return;
     }
     const teacherId = resolveTeacherUuid(user);

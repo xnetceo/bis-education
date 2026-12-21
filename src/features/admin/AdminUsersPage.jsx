@@ -3,6 +3,7 @@ import { EyeOff, KeyRound, Loader2, Plus, RefreshCw, Search, Trash2, X } from 'l
 import adminApi from '../../services/adminApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
 
 const ROLE_OPTIONS = [
   { value: 'main_teacher', label: 'Asosiy ustoz' },
@@ -42,6 +43,8 @@ export default function AdminUsersPage() {
   const [newPwd, setNewPwd] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createForm, setCreateForm] = useState({ fullName: '', role: 'main_teacher', phone: '', email: '', password: '', isHidden: false });
 
@@ -114,13 +117,18 @@ export default function AdminUsersPage() {
     }
   };
 
-  const handleDeleteUser = async (u) => {
+  const executeDeleteUser = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
     try {
-      const res = await adminApi.deleteUser(u.userId);
+      const res = await adminApi.deleteUser(deleteTarget.userId);
       toast.success(res.message || "O'chirildi", { force: true });
+      setDeleteTarget(null);
       await load();
     } catch (err) {
       toast.error(err?.message || "O'chirib bo'lmadi.");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -243,7 +251,7 @@ export default function AdminUsersPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleDeleteUser(u)}
+                              onClick={() => setDeleteTarget(u)}
                               className="h-7 w-7 rounded inline-flex items-center justify-center cursor-pointer"
                               style={{ background: 'rgba(220,38,38,0.12)', color: '#DC2626' }}
                               title="O'chirish"
@@ -341,6 +349,17 @@ export default function AdminUsersPage() {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Foydalanuvchini o'chirishni tasdiqlaysizmi?"
+        description={`${deleteTarget?.fullName || 'Foydalanuvchi'} (${deleteTarget?.displayCode || ''}) hisobi o'chiriladi.`}
+        confirmLabel="Ha, o'chirish"
+        variant="danger"
+        loading={deleting}
+        onConfirm={executeDeleteUser}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

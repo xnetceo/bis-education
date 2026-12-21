@@ -1091,6 +1091,49 @@ async function startServer() {
     }
   );
 
+  // Global AI Governance Middleware: MUST run BEFORE all /api/ai/*, catalog, RAG, reception AI, and student AI routes!
+  const AI_PATH_RE = /^\/api\/(ai|ai-assistant|reception\/ai|student\/ai|student\/voice|student\/whiteboard|rag\/|teacher\/ai|homework\/ai|lessons\/generate)/i;
+  app.use(async (req, res, next) => {
+    if (!AI_PATH_RE.test(req.path)) return next();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const actor = authHeader ? await verifyBearerWithGo(authHeader).catch(() => null) : null;
+    const isVoice = /\/voice\/(turn|transcribe)/i.test(req.path);
+    const isTts = /\/voice\/speak/i.test(req.path);
+    const task = isVoice
+      ? req.path.includes('transcribe') ? 'stt' : 'voice_turn'
+      : isTts
+        ? 'tts_en'
+        : req.path.includes('/reception/ai')
+          ? 'reception_agent'
+          : req.path.includes('/student/whiteboard')
+            ? 'whiteboard_ai'
+            : req.path.includes('/student/ai')
+              ? 'student_ai'
+              : 'teacher_ai';
+
+    const ctx = {
+      userId: actor ? String(actor.uuid || actor.user_id || '') : undefined,
+      userName: actor ? String(actor.full_name || actor.name || '') : undefined,
+      userRole: actor ? String(actor.dbRole || actor.role || '') : undefined,
+      task,
+    };
+
+    if (req.method === 'POST' && actor) {
+      const checkKind: 'chat' | 'stt' | 'tts' = isVoice ? 'stt' : isTts ? 'tts' : 'chat';
+      const allowed = await runWithAiContext(ctx, () => checkAiLimitBeforeCall(checkKind));
+      if (!allowed.allowed) {
+        res.status(allowed.status || 429).json({
+          ok: false,
+          limitExceeded: true,
+          limitType: allowed.limitType || 'limit',
+          error: allowed.reason || "Bugungi AI limitingiz tugadi.",
+        });
+        return;
+      }
+    }
+    runWithAiContext(ctx, () => next());
+  });
+
   // Authenticated AI Engine Health (never leaks model names or secrets)
   app.get('/api/ai/engine-status', async (req, res) => {
     const authHeader = String(req.headers.authorization || '');
@@ -2152,50 +2195,6 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ ok: false, error: err?.message || 'Faollik hisobotini olishda xato' });
     }
-  });
-
-  // Global AI Governance Middleware: tags EVERY authenticated AI call with user_id/role/task via AsyncLocalStorage
-  // and enforces global kill-switch + role/user token & voice limits cleanly BEFORE calling LLMs.
-  const AI_PATH_RE = /^\/api\/(ai|ai-assistant|reception\/ai|student\/ai|student\/voice|student\/whiteboard|rag\/|teacher\/ai|homework\/ai|lessons\/generate)/i;
-  app.use(async (req, res, next) => {
-    if (!AI_PATH_RE.test(req.path)) return next();
-    const authHeader = String(req.headers.authorization || '').trim();
-    const actor = authHeader ? await verifyBearerWithGo(authHeader).catch(() => null) : null;
-    const isVoice = /\/voice\/(turn|transcribe)/i.test(req.path);
-    const isTts = /\/voice\/speak/i.test(req.path);
-    const task = isVoice
-      ? req.path.includes('transcribe') ? 'stt' : 'voice_turn'
-      : isTts
-        ? 'tts_en'
-        : req.path.includes('/reception/ai')
-          ? 'reception_agent'
-          : req.path.includes('/student/whiteboard')
-            ? 'whiteboard_ai'
-            : req.path.includes('/student/ai')
-              ? 'student_ai'
-              : 'teacher_ai';
-
-    const ctx = {
-      userId: actor ? String(actor.uuid || actor.user_id || '') : undefined,
-      userName: actor ? String(actor.full_name || actor.name || '') : undefined,
-      userRole: actor ? String(actor.dbRole || actor.role || '') : undefined,
-      task,
-    };
-
-    if (req.method === 'POST' && actor) {
-      const checkKind: 'chat' | 'stt' | 'tts' = isVoice ? 'stt' : isTts ? 'tts' : 'chat';
-      const allowed = await runWithAiContext(ctx, () => checkAiLimitBeforeCall(checkKind));
-      if (!allowed.allowed) {
-        res.status(allowed.status || 429).json({
-          ok: false,
-          limitExceeded: true,
-          limitType: allowed.limitType || 'limit',
-          error: allowed.reason || "Bugungi AI limitingiz tugadi.",
-        });
-        return;
-      }
-    }
-    runWithAiContext(ctx, () => next());
   });
 
   registerAdminRoutes(app, { verifyBearerWithGo });

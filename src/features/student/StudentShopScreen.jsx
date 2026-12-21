@@ -172,7 +172,17 @@ export default function StudentShopScreen() {
                   key={item.id}
                   className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    {item.image && (
+                      <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800/60">
+                        <img
+                          src={item.image}
+                          alt={item.title}
+                          className="w-full h-full object-cover"
+                          loading="lazy"
+                        />
+                      </div>
+                    )}
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-blue-500">{item.category}</span>
                       <span className={`tabular-nums ${muted}`}>{item.stock} dona qoldi</span>

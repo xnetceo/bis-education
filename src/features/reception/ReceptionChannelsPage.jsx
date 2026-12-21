@@ -219,11 +219,8 @@ export default function ReceptionChannelsPage() {
     <div className="space-y-4 max-w-4xl" data-testid="reception-channels-page">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Murojaat kanallari · {branchName}
-          </h1>
-          <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-            Har bir filial o&apos;z Instagram sahifasi, Telegram boti va sayt formasini shu yerda mustaqil ulaydi.
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            Filial: <strong>{branchName}</strong> — Instagram sahifa, Telegram bot va sayt formasini mustaqil ulang.
           </p>
         </div>
       </div>

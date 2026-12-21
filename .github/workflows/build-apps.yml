@@ -180,10 +180,9 @@ jobs:
           ver_name = f'5.0.{run_num}'
           text = re.sub(r'versionCode\s+\d+', f'versionCode {ver_code}', text, count=1)
           text = re.sub(r'versionName\s+"[^"]*"', f'versionName "{ver_name}"', text, count=1)
-          # Inject persistent PKCS12 release signing config safely
+          # Inject persistent PKCS12 release signing config safely (attach ONLY inside buildTypes.release!)
           ks_path = os.path.join(os.environ['RUNNER_TEMP'], 'blue-release.p12').replace('\\', '/')
-          signing_block = f"""
-              signingConfigs {{
+          signing_block = f"""    signingConfigs {{
                   release {{
                       storeFile file('{ks_path}')
                       storeType 'PKCS12'
@@ -194,13 +193,21 @@ jobs:
               }}
           """
           if 'signingConfigs {' not in text:
-              text = text.replace('buildTypes {', signing_block + '\n    buildTypes {', 1)
-          text = re.sub(
-              r'(release\s*\{)',
+              bt_idx = text.find('buildTypes {')
+              assert bt_idx != -1, 'buildTypes block not found in build.gradle'
+              text = text[:bt_idx] + signing_block + '\n    ' + text[bt_idx:]
+          bt_idx = text.find('buildTypes {')
+          assert bt_idx != -1, 'buildTypes block missing'
+          before_bt = text[:bt_idx]
+          after_bt = text[bt_idx:]
+          after_bt, n_subs = re.subn(
+              r'(\brelease\s*\{)',
               r'\1\n            signingConfig signingConfigs.release',
-              text,
+              after_bt,
               count=1,
           )
+          assert n_subs == 1, 'buildTypes.release block not found'
+          text = before_bt + after_bt
           with open(gradle_path, 'w', encoding='utf-8') as f:
               f.write(text)
           print(f'Configured Android release signing (versionCode={ver_code}, versionName={ver_name})')

@@ -847,7 +847,7 @@ export default function HomeworkScreen() {
       {/* Teacher Review Drawer */}
       {selectedAssignment && (
         <div
-          className="fixed inset-0 z-[1460] flex justify-end bg-slate-950/55 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[1460] flex justify-end bg-slate-950/65"
           onClick={(e) => {
             if (e.target === e.currentTarget) setSelectedAssignmentId(null);
           }}
@@ -1516,7 +1516,7 @@ export default function HomeworkScreen() {
       {/* Create Homework Modal (Mandatory 2-Way Binding: Group + Book + Unit/Pages) */}
       {createOpen && (
         <div
-          className="fixed inset-0 z-[1470] flex items-center justify-center bg-slate-950/55 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-[1470] flex items-center justify-center bg-slate-950/65 p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget) setCreateOpen(false);
           }}

@@ -81,7 +81,7 @@ function resolveTeacherUuid(user: any): string {
 }
 
 export function isCatalogAdminRole(user: any): { allowed: boolean; isAdmin: boolean; role: string } {
-  const role = String(user?.dbRole || user?.role || 'teacher')
+  const role = String(user?.dbRole || user?.role || '')
     .trim()
     .toLowerCase();
   const isAdmin = ['admin', 'director', 'super_admin', 'owner', 'reception'].includes(role);
@@ -1095,6 +1095,10 @@ export function registerCatalogBooksRoutes(app: Express, deps: CatalogRouteDeps)
     const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
     if (!user) {
       res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+    if (!isCatalogAdminRole(user).allowed) {
+      res.status(403).json({ ok: false, error: "Kitob mavzularini faqat ustoz yoki admin tahrirlashi mumkin." });
       return;
     }
 
