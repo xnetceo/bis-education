@@ -22,15 +22,18 @@ import {
 export default function LoginPage({ portal = 'staff' }) {
   const lockedBuildPortal = String(import.meta.env.VITE_APP_PORTAL || '').trim().toLowerCase();
   const isDirectorLogin = portal === 'director' || lockedBuildPortal === 'director';
+  const isParentLogin = portal === 'parent' || lockedBuildPortal === 'parent';
   const effectiveDefaultPortal = isDirectorLogin
     ? 'director'
-    : lockedBuildPortal === 'student'
-      ? 'student'
-      : lockedBuildPortal === 'teacher'
-        ? 'staff'
-        : portal === 'student'
-          ? 'student'
-          : 'staff';
+    : isParentLogin
+      ? 'parent'
+      : lockedBuildPortal === 'student'
+        ? 'student'
+        : lockedBuildPortal === 'teacher'
+          ? 'staff'
+          : portal === 'student'
+            ? 'student'
+            : 'staff';
   const [activePortal, setActivePortal] = useState(effectiveDefaultPortal);
   const { login, isAuthenticated, user } = useAuth();
   const { lang, setLang, languages, t } = useI18n();
@@ -60,10 +63,11 @@ export default function LoginPage({ portal = 'staff' }) {
 
   useEffect(() => {
     if (isDirectorLogin) setActivePortal('director');
+    else if (isParentLogin) setActivePortal('parent');
     else if (lockedBuildPortal === 'student') setActivePortal('student');
     else if (lockedBuildPortal === 'teacher') setActivePortal('staff');
     else setActivePortal(portal === 'student' ? 'student' : 'staff');
-  }, [portal, isDirectorLogin, lockedBuildPortal]);
+  }, [portal, isDirectorLogin, isParentLogin, lockedBuildPortal]);
 
   useEffect(() => {
     if (isAuthenticated && user) {

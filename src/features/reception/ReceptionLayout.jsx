@@ -76,6 +76,7 @@ const NAV_GROUPS = [
       { to: '/reception/tickets', label: 'Shikoyat & Support', icon: Headphones },
       { to: '/reception/sms', label: 'SMS & Kirish', icon: MessageSquareText },
       { to: '/reception/channels', label: 'Kanallar', icon: Plug },
+      { to: '/reception/migration', label: "Ko'chirish & Telefoniya", icon: Plug },
     ],
   },
 ];
@@ -96,6 +97,7 @@ const SCREEN_TITLES = {
   '/reception/tickets': 'Shikoyat va Support',
   '/reception/sms': 'SMS va Kirish',
   '/reception/channels': 'Kanallar',
+  '/reception/migration': "Ko'chirish & Telefoniya",
   '/reception/cabinet': 'Kabinet',
 };
 

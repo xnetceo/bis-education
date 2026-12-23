@@ -14,10 +14,14 @@ import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 
 const SIDEBAR_ITEMS = [
-  { to: '/director/dashboard', label: 'Umumiy ko\'rinish', icon: LayoutDashboard },
+  { to: '/director/dashboard', label: "Umumiy ko'rinish", icon: LayoutDashboard },
   { to: '/director/finance', label: 'Moliya va kassa', icon: Wallet },
+  { to: '/director/expenses', label: 'Xarajatlar & Kassa', icon: Wallet },
+  { to: '/director/payroll', label: 'Xodimlar maoshi (KPI)', icon: BarChart3 },
+  { to: '/director/pnl', label: 'Foyda & Marketing ROI', icon: BarChart3 },
+  { to: '/director/debts', label: 'Qarzlar tahlili', icon: BarChart3 },
   { to: '/director/reports', label: 'Oylik hisobotlar', icon: BarChart3 },
-  { to: '/director/adoption', label: 'Ilova & Bot qamrovi', icon: Smartphone },
+  { to: '/director/adoption', label: 'Ilova qamrovi', icon: Smartphone },
   { to: '/director/activity', label: 'Xodimlar faolligi', icon: Activity },
   { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
 ];
@@ -167,3 +171,4 @@ export default function DirectorLayout() {
     </div>
   );
 }
+

@@ -77,6 +77,9 @@ export function getDefaultHomeRoute(user: Partial<AuthUser> | null | undefined):
   if (dbRole === 'student' || dbRole === "o'quvchi" || dbRole === 'oquvchi') {
     return '/student/home';
   }
+  if (dbRole === 'parent' || dbRole === 'ota-ona') {
+    return '/parent/home';
+  }
   if (dbRole === 'admin' || dbRole === 'super_admin' || dbRole === 'owner') {
     return '/admin';
   }
@@ -101,7 +104,7 @@ interface AuthContextType {
   login: (
     identifierOrCreds:
       | string
-      | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' | 'director' },
+      | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' | 'director' | 'parent' },
     passwordArg?: string
   ) => Promise<{ ok: boolean; error?: string; user?: AuthUser; redirectPath?: string }>;
   register: (payload: {
@@ -520,12 +523,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const rawPassword = isObjectCall
         ? identifierOrCreds.password
         : passwordArg || '';
-      const portal: 'student' | 'staff' | 'director' =
+      const portal: 'student' | 'staff' | 'director' | 'parent' =
         isObjectCall && identifierOrCreds.portal === 'student'
           ? 'student'
-          : isObjectCall && identifierOrCreds.portal === 'director'
-            ? 'director'
-            : 'staff';
+          : isObjectCall && identifierOrCreds.portal === 'parent'
+            ? 'parent'
+            : isObjectCall && identifierOrCreds.portal === 'director'
+              ? 'director'
+              : 'staff';
 
       const cleanId = String(rawIdentifier || '').trim();
       if (!cleanId) {
@@ -591,6 +596,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (isObjectCall) throw new Error(msg);
         return { ok: false, error: msg };
       }
+      if (APP_PORTAL_LOCK === 'parent' && effectiveRole !== 'parent') {
+        const msg = 'Bu ilova faqat ota-onalar uchun.';
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
+      }
       if (APP_PORTAL_LOCK === 'director' && !['director', 'admin', 'super_admin', 'owner'].includes(effectiveRole)) {
         const msg = 'Bu ilova faqat rahbariyat (Direktor / Admin) uchun.';
         if (isObjectCall) throw new Error(msg);
@@ -600,7 +610,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const redirectPath =
         effectiveRole === 'director'
           ? '/director/dashboard'
-          : data.redirectPath || authUser.redirectPath || getDefaultHomeRoute(authUser);
+          : effectiveRole === 'parent'
+            ? '/parent/home'
+            : data.redirectPath || authUser.redirectPath || getDefaultHomeRoute(authUser);
       const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
       if (rtJwt) {
         socketService.setRealtimeAuthToken(rtJwt);

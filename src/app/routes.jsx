@@ -12,6 +12,7 @@ import { PlatformProvider } from '../features/platform/PlatformContext';
 import ToastStack from '../shared/components/feedback/Toast';
 import LandingPage from '../features/landing/LandingPage';
 import ApplyPage from '../features/landing/ApplyPage';
+import KioskApplyPage from '../features/landing/KioskApplyPage';
 import PortalSelectPage from '../features/auth/PortalSelectPage';
 import LoginPage from '../features/auth/LoginPage';
 import ProfileSelectPage from '../features/auth/ProfileSelectPage';
@@ -82,10 +83,17 @@ const AdminSystemPage = lazy(() => import('../features/admin/AdminSystemPage'));
 // Lazy-loaded Director Executive Portal (/director/*)
 const DirectorLayout = lazy(() => import('../features/director/DirectorLayout'));
 const DirectorDashboardPage = lazy(() => import('../features/director/DirectorDashboardPage'));
+const DirectorFinanceOpsPage = lazy(() => import('../features/director/DirectorFinanceOpsPage'));
+const ReceptionMigrationPage = lazy(() => import('../features/reception/ReceptionMigrationPage'));
+
+// Lazy-loaded Blue Parent App (/parent/*)
+const ParentLayout = lazy(() => import('../features/parent/ParentLayout'));
+const ParentPortalPage = lazy(() => import('../features/parent/ParentPortalPage'));
 
 // Strict 1-Profile = 1-Portal isolation (a single profile is bound exclusively to one workspace)
 const ADMIN_ONLY_ROLES = ['admin', 'super_admin', 'owner'];
 const DIRECTOR_PORTAL_ROLES = ['director', 'admin', 'super_admin', 'owner'];
+const PARENT_PORTAL_ROLES = ['parent', 'admin', 'super_admin', 'owner'];
 const RECEPTION_ROLES = ['reception', 'admin', 'director', 'super_admin', 'owner'];
 const STAFF_APP_ROLES = ['main_teacher', 'support_teacher'];
 const STUDENT_PORTAL_ROLES = ['student'];
@@ -179,6 +187,18 @@ function AppRoutes() {
           element={<ApplyPage />}
         />
         <Route
+          path="/kiosk"
+          element={<KioskApplyPage />}
+        />
+        <Route
+          path="/login/parent"
+          element={
+            <PublicAuthRoute>
+              <LoginPage portal="parent" />
+            </PublicAuthRoute>
+          }
+        />
+        <Route
           path="/login/staff"
           element={
             <PublicAuthRoute>
@@ -269,10 +289,32 @@ function AppRoutes() {
           <Route index element={<Navigate to="dashboard" replace />} />
           <Route path="dashboard" element={<DirectorDashboardPage tab="overview" />} />
           <Route path="finance" element={<ReceptionFinancePage />} />
+          <Route path="expenses" element={<DirectorFinanceOpsPage initialTab="expenses" />} />
+          <Route path="payroll" element={<DirectorFinanceOpsPage initialTab="payroll" />} />
+          <Route path="pnl" element={<DirectorFinanceOpsPage initialTab="pnl" />} />
+          <Route path="debts" element={<DirectorFinanceOpsPage initialTab="debts" />} />
           <Route path="reports" element={<ReceptionReportsPage />} />
           <Route path="adoption" element={<DirectorDashboardPage tab="adoption" />} />
           <Route path="activity" element={<DirectorDashboardPage tab="activity" />} />
           <Route path="cabinet" element={<DirectorDashboardPage tab="cabinet" />} />
+        </Route>
+
+        {/* Blue Parent App (/parent/*) — replaces Parent Telegram Bot */}
+        <Route
+          path="/parent"
+          element={
+            <ProtectedRoute allowedDbRoles={PARENT_PORTAL_ROLES}>
+              <ParentLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="home" replace />} />
+          <Route path="home" element={<ParentPortalPage section="home" />} />
+          <Route path="attendance" element={<ParentPortalPage section="attendance" />} />
+          <Route path="payments" element={<ParentPortalPage section="payments" />} />
+          <Route path="progress" element={<ParentPortalPage section="progress" />} />
+          <Route path="notifications" element={<ParentPortalPage section="notifications" />} />
+          <Route path="profile" element={<ParentPortalPage section="profile" />} />
         </Route>
 
         {/* Reception Portal (/reception/*) */}
@@ -289,6 +331,7 @@ function AppRoutes() {
           <Route path="schedule" element={<ReceptionSchedulePage />} />
           <Route path="leads" element={<ReceptionLeadsPage />} />
           <Route path="channels" element={<ReceptionChannelsPage />} />
+          <Route path="migration" element={<ReceptionMigrationPage />} />
           <Route path="messages" element={<ReceptionMessagesPage />} />
           <Route path="trials" element={<ReceptionTrialsPage />} />
           <Route path="calls" element={<ReceptionAttendanceCalls />} />

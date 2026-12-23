@@ -218,6 +218,7 @@ export function isReceptionOrAdminRole(role: unknown): boolean {
 export function resolvePortalType(role: unknown): PortalType {
   const r = strVal(role).toLowerCase();
   if (r === 'student') return 'student';
+  if (r === 'parent') return 'student';
   if (r === 'reception') return 'reception';
   if (['admin', 'director', 'super_admin', 'owner'].includes(r)) return 'admin';
   if (r === 'support_teacher') return 'support_teacher';
@@ -227,6 +228,7 @@ export function resolvePortalType(role: unknown): PortalType {
 export function resolveRoleRedirectPath(role: unknown): string {
   const r = strVal(role).toLowerCase();
   if (r === 'student') return '/student/home';
+  if (r === 'parent') return '/parent/home';
   if (['admin', 'super_admin', 'owner'].includes(r)) return '/admin';
   if (r === 'director') return '/director/dashboard';
   if (r === 'reception') return '/reception/dashboard';
@@ -234,8 +236,11 @@ export function resolveRoleRedirectPath(role: unknown): string {
   return '/app/home';
 }
 
-export function matchesLoginPortal(dbRole: unknown, portal: 'student' | 'staff'): boolean {
+export function matchesLoginPortal(dbRole: unknown, portal: 'student' | 'staff' | 'parent'): boolean {
   const r = strVal(dbRole).toLowerCase();
+  if (portal === 'parent') {
+    return r === 'parent';
+  }
   if (portal === 'student') {
     return r === 'student';
   }
@@ -264,18 +269,20 @@ export function nextRoleDisplayCode(role: string, existingCodes: string[], roleC
       ? 'SP-'
       : r === 'student'
         ? 'S-'
-        : r === 'reception'
-          ? 'R-'
-          : r === 'director' || r === 'owner'
-            ? 'D-'
-            : r === 'admin' || r === 'super_admin'
-              ? 'A-'
-              : 'T-';
+        : r === 'parent'
+          ? 'P-'
+          : r === 'reception'
+            ? 'R-'
+            : r === 'director' || r === 'owner'
+              ? 'D-'
+              : r === 'admin' || r === 'super_admin'
+                ? 'A-'
+                : 'T-';
 
-  // Short, memorable numeric IDs (e.g. S-101, T-01, SP-01, R-01, D-01)
-  const startNum = r === 'student' ? Math.max(101, roleCount + 101) : Math.max(1, roleCount + 1);
+  // Short, memorable numeric IDs (e.g. S-101, P-101, T-01, SP-01, R-01, D-01)
+  const startNum = r === 'student' || r === 'parent' ? Math.max(101, roleCount + 101) : Math.max(1, roleCount + 1);
   for (let i = startNum; i < startNum + 5000; i++) {
-    const candidate = r === 'student' ? `S-${i}` : `${prefix}${String(i).padStart(2, '0')}`;
+    const candidate = r === 'student' || r === 'parent' ? `${prefix}${i}` : `${prefix}${String(i).padStart(2, '0')}`;
     if (!used.has(candidate.toUpperCase())) return candidate;
   }
   return `${prefix}${Date.now().toString().slice(-4)}`;

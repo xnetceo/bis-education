@@ -63,6 +63,9 @@ import { registerStudentCertificateRoutes } from './server/studentCertificateRou
 import { registerStudentVoiceAiRoutes } from './server/studentVoiceAiRoutes.ts';
 import { registerAdminRoutes } from './server/adminRoutes.ts';
 import { registerDirectorRoutes } from './server/directorRoutes.ts';
+import { registerFinanceOpsRoutes } from './server/financeOpsRoutes.ts';
+import { registerParentPortalRoutes } from './server/parentPortalRoutes.ts';
+import { registerMigrationAndTelephonyRoutes } from './server/migrationAndTelephonyRoutes.ts';
 import { checkAiLimitBeforeCall, runWithAiContext } from './server/aiGovernance.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
@@ -2200,6 +2203,9 @@ async function startServer() {
 
   registerAdminRoutes(app, { verifyBearerWithGo });
   registerDirectorRoutes(app, { verifyBearerWithGo });
+  registerFinanceOpsRoutes(app, { verifyBearerWithGo });
+  registerParentPortalRoutes(app, { verifyBearerWithGo });
+  registerMigrationAndTelephonyRoutes(app, { verifyBearerWithGo });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });

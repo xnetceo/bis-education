@@ -1190,6 +1190,10 @@ export default function ReceptionLeadsPage() {
                             style={{
                               background: 'var(--bg-card)',
                               border: `1px solid ${lead.id === selectedId ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+                              borderLeft:
+                                lead.nextCallAt && col.value !== 'enrolled' && col.value !== 'lost' && Date.parse(lead.nextCallAt) <= Date.now()
+                                  ? '3px solid #DC2626'
+                                  : `1px solid ${lead.id === selectedId ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
                             }}
                           >
                             <div className="flex items-start justify-between gap-1.5">
@@ -1616,6 +1620,9 @@ export default function ReceptionLeadsPage() {
                           <p className="text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
                             {log.answerText}
                           </p>
+                        )}
+                        {log.recordingUrl && (
+                          <audio controls preload="none" src={log.recordingUrl} className="w-full h-8 mt-1" />
                         )}
                         {log.nextCallAt && (
                           <div className="text-[11px]" style={{ color: 'var(--warning)' }}>

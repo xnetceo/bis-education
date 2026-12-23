@@ -41,11 +41,13 @@ export default function InstallAppCard({ compact = false }) {
       const pathLow = String(window.location.pathname || '').toLowerCase();
       const manifestHref = pathLow.startsWith('/student')
         ? '/manifest-student.webmanifest'
-        : pathLow.startsWith('/director')
-          ? '/manifest-director.webmanifest'
-          : pathLow.startsWith('/app')
-            ? '/manifest-teacher.webmanifest'
-            : '';
+        : pathLow.startsWith('/parent')
+          ? '/manifest-parent.webmanifest'
+          : pathLow.startsWith('/director')
+            ? '/manifest-director.webmanifest'
+            : pathLow.startsWith('/app')
+              ? '/manifest-teacher.webmanifest'
+              : '';
       if (manifestHref) {
         let link = document.querySelector('link[rel="manifest"]');
         if (link) link.setAttribute('href', manifestHref);

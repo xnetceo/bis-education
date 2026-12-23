@@ -38,6 +38,7 @@ import {
 } from './smsService.ts';
 import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { sendTelegramBotMessage } from './smsService.ts';
+import { computeBusinessSlaDueAt } from './migrationAndTelephonyRoutes.ts';
 import { processParentTelegramUpdate } from './parentTelegramBot.ts';
 import { stripRoleParentheses } from '../src/shared/utils/validation.js';
 
@@ -274,6 +275,10 @@ function formatLeadForClient(row: Record<string, any>) {
     lostNote: strVal(row.lost_note),
     trialAt: row.trial_at || null,
     trialReminderSentAt: row.trial_reminder_sent_at || null,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    slaDueAt: row.sla_due_at || null,
+    firstResponseAt: row.first_response_at || null,
+    utmSource: strVal(row.utm_source),
     assignedTo: strVal(row.assigned_to),
     trialLessonId: strVal(row.trial_lesson_id),
     convertedStudentId: strVal(row.converted_student_id),
@@ -507,6 +512,7 @@ export async function ingestIncomingLead(params: {
     interested_course: interestedCourse,
     preferred_time: preferredTime,
     stage: 'new',
+    sla_due_at: computeBusinessSlaDueAt(new Date()),
     last_answer: msgText,
     last_outcome: '',
     call_count: 0,
@@ -1718,6 +1724,9 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
           entryType: firstNonEmpty(l.entry_type, 'call'),
           outcome: strVal(l.outcome),
           answerText: strVal(l.answer_text),
+          recordingUrl: strVal(l.recording_url),
+          durationSec: numVal(l.duration_sec, 0),
+          callDirection: strVal(l.call_direction),
           nextCallAt: l.next_call_at || null,
           createdAt: l.created_at || null,
         })),

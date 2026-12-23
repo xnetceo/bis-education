@@ -1,0 +1,19 @@
+{
+  "name": "Blue Parent — Ota-onalar ilovasi",
+  "short_name": "Blue Parent",
+  "description": "Farzandingiz davomati, baholari, to'lovlari va o'sishini real vaqtda kuzating",
+  "start_url": "/login/parent",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090D16",
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

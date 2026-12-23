@@ -6,6 +6,7 @@
  */
 import crypto from 'node:crypto';
 import type { Response } from 'express';
+import { emitParentAttendanceNotification } from './parentPortalRoutes.ts';
 import {
   PLAN_META_PREFIX,
   boolVal,
@@ -1348,6 +1349,13 @@ export async function handleFallbackDomainRoutes(ctx: FallbackRouteContext): Pro
         return true;
       }
     }
+
+    void emitParentAttendanceNotification({
+      studentId: studentUUID,
+      groupId: groupUUID,
+      attendance: targetAtt,
+      teacherNote: reason,
+    }).catch(() => {});
 
     const eventType =
       targetAtt === 'absent'

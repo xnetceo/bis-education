@@ -194,8 +194,8 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
         sbOptionalGet('users?select=user_id,display_code,full_name,role,is_active,is_hidden,branch_name,base_salary_share_pct'),
         sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,support_teacher_id,is_active,branch_name,monthly_fee_som'),
         sbOptionalGet('group_enrollments?select=group_id,student_id,status_tag,debt_amount_som,payment_status'),
-        sbOptionalGet('student_tuition_payments?select=student_id,group_id,amount_som,payment_date,created_at,status'),
-        sbOptionalGet('attendance_records?select=group_id,student_id,lesson_date,status'),
+        sbOptionalGet('student_tuition_payments?select=student_id,group_id,paid_amount_som,paid_at,billing_month,created_at,payment_status'),
+        sbOptionalGet('lesson_student_records?select=group_id,student_id,marked_at,attendance'),
         sbOptionalGet('leads?select=id,stage,source,lost_reason,created_at'),
         computeAdoptionSnapshot(),
         queryUserActivityReport({ includeHidden: ['admin', 'super_admin', 'owner'].includes(role) }).catch(() => []),
@@ -214,10 +214,11 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
       let monthlyRevenueSom = 0;
       let totalRevenueSom = 0;
       for (const p of paymentsRows) {
-        if (strVal(p.status).toLowerCase() === 'rejected') continue;
-        const amt = Math.max(0, numVal(p.amount_som, 0));
+        const pst = strVal(p.payment_status).toLowerCase();
+        if (pst === 'cancelled' || pst === 'refunded' || pst === 'rejected') continue;
+        const amt = Math.max(0, numVal(p.paid_amount_som, 0));
         totalRevenueSom += amt;
-        const pDate = firstNonEmpty(p.payment_date, p.created_at).slice(0, 7);
+        const pDate = firstNonEmpty(p.billing_month, p.paid_at, p.created_at).slice(0, 7);
         if (pDate === currentMonth) monthlyRevenueSom += amt;
       }
 
@@ -269,14 +270,14 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
         );
         const tAtt = attendanceRows.filter((a) => tGroupIds.has(strVal(a.group_id)));
         const presentOrLate = tAtt.filter((a) => {
-          const s = strVal(a.status).toLowerCase();
+          const s = strVal(a.attendance).toLowerCase();
           return s === 'present' || s === 'late' || s === 'keldi' || s === 'kechikdi';
         }).length;
         const attendancePct = tAtt.length > 0 ? Math.round((presentOrLate / tAtt.length) * 100) : null;
         const groupRevenueSom = paymentsRows
-          .filter((p) => tGroupIds.has(strVal(p.group_id)) && strVal(p.status).toLowerCase() !== 'rejected')
-          .filter((p) => firstNonEmpty(p.payment_date, p.created_at).slice(0, 7) === currentMonth)
-          .reduce((acc, p) => acc + Math.max(0, numVal(p.amount_som, 0)), 0);
+          .filter((p) => tGroupIds.has(strVal(p.group_id)) && !['cancelled', 'refunded', 'rejected'].includes(strVal(p.payment_status).toLowerCase()))
+          .filter((p) => firstNonEmpty(p.billing_month, p.paid_at, p.created_at).slice(0, 7) === currentMonth)
+          .reduce((acc, p) => acc + Math.max(0, numVal(p.paid_amount_som, 0)), 0);
 
         return {
           teacherId: tid,
@@ -295,7 +296,7 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
       // Attendance overall (past/recorded only)
       const recordedTotal = attendanceRows.length;
       const recordedPresent = attendanceRows.filter((a) => {
-        const s = strVal(a.status).toLowerCase();
+        const s = strVal(a.attendance).toLowerCase();
         return s === 'present' || s === 'late' || s === 'keldi' || s === 'kechikdi';
       }).length;
       const overallAttendancePct = recordedTotal > 0 ? Math.round((recordedPresent / recordedTotal) * 100) : null;
