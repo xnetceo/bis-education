@@ -62,6 +62,7 @@ import { registerStudentBattleRoutes } from './server/studentBattleRoutes.ts';
 import { registerStudentCertificateRoutes } from './server/studentCertificateRoutes.ts';
 import { registerStudentVoiceAiRoutes } from './server/studentVoiceAiRoutes.ts';
 import { registerAdminRoutes } from './server/adminRoutes.ts';
+import { registerDirectorRoutes } from './server/directorRoutes.ts';
 import { checkAiLimitBeforeCall, runWithAiContext } from './server/aiGovernance.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
@@ -2198,6 +2199,7 @@ async function startServer() {
   });
 
   registerAdminRoutes(app, { verifyBearerWithGo });
+  registerDirectorRoutes(app, { verifyBearerWithGo });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo });
@@ -2220,6 +2222,19 @@ async function startServer() {
 
   // Always handle Auth JWT bridge (display_code <-> auth_uid), RBAC register guard, and 100% R2 avatar uploads
   // directly in Node so Supabase Auth JWT + R2 storage work identically with or without Go :4080
+  app.all(
+    ['/api/auth/sessions', '/api/auth/sessions/revoke-others', '/api/auth/sessions/:sessionId'],
+    express.json({ limit: '1mb' }),
+    async (req, res, next) => {
+      try {
+        const handled = await handleDirectSupabaseFallback(req, res);
+        if (!handled) next();
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.post(
     ['/api/auth/login', '/api/auth/register', '/api/auth/change-password', '/api/storage/avatar'],
     express.json({ limit: '12mb' }),

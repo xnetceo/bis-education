@@ -829,6 +829,8 @@ const RAW_PHRASE_DICT: Record<string, { en: string; ru: string }> = {
     ru: 'Личные заметки и сохранённые сообщения',
   },
   'Ustoz va xodimlar': { en: 'Teachers & Staff', ru: 'Учителя и сотрудники' },
+  "O'qituvchilar": { en: 'Teachers', ru: 'Учителя' },
+  'Rahbariyat kirishi': { en: 'Executive Login', ru: 'Вход для руководства' },
   'Guruh yoki foydalanuvchi qidirish...': {
     en: 'Search groups or people...',
     ru: 'Поиск групп или людей...',

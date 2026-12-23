@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import InstallAppCard from '../../shared/components/InstallAppCard';
+import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
 import {
   User,
   Sun,
@@ -334,6 +335,9 @@ export default function StudentProfileScreen() {
           </button>
         </form>
       </section>
+
+      {/* Active Device Sessions */}
+      <ActiveSessionsCard compact />
 
       {/* Install App (iOS / Android / Windows / macOS) */}
       <InstallAppCard compact />

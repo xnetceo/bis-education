@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import InstallAppCard from '../../shared/components/InstallAppCard';
+import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
 import {
   ArrowLeft,
   BarChart3,
@@ -484,6 +485,14 @@ export default function ReceptionCabinetPage() {
             <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
           </button>
           <div className="mob-prof-divider" />
+          <button type="button" className="mob-prof-row" onClick={() => setActiveSheet('sessions')}>
+            <span className="mob-prof-squircle" style={{ background: '#0F766E' }}>
+              <ShieldCheck size={18} strokeWidth={2.1} color="#FFFFFF" />
+            </span>
+            <span className="mob-prof-row-label">Faol sessiyalar</span>
+            <ChevronRight size={19} strokeWidth={2} className="mob-prof-chevron" />
+          </button>
+          <div className="mob-prof-divider" />
           <button type="button" className="mob-prof-row" onClick={() => setActiveSheet('install')}>
             <span className="mob-prof-squircle" style={{ background: '#2563EB' }}>
               <Download size={18} strokeWidth={2.1} color="#FFFFFF" />
@@ -605,7 +614,8 @@ export default function ReceptionCabinetPage() {
           </div>
         </div>
 
-        <div className="mt-5">
+        <div className="mt-5 space-y-5">
+          <ActiveSessionsCard compact />
           <InstallAppCard compact />
         </div>
       </div>
@@ -623,7 +633,13 @@ export default function ReceptionCabinetPage() {
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold">
-                {activeSheet === 'personal' ? 'Shaxsiyat' : activeSheet === 'password' ? 'Parolni yangilash' : "Ilovani o'rnatish"}
+                {activeSheet === 'personal'
+                  ? 'Shaxsiyat'
+                  : activeSheet === 'password'
+                    ? 'Parolni yangilash'
+                    : activeSheet === 'sessions'
+                      ? 'Faol sessiyalar'
+                      : "Ilovani o'rnatish"}
               </h3>
               <button
                 type="button"
@@ -637,6 +653,7 @@ export default function ReceptionCabinetPage() {
             </div>
             {activeSheet === 'personal' && profileFormFields}
             {activeSheet === 'password' && passwordFormFields}
+            {activeSheet === 'sessions' && <ActiveSessionsCard compact />}
             {activeSheet === 'install' && <InstallAppCard compact />}
           </div>
         </div>

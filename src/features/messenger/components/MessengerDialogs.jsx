@@ -300,7 +300,7 @@ export function MediaUploadPreviewModal({
         )}
 
         {/* Caption capsule + circular purple send button matching Image 7 */}
-        <div className="flex items-center gap-2 rounded-full bg-white/[0.07] py-1.5 pl-3.5 pr-1.5 ring-1 ring-white/10 focus-within:ring-[#8774E1]/70">
+        <div className="flex items-center gap-2 rounded-full bg-white/[0.07] py-1.5 pl-3.5 pr-1.5 ring-1 ring-white/10 focus-within:ring-[#2563EB]/70">
           <Smile size={19} className="shrink-0 text-slate-400" />
           <input
             type="text"
@@ -314,7 +314,7 @@ export function MediaUploadPreviewModal({
           <button
             type="submit"
             aria-label="Yuborish"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#8774E1] text-white shadow-md transition-transform hover:bg-[#7764D6] active:scale-95"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-md transition-transform hover:bg-[#1D4ED8] active:scale-95"
           >
             <Send size={17} className="-ml-0.5" />
           </button>
@@ -567,7 +567,7 @@ export function PinDialog({ dialog, onCancel, onConfirm }) {
           <button
             type="button"
             className="tg-confirm-btn"
-            style={{ color: '#8774E1' }}
+            style={{ color: '#2563EB' }}
             onClick={onConfirm}
           >
             Qadash

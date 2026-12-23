@@ -62,7 +62,7 @@ export default function ProfileSelectPage() {
                   <Briefcase size={19} />
                 </span>
                 <div>
-                  <div className="text-[14.5px] font-semibold text-white">Ustoz va xodimlar</div>
+                  <div className="text-[14.5px] font-semibold text-white">O&apos;qituvchilar</div>
                   <div className="text-[12.5px] text-slate-400">
                     Guruhlar, jurnal, darsliklar va moliya boshqaruvi
                   </div>

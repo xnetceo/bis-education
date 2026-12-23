@@ -37,6 +37,19 @@ export default function InstallAppCard({ compact = false }) {
         window.matchMedia?.('(display-mode: standalone)').matches ||
         window.navigator?.standalone === true;
       setIsStandalone(Boolean(standalone));
+      // Switch PWA manifest dynamically to role-specific Blue app
+      const pathLow = String(window.location.pathname || '').toLowerCase();
+      const manifestHref = pathLow.startsWith('/student')
+        ? '/manifest-student.webmanifest'
+        : pathLow.startsWith('/director')
+          ? '/manifest-director.webmanifest'
+          : pathLow.startsWith('/app')
+            ? '/manifest-teacher.webmanifest'
+            : '';
+      if (manifestHref) {
+        let link = document.querySelector('link[rel="manifest"]');
+        if (link) link.setAttribute('href', manifestHref);
+      }
     } catch {
       // ignore
     }

@@ -1231,14 +1231,35 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
           message_text: text,
           created_at: new Date().toISOString(),
         };
+        const senderRoleLow = String(user.dbRole || user.role || '').toLowerCase();
+        const senderRoleLabel =
+          senderRoleLow === 'student'
+            ? "O'quvchi"
+            : senderRoleLow === 'support_teacher'
+              ? 'Support ustoz'
+              : senderRoleLow === 'reception'
+                ? 'Qabulxona'
+                : senderRoleLow === 'director'
+                  ? 'Direktor'
+                  : senderRoleLow === 'admin' || senderRoleLow === 'super_admin' || senderRoleLow === 'owner'
+                    ? 'Admin'
+                    : 'Ustoz';
+        const senderRoleCls =
+          senderRoleLow === 'student'
+            ? 'rt-student'
+            : senderRoleLow === 'support_teacher'
+              ? 'rt-support'
+              : senderRoleLow === 'reception' || senderRoleLow === 'director' || senderRoleLow === 'admin'
+                ? 'rt-admin'
+                : 'rt-main';
         const sentMessage: Record<string, any> = {
           id: row.message_id || row.id || crypto.randomUUID(),
           chatId: canonicalGroupKey,
           ...(clientMsgId ? { clientMsgId } : {}),
-          sender: user.name || 'Ustoz',
+          sender: user.name || senderRoleLabel,
           senderId: teacherUUID,
-          role: 'Ustoz',
-          roleCls: 'rt-main',
+          role: senderRoleLabel,
+          roleCls: senderRoleCls,
           avatar: user.avatar || '',
           mine: true,
           me: true,
@@ -1502,14 +1523,35 @@ export function registerFastPathRoutes(app: Express, deps: FastPathDeps) {
         return;
       }
       const dmRow = dmIns.data[0];
+      const dmSenderRoleLow = String(user.dbRole || user.role || '').toLowerCase();
+      const dmRoleLabel =
+        dmSenderRoleLow === 'student'
+          ? "O'quvchi"
+          : dmSenderRoleLow === 'support_teacher'
+            ? 'Support ustoz'
+            : dmSenderRoleLow === 'reception'
+              ? 'Qabulxona'
+              : dmSenderRoleLow === 'director'
+                ? 'Direktor'
+                : dmSenderRoleLow === 'admin' || dmSenderRoleLow === 'super_admin' || dmSenderRoleLow === 'owner'
+                  ? 'Admin'
+                  : 'Ustoz';
+      const dmRoleCls =
+        dmSenderRoleLow === 'student'
+          ? 'rt-student'
+          : dmSenderRoleLow === 'support_teacher'
+            ? 'rt-support'
+            : dmSenderRoleLow === 'reception' || dmSenderRoleLow === 'director' || dmSenderRoleLow === 'admin'
+              ? 'rt-admin'
+              : 'rt-main';
       const sentMessage: Record<string, any> = {
         id: dmRow.message_id || dmRow.id,
         chatId: canonicalDmChatKey,
         ...(dmClientMsgId ? { clientMsgId: dmClientMsgId } : {}),
-        sender: user.name || 'Ustoz',
+        sender: user.name || dmRoleLabel,
         senderId: teacherUUID,
-        role: 'Ustoz',
-        roleCls: 'rt-main',
+        role: dmRoleLabel,
+        roleCls: dmRoleCls,
         avatar: user.avatar || '',
         mine: true,
         me: true,

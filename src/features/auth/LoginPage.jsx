@@ -20,9 +20,18 @@ import {
 } from '../../shared/utils/validation';
 
 export default function LoginPage({ portal = 'staff' }) {
-  const [activePortal, setActivePortal] = useState(
-    portal === 'student' ? 'student' : 'staff'
-  );
+  const lockedBuildPortal = String(import.meta.env.VITE_APP_PORTAL || '').trim().toLowerCase();
+  const isDirectorLogin = portal === 'director' || lockedBuildPortal === 'director';
+  const effectiveDefaultPortal = isDirectorLogin
+    ? 'director'
+    : lockedBuildPortal === 'student'
+      ? 'student'
+      : lockedBuildPortal === 'teacher'
+        ? 'staff'
+        : portal === 'student'
+          ? 'student'
+          : 'staff';
+  const [activePortal, setActivePortal] = useState(effectiveDefaultPortal);
   const { login, isAuthenticated, user } = useAuth();
   const { lang, setLang, languages, t } = useI18n();
   const navigate = useNavigate();
@@ -50,8 +59,11 @@ export default function LoginPage({ portal = 'staff' }) {
   const langMenuRef = useRef(null);
 
   useEffect(() => {
-    setActivePortal(portal === 'student' ? 'student' : 'staff');
-  }, [portal]);
+    if (isDirectorLogin) setActivePortal('director');
+    else if (lockedBuildPortal === 'student') setActivePortal('student');
+    else if (lockedBuildPortal === 'teacher') setActivePortal('staff');
+    else setActivePortal(portal === 'student' ? 'student' : 'staff');
+  }, [portal, isDirectorLogin, lockedBuildPortal]);
 
   useEffect(() => {
     if (isAuthenticated && user) {
@@ -85,10 +97,11 @@ export default function LoginPage({ portal = 'staff' }) {
     const cleanPassword = password.trim();
     const nextFieldErrors = { identifier: '', password: '' };
 
+    const cleanDigits = cleanId.replace(/\D/g, '');
     if (!cleanId) {
-      nextFieldErrors.identifier = t('ID raqamini kiriting');
-    } else if (cleanId.length < 4 || /\s/.test(cleanId)) {
-      nextFieldErrors.identifier = t("ID raqami noto'g'ri formatda");
+      nextFieldErrors.identifier = t('ID yoki telefon raqamni kiriting');
+    } else if (cleanDigits.length < 7 && (cleanId.length < 3 || /\s/.test(cleanId))) {
+      nextFieldErrors.identifier = t("ID yoki telefon raqam noto'g'ri formatda");
     }
 
     if (!cleanPassword) {
@@ -108,9 +121,9 @@ export default function LoginPage({ portal = 'staff' }) {
     setLoading(true);
     try {
       const result = await login({
-        identifier: cleanId,
+        identifier: cleanDigits.length >= 9 && /^[\d+\s\-()]+$/.test(cleanId) ? cleanDigits : cleanId,
         password,
-        portal: activePortal,
+        portal: activePortal === 'director' ? 'staff' : activePortal,
       });
       if (result?.ok) {
         const dest = result.redirectPath || getDefaultHomeRoute(result.user);
@@ -294,10 +307,17 @@ export default function LoginPage({ portal = 'staff' }) {
             aria-label="Tizimga kirish"
           >
             <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[#0F172A]">
-              Kirish
+              {isDirectorLogin
+                ? 'Rahbariyat kirishi'
+                : lockedBuildPortal === 'student'
+                  ? "O'quvchi kirishi"
+                  : lockedBuildPortal === 'teacher'
+                    ? "O'qituvchilar kirishi"
+                    : 'Kirish'}
             </h1>
 
-            {/* Connected Segmented Portal Switcher */}
+            {/* Connected Segmented Portal Switcher (hidden on locked dedicated apps & director portal) */}
+            {!isDirectorLogin && !lockedBuildPortal && (
             <div
               role="tablist"
               aria-label="Hisob turi"
@@ -319,7 +339,7 @@ export default function LoginPage({ portal = 'staff' }) {
                     : 'text-[#475569] hover:text-[#0F172A] border border-transparent'
                 }`}
               >
-                Xodim
+                O&apos;qituvchilar
               </button>
               <button
                 type="button"
@@ -340,6 +360,7 @@ export default function LoginPage({ portal = 'staff' }) {
                 O&apos;quvchi
               </button>
             </div>
+            )}
 
             <form onSubmit={handleLoginSubmit} noValidate className="mt-5 space-y-4">
               <div>
@@ -347,7 +368,7 @@ export default function LoginPage({ portal = 'staff' }) {
                   htmlFor="teacherIdInput"
                   className="block text-[13px] font-medium text-[#334155] mb-1.5"
                 >
-                  ID raqami
+                  ID yoki telefon raqam
                 </label>
                 <input
                   id="teacherIdInput"
@@ -362,7 +383,7 @@ export default function LoginPage({ portal = 'staff' }) {
                       setError('');
                     }
                   }}
-                  placeholder={activePortal === 'student' ? 'S-1001' : '202601'}
+                  placeholder={activePortal === 'student' ? 'S-101 yoki +998 90 123 45 67' : 'T-01 yoki +998 90 123 45 67'}
                   aria-invalid={Boolean(fieldErrors.identifier)}
                   disabled={loading}
                   className={`w-full h-11 px-3.5 rounded-lg bg-white text-[14px] text-[#0F172A] placeholder:text-[#94A3B8] outline-none transition-colors tabular-nums border ${

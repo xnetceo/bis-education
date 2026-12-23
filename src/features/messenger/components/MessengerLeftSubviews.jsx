@@ -603,7 +603,7 @@ export function FolderEditSubview({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Bo'lim nomi..."
-            className="w-full rounded-xl border border-slate-500/25 bg-slate-500/10 px-3 py-2 text-[13px] outline-none focus:border-[#8774E1]"
+            className="w-full rounded-xl border border-slate-500/25 bg-slate-500/10 px-3 py-2 text-[13px] outline-none focus:border-[#2563EB]"
           />
         </div>
 
@@ -614,7 +614,7 @@ export function FolderEditSubview({
               <button
                 type="button"
                 onClick={() => setExcluded([])}
-                className="text-[11px] font-bold text-[#8774E1] hover:underline"
+                className="text-[11px] font-bold text-[#2563EB] hover:underline"
               >
                 Barchasini yoqish
               </button>
@@ -626,7 +626,7 @@ export function FolderEditSubview({
               return (
                 <label
                   key={item.id}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-500/15 px-3 py-2 text-[12.5px] hover:border-[#8774E1]/50"
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-500/15 px-3 py-2 text-[12.5px] hover:border-[#2563EB]/50"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-semibold">{item.title}</div>
@@ -636,7 +636,7 @@ export function FolderEditSubview({
                     type="checkbox"
                     checked={included}
                     onChange={() => toggleItem(item.id)}
-                    className="h-4 w-4 accent-[#8774E1]"
+                    className="h-4 w-4 accent-[#2563EB]"
                   />
                 </label>
               );
@@ -646,7 +646,7 @@ export function FolderEditSubview({
 
         <button
           type="submit"
-          className="mt-1 w-full rounded-xl bg-[#8774E1] py-2.5 text-[13px] font-bold text-white shadow transition hover:bg-[#7663D7]"
+          className="mt-1 w-full rounded-xl bg-[#2563EB] py-2.5 text-[13px] font-bold text-white shadow transition hover:bg-[#1D4ED8]"
         >
           Saqlash
         </button>

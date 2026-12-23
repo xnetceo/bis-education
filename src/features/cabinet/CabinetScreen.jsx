@@ -5,6 +5,7 @@ import { useTheme } from '../../shared/hooks/useTheme';
 import { detectCardNetwork } from '../../shared/utils/uxHelpers';
 import { uploadPlatformFile } from '../../services/nvidiaAiService';
 import InstallAppCard from '../../shared/components/InstallAppCard';
+import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
 import { resolveTeacherShareRate } from '../finance/financeUtils';
 import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 import {
@@ -1993,7 +1994,8 @@ export default function CabinetScreen() {
           </div>
         </div>
       )}
-      <div style={{ marginTop: 18 }}>
+      <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <ActiveSessionsCard compact />
         <InstallAppCard compact />
       </div>
     </section>

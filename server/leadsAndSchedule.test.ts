@@ -84,7 +84,7 @@ test('Lead call answer logging increments call_count, saves last_answer & next_c
     nowIso: '2026-12-12T08:00:00.000Z',
   });
   assert.equal(first.patch.call_count, 1);
-  assert.equal(first.patch.stage, 'callback');
+  assert.equal(first.patch.stage, 'contacted');
   assert.equal(first.patch.last_outcome, 'thinking');
   assert.equal(first.patch.last_answer, "Ertaga soat 15:00 da qayta qo'ng'iroq qilaman dedi");
   assert.equal(first.patch.next_call_at, '2026-12-13T10:00:00.000Z');
@@ -101,7 +101,7 @@ test('Lead call answer logging increments call_count, saves last_answer & next_c
     }
   );
   assert.equal(second.patch.call_count, 2);
-  assert.equal(second.patch.stage, 'trial');
+  assert.equal(second.patch.stage, 'trial_booked');
   assert.equal(second.patch.first_called_at, '2026-12-12T08:00:00.000Z');
   assert.equal(second.patch.last_called_at, '2026-12-13T10:05:00.000Z');
 

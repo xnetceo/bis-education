@@ -1746,7 +1746,7 @@ body.in-chat-mode .workspace-wrap {
   color: rgba(255, 255, 255, 0.55);
 }
 .qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine {
-  background: var(--custom-chat-bubble, #766AC8);
+  background: var(--custom-chat-bubble, #2563EB);
   border: none;
   color: #FFFFFF;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
@@ -1877,10 +1877,10 @@ body.in-chat-mode .workspace-wrap {
   user-select: none;
 }
 .chat-msg-row.selectable-row:hover {
-  background: rgba(135, 116, 225, 0.1);
+  background: rgba(37, 99, 235, 0.1);
 }
 .chat-msg-row.selected-row {
-  background: rgba(135, 116, 225, 0.24) !important;
+  background: rgba(37, 99, 235, 0.24) !important;
 }
 .tg-select-circle {
   width: 22px;
@@ -1901,10 +1901,10 @@ body.in-chat-mode .workspace-wrap {
   border-color: #64748B;
 }
 .tg-select-circle.checked {
-  background: #8774E1;
+  background: #2563EB;
   border-color: #FFFFFF;
   color: #FFFFFF;
-  box-shadow: 0 2px 6px rgba(135, 116, 225, 0.45);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.45);
 }
 .chat-msg-row.mine .tg-select-circle {
   margin-right: auto;
@@ -2027,10 +2027,10 @@ body.in-chat-mode .workspace-wrap {
   transition: background 0.15s ease;
 }
 .tg-confirm-btn.cancel {
-  color: #8774E1;
+  color: #2563EB;
 }
 .tg-confirm-btn.cancel:hover {
-  background: rgba(135, 116, 225, 0.14);
+  background: rgba(37, 99, 235, 0.14);
 }
 .tg-confirm-btn.danger {
   color: #FF595A;
@@ -3046,8 +3046,8 @@ body.theme-dark .lib-tab-btn.active {
   flex-shrink: 0;
 }
 .composer-fmt-btn:hover {
-  background: rgba(135,116,225,0.15);
-  color: #8774E1;
+  background: rgba(37,99,235,0.15);
+  color: #2563EB;
 }
 
 /* Asosiy qator: skrepka + textarea + emoji */
@@ -3066,8 +3066,8 @@ body.theme-dark .lib-tab-btn.active {
   transition: border-radius 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease !important;
 }
 .composer-main-capsule:focus-within {
-  border-color: rgba(135, 116, 225, 0.5) !important;
-  box-shadow: 0 4px 20px rgba(135, 116, 225, 0.15) !important;
+  border-color: rgba(37, 99, 235, 0.5) !important;
+  box-shadow: 0 4px 20px rgba(37, 99, 235, 0.15) !important;
 }
 .qimmat-chat-shell.theme-chat-day .composer-main-capsule {
   background: #FFFFFF !important;
@@ -3114,8 +3114,8 @@ body.theme-dark .lib-tab-btn.active {
   width: 22px;
   height: 22px;
   border-radius: 6px;
-  background: rgba(135,116,225,0.2);
-  color: #8774E1;
+  background: rgba(37,99,235,0.2);
+  color: #2563EB;
   display: none;
   align-items: center;
   justify-content: center;
@@ -3128,7 +3128,7 @@ body.theme-dark .lib-tab-btn.active {
   opacity: 1;
 }
 .composer-expand-corner-btn:hover {
-  background: rgba(135,116,225,0.35);
+  background: rgba(37,99,235,0.35);
 }
 
 /* Skrepka tugmasi */
@@ -3145,7 +3145,7 @@ body.theme-dark .lib-tab-btn.active {
   flex-shrink: 0;
   transition: color 0.15s;
 }
-.chat-attach-btn:hover { color: #8774E1; }
+.chat-attach-btn:hover { color: #2563EB; }
 
 /* Emoji tugmasi */
 .composer-emoji-btn {
@@ -3161,7 +3161,7 @@ body.theme-dark .lib-tab-btn.active {
   flex-shrink: 0;
   transition: color 0.15s;
 }
-.composer-emoji-btn:hover { color: #8774E1; }
+.composer-emoji-btn:hover { color: #2563EB; }
 
 /* Kengaytirilgan pastki qator (formatlash tugmalari) */
 .composer-expanded-bottombar {
@@ -3184,7 +3184,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 48px !important;
   height: 48px !important;
   border-radius: 50% !important;
-  background: #8774E1 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
   border: none !important;
   display: inline-flex !important;
@@ -3192,14 +3192,14 @@ body.theme-dark .lib-tab-btn.active {
   justify-content: center !important;
   cursor: pointer !important;
   flex-shrink: 0 !important;
-  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.35) !important;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35) !important;
   transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, box-shadow 0.2s ease !important;
 }
 
 .tg-circle-send-btn:hover {
-  background: #7663D7 !important;
+  background: #1D4ED8 !important;
   transform: scale(1.05);
-  box-shadow: 0 6px 18px rgba(135, 116, 225, 0.45) !important;
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.45) !important;
 }
 
 .tg-circle-send-btn:active {
@@ -3330,7 +3330,7 @@ body.theme-dark .lib-tab-btn.active {
 .tg-voice-rec-waves .wave-bar {
   width: 3px;
   border-radius: 2px;
-  background: #8774E1;
+  background: #2563EB;
   animation: waveAnim 0.6s ease-in-out infinite alternate;
 }
 @keyframes waveAnim {
@@ -3365,8 +3365,8 @@ body.theme-dark .lib-tab-btn.active {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(135,116,225,0.18);
-  color: #8774E1;
+  background: rgba(37,99,235,0.18);
+  color: #2563EB;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3374,14 +3374,14 @@ body.theme-dark .lib-tab-btn.active {
   flex-shrink: 0;
   transition: background 0.15s;
 }
-.tg-voice-pause-btn:hover { background: rgba(135,116,225,0.32); }
+.tg-voice-pause-btn:hover { background: rgba(37,99,235,0.32); }
 
 /* Preview Play tugmasi */
 .tg-voice-preview-play-btn {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: #8774E1;
+  background: #2563EB;
   color: #FFFFFF;
   display: inline-flex;
   align-items: center;
@@ -3426,14 +3426,14 @@ body.theme-dark .lib-tab-btn.active {
   display: flex;
 }
 .tg-pinned-bar:hover {
-  background: rgba(135,116,225,0.1);
+  background: rgba(37,99,235,0.1);
 }
 .tg-pinned-icon {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: rgba(135,116,225,0.2);
-  color: #8774E1;
+  background: rgba(37,99,235,0.2);
+  color: #2563EB;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3446,7 +3446,7 @@ body.theme-dark .lib-tab-btn.active {
 .tg-pinned-label {
   font-size: 11px;
   font-weight: 700;
-  color: #8774E1;
+  color: #2563EB;
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -3622,7 +3622,7 @@ body.theme-dark .lib-tab-btn.active {
   box-shadow: none !important;
 }
 .qimmat-chat-shell.theme-chat-slate .chat-bubble-card.mine {
-  background: #766AC8 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
 }
 
@@ -3649,7 +3649,7 @@ body.theme-dark .lib-tab-btn.active {
   max-width: min(420px, 80%) !important;
 }
 .chat-bubble-card.mine {
-  background: #766AC8 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
   border-radius: 16px 16px 4px 16px !important;
 }
@@ -3810,7 +3810,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 44px !important;
   height: 44px !important;
   border-radius: 50% !important;
-  background: #766AC8 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -3822,7 +3822,7 @@ body.theme-dark .lib-tab-btn.active {
   transition: background 0.15s !important;
 }
 .tg-circle-send-btn:hover {
-  background: #8774E1 !important;
+  background: #2563EB !important;
 }
 .qimmat-chat-shell.theme-chat-day .tg-circle-send-btn {
   background: #3390EC !important;
@@ -3830,7 +3830,7 @@ body.theme-dark .lib-tab-btn.active {
 
 /* Xabar highlight (o'ng tugma bosilganda) */
 .chat-msg-row.ctx-highlighted {
-  background: rgba(135,116,225,0.15) !important;
+  background: rgba(37,99,235,0.15) !important;
   border-radius: 8px !important;
 }
 
@@ -3936,7 +3936,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 3px !important;
   height: 28px !important;
   border-radius: 2px !important;
-  background: #8774E1 !important;
+  background: #2563EB !important;
   flex-shrink: 0 !important;
 }
 .chat-pinned-content {
@@ -3946,7 +3946,7 @@ body.theme-dark .lib-tab-btn.active {
 .chat-pinned-label {
   font-size: 11px !important;
   font-weight: 700 !important;
-  color: #8774E1 !important;
+  color: #2563EB !important;
   margin-bottom: 1px !important;
   letter-spacing: 0.02em !important;
 }
@@ -4053,7 +4053,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 46px !important;
   height: 46px !important;
   border-radius: 50% !important;
-  background: #8774E1 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
   border: none !important;
   display: inline-flex !important;
@@ -4061,12 +4061,12 @@ body.theme-dark .lib-tab-btn.active {
   justify-content: center !important;
   cursor: pointer !important;
   flex-shrink: 0 !important;
-  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.4) !important;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4) !important;
   transition: transform 0.15s ease, background 0.15s ease !important;
 }
 .tg-circle-send-btn:hover {
   transform: scale(1.05) !important;
-  background: #766AC8 !important;
+  background: #2563EB !important;
 }
 .tg-circle-send-btn:active {
   transform: scale(0.95) !important;
@@ -4192,19 +4192,19 @@ body.theme-dark .lib-tab-btn.active {
   gap: 5px;
   padding: 2px 8px 2px 6px;
   border-radius: 12px;
-  background: rgba(135, 116, 225, 0.25);
-  border: 1px solid rgba(135, 116, 225, 0.4);
+  background: rgba(37, 99, 235, 0.25);
+  border: 1px solid rgba(37, 99, 235, 0.4);
   cursor: pointer;
   transition: all 0.15s ease;
   user-select: none;
 }
 .chat-msg-reaction-pill:hover {
   transform: scale(1.06);
-  background: rgba(135, 116, 225, 0.38);
+  background: rgba(37, 99, 235, 0.38);
 }
 .chat-msg-reaction-pill.mine {
-  background: rgba(135, 116, 225, 0.4);
-  border-color: #8774E1;
+  background: rgba(37, 99, 235, 0.4);
+  border-color: #2563EB;
 }
 .react-emoji {
   font-size: 14px;
@@ -4291,7 +4291,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 48px !important;
   height: 48px !important;
   border-radius: 50% !important;
-  background: #8774E1 !important;
+  background: #2563EB !important;
   color: #FFFFFF !important;
   border: none !important;
   display: inline-flex !important;
@@ -4299,7 +4299,7 @@ body.theme-dark .lib-tab-btn.active {
   justify-content: center !important;
   cursor: pointer !important;
   flex-shrink: 0 !important;
-  box-shadow: 0 4px 14px rgba(135, 116, 225, 0.35) !important;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35) !important;
 }
 
 
@@ -4395,7 +4395,7 @@ body.theme-dark .lib-tab-btn.active {
   width: 3px !important;
   height: 28px !important;
   border-radius: 2px !important;
-  background: #8774E1 !important;
+  background: #2563EB !important;
   flex-shrink: 0 !important;
 }
 .tg-reply-content-box {
@@ -4406,7 +4406,7 @@ body.theme-dark .lib-tab-btn.active {
   gap: 1px !important;
 }
 .tg-reply-title {
-  color: #8774E1 !important;
+  color: #2563EB !important;
   font-size: 12.5px !important;
   font-weight: 700 !important;
   white-space: nowrap !important;
@@ -4445,12 +4445,12 @@ body.theme-dark .lib-tab-btn.active {
 /* Telegram message highlight pulse animation */
 @keyframes tgMessageHighlightPulse {
   0% {
-    background-color: rgba(135, 116, 225, 0.45);
-    box-shadow: 0 0 24px rgba(135, 116, 225, 0.7);
+    background-color: rgba(37, 99, 235, 0.45);
+    box-shadow: 0 0 24px rgba(37, 99, 235, 0.7);
     transform: scale(1.02);
   }
   50% {
-    background-color: rgba(135, 116, 225, 0.25);
+    background-color: rgba(37, 99, 235, 0.25);
   }
   100% {
     background-color: transparent;
@@ -4507,7 +4507,7 @@ body.theme-dark .lib-tab-btn.active {
 }
 .chat-bubble-reply-quote:hover {
   opacity: 1 !important;
-  background: rgba(135, 116, 225, 0.18) !important;
+  background: rgba(37, 99, 235, 0.18) !important;
 }
 
 
@@ -4607,8 +4607,8 @@ body.theme-dark .lib-tab-btn.active {
   transform: scale(1.1);
 }
 .tg-emoji-cat-btn.active {
-  background: rgba(135, 116, 225, 0.25);
-  box-shadow: 0 2px 6px rgba(135, 116, 225, 0.3);
+  background: rgba(37, 99, 235, 0.25);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.3);
 }
 .tg-emoji-grid {
   display: grid;
@@ -4670,8 +4670,8 @@ body.theme-dark .lib-tab-btn.active {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: rgba(135, 116, 225, 0.22);
-  color: #8774E1;
+  background: rgba(37, 99, 235, 0.22);
+  color: #2563EB;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4722,20 +4722,20 @@ body.theme-dark .lib-tab-btn.active {
   margin: 0 16px 8px;
   padding: 9px 12px;
   border-radius: 12px;
-  background: rgba(135, 116, 225, 0.12);
-  border: 1px solid rgba(135, 116, 225, 0.25);
+  background: rgba(37, 99, 235, 0.12);
+  border: 1px solid rgba(37, 99, 235, 0.25);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 .tg-forward-saved-link:hover {
-  background: rgba(135, 116, 225, 0.24);
+  background: rgba(37, 99, 235, 0.24);
   transform: translateY(-1px);
 }
 .tg-forward-saved-avatar {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #6366F1, #8774E1);
+  background: #2563EB;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4762,7 +4762,7 @@ body.theme-dark .lib-tab-btn.active {
   color: #F8FAFC;
 }
 .tg-forward-tab.active {
-  background: #8774E1;
+  background: #2563EB;
   color: #FFFFFF;
 }
 .tg-forward-list {
@@ -4781,7 +4781,7 @@ body.theme-dark .lib-tab-btn.active {
   transition: all 0.14s ease;
 }
 .tg-forward-item:hover {
-  background: rgba(135, 116, 225, 0.14);
+  background: rgba(37, 99, 235, 0.14);
 }
 .tg-forward-item-avatar {
   width: 40px;
@@ -4831,8 +4831,8 @@ body.theme-dark .lib-tab-btn.active {
   gap: 5px !important;
   padding: 3px 8px 3px 6px !important;
   border-radius: 999px !important;
-  background: rgba(135, 116, 225, 0.22) !important;
-  border: 1px solid rgba(135, 116, 225, 0.45) !important;
+  background: rgba(37, 99, 235, 0.22) !important;
+  border: 1px solid rgba(37, 99, 235, 0.45) !important;
   cursor: pointer !important;
   transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
   user-select: none !important;
@@ -4840,13 +4840,13 @@ body.theme-dark .lib-tab-btn.active {
 }
 .chat-msg-reaction-pill:hover {
   transform: scale(1.08) !important;
-  background: rgba(135, 116, 225, 0.35) !important;
-  border-color: #8774E1 !important;
-  box-shadow: 0 2px 8px rgba(135, 116, 225, 0.3) !important;
+  background: rgba(37, 99, 235, 0.35) !important;
+  border-color: #2563EB !important;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3) !important;
 }
 .chat-msg-reaction-pill.mine {
-  background: rgba(135, 116, 225, 0.38) !important;
-  border-color: #8774E1 !important;
+  background: rgba(37, 99, 235, 0.38) !important;
+  border-color: #2563EB !important;
 }
 .react-emoji {
   font-size: 14.5px !important;

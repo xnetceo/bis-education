@@ -417,6 +417,7 @@ export const receptionApi = {
     if (params.source && params.source !== 'all') qs.set('source', params.source);
     if (params.channelType && params.channelType !== 'all') qs.set('channelType', params.channelType);
     if (params.stage && params.stage !== 'all') qs.set('stage', params.stage);
+    if (params.lostReason && params.lostReason !== 'all') qs.set('lostReason', params.lostReason);
     if (params.q) qs.set('q', params.q);
     if (params.branch) qs.set('branch', params.branch);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';

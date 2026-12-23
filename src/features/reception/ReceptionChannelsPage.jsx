@@ -239,6 +239,91 @@ export default function ReceptionChannelsPage() {
         </div>
       ) : (
         <div className="space-y-4">
+          {/* Card 0: Ready-to-use 5-min Bio Link & Embed Widget */}
+          {(() => {
+            const origin =
+              typeof window !== 'undefined' ? window.location.origin : 'https://bis-edu.duckdns.org';
+            const applyUrl = `${origin}/apply`;
+            const embedSnippet = `<iframe src="${applyUrl}?embed=1" width="100%" height="520" style="border:0;border-radius:16px;max-width:460px" loading="lazy" title="Blue Education ariza formasi"></iframe>`;
+            return (
+              <section
+                className="rounded-2xl p-5 space-y-3.5"
+                style={{
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-primary)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      5 daqiqalik tayyor ariza havolasi (Bio Link va Sayt vidjeti)
+                    </h2>
+                    <p className="text-xs mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                      Instagram bio&apos;siga havolani qo&apos;ying yoki veb-saytingizga vidjet kodini joylang — har bir murojaat avtomatik «Yangi lid» ustuniga tushadi.
+                    </p>
+                  </div>
+                  <a
+                    href={applyUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 text-white shrink-0"
+                    style={{ background: 'var(--accent-primary)' }}
+                  >
+                    Formani ochish
+                  </a>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div
+                    className="rounded-xl p-3 space-y-1.5"
+                    style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+                  >
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      Instagram Bio / Telegram havolasi
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 truncate text-xs" style={{ color: 'var(--text-primary)' }}>
+                        {applyUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText(applyUrl, 'apply-link')}
+                        className="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+                      >
+                        {copiedKey === 'apply-link' ? <Check size={12.5} style={{ color: 'var(--success)' }} /> : <Copy size={12.5} />}
+                        <span>Nusxa</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    className="rounded-xl p-3 space-y-1.5"
+                    style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+                  >
+                    <div className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                      Veb-sayt HTML vidjet kodi (&lt;iframe&gt;)
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 truncate text-[11px]" style={{ color: 'var(--text-primary)' }}>
+                        {embedSnippet}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText(embedSnippet, 'apply-embed')}
+                        className="h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)' }}
+                      >
+                        {copiedKey === 'apply-embed' ? <Check size={12.5} style={{ color: 'var(--success)' }} /> : <Copy size={12.5} />}
+                        <span>Kod nusxa</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Card 1: Instagram (Target & Direct) */}
           <section
             className="rounded-2xl p-5 space-y-4"

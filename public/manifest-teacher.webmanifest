@@ -1,0 +1,17 @@
+{
+  "id": "/login/staff",
+  "name": "Blue Teacher",
+  "short_name": "Blue Teacher",
+  "description": "O'qituvchilar uchun dars, jurnal va muloqot ilovasi",
+  "start_url": "/login/staff",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090D16",
+  "theme_color": "#090D16",
+  "lang": "uz",
+  "icons": [
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/blue-logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
+

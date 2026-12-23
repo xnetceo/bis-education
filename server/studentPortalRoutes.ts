@@ -900,27 +900,71 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
         }
       }
 
-      // Add Reception contact if exists
-      const receptionUsers = Array.from(core.userById.values()).filter((u) => {
+      // Include ALL active teachers, support teachers, and reception so students can message directly (zero bots!)
+      const allUsers = Array.from(core.userById.values());
+      const [onlineRows, otherStaffRows] = await Promise.all([
+        sbOptionalGet('user_online_status?select=user_id,is_online,last_seen_at'),
+        allUsers.length < 5
+          ? sbOptionalGet('users?is_active=eq.true&is_hidden=eq.false&select=user_id,full_name,display_code,role,avatar_gcs_url')
+          : Promise.resolve(allUsers),
+      ]);
+      const onlineSet = new Set(
+        onlineRows.filter((o) => Boolean(o.is_online)).map((o) => strVal(o.user_id))
+      );
+
+      for (const u of otherStaffRows) {
+        if (u.is_hidden === true || u.is_active === false) continue;
         const r = strVal(u.role).toLowerCase();
-        return r === 'reception' || r === 'admin';
-      });
-      if (receptionUsers[0]) {
-        const rUid = strVal(receptionUsers[0].user_id);
-        const rKey = `dm:${rUid}`;
-        if (!seenKeys.has(rKey)) {
-          seenKeys.add(rKey);
+        const uid = strVal(u.user_id);
+        if (!uid) continue;
+        const dmKey = `dm:${uid}`;
+        if (seenKeys.has(dmKey)) continue;
+        if (r === 'main_teacher' || r === 'teacher' || r === 'head_teacher') {
+          seenKeys.add(dmKey);
           chats.push({
-            chatKey: rKey,
+            chatKey: dmKey,
+            type: 'teacher',
+            title: firstNonEmpty(u.full_name, 'Ustoz'),
+            subtitle: 'Ustoz',
+            targetUserId: uid,
+            avatar: strVal(u.avatar_gcs_url || ''),
+            online: onlineSet.has(uid),
+          });
+        } else if (r === 'support_teacher') {
+          seenKeys.add(dmKey);
+          chats.push({
+            chatKey: dmKey,
+            type: 'support',
+            title: firstNonEmpty(u.full_name, 'Support ustoz'),
+            subtitle: 'Support ustoz',
+            targetUserId: uid,
+            avatar: strVal(u.avatar_gcs_url || ''),
+            online: onlineSet.has(uid),
+          });
+        } else if (r === 'reception') {
+          seenKeys.add(dmKey);
+          chats.push({
+            chatKey: dmKey,
             type: 'reception',
-            title: 'Reception',
-            subtitle: "Markaz ma'muriyati",
-            targetUserId: rUid,
+            title: firstNonEmpty(u.full_name, 'Reception'),
+            subtitle: "Qabulxona · Markaz ma'muriyati",
+            targetUserId: uid,
+            avatar: strVal(u.avatar_gcs_url || ''),
+            online: onlineSet.has(uid),
           });
         }
       }
 
-      return res.json({ ok: true, items: chats });
+      // Enrich assigned group/teacher/support entries with live online status & avatar
+      const enriched = chats.map((c) => ({
+        ...c,
+        online: c.targetUserId ? onlineSet.has(strVal(c.targetUserId)) : Boolean(c.online),
+        avatar:
+          c.avatar ||
+          (c.targetUserId ? strVal(core.userById.get(strVal(c.targetUserId))?.avatar_gcs_url || '') : ''),
+      }));
+
+      return res.json({ ok: true, items: enriched });
     } catch (err: any) {
       console.error('[GET /api/student/chats]:', err?.message || err);
       return res.status(500).json({ ok: false, error: 'Chatlarni yuklashda xatolik.' });

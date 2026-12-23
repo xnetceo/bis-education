@@ -80,7 +80,10 @@ export function getDefaultHomeRoute(user: Partial<AuthUser> | null | undefined):
   if (dbRole === 'admin' || dbRole === 'super_admin' || dbRole === 'owner') {
     return '/admin';
   }
-  if (dbRole === 'reception' || dbRole === 'director') {
+  if (dbRole === 'director' || dbRole === 'direktor') {
+    return '/director/dashboard';
+  }
+  if (dbRole === 'reception') {
     return '/reception/dashboard';
   }
   if (dbRole === 'support_teacher' || dbRole.includes('support') || dbRole.includes('yordamchi')) {
@@ -98,7 +101,7 @@ interface AuthContextType {
   login: (
     identifierOrCreds:
       | string
-      | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' },
+      | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' | 'director' },
     passwordArg?: string
   ) => Promise<{ ok: boolean; error?: string; user?: AuthUser; redirectPath?: string }>;
   register: (payload: {
@@ -128,6 +131,31 @@ export function detectClientAppMode(): 'web_desktop' | 'web_mobile' {
   }
   return 'web_desktop';
 }
+
+export function detectAppPlatform(): string {
+  if (typeof window === 'undefined') return 'web_desktop';
+  const ua = String(navigator.userAgent || '').toLowerCase();
+  const isCapacitor = Boolean((window as any).Capacitor?.isNativePlatform?.());
+  const isTauri = Boolean((window as any).__TAURI__ || (window as any).__TAURI_INTERNALS__);
+  const isStandalone =
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    (window.navigator as any)?.standalone === true;
+  if (isCapacitor) {
+    if (/iphone|ipad|ipod/.test(ua)) return 'ios_app';
+    return 'android_apk';
+  }
+  if (isTauri) {
+    if (/mac/.test(ua)) return 'macos_app';
+    return 'windows_app';
+  }
+  if (isStandalone) return 'pwa';
+  if (/android|iphone|ipad|ipod|mobile/i.test(ua) || window.innerWidth <= 920) {
+    return 'web_mobile';
+  }
+  return 'web_desktop';
+}
+
+const APP_PORTAL_LOCK = String(import.meta.env.VITE_APP_PORTAL || '').trim().toLowerCase();
 
 function normalizeAuthUser(raw: any): AuthUser {
   const rawId = String(raw?.id || raw?.display_code || '').trim();
@@ -221,15 +249,18 @@ async function refreshAuthTokenDetailed(): Promise<{
   inFlightRefreshPromise = (async () => {
     try {
       const appMode = detectClientAppMode();
+      const appPlatform = detectAppPlatform();
       const res = await fetch(resolveApiUrl('/api/auth/refresh'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-App-Mode': appMode,
+          'X-App-Platform': appPlatform,
         },
         body: JSON.stringify({
           refreshToken: storedRefresh,
           appMode,
+          appPlatform,
         }),
       });
       lastRefreshHttpStatus = res.status;
@@ -370,12 +401,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         const appMode = detectClientAppMode();
+        const appPlatform = detectAppPlatform();
         if (savedToken) {
           try {
             const res = await fetch(resolveApiUrl('/api/auth/me'), {
               headers: {
                 Authorization: `Bearer ${savedToken}`,
                 'X-App-Mode': appMode,
+                'X-App-Platform': appPlatform,
               },
             });
             meStatus = res.status;
@@ -487,8 +520,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const rawPassword = isObjectCall
         ? identifierOrCreds.password
         : passwordArg || '';
-      const portal: 'student' | 'staff' =
-        isObjectCall && identifierOrCreds.portal === 'student' ? 'student' : 'staff';
+      const portal: 'student' | 'staff' | 'director' =
+        isObjectCall && identifierOrCreds.portal === 'student'
+          ? 'student'
+          : isObjectCall && identifierOrCreds.portal === 'director'
+            ? 'director'
+            : 'staff';
 
       const cleanId = String(rawIdentifier || '').trim();
       if (!cleanId) {
@@ -506,17 +543,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       let data: any;
       try {
         const appMode = detectClientAppMode();
+        const appPlatform = detectAppPlatform();
         res = await fetch(resolveApiUrl('/api/auth/login'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'X-App-Mode': appMode,
+            'X-App-Platform': appPlatform,
           },
           body: JSON.stringify({
             identifier: cleanId,
             password: rawPassword,
-            portal,
+            portal: portal === 'director' ? 'staff' : portal,
             appMode,
+            appPlatform,
           }),
         });
         data = await res.json();
@@ -538,7 +578,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         ...data.user,
         redirectPath: data.redirectPath || data.user?.redirectPath,
       });
-      const redirectPath = data.redirectPath || authUser.redirectPath || getDefaultHomeRoute(authUser);
+
+      // Enforce build-time portal lock for dedicated native apps (Student / Teacher / Director)
+      const effectiveRole = String(authUser.dbRole || '').toLowerCase();
+      if (APP_PORTAL_LOCK === 'student' && effectiveRole !== 'student') {
+        const msg = "Bu ilova faqat o'quvchilar uchun. O'qituvchi yoki rahbariyat ilovasidan kiring.";
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
+      }
+      if (APP_PORTAL_LOCK === 'teacher' && effectiveRole === 'student') {
+        const msg = "Bu ilova o'qituvchilar uchun. O'quvchilar ilovasidan kiring.";
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
+      }
+      if (APP_PORTAL_LOCK === 'director' && !['director', 'admin', 'super_admin', 'owner'].includes(effectiveRole)) {
+        const msg = 'Bu ilova faqat rahbariyat (Direktor / Admin) uchun.';
+        if (isObjectCall) throw new Error(msg);
+        return { ok: false, error: msg };
+      }
+
+      const redirectPath =
+        effectiveRole === 'director'
+          ? '/director/dashboard'
+          : data.redirectPath || authUser.redirectPath || getDefaultHomeRoute(authUser);
       const rtJwt = data.realtimeJwt || data.supabaseAccessToken || '';
       if (rtJwt) {
         socketService.setRealtimeAuthToken(rtJwt);

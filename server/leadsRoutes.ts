@@ -47,7 +47,42 @@ export interface LeadsRoutesDeps {
 
 const VALID_CHANNEL_TYPES = new Set(['instagram_ads', 'instagram_dm', 'telegram_bot', 'website']);
 const VALID_LEAD_SOURCES = new Set(['instagram', 'telegram', 'website', 'phone', 'walk_in']);
-const VALID_LEAD_STAGES = new Set(['new', 'callback', 'trial', 'enrolled', 'lost']);
+const VALID_LEAD_STAGES = new Set([
+  'new',
+  'contacted',
+  'trial_booked',
+  'trial_attended',
+  'payment_pending',
+  'enrolled',
+  'lost',
+]);
+
+export function normalizeLeadStage(raw: unknown): string {
+  const s = strVal(raw).toLowerCase().trim();
+  if (s === 'callback') return 'contacted';
+  if (s === 'trial') return 'trial_booked';
+  return VALID_LEAD_STAGES.has(s) ? s : 'new';
+}
+
+export const LOST_REASON_PRESETS = [
+  'Narxi qimmat',
+  "Vaqti to'g'ri kelmadi",
+  'Joylashuv uzoq',
+  "Onlayn kurs yo'q",
+  'Raqobatchiga ketdi',
+  'Javob bermadi',
+  'Boshqa',
+];
+
+function computeTashkentIso(dateStr: string, timeStr: string): string | null {
+  const d = strVal(dateStr).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const t = strVal(timeStr).match(/^(\d{1,2}):(\d{2})/);
+  if (!d || !t) return null;
+  const hh = String(t[1]).padStart(2, '0');
+  const mm = String(t[2]).padStart(2, '0');
+  const parsed = new Date(`${d[1]}-${d[2]}-${d[3]}T${hh}:${mm}:00+05:00`);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
 const VALID_LEAD_OUTCOMES = new Set([
   'answered',
   'no_answer',
@@ -141,17 +176,18 @@ export function computeLeadCallUpdate(
   const answerText = strVal(input.answerText).slice(0, 2000);
   const nextCallAt = nullIfEmpty(input.nextCallAt);
 
-  let derivedStage = strVal(existingLead.stage || 'new');
-  if (input.stage && VALID_LEAD_STAGES.has(strVal(input.stage))) {
-    derivedStage = strVal(input.stage);
+  let derivedStage = normalizeLeadStage(existingLead.stage || 'new');
+  if (input.stage) {
+    const candidate = normalizeLeadStage(input.stage);
+    if (VALID_LEAD_STAGES.has(candidate)) derivedStage = candidate;
   } else if (outcome === 'trial_agreed') {
-    derivedStage = 'trial';
+    derivedStage = 'trial_booked';
   } else if (outcome === 'declined') {
     derivedStage = 'lost';
   } else if (outcome === 'no_answer' || outcome === 'busy' || outcome === 'thinking' || nextCallAt) {
-    if (derivedStage === 'new') derivedStage = 'callback';
+    if (derivedStage === 'new') derivedStage = 'contacted';
   } else if (outcome === 'answered' && derivedStage === 'new') {
-    derivedStage = 'callback';
+    derivedStage = 'contacted';
   }
 
   const prevCount = Math.max(0, numVal(existingLead.call_count, 0));
@@ -233,7 +269,11 @@ function formatLeadForClient(row: Record<string, any>) {
     sourceDetail: strVal(row.source_detail),
     interestedCourse: strVal(row.interested_course),
     preferredTime: strVal(row.preferred_time),
-    stage: firstNonEmpty(row.stage, 'new'),
+    stage: normalizeLeadStage(row.stage),
+    lostReason: strVal(row.lost_reason),
+    lostNote: strVal(row.lost_note),
+    trialAt: row.trial_at || null,
+    trialReminderSentAt: row.trial_reminder_sent_at || null,
     assignedTo: strVal(row.assigned_to),
     trialLessonId: strVal(row.trial_lesson_id),
     convertedStudentId: strVal(row.converted_student_id),
@@ -863,6 +903,52 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
   });
 
   // ============================================================================
+  // 3B. PUBLIC WEB-FORM / INSTAGRAM BIO LINK INTAKE (/api/public/apply)
+  // ============================================================================
+  app.post('/api/public/apply', jsonParser, async (req: Request, res: Response) => {
+    try {
+      const clientIp = strVal(req.ip || req.socket?.remoteAddress || 'unknown');
+      if (!checkIntakeRateLimit(clientIp, 20, 60_000)) {
+        return res.status(429).json({ ok: false, error: "Juda ko'p so'rov yuborildi. 1 daqiqadan so'ng qayta urinib ko'ring." });
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const fullName = firstNonEmpty(body.fullName, body.full_name, body.name).slice(0, 120);
+      const phone = firstNonEmpty(body.phone, body.phoneNumber, body.tel).slice(0, 40);
+      if (fullName.length < 2) {
+        return res.status(400).json({ ok: false, error: 'Ismingizni kiriting.' });
+      }
+      if (digitsOnly(phone).length < 7) {
+        return res.status(400).json({ ok: false, error: "To'g'ri telefon raqamingizni kiriting." });
+      }
+      const srcRaw = strVal(body.source || 'website').toLowerCase();
+      const source = VALID_LEAD_SOURCES.has(srcRaw) ? srcRaw : 'website';
+      const result = await ingestIncomingLead({
+        branchName: firstNonEmpty(body.branchName, body.branch, 'Asosiy filial'),
+        fullName,
+        phone,
+        source,
+        sourceDetail: firstNonEmpty(body.sourceDetail, 'Online ariza (/apply)'),
+        interestedCourse: firstNonEmpty(body.interestedCourse, body.course),
+        preferredTime: firstNonEmpty(body.preferredTime, body.time),
+        incomingMessageText: firstNonEmpty(body.note, body.message),
+      });
+      if (!result.ok) {
+        return res.status(500).json({ ok: false, error: result.error });
+      }
+      broadcastDataChanged('leads', { action: 'public_apply', leadId: strVal(result.lead?.id) });
+      return res.status(201).json({
+        ok: true,
+        duplicate: result.duplicate,
+        leadCode: strVal(result.lead?.lead_code || ''),
+        message: "Arizangiz qabul qilindi! Tez orada menejerimiz siz bilan bog'lanadi.",
+      });
+    } catch (err: any) {
+      console.error('[POST /api/public/apply]:', err?.message || err);
+      return res.status(500).json({ ok: false, error: "Arizani yuborishda xatolik yuz berdi." });
+    }
+  });
+
+  // ============================================================================
   // 4. RECEPTION CHANNELS MANAGEMENT (GET / POST / PATCH / DELETE / TEST)
   // ============================================================================
   app.get('/api/reception/channels', async (req: Request, res: Response) => {
@@ -1441,7 +1527,9 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const { branchName, isGlobalAdmin } = await resolveActorBranch(actor);
       const sourceFilter = strVal(req.query.source || 'all').toLowerCase();
       const channelTypeFilter = strVal(req.query.channelType || 'all').toLowerCase();
-      const stageFilter = strVal(req.query.stage || 'all').toLowerCase();
+      const stageFilterRaw = strVal(req.query.stage || 'all').toLowerCase();
+      const stageFilter = stageFilterRaw === 'all' ? 'all' : normalizeLeadStage(stageFilterRaw);
+      const lostReasonFilter = strVal(req.query.lostReason || '').trim().toLowerCase();
       const q = strVal(req.query.q).toLowerCase();
       const branchFilter = strVal(req.query.branch);
 
@@ -1465,11 +1553,14 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const countsByStage: Record<string, number> = {
         all: allRows.length,
         new: 0,
-        callback: 0,
-        trial: 0,
+        contacted: 0,
+        trial_booked: 0,
+        trial_attended: 0,
+        payment_pending: 0,
         enrolled: 0,
         lost: 0,
       };
+      const lostReasonCounts: Record<string, number> = {};
       const nowMs = Date.now();
       let overdueCallbacksCount = 0;
 
@@ -1485,8 +1576,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         else if (src === 'website') countsBySource.website += 1;
         else countsBySource.phone += 1;
 
-        const st = strVal(r.stage || 'new').toLowerCase();
+        const st = normalizeLeadStage(r.stage);
         if (countsByStage[st] !== undefined) countsByStage[st] += 1;
+        if (st === 'lost') {
+          const reasonKey = firstNonEmpty(r.lost_reason, "Ko'rsatilmagan");
+          lostReasonCounts[reasonKey] = (lostReasonCounts[reasonKey] || 0) + 1;
+        }
 
         if (r.next_call_at && st !== 'enrolled' && st !== 'lost') {
           const ts = Date.parse(String(r.next_call_at));
@@ -1499,6 +1594,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
           const src = strVal(r.source).toLowerCase();
           const ct = strVal(r.channel_type).toLowerCase();
           const detail = strVal(r.source_detail).toLowerCase();
+          const normStage = normalizeLeadStage(r.stage);
           if (channelTypeFilter && channelTypeFilter !== 'all') {
             if (channelTypeFilter === 'instagram_dm') {
               if (ct !== 'instagram_dm' && !detail.includes('direct')) return false;
@@ -1519,12 +1615,16 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
               return false;
             }
           }
-          if (stageFilter && stageFilter !== 'all' && strVal(r.stage).toLowerCase() !== stageFilter) {
+          if (stageFilter && stageFilter !== 'all' && normStage !== stageFilter) {
             return false;
+          }
+          if (lostReasonFilter && lostReasonFilter !== 'all') {
+            const lr = firstNonEmpty(r.lost_reason, "ko'rsatilmagan").toLowerCase();
+            if (lr !== lostReasonFilter) return false;
           }
           if (q) {
             const qDigits = digitsOnly(q);
-            const hay = `${strVal(r.full_name)} ${strVal(r.phone)} ${strVal(r.username)} ${strVal(r.interested_course)} ${strVal(r.source_detail)} ${strVal(r.last_answer)}`.toLowerCase();
+            const hay = `${strVal(r.full_name)} ${strVal(r.phone)} ${strVal(r.username)} ${strVal(r.interested_course)} ${strVal(r.source_detail)} ${strVal(r.last_answer)} ${strVal(r.lost_reason)} ${strVal(r.lead_code)}`.toLowerCase();
             const phoneDigits = digitsOnly(`${strVal(r.phone)} ${strVal(r.phone_normalized)}`);
             const matchedText = hay.includes(q);
             const matchedPhone = qDigits.length >= 3 && phoneDigits.includes(qDigits);
@@ -1540,6 +1640,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         items: filtered,
         countsBySource,
         countsByStage,
+        lostReasonCounts,
         overdueCallbacksCount,
       });
     } catch (err: any) {
@@ -1722,8 +1823,25 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       if (body.interestedCourse !== undefined) patch.interested_course = strVal(body.interestedCourse);
       if (body.preferredTime !== undefined) patch.preferred_time = strVal(body.preferredTime);
       if (body.sourceDetail !== undefined) patch.source_detail = strVal(body.sourceDetail);
-      if (body.stage !== undefined && VALID_LEAD_STAGES.has(strVal(body.stage))) {
-        patch.stage = strVal(body.stage);
+      if (body.lostNote !== undefined) patch.lost_note = strVal(body.lostNote).slice(0, 1000);
+      if (body.trialAt !== undefined) patch.trial_at = nullIfEmpty(body.trialAt);
+      if (body.stage !== undefined) {
+        const nextStage = normalizeLeadStage(body.stage);
+        if (nextStage === 'lost') {
+          const reason = strVal(body.lostReason ?? body.lost_reason).trim();
+          if (!reason) {
+            return res.status(400).json({
+              ok: false,
+              error: "Otkaz (Rad etildi) bosqichiga o'tkazish uchun sababini tanlash majburiy.",
+            });
+          }
+          patch.lost_reason = reason.slice(0, 160);
+        } else if (body.lostReason !== undefined) {
+          patch.lost_reason = strVal(body.lostReason).slice(0, 160);
+        }
+        patch.stage = nextStage;
+      } else if (body.lostReason !== undefined) {
+        patch.lost_reason = strVal(body.lostReason).slice(0, 160);
       }
 
       const upd = await sbRest<any[]>(
@@ -1736,6 +1854,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         const { httpStatus, message } = formatSupabaseError(upd, "Lidni yangilab bo'lmadi");
         return res.status(httpStatus).json({ ok: false, error: message });
       }
+      broadcastDataChanged('leads', { action: 'updated', leadId: id, stage: patch.stage });
       return res.json({
         ok: true,
         lead: upd.data?.[0] ? formatLeadForClient(upd.data[0]) : null,
@@ -1800,17 +1919,21 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         return res.status(httpStatus).json({ ok: false, error: message });
       }
 
+      const trialAtIso = computeTashkentIso(trialDate, trialTime);
       await sbRest(
         'PATCH',
         `leads?id=eq.${encodeURIComponent(id)}`,
         {
-          stage: 'trial',
+          stage: 'trial_booked',
           trial_lesson_id: trialId,
+          trial_at: trialAtIso,
+          trial_reminder_sent_at: null,
           last_outcome: 'trial_agreed',
           updated_at: nowIso,
         },
         'return=minimal'
       );
+      broadcastDataChanged('leads', { action: 'trial_booked', leadId: id });
 
       await sbRest(
         'POST',
@@ -2153,4 +2276,50 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       return res.status(500).json({ ok: false, error: err?.message || "Qo'shimcha raqam saqlanmadi." });
     }
   });
+
+  // Lightweight 2-hour-prior trial reminder tick (only sends real SMS; never fakes delivery)
+  const runTrialReminderTick = async () => {
+    try {
+      const dueRows = await sbOptionalGet(
+        'leads?stage=eq.trial_booked&trial_reminder_sent_at=is.null&trial_at=not.is.null&select=id,full_name,phone,trial_at,branch_name&limit=50'
+      );
+      const nowMs = Date.now();
+      const windowEndMs = nowMs + 130 * 60_000;
+      for (const lead of dueRows) {
+        const trialMs = Date.parse(String(lead.trial_at || ''));
+        if (!Number.isFinite(trialMs) || trialMs <= nowMs || trialMs > windowEndMs) continue;
+        const phone = strVal(lead.phone).trim();
+        if (!phone) continue;
+        const tTime = new Date(trialMs).toLocaleTimeString('uz-UZ', {
+          timeZone: 'Asia/Tashkent',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const smsRes = await sendSms({
+          phone,
+          message: `Blue: Eslatma! Bugun soat ${tTime} da sizning sinov darsingiz bo'lib o'tadi. Kutib qolamiz, ${strVal(lead.full_name)}!`,
+          smsType: 'trial_reminder',
+        }).catch(() => ({ ok: false, skipped: true }));
+        if ((smsRes as any)?.ok) {
+          await sbRest(
+            'PATCH',
+            `leads?id=eq.${encodeURIComponent(strVal(lead.id))}`,
+            { trial_reminder_sent_at: new Date().toISOString() },
+            'return=minimal'
+          ).catch(() => {});
+        }
+      }
+    } catch {
+      // non-fatal background tick
+    }
+  };
+  const globalAny = globalThis as any;
+  if (!globalAny.__bisTrialReminderTimer) {
+    globalAny.__bisTrialReminderTimer = setInterval(() => {
+      void runTrialReminderTick();
+    }, 5 * 60_000);
+    if (typeof globalAny.__bisTrialReminderTimer.unref === 'function') {
+      globalAny.__bisTrialReminderTimer.unref();
+    }
+  }
 }

@@ -228,9 +228,8 @@ export function resolveRoleRedirectPath(role: unknown): string {
   const r = strVal(role).toLowerCase();
   if (r === 'student') return '/student/home';
   if (['admin', 'super_admin', 'owner'].includes(r)) return '/admin';
-  if (r === 'reception' || r === 'director') {
-    return '/reception/dashboard';
-  }
+  if (r === 'director') return '/director/dashboard';
+  if (r === 'reception') return '/reception/dashboard';
   if (r === 'support_teacher') return '/app/support';
   return '/app/home';
 }
@@ -259,23 +258,24 @@ export function isStudentDisplayCode(code: string): boolean {
 
 export function nextRoleDisplayCode(role: string, existingCodes: string[], roleCount: number): string {
   const used = new Set(existingCodes.map((c) => c.trim().toUpperCase()).filter(Boolean));
-  const year = new Date(Date.now() + 5 * 60 * 60 * 1000).getUTCFullYear();
   const r = role.toLowerCase();
   const prefix =
     r === 'support_teacher'
-      ? `SP-${year}`
+      ? 'SP-'
       : r === 'student'
         ? 'S-'
         : r === 'reception'
-          ? `RC-${year}`
+          ? 'R-'
           : r === 'director' || r === 'owner'
-            ? `DR-${year}`
+            ? 'D-'
             : r === 'admin' || r === 'super_admin'
-              ? `AD-${year}`
-              : `TC-${year}`;
+              ? 'A-'
+              : 'T-';
 
-  for (let i = Math.max(1, roleCount + 1); i < roleCount + 5000; i++) {
-    const candidate = r === 'student' ? `S-${100000 + i}` : `${prefix}${String(i).padStart(2, '0')}`;
+  // Short, memorable numeric IDs (e.g. S-101, T-01, SP-01, R-01, D-01)
+  const startNum = r === 'student' ? Math.max(101, roleCount + 101) : Math.max(1, roleCount + 1);
+  for (let i = startNum; i < startNum + 5000; i++) {
+    const candidate = r === 'student' ? `S-${i}` : `${prefix}${String(i).padStart(2, '0')}`;
     if (!used.has(candidate.toUpperCase())) return candidate;
   }
   return `${prefix}${Date.now().toString().slice(-4)}`;
@@ -2229,7 +2229,20 @@ async function handleLoginDirect(req: Request, res: Response) {
     });
   }
 
-  const userPatch: Record<string, any> = { updated_at: nowIso };
+  const userPatch: Record<string, any> = { updated_at: nowIso, last_login_at: nowIso };
+  const rawPlatform = strVal(req.headers['x-app-platform'] || req.body?.appPlatform || '').toLowerCase().slice(0, 32);
+  const trackedPlatform = rawPlatform || meta.appMode;
+  if (trackedPlatform) {
+    userPatch.app_platform = trackedPlatform;
+    if (
+      ['mobile_app', 'desktop_app', 'android_apk', 'windows_app', 'macos_app', 'ios_pwa', 'pwa'].includes(
+        trackedPlatform
+      ) &&
+      !strVal(matched.app_installed_at)
+    ) {
+      userPatch.app_installed_at = nowIso;
+    }
+  }
   if (!strVal(matched.display_code) && fallbackCode && !isStudentDisplayCode(fallbackCode)) {
     userPatch.display_code = fallbackCode;
     matched.display_code = fallbackCode;
@@ -2611,6 +2624,109 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
       ...(realtimeJwt ? { realtimeJwt } : {}),
       ...getTashkentTimeMeta(),
     });
+    return true;
+  }
+
+  // Active Device Sessions List (real PostgreSQL `auth_sessions_and_ip_logs`)
+  if (method === 'GET' && pathname === '/api/auth/sessions') {
+    const currentHash = sha256Hex(bearer);
+    const sRes = await sbRest<any[]>(
+      'GET',
+      `auth_sessions_and_ip_logs?user_id=eq.${encodeURIComponent(teacherUUID)}&is_revoked=eq.false&order=last_active_at.desc&limit=30`
+    );
+    const rows = Array.isArray(sRes.data) ? sRes.data : [];
+    const nowMs = Date.now();
+    const parseDevice = (ua: string, appMode: string) => {
+      const low = String(ua || '').toLowerCase();
+      const os = low.includes('android')
+        ? 'Android'
+        : low.includes('iphone') || low.includes('ipad')
+          ? 'iPhone / iPad'
+          : low.includes('windows')
+            ? 'Windows'
+            : low.includes('mac os') || low.includes('macintosh')
+              ? 'macOS'
+              : low.includes('linux')
+                ? 'Linux'
+                : 'Qurilma';
+      const browser = low.includes('edg/')
+        ? 'Edge'
+        : low.includes('chrome/')
+          ? 'Chrome'
+          : low.includes('safari/') && !low.includes('chrome')
+            ? 'Safari'
+            : low.includes('firefox/')
+              ? 'Firefox'
+              : appMode === 'mobile_app'
+                ? 'Blue Mobile'
+                : appMode === 'desktop_app'
+                  ? 'Blue Desktop'
+                  : 'Brauzer';
+      return `${os} · ${browser}`;
+    };
+    const items = rows
+      .filter((r) => !r.expires_at || Date.parse(String(r.expires_at)) > nowMs)
+      .map((r) => ({
+        sessionId: strVal(r.session_id),
+        ipAddress: strVal(r.ip_address),
+        appMode: strVal(r.app_mode || 'web_desktop'),
+        deviceLabel: parseDevice(strVal(r.user_agent), strVal(r.app_mode)),
+        isCurrent: strVal(r.access_token_hash) === currentHash,
+        createdAt: strVal(r.created_at),
+        lastActiveAt: strVal(r.last_active_at),
+        expiresAt: strVal(r.expires_at),
+      }));
+    res.json({ ok: true, items });
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/api/auth/sessions/revoke-others') {
+    const currentHash = sha256Hex(bearer);
+    const sRes = await sbRest<any[]>(
+      'GET',
+      `auth_sessions_and_ip_logs?user_id=eq.${encodeURIComponent(teacherUUID)}&is_revoked=eq.false&select=session_id,access_token_hash`
+    );
+    const targets = (Array.isArray(sRes.data) ? sRes.data : []).filter(
+      (r) => strVal(r.access_token_hash) !== currentHash
+    );
+    let revokedCount = 0;
+    for (const t of targets) {
+      invalidateDirectSessionCache(strVal(t.access_token_hash));
+      const p = await sbRest(
+        'PATCH',
+        `auth_sessions_and_ip_logs?session_id=eq.${encodeURIComponent(strVal(t.session_id))}&user_id=eq.${encodeURIComponent(teacherUUID)}`,
+        { is_revoked: true, last_active_at: new Date().toISOString() },
+        'return=minimal'
+      );
+      if (p.ok) revokedCount++;
+    }
+    res.json({ ok: true, revokedCount, message: `${revokedCount} ta boshqa sessiya yakunlandi.` });
+    return true;
+  }
+
+  if (method === 'DELETE' && pathname.startsWith('/api/auth/sessions/')) {
+    const targetSessionId = decodeURIComponent(pathname.slice('/api/auth/sessions/'.length)).trim();
+    if (!targetSessionId) {
+      res.status(400).json({ ok: false, error: 'Sessiya ID ko‘rsatilmagan.' });
+      return true;
+    }
+    const check = await sbRest<any[]>(
+      'GET',
+      `auth_sessions_and_ip_logs?session_id=eq.${encodeURIComponent(targetSessionId)}&user_id=eq.${encodeURIComponent(teacherUUID)}&select=session_id,access_token_hash&limit=1`
+    );
+    const row = check.data?.[0];
+    if (!row) {
+      res.status(404).json({ ok: false, error: 'Sessiya topilmadi.' });
+      return true;
+    }
+    invalidateDirectSessionCache(strVal(row.access_token_hash));
+    await sbRest(
+      'PATCH',
+      `auth_sessions_and_ip_logs?session_id=eq.${encodeURIComponent(targetSessionId)}&user_id=eq.${encodeURIComponent(teacherUUID)}`,
+      { is_revoked: true, last_active_at: new Date().toISOString() },
+      'return=minimal'
+    );
+    res.json({ ok: true, message: 'Sessiya yakunlandi.' });
     return true;
   }
 

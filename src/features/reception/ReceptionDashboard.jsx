@@ -22,6 +22,7 @@ import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
 import { stripRoleParentheses } from '../../shared/utils/validation';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 
 const OUTCOME_OPTIONS = [
   { value: 'excused', label: 'Sababli qilish' },
@@ -39,6 +40,7 @@ export default function ReceptionDashboard() {
   const liveSectionRef = useRef(null);
 
   const [data, setData] = useState(null);
+  const [adoptionSummary, setAdoptionSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -54,8 +56,18 @@ export default function ReceptionDashboard() {
     setLoading(true);
     setError('');
     try {
-      const res = await receptionApi.getOverview();
+      const [res, adoptRes] = await Promise.all([
+        receptionApi.getOverview(),
+        fetch(resolveApiUrl('/api/adoption/stats'), {
+          headers: localStorage.getItem('bis_access_token')
+            ? { Authorization: `Bearer ${localStorage.getItem('bis_access_token')}` }
+            : {},
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
       setData(res);
+      if (adoptRes?.ok && adoptRes.summary) setAdoptionSummary(adoptRes.summary);
     } catch (err) {
       setError(err?.message || "Ma'lumotlarni yuklab bo'lmadi.");
     } finally {
@@ -302,6 +314,47 @@ export default function ReceptionDashboard() {
           );
         })}
       </div>
+
+      {/* App Adoption & Parent Telegram Bot Coverage Strip (real DB stats) */}
+      {adoptionSummary && (
+        <div
+          className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
+          style={cardStyle}
+          data-testid="reception-adoption-strip"
+        >
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Ilova o&apos;rnatganlar:
+              </span>
+              <span className="tabular-nums font-bold" style={{ color: 'var(--accent-primary)' }}>
+                {adoptionSummary.studentsAppInstalled}/{adoptionSummary.totalStudents} ({adoptionSummary.studentsAppPct}%)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                Ota-ona TG bot ulangan:
+              </span>
+              <span className="tabular-nums font-bold" style={{ color: '#27a644' }}>
+                {adoptionSummary.studentsParentLinked}/{adoptionSummary.totalStudents} ({adoptionSummary.studentsParentPct}%)
+              </span>
+            </div>
+            {adoptionSummary.studentsParentUnlinked > 0 && (
+              <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 tabular-nums">
+                {adoptionSummary.studentsParentUnlinked} ta ota-ona ulanmagan
+              </span>
+            )}
+          </div>
+          <Link
+            to="/reception/messages"
+            className="text-xs font-semibold inline-flex items-center gap-1"
+            style={{ color: 'var(--accent-primary)' }}
+          >
+            <span>Bot aloqa</span>
+            <ArrowRight size={13} />
+          </Link>
+        </div>
+      )}
 
       {/* Prominent Live Lessons Now + Today's Schedule */}
       <section

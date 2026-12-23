@@ -1898,7 +1898,7 @@ export default function MessengerScreen() {
         (pickedMatchesPolarity && chatSettings.headerBg) || activeThemeObj.headerBg,
       '--custom-chat-input-bg':
         (pickedMatchesPolarity && chatSettings.inputBg) || activeThemeObj.inputBg,
-      '--custom-chat-accent': chatSettings.accentColor || activeThemeObj.accent || '#8774E1',
+      '--custom-chat-accent': chatSettings.accentColor || activeThemeObj.accent || '#2563EB',
     };
     return vars;
   }, [chatSettings, activeThemeObj, effectiveChatTheme]);
@@ -1984,8 +1984,8 @@ export default function MessengerScreen() {
                       title="Saqlangan xabarlar"
                       className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition ${
                         activeChat?.id === 'saved'
-                          ? 'border-[#8774E1] bg-[#8774E1] text-white'
-                          : 'border-slate-500/20 text-slate-400 hover:border-[#8774E1] hover:text-[#8774E1]'
+                          ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                          : 'border-slate-500/20 text-slate-400 hover:border-[#2563EB] hover:text-[#2563EB]'
                       }`}
                     >
                       <Bookmark size={15} />
@@ -1995,7 +1995,7 @@ export default function MessengerScreen() {
                       id="btnOpenChatSettingsModal"
                       onClick={() => setLeftSubView('settings')}
                       title="Umumiy sozlamalar"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-500/20 text-slate-400 transition hover:border-[#8774E1] hover:text-[#8774E1]"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-500/20 text-slate-400 transition hover:border-[#2563EB] hover:text-[#2563EB]"
                     >
                       <Settings size={16} />
                     </button>
@@ -2047,7 +2047,7 @@ export default function MessengerScreen() {
                       >
                         <span className="truncate">{chatFolders[key]?.name || key}</span>
                         {badgeCount > 0 && (
-                          <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#8774E1] px-1 text-[10px] font-bold text-white">
+                          <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#2563EB] px-1 text-[10px] font-bold text-white">
                             {badgeCount}
                           </span>
                         )}
@@ -2099,7 +2099,7 @@ export default function MessengerScreen() {
                 {unreadOnly && (
                   <div
                     id="unreadChatsOnlyBanner"
-                    className="mt-2 flex items-center justify-between rounded-xl bg-[#8774E1]/15 px-3 py-1.5 text-[11.5px] font-semibold text-[#A5B4FC]"
+                    className="mt-2 flex items-center justify-between rounded-xl bg-[#2563EB]/15 px-3 py-1.5 text-[11.5px] font-semibold text-[#A5B4FC]"
                   >
                     <span>Faqat o&apos;qilmagan chatlar</span>
                     <button
@@ -2162,7 +2162,7 @@ export default function MessengerScreen() {
                             </span>
                             {isMuted && <BellOff size={12} className="shrink-0 opacity-60" />}
                           </div>
-                          {isPinned && <Pin size={12} className="shrink-0 text-[#8774E1]" />}
+                          {isPinned && <Pin size={12} className="shrink-0 text-[#2563EB]" />}
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
                           {typingByChat?.[item.id] ? (
@@ -2183,7 +2183,7 @@ export default function MessengerScreen() {
                             </span>
                           )}
                           {item.unreadCount > 0 && (
-                            <span className="chat-unread-badge inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#8774E1] px-1.5 text-[11px] font-bold text-white">
+                            <span className="chat-unread-badge inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-[#2563EB] px-1.5 text-[11px] font-bold text-white">
                               {item.unreadCount}
                             </span>
                           )}
@@ -2281,7 +2281,7 @@ export default function MessengerScreen() {
                             <span>{activeChat.lastSeen || activeChat.sub}</span>
                           )}
                           {activeAutoDelete !== "O'chirilgan" && (
-                            <span className="rounded-full bg-[#8774E1]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#A5B4FC]">
+                            <span className="rounded-full bg-[#2563EB]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#A5B4FC]">
                               {activeAutoDelete}
                             </span>
                           )}
@@ -2360,7 +2360,7 @@ export default function MessengerScreen() {
                               >
                                 <span>{opt}</span>
                                 {activeAutoDelete === opt && (
-                                  <span className="h-2 w-2 rounded-full bg-[#8774E1]" />
+                                  <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
                                 )}
                               </button>
                             ))}
@@ -2600,7 +2600,7 @@ export default function MessengerScreen() {
                           id="chatComposeStateBanner"
                           className="tg-reply-composer-banner active"
                         >
-                          <span className="tg-reply-icon-wrap text-[#8774E1]">
+                          <span className="tg-reply-icon-wrap text-[#2563EB]">
                             {editTarget ? <Code size={16} /> : <Forward size={16} />}
                           </span>
                           <span className="tg-reply-bar-accent" />

@@ -11,6 +11,7 @@ import { PrivacyProvider } from '../shared/hooks/usePrivacy';
 import { PlatformProvider } from '../features/platform/PlatformContext';
 import ToastStack from '../shared/components/feedback/Toast';
 import LandingPage from '../features/landing/LandingPage';
+import ApplyPage from '../features/landing/ApplyPage';
 import PortalSelectPage from '../features/auth/PortalSelectPage';
 import LoginPage from '../features/auth/LoginPage';
 import ProfileSelectPage from '../features/auth/ProfileSelectPage';
@@ -78,8 +79,13 @@ const AdminApiKeysPage = lazy(() => import('../features/admin/AdminApiKeysPage')
 const AdminSettingsPage = lazy(() => import('../features/admin/AdminSettingsPage'));
 const AdminSystemPage = lazy(() => import('../features/admin/AdminSystemPage'));
 
+// Lazy-loaded Director Executive Portal (/director/*)
+const DirectorLayout = lazy(() => import('../features/director/DirectorLayout'));
+const DirectorDashboardPage = lazy(() => import('../features/director/DirectorDashboardPage'));
+
 // Strict 1-Profile = 1-Portal isolation (a single profile is bound exclusively to one workspace)
 const ADMIN_ONLY_ROLES = ['admin', 'super_admin', 'owner'];
+const DIRECTOR_PORTAL_ROLES = ['director', 'admin', 'super_admin', 'owner'];
 const RECEPTION_ROLES = ['reception', 'admin', 'director', 'super_admin', 'owner'];
 const STAFF_APP_ROLES = ['main_teacher', 'support_teacher'];
 const STUDENT_PORTAL_ROLES = ['student'];
@@ -165,10 +171,26 @@ function AppRoutes() {
           }
         />
         <Route
+          path="/apply"
+          element={<ApplyPage />}
+        />
+        <Route
+          path="/apply/:branch"
+          element={<ApplyPage />}
+        />
+        <Route
           path="/login/staff"
           element={
             <PublicAuthRoute>
               <LoginPage portal="staff" />
+            </PublicAuthRoute>
+          }
+        />
+        <Route
+          path="/login/director"
+          element={
+            <PublicAuthRoute>
+              <LoginPage portal="director" />
             </PublicAuthRoute>
           }
         />
@@ -233,6 +255,24 @@ function AppRoutes() {
           <Route path="users" element={<AdminUsersPage />} />
           <Route path="settings" element={<AdminSettingsPage />} />
           <Route path="system" element={<AdminSystemPage />} />
+        </Route>
+
+        {/* Director Executive Portal (/director/*) — distinct from Reception daily CRM */}
+        <Route
+          path="/director"
+          element={
+            <ProtectedRoute allowedDbRoles={DIRECTOR_PORTAL_ROLES}>
+              <DirectorLayout />
+            </ProtectedRoute>
+          }
+        >
+          <Route index element={<Navigate to="dashboard" replace />} />
+          <Route path="dashboard" element={<DirectorDashboardPage tab="overview" />} />
+          <Route path="finance" element={<ReceptionFinancePage />} />
+          <Route path="reports" element={<ReceptionReportsPage />} />
+          <Route path="adoption" element={<DirectorDashboardPage tab="adoption" />} />
+          <Route path="activity" element={<DirectorDashboardPage tab="activity" />} />
+          <Route path="cabinet" element={<DirectorDashboardPage tab="cabinet" />} />
         </Route>
 
         {/* Reception Portal (/reception/*) */}

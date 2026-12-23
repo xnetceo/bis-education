@@ -37,16 +37,32 @@ const SOURCE_TABS = [
   { id: 'phone', label: "Qo'ng'iroq" },
 ];
 
-const STAGE_OPTIONS = [
-  { value: 'all', label: 'Barcha holatlar' },
-  { value: 'new', label: 'Yangi' },
-  { value: 'callback', label: 'Qayta aloqa' },
-  { value: 'trial', label: 'Sinovda' },
-  { value: 'enrolled', label: "O'quvchi" },
-  { value: 'lost', label: 'Rad etdi' },
+const KANBAN_STAGES = [
+  { value: 'new', label: 'Yangi lid', dot: '#2563EB' },
+  { value: 'contacted', label: "Bog'lanildi", dot: '#0284C7' },
+  { value: 'trial_booked', label: 'Sinovga yozildi', dot: '#4F46E5' },
+  { value: 'trial_attended', label: 'Sinovga keldi', dot: '#7C3AED' },
+  { value: 'payment_pending', label: "To'lov kutilmoqda", dot: '#D97706' },
+  { value: 'enrolled', label: "O'quvchi bo'ldi", dot: '#16A34A' },
+  { value: 'lost', label: 'Otkaz (Rad etildi)', dot: '#DC2626' },
 ];
 
-const LEAD_STAGE_EDIT_OPTIONS = STAGE_OPTIONS.filter((o) => o.value !== 'all');
+const LOST_REASONS = [
+  'Narxi qimmat',
+  "Vaqti to'g'ri kelmadi",
+  'Joylashuv uzoq',
+  "Onlayn kurs yo'q",
+  'Raqobatchiga ketdi',
+  'Javob bermadi',
+  'Boshqa',
+];
+
+const STAGE_OPTIONS = [
+  { value: 'all', label: 'Barcha bosqichlar' },
+  ...KANBAN_STAGES.map((s) => ({ value: s.value, label: s.label })),
+];
+
+const LEAD_STAGE_EDIT_OPTIONS = KANBAN_STAGES.map((s) => ({ value: s.value, label: s.label }));
 
 const SOURCE_CREATE_OPTIONS = [
   { value: 'phone', label: "Qo'ng'iroq" },
@@ -74,11 +90,15 @@ const SOURCE_LABELS = {
 };
 
 const STAGE_META = {
-  new: { label: 'Yangi', dot: 'var(--accent-primary)' },
-  callback: { label: 'Qayta aloqa', dot: 'var(--warning)' },
-  trial: { label: 'Sinovda', dot: '#6366F1' },
-  enrolled: { label: "O'quvchi", dot: 'var(--success)' },
-  lost: { label: 'Rad etdi', dot: 'var(--text-tertiary)' },
+  new: { label: 'Yangi lid', dot: '#2563EB' },
+  contacted: { label: "Bog'lanildi", dot: '#0284C7' },
+  callback: { label: "Bog'lanildi", dot: '#0284C7' },
+  trial_booked: { label: 'Sinovga yozildi', dot: '#4F46E5' },
+  trial: { label: 'Sinovga yozildi', dot: '#4F46E5' },
+  trial_attended: { label: 'Sinovga keldi', dot: '#7C3AED' },
+  payment_pending: { label: "To'lov kutilmoqda", dot: '#D97706' },
+  enrolled: { label: "O'quvchi bo'ldi", dot: '#16A34A' },
+  lost: { label: 'Otkaz', dot: '#DC2626' },
 };
 
 const OUTCOME_LABELS = {
@@ -123,6 +143,17 @@ export default function ReceptionLeadsPage() {
 
   const [sourceTab, setSourceTab] = useState('all');
   const [stageFilter, setStageFilter] = useState('all');
+  const [lostReasonFilter, setLostReasonFilter] = useState('all');
+  const [viewMode, setViewMode] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'kanban' : 'list'
+  );
+  const [dragLeadId, setDragLeadId] = useState('');
+  const [dragOverStage, setDragOverStage] = useState('');
+  const [lostReasonCounts, setLostReasonCounts] = useState({});
+  const [lostModalTarget, setLostModalTarget] = useState(null);
+  const [lostReasonInput, setLostReasonInput] = useState(LOST_REASONS[0]);
+  const [lostNoteInput, setLostNoteInput] = useState('');
+  const [savingLost, setSavingLost] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [leads, setLeads] = useState([]);
@@ -282,11 +313,13 @@ export default function ReceptionLeadsPage() {
       const res = await receptionApi.getLeads({
         source: sourceTab,
         stage: stageFilter,
+        lostReason: lostReasonFilter !== 'all' ? lostReasonFilter : undefined,
         q: debouncedQuery || undefined,
       });
       const items = Array.isArray(res?.items) ? res.items : [];
       setLeads(items);
       if (res?.countsBySource) setCountsBySource(res.countsBySource);
+      if (res?.lostReasonCounts) setLostReasonCounts(res.lostReasonCounts);
       setSelectedId((prev) => {
         if (prev && items.some((i) => i.id === prev)) return prev;
         return items[0]?.id || '';
@@ -296,7 +329,7 @@ export default function ReceptionLeadsPage() {
     } finally {
       setLoadingList(false);
     }
-  }, [sourceTab, stageFilter, debouncedQuery, loadIgThreads, toast]);
+  }, [sourceTab, stageFilter, lostReasonFilter, debouncedQuery, loadIgThreads, toast]);
 
   useEffect(() => {
     if (sourceTab !== 'instagram_dm' || !igThreadId) {
@@ -423,16 +456,73 @@ export default function ReceptionLeadsPage() {
     }
   };
 
-  const handleStageChange = async (newStage) => {
-    if (!activeLead || !newStage || newStage === activeLead.stage) return;
+  const moveLeadToStage = async (leadObj, newStage, extra = {}) => {
+    if (!leadObj || !newStage || leadObj.stage === newStage) return;
+    if (newStage === 'lost' && !extra.lostReason) {
+      setLostModalTarget(leadObj);
+      setLostReasonInput(leadObj.lostReason || LOST_REASONS[0]);
+      setLostNoteInput(leadObj.lostNote || '');
+      return;
+    }
+    if (newStage === 'trial_booked' && !extra.skipModal) {
+      setSelectedId(leadObj.id);
+      setDetailLead(leadObj);
+      setTrialModalOpen(true);
+      return;
+    }
+    if (newStage === 'enrolled' && !extra.skipModal) {
+      setSelectedId(leadObj.id);
+      setDetailLead(leadObj);
+      setCreatedCredentials(null);
+      setConvertModalOpen(true);
+      return;
+    }
     try {
-      const res = await receptionApi.updateLead(activeLead.id, { stage: newStage });
-      if (res?.lead) setDetailLead(res.lead);
-      setLeads((prev) => prev.map((l) => (l.id === activeLead.id ? { ...l, stage: newStage } : l)));
-      toast.success('Holat yangilandi');
+      const payload = { stage: newStage };
+      if (extra.lostReason) payload.lostReason = extra.lostReason;
+      if (extra.lostNote !== undefined) payload.lostNote = extra.lostNote;
+      const res = await receptionApi.updateLead(leadObj.id, payload);
+      const updated = res?.lead || { ...leadObj, stage: newStage, ...extra };
+      if (selectedId === leadObj.id) setDetailLead(updated);
+      setLeads((prev) => prev.map((l) => (l.id === leadObj.id ? updated : l)));
+      toast.success('Bosqich yangilandi');
+      loadLeads();
       triggerRefresh?.();
     } catch (err) {
-      toast.error(err?.message || "Holatni yangilab bo'lmadi");
+      toast.error(err?.message || "Bosqichni yangilab bo'lmadi");
+    }
+  };
+
+  const handleStageChange = async (newStage) => {
+    await moveLeadToStage(activeLead, newStage);
+  };
+
+  const handleConfirmLost = async (e) => {
+    e.preventDefault();
+    if (!lostModalTarget || !lostReasonInput.trim()) return;
+    setSavingLost(true);
+    try {
+      const res = await receptionApi.updateLead(lostModalTarget.id, {
+        stage: 'lost',
+        lostReason: lostReasonInput.trim(),
+        lostNote: lostNoteInput.trim(),
+      });
+      const updated = res?.lead || {
+        ...lostModalTarget,
+        stage: 'lost',
+        lostReason: lostReasonInput.trim(),
+        lostNote: lostNoteInput.trim(),
+      };
+      setLeads((prev) => prev.map((l) => (l.id === lostModalTarget.id ? updated : l)));
+      if (selectedId === lostModalTarget.id) setDetailLead(updated);
+      setLostModalTarget(null);
+      toast.success("Lid otkazga o'tkazildi va sababi saqlandi");
+      loadLeads();
+      triggerRefresh?.();
+    } catch (err) {
+      toast.error(err?.message || "Otkaz sababini saqlab bo'lmadi");
+    } finally {
+      setSavingLost(false);
     }
   };
 
@@ -842,13 +932,38 @@ export default function ReceptionLeadsPage() {
             />
           </div>
 
+          {sourceTab !== 'instagram_dm' && (
+            <div
+              className="inline-flex items-center p-0.5 rounded-lg shrink-0"
+              style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)' }}
+            >
+              {[
+                { id: 'kanban', label: 'Voronka' },
+                { id: 'list', label: "Ro'yxat" },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setViewMode(m.id)}
+                  className="h-8 px-2.5 rounded-md text-xs font-semibold cursor-pointer transition-colors"
+                  style={{
+                    background: viewMode === m.id ? 'var(--bg-card)' : 'transparent',
+                    color: viewMode === m.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
               setCreateError('');
               setCreateOpen(true);
             }}
-            className="h-9 px-3.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
             style={{ background: 'var(--accent-primary)' }}
             data-testid="leads-add-btn"
           >
@@ -857,6 +972,46 @@ export default function ReceptionLeadsPage() {
           </button>
         </div>
       </div>
+
+      {/* Lost Reason Filter Pills for re-targeting campaigns */}
+      {sourceTab !== 'instagram_dm' && Object.keys(lostReasonCounts || {}).length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <span className="text-[11px] font-semibold shrink-0" style={{ color: 'var(--text-secondary)' }}>
+            Otkaz sabablari:
+          </span>
+          <button
+            type="button"
+            onClick={() => setLostReasonFilter('all')}
+            className="h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 cursor-pointer"
+            style={{
+              background: lostReasonFilter === 'all' ? 'var(--accent-soft)' : 'var(--bg-card)',
+              color: lostReasonFilter === 'all' ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              border: '1px solid var(--border-primary)',
+            }}
+          >
+            Barchasi
+          </button>
+          {Object.entries(lostReasonCounts).map(([reason, cnt]) => (
+            <button
+              key={reason}
+              type="button"
+              onClick={() => {
+                setLostReasonFilter(reason);
+                setStageFilter('lost');
+              }}
+              className="h-7 px-2.5 rounded-lg text-[11px] font-medium shrink-0 inline-flex items-center gap-1 cursor-pointer"
+              style={{
+                background: lostReasonFilter === reason ? 'rgba(220,38,38,0.12)' : 'var(--bg-card)',
+                color: lostReasonFilter === reason ? '#DC2626' : 'var(--text-secondary)',
+                border: `1px solid ${lostReasonFilter === reason ? 'rgba(220,38,38,0.35)' : 'var(--border-primary)'}`,
+              }}
+            >
+              <span>{reason}</span>
+              <span className="tabular-nums opacity-75">{cnt}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Instagram Direct Dedicated Real Inbox (or honest unconnected card!) */}
       {sourceTab === 'instagram_dm' ? (
@@ -957,6 +1112,131 @@ export default function ReceptionLeadsPage() {
               </div>
             </div>
           )}
+        </div>
+      ) : viewMode === 'kanban' ? (
+        /* 7-Stage World-Class CRM Kanban Board (drag-and-drop + mobile stage dropdown) */
+        <div className="space-y-4">
+          <div className="overflow-x-auto pb-2" data-testid="leads-kanban-board">
+            <div className="flex gap-3 min-w-[1480px] items-start">
+              {KANBAN_STAGES.map((col) => {
+                const colLeads = leads.filter((l) => {
+                  const st = l.stage === 'callback' ? 'contacted' : l.stage === 'trial' ? 'trial_booked' : l.stage || 'new';
+                  return st === col.value;
+                });
+                const isOver = dragOverStage === col.value;
+                return (
+                  <div
+                    key={col.value}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (dragOverStage !== col.value) setDragOverStage(col.value);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverStage === col.value) setDragOverStage('');
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOverStage('');
+                      const droppedId = e.dataTransfer.getData('text/plain') || dragLeadId;
+                      setDragLeadId('');
+                      const leadObj = leads.find((l) => l.id === droppedId);
+                      if (leadObj) moveLeadToStage(leadObj, col.value);
+                    }}
+                    className="w-[238px] shrink-0 rounded-xl p-2.5 space-y-2.5 transition-colors min-h-[380px]"
+                    style={{
+                      background: isOver ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                      border: `1px solid ${isOver ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ background: col.dot }} />
+                        <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {col.label}
+                        </span>
+                      </div>
+                      <span
+                        className="text-[11px] font-semibold tabular-nums px-1.5 py-0.5 rounded"
+                        style={{ background: 'var(--bg-card)', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                      >
+                        {colLeads.length}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {colLeads.length === 0 ? (
+                        <div className="rounded-lg border border-dashed p-4 text-center text-[11px]" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-tertiary)' }}>
+                          Bo&apos;sh
+                        </div>
+                      ) : (
+                        colLeads.map((lead) => (
+                          <div
+                            key={lead.id}
+                            draggable
+                            onDragStart={(e) => {
+                              setDragLeadId(lead.id);
+                              e.dataTransfer.setData('text/plain', lead.id);
+                            }}
+                            onDragEnd={() => {
+                              setDragLeadId('');
+                              setDragOverStage('');
+                            }}
+                            onClick={() => {
+                              setSelectedId(lead.id);
+                              setViewMode('list');
+                              setMobileDetailOpen(true);
+                            }}
+                            className="rounded-xl p-3 space-y-2 cursor-pointer transition-colors"
+                            style={{
+                              background: 'var(--bg-card)',
+                              border: `1px solid ${lead.id === selectedId ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+                            }}
+                          >
+                            <div className="flex items-start justify-between gap-1.5">
+                              <div className="text-[12.5px] font-semibold leading-snug line-clamp-2" style={{ color: 'var(--text-primary)' }}>
+                                {lead.fullName}
+                              </div>
+                              <span
+                                className="text-[10px] px-1.5 py-0.5 rounded shrink-0"
+                                style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)' }}
+                              >
+                                {SOURCE_LABELS[lead.source] || lead.source}
+                              </span>
+                            </div>
+                            <div className="text-[11px] tabular-nums" style={{ color: 'var(--text-secondary)' }}>
+                              {lead.phone || (lead.username ? `@${lead.username}` : 'Raqam yo\'q')}
+                            </div>
+                            {lead.interestedCourse && (
+                              <div className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>
+                                {lead.interestedCourse}
+                              </div>
+                            )}
+                            {lead.lostReason && col.value === 'lost' && (
+                              <div className="text-[10.5px] font-medium px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                                {lead.lostReason}
+                              </div>
+                            )}
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="pt-1 border-t"
+                              style={{ borderColor: 'var(--border-primary)' }}
+                            >
+                              <Select
+                                value={col.value}
+                                onChange={(val) => moveLeadToStage(lead, val)}
+                                options={LEAD_STAGE_EDIT_OPTIONS}
+                                size="sm"
+                              />
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       ) : (
       /* 2-Column Calm Master-Detail Inbox */
@@ -1351,6 +1631,91 @@ export default function ReceptionLeadsPage() {
           )}
         </section>
       </div>
+      )}
+
+      {/* Mandatory Lost Reason Modal */}
+      {lostModalTarget && (
+        <div
+          className="fixed inset-0 z-[340] bg-black/55 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLostModalTarget(null);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl overflow-hidden"
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-primary)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div
+              className="px-5 py-4 flex items-center justify-between"
+              style={{ borderBottom: '1px solid var(--border-primary)' }}
+            >
+              <h3 className="text-sm font-semibold">Otkaz sababini kiriting · {lostModalTarget.fullName}</h3>
+              <button type="button" onClick={() => setLostModalTarget(null)} aria-label="Yopish" className="cursor-pointer">
+                <X size={16} style={{ color: 'var(--text-secondary)' }} />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmLost} className="p-5 space-y-3.5">
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Keyinchalik shu sabab bo&apos;yicha lidlarni filtrlab qayta qo&apos;ng&apos;iroq qilish uchun otkaz sababini tanlash majburiy.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {LOST_REASONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setLostReasonInput(r)}
+                    className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
+                    style={{
+                      background: lostReasonInput === r ? 'rgba(220,38,38,0.14)' : 'var(--bg-secondary)',
+                      color: lostReasonInput === r ? '#DC2626' : 'var(--text-secondary)',
+                      border: `1px solid ${lostReasonInput === r ? 'rgba(220,38,38,0.4)' : 'var(--border-primary)'}`,
+                    }}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-secondary)' }}>
+                  Qo&apos;shimcha izoh (ixtiyoriy)
+                </label>
+                <textarea
+                  rows={2}
+                  value={lostNoteInput}
+                  onChange={(e) => setLostNoteInput(e.target.value)}
+                  placeholder="Masalan: Faqat onlayn dars so'radi, bahorda ochilsa qo'ng'iroq qilamiz..."
+                  className="w-full px-3 py-2 rounded-lg text-sm outline-none resize-none"
+                  style={{
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setLostModalTarget(null)}
+                  className="h-9 px-3.5 rounded-lg text-xs font-medium cursor-pointer"
+                  style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                >
+                  Bekor qilish
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingLost || !lostReasonInput.trim()}
+                  className="h-9 px-4 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                >
+                  {savingLost ? 'Saqlanmoqda...' : 'Otkazni tasdiqlash'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* Modal: + Yangi lid */}

@@ -3794,7 +3794,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
   height: 42px;
   border-radius: 50%;
   background: #FFFFFF;
-  color: #766AC8;
+  color: #2563EB;
   border: none;
   display: inline-flex;
   align-items: center;
@@ -3806,7 +3806,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .chat-msg-row.theirs .tg-voice-play-circle {
-  background: #8774E1;
+  background: #2563EB;
   color: #FFFFFF;
 }
 
@@ -3869,7 +3869,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 
 .chat-msg-row.theirs .tg-voice-wbar.is-played,
 .chat-msg-row.theirs .tg-voice-wave-bar.played {
-  background: #8774E1;
+  background: #2563EB;
 }
 
 .tg-voice-transcript-btn {
@@ -3896,7 +3896,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .chat-msg-row.theirs .tg-voice-transcript-btn {
-  background: rgba(135, 116, 225, 0.2);
+  background: rgba(37, 99, 235, 0.2);
   color: #C4B5FD;
 }
 
@@ -4018,12 +4018,12 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .chat-msg-row.theirs .chat-msg-reaction-pill {
-  background: rgba(135, 116, 225, 0.18) !important;
-  border-color: rgba(135, 116, 225, 0.32) !important;
+  background: rgba(37, 99, 235, 0.18) !important;
+  border-color: rgba(37, 99, 235, 0.32) !important;
 }
 
 .chat-msg-row.theirs .chat-msg-reaction-pill.active-mine {
-  background: #8774E1 !important;
+  background: #2563EB !important;
   border-color: #A594F9 !important;
   color: #FFFFFF !important;
 }
@@ -4186,7 +4186,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .tg-prof-back-btn:hover {
-  background: rgba(135, 116, 225, 0.2);
+  background: rgba(37, 99, 235, 0.2);
 }
 
 .tg-prof-hero {
@@ -4225,7 +4225,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: #8774E1;
+  background: #2563EB;
   color: #FFFFFF;
   border: 2px solid #18191D;
   display: flex;
@@ -4278,7 +4278,7 @@ body.theme-dark .v3-login-shell .v3-input-field input {
 }
 
 .tg-prof-action-tile:hover {
-  background: rgba(135, 116, 225, 0.16);
+  background: rgba(37, 99, 235, 0.16);
 }
 
 .tg-prof-action-tile:active {
@@ -4477,7 +4477,7 @@ body.theme-dark .mob-student-phone-line {
 }
 
 #qimmatChatShell .chat-bubble-card.mine {
-  background: var(--custom-chat-bubble-mine, #766AC8) !important;
+  background: var(--custom-chat-bubble-mine, #2563EB) !important;
   color: var(--custom-chat-bubble-mine-text, #FFFFFF) !important;
 }
 
@@ -4507,7 +4507,7 @@ body.theme-dark .mob-student-phone-line {
 }
 
 #qimmatChatShell .tg-circle-send-btn {
-  background: var(--custom-chat-accent, #8774E1) !important;
+  background: var(--custom-chat-accent, #2563EB) !important;
   color: #FFFFFF !important;
 }
 
@@ -4692,7 +4692,7 @@ body.theme-dark .mob-student-phone-line {
 .tg-settings-section-heading {
   font-size: 14px;
   font-weight: 700;
-  color: #8774E1;
+  color: #2563EB;
 }
 
 #qimmatChatShell.theme-chat-day .tg-settings-section-heading {
@@ -4763,8 +4763,8 @@ body.theme-dark .mob-student-phone-line {
 }
 
 .tg-mini-theme-card.active {
-  border-color: #8774E1;
-  box-shadow: 0 0 0 2px rgba(135, 116, 225, 0.35);
+  border-color: #2563EB;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35);
 }
 
 .tg-mini-bubble-mine {
@@ -4823,14 +4823,14 @@ body.theme-dark .mob-student-phone-line {
 }
 
 .tg-radio-circle.checked {
-  border-color: #8774E1;
+  border-color: #2563EB;
 }
 
 .tg-radio-dot {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #8774E1;
+  background: #2563EB;
 }
 
 /* Chat Fon Rasmi Subscreen (Screenshot 4) */
@@ -4861,7 +4861,7 @@ body.theme-dark .mob-student-phone-line {
 .tg-ios-switch {
   width: 38px;
   height: 20px;
-  accent-color: #8774E1;
+  accent-color: #2563EB;
   cursor: pointer;
 }
 
@@ -4887,13 +4887,7 @@ body.theme-dark .mob-student-phone-line {
 }
 
 .tg-wp-doodle-overlay {
-  position: absolute;
-  inset: 0;
-  opacity: 0.18;
-  background-image: radial-gradient(rgba(255, 255, 255, 0.85) 1.5px, transparent 1.5px),
-    radial-gradient(rgba(0, 0, 0, 0.35) 1px, transparent 1px);
-  background-size: 20px 20px;
-  background-position: 0 0, 10px 10px;
+  display: none;
 }
 
 .tg-wp-check-badge {
@@ -5108,21 +5102,21 @@ body.theme-dark .mob-student-phone-line {
   height: 40px;
   padding: 4px 14px 4px 5px;
   border-radius: 999px;
-  background: rgba(135, 116, 225, 0.14);
+  background: rgba(37, 99, 235, 0.14);
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 #qimmatChatShell.theme-chat-day .tg-voice-inner-track {
-  background: rgba(135, 116, 225, 0.12);
+  background: rgba(37, 99, 235, 0.12);
 }
 
 #qimmatChatShell .tg-voice-track-play-btn {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: var(--custom-chat-accent, #8774E1) !important;
+  background: var(--custom-chat-accent, #2563EB) !important;
   color: #FFFFFF !important;
   border: none;
   display: inline-flex;
@@ -5173,7 +5167,7 @@ body.theme-dark .mob-student-phone-line {
   flex: 0 0 2.5px;
   width: 2.5px;
   border-radius: 999px;
-  background: var(--custom-chat-accent, #8774E1);
+  background: var(--custom-chat-accent, #2563EB);
   opacity: 0.85;
   animation: tgRecDotPulse 1.1s ease-in-out infinite alternate;
 }
@@ -5231,8 +5225,8 @@ body.theme-dark .mob-student-phone-line {
 }
 
 #qimmatChatShell .tg-voice-capsule-mic.is-pause {
-  background: rgba(135, 116, 225, 0.18);
-  color: var(--custom-chat-accent, #8774E1);
+  background: rgba(37, 99, 235, 0.18);
+  color: var(--custom-chat-accent, #2563EB);
 }
 
 #qimmatChatShell.theme-chat-day .tg-voice-capsule-mic {
@@ -5240,7 +5234,7 @@ body.theme-dark .mob-student-phone-line {
 }
 
 #qimmatChatShell.theme-chat-day .tg-voice-capsule-mic.is-pause {
-  background: rgba(135, 116, 225, 0.14);
+  background: rgba(37, 99, 235, 0.14);
   color: var(--custom-chat-accent, #7C3AED);
 }
 

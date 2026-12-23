@@ -49,7 +49,7 @@ test('Portal matching & zero-enumeration role routing', () => {
   assert.equal(resolveRoleRedirectPath('student'), '/student/home');
   assert.equal(resolveRoleRedirectPath('reception'), '/reception/dashboard');
   assert.equal(resolveRoleRedirectPath('admin'), '/admin');
-  assert.equal(resolveRoleRedirectPath('director'), '/reception/dashboard');
+  assert.equal(resolveRoleRedirectPath('director'), '/director/dashboard');
   assert.equal(resolveRoleRedirectPath('support_teacher'), '/app/support');
   assert.equal(resolveRoleRedirectPath('main_teacher'), '/app/home');
 
@@ -68,15 +68,13 @@ test('Portal matching & zero-enumeration role routing', () => {
   assert.equal(isReceptionOrAdminRole('student'), false);
 });
 
-test('Role display codes use S-100001 format for students and avoid collisions', () => {
-  assert.equal(nextRoleDisplayCode('student', [], 0), 'S-100001');
-  assert.equal(nextRoleDisplayCode('student', ['S-100001', 'S-100002', 'S-100003'], 2), 'S-100004');
-  const teacherCode = nextRoleDisplayCode('main_teacher', [], 0);
-  assert.match(teacherCode, /^TC-\d{6,}$/);
-  const supportCode = nextRoleDisplayCode('support_teacher', [], 0);
-  assert.match(supportCode, /^SP-\d{6,}$/);
-  const receptionCode = nextRoleDisplayCode('reception', [], 0);
-  assert.match(receptionCode, /^RC-\d{6,}$/);
+test('Role display codes use short memorable IDs (S-101, T-01, SP-01, R-01) and avoid collisions', () => {
+  assert.equal(nextRoleDisplayCode('student', [], 0), 'S-101');
+  assert.equal(nextRoleDisplayCode('student', ['S-101', 'S-102', 'S-103'], 2), 'S-104');
+  assert.equal(nextRoleDisplayCode('main_teacher', [], 0), 'T-01');
+  assert.equal(nextRoleDisplayCode('support_teacher', [], 0), 'SP-01');
+  assert.equal(nextRoleDisplayCode('reception', [], 0), 'R-01');
+  assert.equal(nextRoleDisplayCode('director', [], 0), 'D-01');
 });
 
 test('SMS phone normalization, password generator, provider priority, and Traccar request', () => {

@@ -1,0 +1,17 @@
+{
+  "id": "/login/director",
+  "name": "Blue Director",
+  "short_name": "Blue Director",
+  "description": "Direktor va rahbariyat nazorat paneli",
+  "start_url": "/login/director",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#090D16",
+  "theme_color": "#090D16",
+  "lang": "uz",
+  "icons": [
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/blue-logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
+
