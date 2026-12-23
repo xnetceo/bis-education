@@ -1,15 +1,6 @@
 import React, { useMemo } from 'react';
 import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import {
-  LayoutDashboard,
-  Wallet,
-  BarChart3,
-  Smartphone,
-  Activity,
-  UserCircle2,
-  ArrowUpRight,
-  LogOut,
-} from 'lucide-react';
+import { Building2, LayoutDashboard, Wallet, BarChart3, Smartphone, Activity, UserCircle2, ArrowUpRight, LogOut } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 
@@ -22,6 +13,7 @@ const SIDEBAR_ITEMS = [
   { to: '/director/debts', label: 'Qarzlar tahlili', icon: BarChart3 },
   { to: '/director/reports', label: 'Oylik hisobotlar', icon: BarChart3 },
   { to: '/director/adoption', label: 'Ilova qamrovi', icon: Smartphone },
+  { to: '/director/center', label: 'Markaz & Testlar', icon: Building2 },
   { to: '/director/activity', label: 'Xodimlar faolligi', icon: Activity },
   { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
 ];

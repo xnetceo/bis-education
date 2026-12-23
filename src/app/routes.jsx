@@ -13,6 +13,7 @@ import ToastStack from '../shared/components/feedback/Toast';
 import LandingPage from '../features/landing/LandingPage';
 import ApplyPage from '../features/landing/ApplyPage';
 import KioskApplyPage from '../features/landing/KioskApplyPage';
+import ExploreCentersPage from '../features/explore/ExploreCentersPage';
 import PortalSelectPage from '../features/auth/PortalSelectPage';
 import LoginPage from '../features/auth/LoginPage';
 import ProfileSelectPage from '../features/auth/ProfileSelectPage';
@@ -84,6 +85,7 @@ const AdminSystemPage = lazy(() => import('../features/admin/AdminSystemPage'));
 const DirectorLayout = lazy(() => import('../features/director/DirectorLayout'));
 const DirectorDashboardPage = lazy(() => import('../features/director/DirectorDashboardPage'));
 const DirectorFinanceOpsPage = lazy(() => import('../features/director/DirectorFinanceOpsPage'));
+const CenterPlatformPage = lazy(() => import('../features/director/CenterPlatformPage'));
 const ReceptionMigrationPage = lazy(() => import('../features/reception/ReceptionMigrationPage'));
 
 // Lazy-loaded Blue Parent App (/parent/*)
@@ -191,6 +193,10 @@ function AppRoutes() {
           element={<KioskApplyPage />}
         />
         <Route
+          path="/explore"
+          element={<ExploreCentersPage />}
+        />
+        <Route
           path="/login/parent"
           element={
             <PublicAuthRoute>
@@ -295,6 +301,7 @@ function AppRoutes() {
           <Route path="debts" element={<DirectorFinanceOpsPage initialTab="debts" />} />
           <Route path="reports" element={<ReceptionReportsPage />} />
           <Route path="adoption" element={<DirectorDashboardPage tab="adoption" />} />
+          <Route path="center" element={<CenterPlatformPage />} />
           <Route path="activity" element={<DirectorDashboardPage tab="activity" />} />
           <Route path="cabinet" element={<DirectorDashboardPage tab="cabinet" />} />
         </Route>

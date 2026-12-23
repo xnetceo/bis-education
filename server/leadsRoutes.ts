@@ -39,6 +39,8 @@ import {
 import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { sendTelegramBotMessage } from './smsService.ts';
 import { computeBusinessSlaDueAt } from './migrationAndTelephonyRoutes.ts';
+import { generateCenterScopedId } from './centersAndTestsRoutes.ts';
+import { validateLeadStageTransition } from './leadStateMachine.ts';
 import { processParentTelegramUpdate } from './parentTelegramBot.ts';
 import { stripRoleParentheses } from '../src/shared/utils/validation.js';
 
@@ -1766,6 +1768,9 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         nextCallAt,
         stage,
       });
+      if (!existing.first_response_at) {
+        patch.first_response_at = new Date().toISOString();
+      }
 
       const logRecord: Record<string, any> = {
         id: crypto.randomUUID(),
@@ -1820,6 +1825,11 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const id = strVal(req.params.id);
       const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const existingLeadRows = await sbOptionalGet(`leads?id=eq.${encodeURIComponent(id)}&select=id,stage,lost_reason,first_response_at&limit=1`);
+      const existingLead = existingLeadRows[0];
+      if (!existingLead) {
+        return res.status(404).json({ ok: false, error: 'Lid topilmadi.' });
+      }
       const patch: Record<string, any> = { updated_at: new Date().toISOString() };
 
       if (body.fullName !== undefined) patch.full_name = strVal(body.fullName);
@@ -1836,19 +1846,24 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       if (body.trialAt !== undefined) patch.trial_at = nullIfEmpty(body.trialAt);
       if (body.stage !== undefined) {
         const nextStage = normalizeLeadStage(body.stage);
+        const reason = strVal(body.lostReason ?? body.lost_reason ?? existingLead.lost_reason).trim();
+        const check = validateLeadStageTransition({
+          from: existingLead.stage,
+          to: nextStage,
+          lostReason: reason,
+        });
+        if (!check.ok) {
+          return res.status(400).json({ ok: false, error: check.error });
+        }
         if (nextStage === 'lost') {
-          const reason = strVal(body.lostReason ?? body.lost_reason).trim();
-          if (!reason) {
-            return res.status(400).json({
-              ok: false,
-              error: "Otkaz (Rad etildi) bosqichiga o'tkazish uchun sababini tanlash majburiy.",
-            });
-          }
           patch.lost_reason = reason.slice(0, 160);
         } else if (body.lostReason !== undefined) {
           patch.lost_reason = strVal(body.lostReason).slice(0, 160);
         }
-        patch.stage = nextStage;
+        if (nextStage !== 'new' && !existingLead.first_response_at) {
+          patch.first_response_at = new Date().toISOString();
+        }
+        patch.stage = check.to;
       } else if (body.lostReason !== undefined) {
         patch.lost_reason = strVal(body.lostReason).slice(0, 160);
       }
@@ -2010,8 +2025,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
 
       const allUsers = await sbOptionalGet('users?select=user_id,display_code,role');
       const existingCodes = allUsers.map((u) => strVal(u.display_code)).filter(Boolean);
-      const studentCount = allUsers.filter((u) => strVal(u.role).toLowerCase() === 'student').length;
-      const studentCode = nextRoleDisplayCode('student', existingCodes, studentCount);
+      const centerRows = lead.center_id
+        ? await sbOptionalGet(`centers?center_id=eq.${encodeURIComponent(strVal(lead.center_id))}&select=center_id,center_code&limit=1`)
+        : await sbOptionalGet("centers?center_code=eq.BIS&select=center_id,center_code&limit=1");
+      const centerCode = strVal(centerRows[0]?.center_code || 'BIS');
+      const centerId = centerRows[0]?.center_id || null;
+      const studentCode = generateCenterScopedId(centerCode, existingCodes);
       const tempPassword = generateStrongTempPassword(8);
       const passwordHash = await hashPasswordBcrypt(tempPassword);
       const studentId = crypto.randomUUID();
@@ -2029,6 +2048,8 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
           phone,
           password_hash: passwordHash,
           is_active: true,
+          center_id: centerId,
+          membership_locked_by_center: true,
           branch_name: firstNonEmpty(lead.branch_name, 'Asosiy filial'),
         },
         'return=representation'

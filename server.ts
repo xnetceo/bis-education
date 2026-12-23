@@ -67,6 +67,7 @@ import { registerFinanceOpsRoutes } from './server/financeOpsRoutes.ts';
 import { registerParentPortalRoutes } from './server/parentPortalRoutes.ts';
 import { registerMigrationAndTelephonyRoutes } from './server/migrationAndTelephonyRoutes.ts';
 import { registerTelegramSecurityRoutes } from './server/telegramSecurityBot.ts';
+import { registerCentersAndTestsRoutes } from './server/centersAndTestsRoutes.ts';
 import { checkAiLimitBeforeCall, runWithAiContext } from './server/aiGovernance.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
@@ -2208,6 +2209,7 @@ async function startServer() {
   registerParentPortalRoutes(app, { verifyBearerWithGo });
   registerMigrationAndTelephonyRoutes(app, { verifyBearerWithGo });
   registerTelegramSecurityRoutes(app, { verifyBearerWithGo });
+  registerCentersAndTestsRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });

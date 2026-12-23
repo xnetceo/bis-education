@@ -37,6 +37,18 @@ const SOURCE_TABS = [
   { id: 'phone', label: "Qo'ng'iroq" },
 ];
 
+const ALLOWED_TRANSITIONS_UI = {
+  new: ['contacted', 'lost'],
+  contacted: ['trial_booked', 'payment_pending', 'lost'],
+  callback: ['trial_booked', 'payment_pending', 'lost'],
+  trial_booked: ['trial_attended', 'contacted', 'lost'],
+  trial: ['trial_attended', 'contacted', 'lost'],
+  trial_attended: ['payment_pending', 'trial_booked', 'lost'],
+  payment_pending: ['enrolled', 'contacted', 'lost'],
+  enrolled: [],
+  lost: ['contacted'],
+};
+
 const KANBAN_STAGES = [
   { value: 'new', label: 'Yangi lid', dot: '#2563EB' },
   { value: 'contacted', label: "Bog'lanildi", dot: '#0284C7' },
@@ -458,6 +470,15 @@ export default function ReceptionLeadsPage() {
 
   const moveLeadToStage = async (leadObj, newStage, extra = {}) => {
     if (!leadObj || !newStage || leadObj.stage === newStage) return;
+    const fromStage = leadObj.stage === 'callback' ? 'contacted' : leadObj.stage === 'trial' ? 'trial_booked' : leadObj.stage || 'new';
+    const allowedNext = ALLOWED_TRANSITIONS_UI[fromStage] || [];
+    if (!allowedNext.includes(newStage)) {
+      const fromLabel = STAGE_META[fromStage]?.label || fromStage;
+      const toLabel = STAGE_META[newStage]?.label || newStage;
+      const allowedNames = allowedNext.map((s) => STAGE_META[s]?.label || s).join(', ') || "yo'q";
+      toast.error(`«${fromLabel}» dan to'g'ridan-to'g'ri «${toLabel}» ga o'tkazib bo'lmaydi. Ruxsat etilgan: ${allowedNames}`);
+      return;
+    }
     if (newStage === 'lost' && !extra.lostReason) {
       setLostModalTarget(leadObj);
       setLostReasonInput(leadObj.lostReason || LOST_REASONS[0]);
@@ -1124,10 +1145,21 @@ export default function ReceptionLeadsPage() {
                   return st === col.value;
                 });
                 const isOver = dragOverStage === col.value;
+                const draggedLead = dragLeadId ? leads.find((l) => l.id === dragLeadId) : null;
+                const draggedFrom = draggedLead
+                  ? draggedLead.stage === 'callback'
+                    ? 'contacted'
+                    : draggedLead.stage === 'trial'
+                      ? 'trial_booked'
+                      : draggedLead.stage || 'new'
+                  : '';
+                const isDropAllowed =
+                  !draggedLead || draggedFrom === col.value || (ALLOWED_TRANSITIONS_UI[draggedFrom] || []).includes(col.value);
                 return (
                   <div
                     key={col.value}
                     onDragOver={(e) => {
+                      if (!isDropAllowed) return;
                       e.preventDefault();
                       if (dragOverStage !== col.value) setDragOverStage(col.value);
                     }}
@@ -1142,7 +1174,9 @@ export default function ReceptionLeadsPage() {
                       const leadObj = leads.find((l) => l.id === droppedId);
                       if (leadObj) moveLeadToStage(leadObj, col.value);
                     }}
-                    className="w-[238px] shrink-0 rounded-xl p-2.5 space-y-2.5 transition-colors min-h-[380px]"
+                    className={`w-[238px] shrink-0 rounded-xl p-2.5 space-y-2.5 transition-all min-h-[380px] ${
+                      draggedLead && !isDropAllowed ? 'opacity-40' : ''
+                    }`}
                     style={{
                       background: isOver ? 'var(--accent-soft)' : 'var(--bg-secondary)',
                       border: `1px solid ${isOver ? 'var(--accent-primary)' : 'var(--border-primary)'}`,

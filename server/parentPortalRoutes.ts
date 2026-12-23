@@ -126,7 +126,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
       const [users, enrs, groups] = await Promise.all([
         sbOptionalGet('users?role=eq.student&select=user_id,display_code,full_name,avatar_gcs_url,phone'),
         sbOptionalGet('group_enrollments?select=student_id,group_id,debt_amount_som,paid_until_date,status_tag'),
-        sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_fee_som'),
+        sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_price_som'),
       ]);
       const grpMap = new Map(groups.map((g) => [strVal(g.group_id), g]));
       const items = childIds.map((sid) => {
@@ -146,7 +146,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
               groupId: strVal(e.group_id),
               groupCode: strVal(g?.group_code || '—'),
               level: strVal(g?.level || ''),
-              monthlyFeeSom: numVal(g?.monthly_fee_som, 0),
+              monthlyFeeSom: numVal(g?.monthly_price_som, 0),
               debtSom: Math.max(0, numVal(e.debt_amount_som, 0)),
               paidUntilDate: strVal(e.paid_until_date).slice(0, 10),
             };
@@ -183,7 +183,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
       const [users, enrs, groups, records, exams, payments, notifs, paySettings] = await Promise.all([
         sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,display_code,full_name,avatar_gcs_url,phone&limit=1`),
         sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*`),
-        sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_fee_som'),
+        sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_price_som'),
         sbOptionalGet(`lesson_student_records?student_id=eq.${encodeURIComponent(studentId)}&order=marked_at.desc&limit=120`),
         sbOptionalGet('exams_and_quizzes?order=created_at.desc&limit=300'),
         sbOptionalGet(`student_tuition_payments?student_id=eq.${encodeURIComponent(studentId)}&order=paid_at.desc&limit=60`),
@@ -279,7 +279,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
           paidUntilDate: strVal(e.paid_until_date).slice(0, 10),
         }));
       const totalDebtSom = debtorGroups.reduce((acc, g) => acc + g.debtSom, 0);
-      const monthlyFeeSom = enrs.reduce((acc, e) => acc + numVal(grpMap.get(strVal(e.group_id))?.monthly_fee_som, 0), 0);
+      const monthlyFeeSom = enrs.reduce((acc, e) => acc + numVal(grpMap.get(strVal(e.group_id))?.monthly_price_som, 0), 0);
 
       // Learning Path Roadmap (real current level -> next steps)
       const LEVELS = ['Beginner', 'Elementary', 'Pre-Intermediate', 'Intermediate', 'Upper-Intermediate', 'IELTS 6.5+'];
@@ -483,3 +483,4 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
     });
   });
 }
+

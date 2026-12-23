@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { computeBusinessSlaDueAt } from './migrationAndTelephonyRoutes.ts';
 import { computeDebtAgingBucket, computeStaffKpiBreakdown } from './financeOpsRoutes.ts';
 import { nextRoleDisplayCode, resolveRoleRedirectPath, matchesLoginPortal } from './supabaseFallback.ts';
+import { validateLeadStageTransition } from './leadStateMachine.ts';
+import { generateCenterScopedId, gradePlacementSubmission } from './centersAndTestsRoutes.ts';
 
 test('Business-hours SLA defers overnight leads (23:30 Tashkent) to next morning 08:45', () => {
   // 23:30 Tashkent (+05:00) on 2026-12-23
@@ -75,5 +77,42 @@ test('Parent role generates non-sequential P-XXXXXX ID, routes to /parent/home, 
   assert.equal(matchesLoginPortal('parent', 'parent'), true);
   assert.equal(matchesLoginPortal('student', 'parent'), false);
   assert.equal(matchesLoginPortal('parent', 'staff'), false);
+});
+
+test('Lead state machine blocks arbitrary stage jumps and requires lost_reason', () => {
+  assert.equal(validateLeadStageTransition({ from: 'new', to: 'enrolled' }).ok, false);
+  assert.equal(validateLeadStageTransition({ from: 'new', to: 'trial_attended' }).ok, false);
+  assert.equal(validateLeadStageTransition({ from: 'new', to: 'contacted' }).ok, true);
+  assert.equal(validateLeadStageTransition({ from: 'new', to: 'lost', lostReason: '' }).ok, false);
+  assert.equal(validateLeadStageTransition({ from: 'new', to: 'lost', lostReason: 'Narxi qimmat' }).ok, true);
+  assert.equal(validateLeadStageTransition({ from: 'contacted', to: 'trial_booked' }).ok, true);
+  assert.equal(validateLeadStageTransition({ from: 'trial_booked', to: 'trial_attended' }).ok, true);
+  assert.equal(validateLeadStageTransition({ from: 'enrolled', to: 'new' }).ok, false);
+  assert.equal(validateLeadStageTransition({ from: 'lost', to: 'contacted' }).ok, true);
+});
+
+test('Center-scoped IDs and placement test grading work deterministically', () => {
+  const id = generateCenterScopedId('BIS', []);
+  assert.match(id, /^BIS-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.notEqual(id, generateCenterScopedId('BIS', [id]));
+
+  const res = gradePlacementSubmission(
+    [
+      { prompt: 'Q1', options: ['a', 'b'], correctIndex: 1 },
+      { prompt: 'Q2', options: ['x', 'y'], correctIndex: 0 },
+    ],
+    [1, 1],
+    60
+  );
+  assert.equal(res.scorePct, 50);
+  assert.equal(res.passed, false);
+  assert.equal(
+    gradePlacementSubmission(
+      [{ prompt: 'Q1', options: ['a', 'b'], correctIndex: 1 }],
+      [1],
+      60
+    ).passed,
+    true
+  );
 });
 

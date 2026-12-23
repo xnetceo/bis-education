@@ -192,7 +192,7 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
         activityItems,
       ] = await Promise.all([
         sbOptionalGet('users?select=user_id,display_code,full_name,role,is_active,is_hidden,branch_name,base_salary_share_pct'),
-        sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,support_teacher_id,is_active,branch_name,monthly_fee_som'),
+        sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,support_teacher_id,is_active,branch_name,monthly_price_som'),
         sbOptionalGet('group_enrollments?select=group_id,student_id,status_tag,debt_amount_som,payment_status'),
         sbOptionalGet('student_tuition_payments?select=student_id,group_id,paid_amount_som,paid_at,billing_month,created_at,payment_status'),
         sbOptionalGet('lesson_student_records?select=group_id,student_id,marked_at,attendance'),
