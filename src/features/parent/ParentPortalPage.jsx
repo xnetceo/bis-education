@@ -23,6 +23,7 @@ import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
 import { socketService } from '../../services/socket';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
+import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 
 function authHeaders() {
@@ -249,6 +250,7 @@ export default function ParentPortalPage({ section = 'home' }) {
           )}
         </div>
 
+        <TelegramSecurityCard compact />
         <ActiveSessionsCard compact />
         <InstallAppCard compact />
       </div>
@@ -744,3 +746,4 @@ export default function ParentPortalPage({ section = 'home' }) {
     </div>
   );
 }
+

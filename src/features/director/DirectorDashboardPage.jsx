@@ -21,6 +21,7 @@ import { resolveApiUrl } from '../../shared/utils/apiBase';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
+import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 
 const FUNNEL_LABELS = [
@@ -146,6 +147,7 @@ export default function DirectorDashboardPage({ tab = 'overview' }) {
           </div>
         </div>
 
+        <TelegramSecurityCard compact />
         <ActiveSessionsCard compact />
         <InstallAppCard compact />
       </div>
@@ -586,3 +588,4 @@ export default function DirectorDashboardPage({ tab = 'overview' }) {
     </div>
   );
 }
+

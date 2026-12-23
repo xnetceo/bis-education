@@ -69,10 +69,11 @@ test('CloudoEDU-grade staff payroll computes fixed + lead KPI + payment KPI + bo
   assert.equal(guard.totalEarnedSom, 2_500_000);
 });
 
-test('Parent role generates P-101 ID, routes to /parent/home, and isolates login portal', () => {
-  assert.equal(nextRoleDisplayCode('parent', [], 0), 'P-101');
+test('Parent role generates non-sequential P-XXXXXX ID, routes to /parent/home, and isolates login portal', () => {
+  assert.match(nextRoleDisplayCode('parent', [], 0), /^P-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
   assert.equal(resolveRoleRedirectPath('parent'), '/parent/home');
   assert.equal(matchesLoginPortal('parent', 'parent'), true);
   assert.equal(matchesLoginPortal('student', 'parent'), false);
   assert.equal(matchesLoginPortal('parent', 'staff'), false);
 });
+

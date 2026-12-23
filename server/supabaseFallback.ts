@@ -6,6 +6,7 @@
  * notifications, cards, reception alerts, and support dispatch directly against Supabase.
  */
 import crypto from 'node:crypto';
+import { notifyUserPasswordEventTelegram } from './telegramSecurityBot.ts';
 import bcrypt from 'bcryptjs';
 import type { Request, Response } from 'express';
 import { getPgPool } from './pgFallback.ts';
@@ -261,7 +262,14 @@ export function isStudentDisplayCode(code: string): boolean {
   return up.startsWith('S-') || up.startsWith('STU-');
 }
 
-export function nextRoleDisplayCode(role: string, existingCodes: string[], roleCount: number): string {
+const UNPREDICTABLE_ID_ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ'; // 30 unambiguous chars (no 0/O/1/I/L)
+
+/**
+ * Generates a non-sequential, globally unique, collision-checked ID safe for
+ * millions of users per role (30^6 = 729,000,000 unique IDs per role!).
+ * Example outputs: S-4K9M2X, P-7R3N8W, T-6H2Q5V, SP-8D4W9K, R-5M7P3Y, D-9C6J4B.
+ */
+export function nextRoleDisplayCode(role: string, existingCodes: string[], _roleCount: number): string {
   const used = new Set(existingCodes.map((c) => c.trim().toUpperCase()).filter(Boolean));
   const r = role.toLowerCase();
   const prefix =
@@ -279,13 +287,21 @@ export function nextRoleDisplayCode(role: string, existingCodes: string[], roleC
                 ? 'A-'
                 : 'T-';
 
-  // Short, memorable numeric IDs (e.g. S-101, P-101, T-01, SP-01, R-01, D-01)
-  const startNum = r === 'student' || r === 'parent' ? Math.max(101, roleCount + 101) : Math.max(1, roleCount + 1);
-  for (let i = startNum; i < startNum + 5000; i++) {
-    const candidate = r === 'student' || r === 'parent' ? `${prefix}${i}` : `${prefix}${String(i).padStart(2, '0')}`;
+  const makeToken = (len: number) => {
+    const buf = crypto.randomBytes(len);
+    let out = '';
+    for (let i = 0; i < len; i++) {
+      out += UNPREDICTABLE_ID_ALPHABET[buf[i] % UNPREDICTABLE_ID_ALPHABET.length];
+    }
+    return out;
+  };
+
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const len = attempt < 100 ? 6 : 8;
+    const candidate = `${prefix}${makeToken(len)}`;
     if (!used.has(candidate.toUpperCase())) return candidate;
   }
-  return `${prefix}${Date.now().toString().slice(-4)}`;
+  return `${prefix}${makeToken(10)}`;
 }
 
 export function normalizeStoredAvatarUrl(raw: unknown): string {
@@ -2773,7 +2789,18 @@ export async function handleDirectSupabaseFallback(req: Request, res: Response):
     if (isUUID(strVal(uRow.auth_uid))) {
       await syncSupabaseAuthPassword(strVal(uRow.auth_uid), newPwd);
     }
-    res.json({ ok: true, message: 'Parol muvaffaqiyatli yangilandi' });
+    const tgNotify = await notifyUserPasswordEventTelegram({
+      userId: teacherUUID,
+      eventType: 'changed',
+    }).catch(() => ({ ok: false, status: 'error' }));
+    res.json({
+      ok: true,
+      telegramNotified: Boolean(tgNotify.ok),
+      telegramStatus: tgNotify.status,
+      message: tgNotify.ok
+        ? 'Parol yangilandi va Telegramga xavfsizlik xabari yuborildi.'
+        : 'Parol muvaffaqiyatli yangilandi',
+    });
     return true;
   }
 

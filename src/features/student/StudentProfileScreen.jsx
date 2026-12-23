@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
+import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import {
   User,
   Sun,
@@ -335,6 +336,9 @@ export default function StudentProfileScreen() {
           </button>
         </form>
       </section>
+
+      {/* Telegram Security & Password Alerts */}
+      <TelegramSecurityCard compact />
 
       {/* Active Device Sessions */}
       <ActiveSessionsCard compact />

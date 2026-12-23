@@ -31,6 +31,7 @@ import {
   strVal,
 } from './supabaseFallbackHelpers.ts';
 import { signLocalUploadUrl } from './uploadValidation.ts';
+import { handleTelegramSecurityLinkUpdate } from './telegramSecurityBot.ts';
 import { sendTelegramBotMessage } from './smsService.ts';
 import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { getPgPool } from './pgFallback.ts';
@@ -444,6 +445,10 @@ export async function processParentTelegramUpdate(params: {
 }): Promise<boolean> {
   const { botToken, channelId, branchName, update } = params;
   if (!update || !botToken) return false;
+
+  // Universal Security Bot: /start, /unlink, and contact phone-linking for ANY role!
+  const handledSecurity = await handleTelegramSecurityLinkUpdate({ botToken, update });
+  if (handledSecurity) return true;
 
   // Handle Inline Callback Buttons
   if (update.callback_query) {

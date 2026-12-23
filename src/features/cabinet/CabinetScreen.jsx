@@ -6,6 +6,7 @@ import { detectCardNetwork } from '../../shared/utils/uxHelpers';
 import { uploadPlatformFile } from '../../services/nvidiaAiService';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
+import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import { resolveTeacherShareRate } from '../finance/financeUtils';
 import LanguageSwitcher from '../../shared/components/ui/LanguageSwitcher';
 import {
@@ -1995,6 +1996,7 @@ export default function CabinetScreen() {
         </div>
       )}
       <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <TelegramSecurityCard compact />
         <ActiveSessionsCard compact />
         <InstallAppCard compact />
       </div>

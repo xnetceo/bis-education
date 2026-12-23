@@ -1374,6 +1374,7 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
       `CREATE INDEX IF NOT EXISTS idx_homework_submissions_assignment_id
         ON public.homework_submissions (assignment_id, submitted_at DESC)`,
       `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_hidden BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS telegram_linked_at TIMESTAMPTZ`,
       `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS app_platform VARCHAR(32) NOT NULL DEFAULT ''`,
       `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS app_installed_at TIMESTAMPTZ`,
       `ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason TEXT NOT NULL DEFAULT ''`,

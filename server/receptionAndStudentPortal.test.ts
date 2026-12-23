@@ -68,13 +68,24 @@ test('Portal matching & zero-enumeration role routing', () => {
   assert.equal(isReceptionOrAdminRole('student'), false);
 });
 
-test('Role display codes use short memorable IDs (S-101, T-01, SP-01, R-01) and avoid collisions', () => {
-  assert.equal(nextRoleDisplayCode('student', [], 0), 'S-101');
-  assert.equal(nextRoleDisplayCode('student', ['S-101', 'S-102', 'S-103'], 2), 'S-104');
-  assert.equal(nextRoleDisplayCode('main_teacher', [], 0), 'T-01');
-  assert.equal(nextRoleDisplayCode('support_teacher', [], 0), 'SP-01');
-  assert.equal(nextRoleDisplayCode('reception', [], 0), 'R-01');
-  assert.equal(nextRoleDisplayCode('director', [], 0), 'D-01');
+test('Role display codes use non-sequential million-scale random IDs with no ambiguous chars and avoid collisions', () => {
+  const s1 = nextRoleDisplayCode('student', [], 0);
+  const s2 = nextRoleDisplayCode('student', [s1], 1);
+  assert.match(s1, /^S-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.match(s2, /^S-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.notEqual(s1, s2);
+  assert.match(nextRoleDisplayCode('main_teacher', [], 0), /^T-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.match(nextRoleDisplayCode('support_teacher', [], 0), /^SP-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.match(nextRoleDisplayCode('reception', [], 0), /^R-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.match(nextRoleDisplayCode('director', [], 0), /^D-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  assert.match(nextRoleDisplayCode('parent', [], 0), /^P-[23456789ABCDEFGHJKMNPQRSTVWXYZ]{6}$/);
+  // Uniqueness across 100 generated IDs
+  const seen = new Set<string>();
+  for (let i = 0; i < 100; i++) {
+    const id = nextRoleDisplayCode('student', Array.from(seen), i);
+    assert.equal(seen.has(id), false);
+    seen.add(id);
+  }
 });
 
 test('SMS phone normalization, password generator, provider priority, and Traccar request', () => {

@@ -12,6 +12,7 @@ import {
 } from './aiGovernance.ts';
 import { getAiRouterStatus } from './nvidiaClient.ts';
 import { queryUserActivityReport } from './wsHub.ts';
+import { notifyUserPasswordEventTelegram } from './telegramSecurityBot.ts';
 
 interface AdminRouteDeps {
   verifyBearerWithGo: (authHeader: string) => Promise<any | null>;
@@ -663,8 +664,21 @@ export function registerAdminRoutes(app: Express, deps: AdminRouteDeps) {
       return;
     }
     const hash = await bcrypt.hash(newPassword, 10);
-    await pool.query('UPDATE public.users SET password_hash = $1, updated_at = NOW() WHERE user_id = $2', [hash, String(req.params.id || '')]);
-    res.json({ ok: true, message: 'Parol muvaffaqiyatli yangilandi.' });
+    const targetUserId = String(req.params.id || '');
+    await pool.query('UPDATE public.users SET password_hash = $1, updated_at = NOW() WHERE user_id = $2', [hash, targetUserId]);
+    const tgNotify = await notifyUserPasswordEventTelegram({
+      userId: targetUserId,
+      eventType: 'reset',
+      newPassword,
+    }).catch(() => ({ ok: false, status: 'error' }));
+    res.json({
+      ok: true,
+      telegramNotified: Boolean(tgNotify.ok),
+      telegramStatus: tgNotify.status,
+      message: tgNotify.ok
+        ? 'Parol yangilandi va foydalanuvchining Telegram botiga yuborildi.'
+        : 'Parol muvaffaqiyatli yangilandi.',
+    });
   });
 
   // 5. System Health & Infrastructure Snapshot

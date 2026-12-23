@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
+import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import {
   ArrowLeft,
   BarChart3,
@@ -615,6 +616,7 @@ export default function ReceptionCabinetPage() {
         </div>
 
         <div className="mt-5 space-y-5">
+          <TelegramSecurityCard compact />
           <ActiveSessionsCard compact />
           <InstallAppCard compact />
         </div>
