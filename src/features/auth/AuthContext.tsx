@@ -512,7 +512,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (
       identifierOrCreds:
         | string
-        | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' },
+        | { identifier: string; password: string; role?: string; portal?: 'student' | 'staff' | 'director' | 'parent' },
       passwordArg?: string
     ): Promise<{ ok: boolean; error?: string; user?: AuthUser; redirectPath?: string }> => {
       const isObjectCall =

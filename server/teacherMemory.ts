@@ -65,7 +65,7 @@ export interface ThinkingStepItem {
   label: string;
   detail?: string;
   kind?: 'context' | 'book' | 'memory' | 'tool' | 'result';
-  status?: 'done';
+  status?: 'done' | 'error';
 }
 
 export interface AiFeedbackLesson {

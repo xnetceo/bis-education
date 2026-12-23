@@ -1767,7 +1767,7 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
         stage,
       });
 
-      const logRecord = {
+      const logRecord: Record<string, any> = {
         id: crypto.randomUUID(),
         lead_id: id,
         actor_user_id: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,

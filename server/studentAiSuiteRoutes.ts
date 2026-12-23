@@ -16,7 +16,12 @@
 import express, { type Express, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { callNvidiaChat, callNvidiaTts, hasAnyLlmProviderConfigured, sanitizeUzbekAiReply, synthesizeSpeechMultiProvider } from './nvidiaClient.ts';
-import { numVal, sbOptionalGet, sbRest, strVal } from './supabaseFallbackHelpers.ts';
+import { numVal, sbOptionalGet, sbRest, strVal as rawStrVal } from './supabaseFallbackHelpers.ts';
+
+function strVal(v: unknown, maxLen?: number): string {
+  const s = rawStrVal(v);
+  return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+}
 import {
   loadStudentCoreContext,
   resolveStudentActor,

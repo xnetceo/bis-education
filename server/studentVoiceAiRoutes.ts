@@ -267,7 +267,7 @@ export function registerStudentVoiceAiRoutes(app: Express, deps: VoiceAiDeps) {
           role: (String(h?.role || 'user').toLowerCase() === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
           content: String(h?.text || h?.content || '').slice(0, 500),
         }))
-        .filter((h) => h.content),
+        .filter((h: { role: 'user' | 'assistant'; content: string }) => h.content),
       { role: 'user', content: transcript.slice(0, 800) },
     ];
 

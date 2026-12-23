@@ -2113,6 +2113,7 @@ export async function sendMessageToChat(
   if (!inserted || !inserted.id) {
     return {
       ok: false,
+      messageId: '',
       targetType,
       targetLabel: recipient.full_name,
       summaryText: `${recipient.full_name} ga xabar bazaga saqlanmadi — iltimos qaytadan urinib ko'ring.`,

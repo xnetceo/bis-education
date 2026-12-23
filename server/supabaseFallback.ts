@@ -2124,7 +2124,8 @@ async function handleLoginDirect(req: Request, res: Response) {
   const identifier = strVal(body.identifier || body.login || body.phone || body.email);
   const password = strVal(body.password);
   const rawPortal = strVal(body.portal || body.portalType).toLowerCase();
-  const portal: PortalType = rawPortal === 'student' ? 'student' : 'staff';
+  const portal: 'student' | 'staff' | 'parent' =
+    rawPortal === 'student' ? 'student' : rawPortal === 'parent' ? 'parent' : 'staff';
   if (!identifier) {
     return res.status(400).json({ ok: false, error: 'Foydalanuvchi ID raqamini kiriting' });
   }

@@ -360,9 +360,9 @@ async function callNvidiaWithFailover(params: {
       });
       const text = String(res?.text || '').trim();
       if (text) {
-        return { ok: true, text, modelUsed: res.model };
+        return { ok: true, text, modelUsed: res?.providerUsed || 'ai' };
       }
-      lastError = res?.error || 'Bo‘sh javob qaytdi';
+      lastError = 'Bo‘sh javob qaytdi';
     } catch (err: any) {
       lastError = String(err?.message || err || 'AI ulanish xatosi');
     }

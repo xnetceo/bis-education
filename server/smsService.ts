@@ -20,6 +20,7 @@ export type SmsType =
   | 'tuition_reminder'
   | 'support_booking'
   | 'trial_invite'
+  | 'trial_reminder'
   | 'custom';
 
 export type SmsDeliveryStatus = 'sent' | 'queued' | 'simulated_queued' | 'failed';

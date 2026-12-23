@@ -2210,11 +2210,11 @@ async function startServer() {
   registerTelegramSecurityRoutes(app, { verifyBearerWithGo });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
-  registerStudentPortalRoutes(app, { verifyBearerWithGo });
+  registerStudentPortalRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });
   registerStudentAiRoutes(app, { verifyBearerWithGo });
   registerStudentWhiteboardAiRoutes(app, { verifyBearerWithGo });
   registerStudentAiSuiteRoutes(app, { verifyBearerWithGo });
-  registerStudentSpeakingAvatarRoutes(app, { verifyBearerWithGo });
+  registerStudentSpeakingAvatarRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });
   registerStudentLearningRoutes(app, { verifyBearerWithGo });
   registerStudentEconomyRoutes(app, { verifyBearerWithGo });
   registerStudentBattleRoutes(app, { verifyBearerWithGo });

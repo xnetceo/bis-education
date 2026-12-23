@@ -1266,9 +1266,11 @@ export async function loadReceptionAttendanceCalls(dateIso?: string, filter?: st
     return a.studentName.localeCompare(b.studentName);
   });
 
+  const unexcusedCount = rows.filter((r) => r.status === 'absent').length;
   const counts = {
     all: rows.length,
-    unexcused: rows.filter((r) => r.status === 'absent').length,
+    absent: unexcusedCount,
+    unexcused: unexcusedCount,
     needsCall: rows.filter((r) => r.needsCall).length,
     excused: rows.filter((r) => r.status === 'excused').length,
     late: rows.filter((r) => r.status === 'late').length,
@@ -2693,7 +2695,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
               'return=minimal'
             );
           } else {
-            upd = { ok: true, status: 200, data: null, errText: '' };
+            upd = { ok: true, status: 200, data: null, errorText: '' };
           }
         }
         if (!upd.ok) {

@@ -617,6 +617,7 @@ export type DataChangeDomain =
   | 'messages'
   | 'finance'
   | 'teachers'
+  | 'tickets'
   | 'all';
 
 export function broadcastDataChanged(

@@ -612,7 +612,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const { bookId: defaultBookId, bookTitle, units } = await resolveGroupBookAndUnits(
         activeGroup?.group
       );
-      const { bookId, unitNumber } = parseUnitKey(req.params.unitKey, defaultBookId);
+      const { bookId, unitNumber } = parseUnitKey(String(req.params.unitKey || ''), defaultBookId);
 
       const progressRows = await sbOptionalGet(
         `student_unit_progress?student_id=eq.${encodeURIComponent(ctx.studentId)}&book_id=eq.${encodeURIComponent(bookId)}&select=*`
@@ -667,7 +667,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const { bookId: defaultBookId, bookTitle, units } = await resolveGroupBookAndUnits(
         activeGroup?.group
       );
-      const { bookId, unitNumber } = parseUnitKey(req.params.unitKey, defaultBookId);
+      const { bookId, unitNumber } = parseUnitKey(String(req.params.unitKey || ''), defaultBookId);
 
       const exerciseId = strVal(body.exerciseId);
       const studentAnswer = strVal(body.answer);
@@ -781,7 +781,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       const { bookId: defaultBookId, bookTitle, units } = await resolveGroupBookAndUnits(
         activeGroup?.group
       );
-      const { bookId, unitNumber } = parseUnitKey(req.params.unitKey, defaultBookId);
+      const { bookId, unitNumber } = parseUnitKey(String(req.params.unitKey || ''), defaultBookId);
 
       const unitMeta = units.find((u) => u.unitNumber === unitNumber);
       const pack = await buildUnitLearningPack({

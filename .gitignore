@@ -38,6 +38,15 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+# --- Internal strategy/planning notes (never push to git) ---
+MASTER_TZ.md
+WORLD_CLASS_PLAN.md
+CHESSBOARD_STRATEGY.md
+*.strategy.md
+*.plan.md
+*_TZ.md
+*_NOTES.md
+
 # --- OS Fayllar ---
 .DS_Store
 .DS_Store?

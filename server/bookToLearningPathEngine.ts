@@ -164,7 +164,7 @@ export function computeUnitPathStates(
     const examPassed =
       Boolean(rec?.exam_passed) && (examScorePct === null || examScorePct >= PASSING_EXAM_SCORE);
 
-    const isCompleted = previousCompleted && examPassed;
+    const isCompleted: boolean = previousCompleted && examPassed;
     const status: 'locked' | 'current' | 'completed' = !previousCompleted
       ? 'locked'
       : isCompleted

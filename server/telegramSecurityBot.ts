@@ -116,17 +116,17 @@ export async function handleTelegramSecurityLinkUpdate(params: {
         },
         'return=minimal'
       ).catch(() => {});
-      linkedLines.push(`• ${strVal(u.full_name)} (ID: ${strVal(u.display_code)})`);
+      linkedLines.push(`• ${strVal(u.full_name)} — Doimiy ID: ${strVal(u.display_code)} · Tel: ${strVal(u.phone)}`);
     }
 
     await sendTgJson(botToken, 'sendMessage', {
       chat_id: chatId,
       reply_markup: { remove_keyboard: true },
       text:
-        `✅ Telegram xavfsizlik kanali muvaffaqiyatli ulandi!\n\n` +
+        `✅ Telegram xavfsizlik kanali ulandi!\n\n` +
         `${linkedLines.join('\n')}\n\n` +
-        `Endi parolingiz o'zgartirilganda yoki tiklanganda barcha xavfsizlik xabarlari darhol shu yerga keladi.\n` +
-        `Uzish uchun: /unlink`,
+        `ID raqamingiz o'zgarmasdir. Har safar parol o'zgartirilganda yoki tiklanganda doimiy ID va yangi parol xabari shu yerga yuboriladi.\n` +
+        `Aloqani uzish: /unlink`,
     });
     return true;
   }
