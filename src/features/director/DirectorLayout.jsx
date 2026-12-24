@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, LayoutDashboard, Wallet, BarChart3, Smartphone, Activity, UserCircle2, ArrowUpRight, LogOut } from 'lucide-react';
+import { Building2, LayoutDashboard, Wallet, BarChart3, Smartphone, Activity, UserCircle2, LogOut } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 
@@ -86,16 +86,9 @@ export default function DirectorLayout() {
           })}
 
           <div className={`pt-4 mt-4 border-t ${isDark ? 'border-[#23252A]' : 'border-slate-200'}`}>
-            <button
-              type="button"
-              onClick={() => navigate('/reception/dashboard')}
-              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                isDark ? 'text-[#8A8F98] hover:bg-white/[0.05] hover:text-white' : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              <span>Reception & CRM</span>
-              <ArrowUpRight size={14} />
-            </button>
+            <div className={`px-3 py-2 rounded-lg text-[11px] leading-relaxed ${isDark ? 'bg-white/[0.03] text-[#8A8F98]' : 'bg-slate-50 text-slate-600'}`}>
+              Reception natijalari va hisobotlari real vaqtda ushbu panelga keladi.
+            </div>
           </div>
         </nav>
 

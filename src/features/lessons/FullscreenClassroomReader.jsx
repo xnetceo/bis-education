@@ -34,6 +34,7 @@ import {
   PlayCircle,
 } from 'lucide-react';
 import {
+  fetchCatalogBooks,
   getMaterialAccessUrl,
   updateCatalogBookOffset,
 } from '../../services/nvidiaAiService';
@@ -226,9 +227,36 @@ export default function FullscreenClassroomReader({
     return null;
   }, [material?.catalogSlug, material?.catalog_slug, catalogSlug, storagePath]);
 
+  const [catalogReadyMap, setCatalogReadyMap] = useState({});
+
   const pairedCatalogDef = useMemo(
     () => (catalogDef ? getPairedCatalogBook(catalogDef.slug) : null),
     [catalogDef]
+  );
+
+  useEffect(() => {
+    if (!pairedCatalogDef?.slug) return undefined;
+    let alive = true;
+    fetchCatalogBooks({ refresh: false })
+      .then((res) => {
+        if (!alive || !Array.isArray(res?.books)) return;
+        const next = {};
+        res.books.forEach((b) => {
+          if (b?.slug) next[b.slug] = Boolean(b.r2Exists);
+        });
+        setCatalogReadyMap(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pairedCatalogDef?.slug]);
+
+  const canSwitchSbWb = Boolean(
+    pairedCatalogDef &&
+      catalogDef &&
+      catalogReadyMap[catalogDef.slug] === true &&
+      catalogReadyMap[pairedCatalogDef.slug] === true
   );
 
   const pageOffset = useMemo(() => {
@@ -751,7 +779,7 @@ export default function FullscreenClassroomReader({
             </div>
           </div>
 
-          {pairedCatalogDef && catalogDef && (
+          {canSwitchSbWb && (
             <div
               data-testid="reader-laser-sb-wb-switch"
               className="inline-flex items-center rounded-lg border border-white/[0.12] bg-white/[0.04] p-0.5 ml-1 shrink-0"

@@ -179,10 +179,18 @@ export function computeLeadCallUpdate(
   const answerText = strVal(input.answerText).slice(0, 2000);
   const nextCallAt = nullIfEmpty(input.nextCallAt);
 
-  let derivedStage = normalizeLeadStage(existingLead.stage || 'new');
-  if (input.stage) {
+  const currentStage = normalizeLeadStage(existingLead.stage || 'new');
+  let derivedStage = currentStage;
+  if (currentStage === 'enrolled') {
+    derivedStage = 'enrolled'; // Terminal state: never revert enrolled lead via call log
+  } else if (input.stage) {
     const candidate = normalizeLeadStage(input.stage);
-    if (VALID_LEAD_STAGES.has(candidate)) derivedStage = candidate;
+    const transitionCheck = validateLeadStageTransition({
+      from: currentStage,
+      to: candidate,
+      lostReason: input.answerText || 'Qo‘ng‘iroq natijasi',
+    });
+    if (transitionCheck.ok) derivedStage = transitionCheck.to;
   } else if (outcome === 'trial_agreed') {
     derivedStage = 'trial_booked';
   } else if (outcome === 'declined') {
@@ -1762,6 +1770,17 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const existing = existingRows[0];
       if (!existing) return res.status(404).json({ ok: false, error: 'Lid topilmadi.' });
 
+      if (stage) {
+        const reqCheck = validateLeadStageTransition({
+          from: existing.stage,
+          to: normalizeLeadStage(stage),
+          lostReason: answerText || outcome,
+        });
+        if (!reqCheck.ok) {
+          return res.status(400).json({ ok: false, error: reqCheck.error });
+        }
+      }
+
       const { patch, logEntry } = computeLeadCallUpdate(existing, {
         outcome,
         answerText: answerText || outcome,
@@ -1900,6 +1919,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const rows = await sbOptionalGet(`leads?id=eq.${encodeURIComponent(id)}&select=*&limit=1`);
       const lead = rows[0];
       if (!lead) return res.status(404).json({ ok: false, error: 'Lid topilmadi.' });
+      if (normalizeLeadStage(lead.stage) === 'enrolled') {
+        return res.status(400).json({
+          ok: false,
+          error: "O'quvchiga aylangan lidni sinov darsiga qayta yozib bo'lmaydi.",
+        });
+      }
 
       const groupId = nullIfEmpty(body.groupId);
       let teacherId = nullIfEmpty(body.teacherId);
@@ -2022,6 +2047,12 @@ export function registerLeadsRoutes(app: Express, deps: LeadsRoutesDeps): void {
       const rows = await sbOptionalGet(`leads?id=eq.${encodeURIComponent(id)}&select=*&limit=1`);
       const lead = rows[0];
       if (!lead) return res.status(404).json({ ok: false, error: 'Lid topilmadi.' });
+      if (normalizeLeadStage(lead.stage) === 'enrolled') {
+        return res.status(400).json({
+          ok: false,
+          error: "Bu lid allaqachon o'quvchiga aylantirilgan.",
+        });
+      }
 
       const allUsers = await sbOptionalGet('users?select=user_id,display_code,role');
       const existingCodes = allUsers.map((u) => strVal(u.display_code)).filter(Boolean);

@@ -71,7 +71,6 @@ const NAV_GROUPS = [
   {
     section: 'MOLIYA VA NAZORAT',
     items: [
-      { to: '/reception/reports', label: 'Oylik hisobotlar', icon: BarChart3, directorOnly: true },
       { to: '/reception/finance', label: 'Moliya va Oylik', icon: Wallet },
       { to: '/reception/tickets', label: 'Shikoyat & Support', icon: Headphones },
       { to: '/reception/sms', label: 'SMS & Kirish', icon: MessageSquareText },
@@ -264,11 +263,8 @@ export default function ReceptionLayout() {
   };
 
   const isChatRoute = location.pathname === '/reception/messages';
-  const isDirectorRole = ['director', 'admin', 'owner', 'super_admin'].includes(
-    String(user?.dbRole || user?.role || '').toLowerCase()
-  );
-  const roleLabel = isDirectorRole ? 'Direktor' : formatRoleLabelUz(user?.dbRole, user?.role);
-  const workspaceSectionTitle = isDirectorRole ? 'RAHBARIYAT' : 'QABULXONA';
+  const roleLabel = formatRoleLabelUz(user?.dbRole, user?.role);
+  const workspaceSectionTitle = 'QABULXONA';
   const cleanUserName = stripRoleParentheses(user?.name) || roleLabel;
   const safeDisplayId = formatSafeDisplayId(user?.id, user?.dbRole, user?.phone);
   const initials = getInitials(cleanUserName, 'B');
@@ -538,9 +534,7 @@ export default function ReceptionLayout() {
                     ) : (
                       <div className="bis-rail-divider" />
                     )}
-                    {group.items
-                      .filter((item) => !item.directorOnly || isDirectorRole)
-                      .map((item) => {
+                    {group.items.map((item) => {
                       const Icon = item.icon;
                       const active = location.pathname === item.to;
                       const badge = getBadgeCount(item.badgeKey);

@@ -1975,7 +1975,17 @@ export default function MyLessonsScreen() {
                 activeUnitKit.wb_page_end ??
                 activeUnitKit.frozen_homework_json?.wbPageEnd ??
                 null;
-              const hasLaserDual = Boolean(roadmapPairedDef && sbStart && wbStart);
+              const isMainReady =
+                !roadmapCatalogDef || catalogR2ReadyMap[roadmapCatalogDef.slug] === true;
+              const isPairedReady =
+                Boolean(roadmapPairedDef) && catalogR2ReadyMap[roadmapPairedDef.slug] === true;
+              const hasReadySb =
+                roadmapCatalogDef?.bookRole === 'workbook' ? isPairedReady : isMainReady;
+              const hasReadyWb =
+                roadmapCatalogDef?.bookRole === 'workbook' ? isMainReady : isPairedReady;
+              const hasLaserDual = Boolean(
+                roadmapPairedDef && hasReadySb && hasReadyWb && sbStart && wbStart
+              );
               const mainPrintedStart = Math.max(1, Number(activeUnitKit?.page_start) || 1);
               const mainPrintedEnd = Math.max(mainPrintedStart, Number(activeUnitKit?.page_end) || mainPrintedStart);
 
@@ -2242,7 +2252,7 @@ export default function MyLessonsScreen() {
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            {rev.sbPageStart && (
+                            {rev.sbPageStart && hasReadySb && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2251,8 +2261,8 @@ export default function MyLessonsScreen() {
                                     printedPage: rev.sbPageStart,
                                     printedPageStart: rev.sbPageStart,
                                     printedPageEnd: rev.sbPageEnd || rev.sbPageStart,
-                                    wbPageStart: rev.wbPageStart,
-                                    wbPageEnd: rev.wbPageEnd,
+                                    wbPageStart: hasReadyWb ? rev.wbPageStart : null,
+                                    wbPageEnd: hasReadyWb ? rev.wbPageEnd : null,
                                     unitNumber: rev.afterUnitNumber,
                                     unitTitle: rev.title,
                                   })
@@ -2262,7 +2272,7 @@ export default function MyLessonsScreen() {
                                 SB ({rev.sbPageStart}-bet)
                               </button>
                             )}
-                            {rev.wbPageStart && (
+                            {rev.wbPageStart && hasReadyWb && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2280,7 +2290,7 @@ export default function MyLessonsScreen() {
                                 WB ({rev.wbPageStart}-bet)
                               </button>
                             )}
-                            {!rev.sbPageStart && !rev.wbPageStart && (
+                            {!(rev.sbPageStart && hasReadySb) && !(rev.wbPageStart && hasReadyWb) && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2363,79 +2373,96 @@ export default function MyLessonsScreen() {
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {rev.sbPageStart && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCatalogBookAtPage(roadmapBook, {
-                              variant: 'sb',
-                              printedPage: rev.sbPageStart,
-                              printedPageStart: rev.sbPageStart,
-                              printedPageEnd: rev.sbPageEnd || rev.sbPageStart,
-                              wbPageStart: rev.wbPageStart,
-                              wbPageEnd: rev.wbPageEnd,
-                              unitNumber: rev.afterUnitNumber,
-                              unitTitle: rev.title,
-                            })
-                          }
-                          className="h-7 px-2.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[11.5px] font-semibold cursor-pointer transition"
-                        >
-                          SB ochish ({rev.sbPageStart}-bet)
-                        </button>
-                      )}
-                      {rev.wbPageStart && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCatalogBookAtPage(roadmapBook, {
-                              variant: 'wb',
-                              printedPage: rev.wbPageStart,
-                              printedPageStart: rev.wbPageStart,
-                              printedPageEnd: rev.wbPageEnd || rev.wbPageStart,
-                              unitNumber: rev.afterUnitNumber,
-                              unitTitle: `${rev.title} (${rev.wbLabel || 'WB'})`,
-                            })
-                          }
-                          className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
-                        >
-                          WB ({rev.wbPageStart}-bet)
-                        </button>
-                      )}
-                      {!rev.sbPageStart && !rev.wbPageStart && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCatalogBookAtPage(roadmapBook, {
-                              printedPage: rev.pageStart,
-                              printedPageStart: rev.pageStart,
-                              printedPageEnd: rev.pageEnd,
-                              unitNumber: rev.afterUnitNumber,
-                              unitTitle: rev.title,
-                              homeworkText: rev.homeworkText || '',
-                            })
+                      {(() => {
+                        const mainReady =
+                          !roadmapCatalogDef || catalogR2ReadyMap[roadmapCatalogDef.slug] === true;
+                        const pairedReady =
+                          Boolean(roadmapPairedDef) &&
+                          catalogR2ReadyMap[roadmapPairedDef.slug] === true;
+                        const revSbReady =
+                          roadmapCatalogDef?.bookRole === 'workbook' ? pairedReady : mainReady;
+                        const revWbReady =
+                          roadmapCatalogDef?.bookRole === 'workbook' ? mainReady : pairedReady;
+                        const showSb = Boolean(rev.sbPageStart && revSbReady);
+                        const showWb = Boolean(rev.wbPageStart && revWbReady);
+                        return (
+                          <>
+                            {showSb && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    variant: 'sb',
+                                    printedPage: rev.sbPageStart,
+                                    printedPageStart: rev.sbPageStart,
+                                    printedPageEnd: rev.sbPageEnd || rev.sbPageStart,
+                                    wbPageStart: revWbReady ? rev.wbPageStart : null,
+                                    wbPageEnd: revWbReady ? rev.wbPageEnd : null,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: rev.title,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                SB ochish ({rev.sbPageStart}-bet)
+                              </button>
+                            )}
+                            {showWb && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    variant: 'wb',
+                                    printedPage: rev.wbPageStart,
+                                    printedPageStart: rev.wbPageStart,
+                                    printedPageEnd: rev.wbPageEnd || rev.wbPageStart,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: `${rev.title} (${rev.wbLabel || 'WB'})`,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg border border-indigo-300 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-600 hover:text-white text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                WB ({rev.wbPageStart}-bet)
+                              </button>
+                            )}
+                            {!showSb && !showWb && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    printedPage: rev.pageStart,
+                                    printedPageStart: rev.pageStart,
+                                    printedPageEnd: rev.pageEnd,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: rev.title,
+                                    homeworkText: rev.homeworkText || '',
+                                  })
                           }
                           className="h-7 px-2.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[11.5px] font-semibold cursor-pointer transition"
                         >
                           Ochish ({rev.pageStart}-bet)
                         </button>
                       )}
-                      {rev.revisionPageStart && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openCatalogBookAtPage(roadmapBook, {
-                              printedPage: rev.revisionPageStart,
-                              printedPageStart: rev.revisionPageStart,
-                              printedPageEnd: rev.revisionPageEnd || rev.revisionPageStart,
-                              unitNumber: rev.afterUnitNumber,
-                              unitTitle: `${rev.revisionLabel || 'Revision'} (${rev.coversUnits})`,
-                            })
-                          }
-                          className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 text-[11.5px] font-semibold cursor-pointer transition"
-                        >
-                          Revision ({rev.revisionPageStart}-bet)
-                        </button>
-                      )}
+                            {rev.revisionPageStart && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCatalogBookAtPage(roadmapBook, {
+                                    printedPage: rev.revisionPageStart,
+                                    printedPageStart: rev.revisionPageStart,
+                                    printedPageEnd: rev.revisionPageEnd || rev.revisionPageStart,
+                                    unitNumber: rev.afterUnitNumber,
+                                    unitTitle: `${rev.revisionLabel || 'Revision'} (${rev.coversUnits})`,
+                                  })
+                                }
+                                className="h-7 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-indigo-500 text-[11.5px] font-semibold cursor-pointer transition"
+                              >
+                                Revision ({rev.revisionPageStart}-bet)
+                              </button>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 ))}

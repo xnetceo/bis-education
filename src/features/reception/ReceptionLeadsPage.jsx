@@ -76,6 +76,14 @@ const STAGE_OPTIONS = [
 
 const LEAD_STAGE_EDIT_OPTIONS = KANBAN_STAGES.map((s) => ({ value: s.value, label: s.label }));
 
+function getAllowedStageOptions(rawStage) {
+  const norm =
+    rawStage === 'callback' ? 'contacted' : rawStage === 'trial' ? 'trial_booked' : rawStage || 'new';
+  const allowed = ALLOWED_TRANSITIONS_UI[norm] || [];
+  const validSet = new Set([norm, ...allowed]);
+  return LEAD_STAGE_EDIT_OPTIONS.filter((opt) => validSet.has(opt.value));
+}
+
 const SOURCE_CREATE_OPTIONS = [
   { value: 'phone', label: "Qo'ng'iroq" },
   { value: 'instagram', label: 'Instagram' },
@@ -1262,7 +1270,8 @@ export default function ReceptionLeadsPage() {
                               <Select
                                 value={col.value}
                                 onChange={(val) => moveLeadToStage(lead, val)}
-                                options={LEAD_STAGE_EDIT_OPTIONS}
+                                options={getAllowedStageOptions(col.value)}
+                                disabled={col.value === 'enrolled'}
                                 size="sm"
                               />
                             </div>
@@ -1476,7 +1485,8 @@ export default function ReceptionLeadsPage() {
                       <Select
                         value={activeLead.stage || 'new'}
                         onChange={handleStageChange}
-                        options={LEAD_STAGE_EDIT_OPTIONS}
+                        options={getAllowedStageOptions(activeLead.stage || 'new')}
+                        disabled={(activeLead.stage || 'new') === 'enrolled'}
                         size="sm"
                       />
                     </div>

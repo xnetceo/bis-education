@@ -571,20 +571,22 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     if (!isUUID(studentId)) return res.status(400).json({ ok: false, error: "O'quvchini tanlang." });
     if (reason.length < 3) return res.status(400).json({ ok: false, error: 'Qaytarish sababini kiriting.' });
 
+    const groupId = nullIfEmpty(body.groupId);
+    const refundDateIso = new Date().toISOString().slice(0, 10);
     const ins = await sbRest<any[]>(
       'POST',
       'student_refunds',
       {
         id: crypto.randomUUID(),
         student_id: studentId,
-        group_id: nullIfEmpty(body.groupId),
+        group_id: groupId,
         cashbox_id: nullIfEmpty(body.cashboxId),
         attended_lessons: attendedLessons,
         total_lessons: totalLessons,
         paid_amount_som: paidAmountSom,
         refund_amount_som: refundAmountSom,
         reason: reason.slice(0, 500),
-        refund_date: new Date().toISOString().slice(0, 10),
+        refund_date: refundDateIso,
         created_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
       },
       'return=representation'
@@ -593,12 +595,44 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
       const { httpStatus, message } = formatSupabaseError(ins, "Qaytarishni saqlab bo'lmadi");
       return res.status(httpStatus).json({ ok: false, error: message });
     }
-    broadcastDataChanged('finance', { action: 'refund_created', studentId });
+
+    // Automatically adjust matching teacher_monthly_payouts.refunded_som & flag for review
+    let teacherPayoutUpdated = false;
+    let teacherShareAdjustmentSom = 0;
+    if (groupId && isUUID(groupId) && refundAmountSom > 0) {
+      const billingMonthStart = `${refundDateIso.slice(0, 7)}-01`;
+      const payoutRows = await sbOptionalGet(
+        `teacher_monthly_payouts?group_id=eq.${encodeURIComponent(groupId)}&billing_month=eq.${encodeURIComponent(billingMonthStart)}&select=payout_id,refunded_som,applied_share_pct,status`
+      );
+      for (const pRow of payoutRows) {
+        if (strVal(pRow.status).toLowerCase() === 'locked') continue;
+        const nextRefunded = Math.max(0, numVal(pRow.refunded_som, 0)) + refundAmountSom;
+        const sharePct = Math.max(0, numVal(pRow.applied_share_pct, 0));
+        teacherShareAdjustmentSom += Math.round((refundAmountSom * sharePct) / 100);
+        const updP = await sbRest(
+          'PATCH',
+          `teacher_monthly_payouts?payout_id=eq.${encodeURIComponent(strVal(pRow.payout_id))}`,
+          {
+            refunded_som: nextRefunded,
+            needs_review: true,
+            updated_at: new Date().toISOString(),
+          },
+          'return=minimal'
+        );
+        if (updP.ok) teacherPayoutUpdated = true;
+      }
+    }
+
+    broadcastDataChanged('finance', { action: 'refund_created', studentId, groupId });
     return res.status(201).json({
       ok: true,
       refund: ins.data?.[0],
       suggestedRefundSom: suggestedRefund,
-      message: `${refundAmountSom.toLocaleString('uz-UZ')} so'm qaytarish qayd etildi.`,
+      teacherPayoutUpdated,
+      teacherShareAdjustmentSom,
+      message: teacherPayoutUpdated
+        ? `${refundAmountSom.toLocaleString('uz-UZ')} so'm qaytarish qayd etildi va ustoz oyligi qayta ko'rib chiqishga belgilandi.`
+        : `${refundAmountSom.toLocaleString('uz-UZ')} so'm qaytarish qayd etildi.`,
     });
   });
 
@@ -856,3 +890,4 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     }
   });
 }
+

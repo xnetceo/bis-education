@@ -381,12 +381,25 @@ export default function CatalogBookPickerModal({
                         <h3 className="text-[14px] font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2">
                           {book.title}
                         </h3>
-                        <p className="mt-1 text-[12px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <p className="mt-1 text-[12px] text-slate-500 dark:text-slate-400 tabular-nums flex items-center flex-wrap gap-1.5">
                           <span>{getCompactLevelLabel(book)}</span>
-                          <span className="mx-1.5" aria-hidden="true">
-                            ·
-                          </span>
+                          <span aria-hidden="true">·</span>
                           <span>{unitCount} Unit</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                            {book.bookRole === 'workbook'
+                              ? 'WB'
+                              : book.pairedSlug && book.pairedR2Exists && book.r2Exists
+                                ? 'SB + WB'
+                                : book.bookRole === 'grammar_book'
+                                  ? 'Grammatika'
+                                  : 'SB'}
+                          </span>
+                          {book.r2Exists === false && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 text-[10.5px] font-semibold">
+                              PDF yuklanmagan
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -481,15 +494,22 @@ export default function CatalogBookPickerModal({
                             type="button"
                             data-testid={`btn-attach-catalog-${book.slug}`}
                             onClick={() => handleAttach(book)}
-                            disabled={Boolean(attachingSlug)}
-                            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                            disabled={Boolean(attachingSlug) || book.r2Exists === false}
+                            title={book.r2Exists === false ? "Avval PDF faylini yuklash kerak" : undefined}
+                            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#3730A3] hover:bg-[#312E81] text-white text-[12.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             {isAttaching ? (
                               <Loader2 size={13} className="animate-spin" />
                             ) : (
                               <Plus size={13} />
                             )}
-                            <span>{isAttaching ? "Qo'shilmoqda..." : "Qo'shish"}</span>
+                            <span>
+                              {isAttaching
+                                ? "Qo'shilmoqda..."
+                                : book.r2Exists === false
+                                  ? 'PDF yo‘q'
+                                  : "Qo'shish"}
+                            </span>
                           </button>
                         )}
                       </div>

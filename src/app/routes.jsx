@@ -96,7 +96,7 @@ const ParentPortalPage = lazy(() => import('../features/parent/ParentPortalPage'
 const ADMIN_ONLY_ROLES = ['admin', 'super_admin', 'owner'];
 const DIRECTOR_PORTAL_ROLES = ['director', 'admin', 'super_admin', 'owner'];
 const PARENT_PORTAL_ROLES = ['parent', 'admin', 'super_admin', 'owner'];
-const RECEPTION_ROLES = ['reception', 'admin', 'director', 'super_admin', 'owner'];
+const RECEPTION_ROLES = ['reception', 'admin', 'super_admin', 'owner'];
 const STAFF_APP_ROLES = ['main_teacher', 'support_teacher'];
 const STUDENT_PORTAL_ROLES = ['student'];
 
@@ -347,14 +347,7 @@ function AppRoutes() {
           <Route path="groups" element={<ReceptionGroupsPage />} />
           <Route path="library" element={<ReceptionLibraryPage />} />
           <Route path="finance" element={<ReceptionFinancePage />} />
-          <Route
-            path="reports"
-            element={
-              <ProtectedRoute allowedDbRoles={['director', 'admin', 'super_admin', 'owner']}>
-                <ReceptionReportsPage />
-              </ProtectedRoute>
-            }
-          />
+          <Route path="reports" element={<Navigate to="/director/reports" replace />} />
           <Route path="tickets" element={<ReceptionTicketsSupport />} />
           <Route path="sms" element={<ReceptionSmsLogs />} />
           <Route path="cabinet" element={<ReceptionCabinetPage />} />
