@@ -657,41 +657,72 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
       if (!ctx) return;
 
       const core = await loadStudentCoreContext(ctx.studentId);
-      const groupIds = new Set(core.enrolledGroups.map((g) => g.id));
+      const groupKeys = new Set<string>();
+      for (const g of core.enrolledGroups) {
+        if (g.id) groupKeys.add(g.id);
+        if (g.groupCode) groupKeys.add(g.groupCode);
+      }
+      const studentCenterId = strVal((core.user as any)?.center_id || '');
+      let usePlatformCatalog = true;
+      if (studentCenterId) {
+        const cRows = await sbOptionalGet(
+          `centers?center_id=eq.${encodeURIComponent(studentCenterId)}&select=use_platform_catalog&limit=1`
+        );
+        if (cRows[0] && cRows[0].use_platform_catalog === false) {
+          usePlatformCatalog = false;
+        }
+      }
 
       const [libraryBooks, catalogBooks] = await Promise.all([
         sbOptionalGet('library_books?select=*&order=created_at.desc&limit=100'),
         sbOptionalGet('catalog_books?select=*&order=order_index.asc&limit=50'),
       ]);
+      const catalogBySlug = new Map(catalogBooks.map((cb) => [strVal(cb.slug), cb]));
 
       const items: any[] = [];
       for (const b of libraryBooks) {
+        if (studentCenterId && b.center_id && strVal(b.center_id) !== studentCenterId) continue;
         const bid = strVal(b.book_id || b.id);
         const matchesGroup =
-          groupIds.has(strVal(b.group_id)) ||
+          groupKeys.has(strVal(b.group_id)) ||
           b.is_center_book === true;
         if (!matchesGroup) continue;
+        const catalogSlug = strVal(b.catalog_slug || b.analysis_json?.catalogSlug || '');
+        const catMeta = catalogSlug ? catalogBySlug.get(catalogSlug) : null;
+        const rawPath = strVal(b.file_path || b.storage_path || b.r2_key || '');
+        const streamUrl = catalogSlug
+          ? `/api/catalog/books/${encodeURIComponent(catalogSlug)}/pdf`
+          : `/api/books/${encodeURIComponent(bid)}/pdf`;
         items.push({
           id: bid,
           title: firstNonEmpty(b.title, b.book_title, 'Darslik'),
-          level: firstNonEmpty(b.level, b.cefr_level, 'English'),
-          variant: strVal(b.variant || 'sb'),
-          totalPages: numVal(b.total_pages || b.page_count, 0),
-          pdfUrl: strVal(b.file_path || b.pdf_url || b.file_url || ''),
-          storagePath: strVal(b.file_path || b.storage_path || b.r2_key || ''),
+          level: firstNonEmpty(b.level, b.cefr_level, b.analysis_json?.level, catMeta?.level, 'English'),
+          variant: strVal(b.variant || (catMeta?.book_role === 'workbook' ? 'wb' : 'sb')),
+          totalPages: numVal(b.total_pages || b.page_count || b.analysis_json?.totalPages || catMeta?.total_printed_pages, 0),
+          totalUnits: numVal(b.total_units || catMeta?.total_units, 1),
+          catalogSlug,
+          pairedCatalogSlug: strVal(catMeta?.paired_slug || b.analysis_json?.pairedCatalogSlug || ''),
+          pageOffset: numVal(b.page_offset ?? catMeta?.page_offset, 0),
+          pdfUrl: streamUrl,
+          storagePath: rawPath,
           source: 'library',
         });
       }
 
-      if (items.length === 0) {
+      if (items.length === 0 && usePlatformCatalog) {
         for (const cb of catalogBooks) {
+          const slug = strVal(cb.slug || cb.id);
           items.push({
-            id: strVal(cb.slug || cb.id),
+            id: slug,
             title: firstNonEmpty(cb.title, cb.name, 'Darslik'),
             level: firstNonEmpty(cb.level, 'English'),
-            variant: strVal(cb.variant || 'sb'),
+            variant: cb.book_role === 'workbook' ? 'wb' : 'sb',
             totalPages: numVal(cb.total_printed_pages || cb.total_pages, 0),
-            pdfUrl: cb.slug ? `/api/catalog/books/${encodeURIComponent(strVal(cb.slug))}/pdf` : strVal(cb.pdf_url || ''),
+            totalUnits: numVal(cb.total_units, 1),
+            catalogSlug: slug,
+            pairedCatalogSlug: strVal(cb.paired_slug || ''),
+            pageOffset: numVal(cb.page_offset, 0),
+            pdfUrl: slug ? `/api/catalog/books/${encodeURIComponent(slug)}/pdf` : strVal(cb.pdf_url || ''),
             storagePath: strVal(cb.r2_key || ''),
             source: 'catalog',
           });

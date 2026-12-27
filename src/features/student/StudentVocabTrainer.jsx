@@ -8,10 +8,13 @@ import {
   X,
   ArrowRight,
   RotateCcw,
+  Loader2,
+  BookOpen,
+  List,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 import {
-  DEMO_VOCAB_WORDS,
   calculateDictationSimilarity,
   computeSrsBoxTransition,
   getSrsBoxMeta,
@@ -41,7 +44,12 @@ function speakWord(text, rate = 0.92) {
 export default function StudentVocabTrainer({ unitKey = '' }) {
   const { isDark } = useTheme();
   const [mode, setMode] = useState('audio');
-  const [words, setWords] = useState(DEMO_VOCAB_WORDS);
+  const [words, setWords] = useState([]);
+  const [bookMeta, setBookMeta] = useState({ bookId: '', bookTitle: '' });
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [genError, setGenError] = useState('');
+  const [showList, setShowList] = useState(false);
   const [idx, setIdx] = useState(0);
   const [typed, setTyped] = useState('');
   const [listening, setListening] = useState(false);
@@ -56,6 +64,8 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setGenError('');
     studentApi
       .getVocabSession({ unitNumber: parsedUnitNumber, unitKey, mode })
       .then((res) => {
@@ -65,19 +75,53 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
           : Array.isArray(res?.words)
             ? res.words
             : [];
-        if (list.length > 0) {
-          setWords(list);
-        }
+        setBookMeta({ bookId: res?.bookId || '', bookTitle: res?.bookTitle || '' });
+        setWords(list);
       })
       .catch(() => {
-        // Keep current deck on transient network failure
+        if (active) setWords([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
   }, [unitKey, parsedUnitNumber, mode]);
 
-  const current = words[idx % words.length];
+  const handleGenerateFromBook = async () => {
+    if (!bookMeta.bookId || generating) return;
+    setGenerating(true);
+    setGenError('');
+    try {
+      const token = localStorage.getItem('bis_access_token') || '';
+      const r = await fetch(
+        resolveApiUrl(`/api/books/${encodeURIComponent(bookMeta.bookId)}/units/${parsedUnitNumber}/vocab/generate`),
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({ bookTitle: bookMeta.bookTitle }),
+        }
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data?.ok) {
+        throw new Error(data?.error || "So'zlar tuzib bo'lmadi.");
+      }
+      const nextRes = await studentApi.getVocabSession({ unitNumber: parsedUnitNumber, unitKey, mode });
+      const list = Array.isArray(nextRes?.cards) ? nextRes.cards : Array.isArray(data?.items) ? data.items : [];
+      setWords(list);
+      setIdx(0);
+    } catch (err) {
+      setGenError(err?.message || "Lug'atni yuklashda xatolik.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const current = words.length > 0 ? words[idx % words.length] : null;
   const srsMeta = getSrsBoxMeta(current?.srsBox || 0);
 
   // 8-second countdown timer in Blitz mode
@@ -178,30 +222,121 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
 
   return (
     <div className="space-y-5" data-testid="student-vocab-trainer">
-      {/* Mode Switcher */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-        {MODES.map((m) => (
+      {/* Mode Switcher + EN/UZ List Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 flex-1">
+          {MODES.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                setMode(m.id);
+                setShowList(false);
+                setTyped('');
+                setFeedback(null);
+              }}
+              className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                !showList && mode === m.id
+                  ? 'border-blue-500 bg-blue-600 text-white'
+                  : cardBg
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+        {words.length > 0 && (
           <button
-            key={m.id}
             type="button"
-            onClick={() => {
-              setMode(m.id);
-              setTyped('');
-              setFeedback(null);
-            }}
-            className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-              mode === m.id
-                ? 'border-blue-500 bg-blue-600 text-white'
-                : cardBg
+            onClick={() => setShowList((v) => !v)}
+            className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              showList ? 'border-blue-500 bg-blue-600 text-white' : cardBg
             }`}
           >
-            {m.label}
+            <List size={14} />
+            <span>EN–UZ jadval ({words.length})</span>
           </button>
-        ))}
+        )}
       </div>
 
+      {/* Honest Loading / Empty State (ZERO hardcoded demo words!) */}
+      {loading && (
+        <div className={`rounded-2xl border p-10 text-center text-sm ${cardBg} ${muted}`}>
+          <Loader2 size={18} className="animate-spin inline mr-2" />
+          Darslik lug&apos;ati yuklanmoqda...
+        </div>
+      )}
+
+      {!loading && words.length === 0 && (
+        <div className={`rounded-2xl border p-8 text-center space-y-3 max-w-xl mx-auto ${cardBg}`}>
+          <BookOpen size={24} className={`mx-auto ${muted}`} />
+          <div className="text-sm font-semibold">
+            {bookMeta.bookTitle
+              ? `${bookMeta.bookTitle} — Unit ${parsedUnitNumber} uchun so'zlar hali tuzilmagan`
+              : "Ushbu bo'lim uchun darslik so'zlari hali tuzilmagan"}
+          </div>
+          <p className={`text-xs ${muted}`}>
+            Darslik sahifalaridan haqiqiy inglizcha–o&apos;zbekcha lug&apos;atni avtomatik chiqarib oling.
+          </p>
+          {genError && <div className="text-xs text-rose-500 font-medium">{genError}</div>}
+          {bookMeta.bookId && (
+            <button
+              type="button"
+              disabled={generating}
+              onClick={handleGenerateFromBook}
+              className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {generating && <Loader2 size={14} className="animate-spin" />}
+              <span>{generating ? "Tuzilmoqda..." : "Darslikdan lug'atni tuzish"}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Side-by-side EN–UZ Dictionary Table */}
+      {!loading && showList && words.length > 0 && (
+        <div className={`rounded-2xl border overflow-hidden max-w-3xl mx-auto ${cardBg}`}>
+          <div className={`px-4 py-3 border-b text-xs font-semibold flex items-center justify-between ${isDark ? 'border-white/[0.08]' : 'border-slate-200'}`}>
+            <span>{bookMeta.bookTitle || 'Darslik'} — Unit {parsedUnitNumber} (EN ↔ UZ)</span>
+            <span className={muted}>{words.length} ta so&apos;z</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className={`border-b ${isDark ? 'border-white/[0.08] bg-white/[0.02]' : 'border-slate-200 bg-slate-50'}`}>
+                  <th className="text-left px-4 py-2.5 font-semibold">English</th>
+                  <th className="text-left px-4 py-2.5 font-semibold">O&apos;zbekcha</th>
+                  <th className="text-right px-4 py-2.5 font-semibold w-20">Audio</th>
+                </tr>
+              </thead>
+              <tbody>
+                {words.map((w) => (
+                  <tr key={w.id || w.word} className={`border-b last:border-b-0 ${isDark ? 'border-white/[0.06]' : 'border-slate-100'}`}>
+                    <td className="px-4 py-2.5 font-semibold">
+                      {w.word}
+                      {w.phonetic && <span className={`ml-2 font-normal text-[11px] ${muted}`}>{w.phonetic}</span>}
+                    </td>
+                    <td className="px-4 py-2.5">{w.translationUz}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button
+                        type="button"
+                        onClick={() => speakWord(w.word, 0.92)}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-blue-500/25 text-blue-500 hover:bg-blue-500/10 cursor-pointer"
+                        aria-label={`${w.word} talaffuzi`}
+                      >
+                        <Volume2 size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Active Vocab Card */}
-      {current && (
+      {!loading && !showList && current && (
         <div className={`rounded-2xl border p-5 sm:p-6 space-y-5 max-w-2xl mx-auto ${cardBg}`}>
           {/* Top metadata: Progress + SRS status */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">

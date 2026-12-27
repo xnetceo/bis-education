@@ -6230,12 +6230,25 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const actor = await requireReceptionActor(req, res, deps.verifyBearerWithGo);
       if (!actor) return;
 
-      const [libraryBooks, groups, unitProgressRows, libraryMaterials] = await Promise.all([
+      const [libraryBooks, groups, unitProgressRows, libraryMaterials, actorCenterRows] = await Promise.all([
         sbOptionalGet('library_books?select=*&order=created_at.desc&limit=400'),
         sbOptionalGet('groups?select=group_id,group_code,level,main_teacher_id,current_unit_code,is_active'),
         sbOptionalGet('group_unit_progress?select=*&order=updated_at.desc&limit=400'),
         sbOptionalGet('library_materials?select=*&order=created_at.desc&limit=400'),
+        actor?.uuid && isUUID(strVal(actor.uuid))
+          ? sbOptionalGet(`users?user_id=eq.${encodeURIComponent(strVal(actor.uuid))}&select=center_id&limit=1`)
+          : Promise.resolve([]),
       ]);
+      const actorCenterId = strVal(actorCenterRows?.[0]?.center_id || '');
+      let usePlatformCatalog = true;
+      if (actorCenterId) {
+        const cRows = await sbOptionalGet(
+          `centers?center_id=eq.${encodeURIComponent(actorCenterId)}&select=use_platform_catalog&limit=1`
+        );
+        if (cRows[0] && cRows[0].use_platform_catalog === false) {
+          usePlatformCatalog = false;
+        }
+      }
 
       const groupById = new Map<string, any>();
       const groupByCode = new Map<string, any>();
@@ -6270,6 +6283,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const uploadedCoursebooks: any[] = [];
       const librarySectionBooks: any[] = [];
       for (const b of libraryBooks) {
+        if (actorCenterId && b.center_id && strVal(b.center_id) !== actorCenterId) continue;
         const gid = strVal(b.group_id);
         const grp = groupById.get(gid) || groupByCode.get(gid);
         const assigned = [
@@ -6309,28 +6323,32 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         }
       }
 
-      const catalogItems = (CATALOG_BOOKS || []).map((cb: any) => {
-        const assigned = [
-          ...(assignedGroupsByTitle.get(strVal(cb.slug)) || []),
-          ...(assignedGroupsByTitle.get(strVal(cb.id)) || []),
-          ...(assignedGroupsByTitle.get(strVal(cb.title).toLowerCase()) || []),
-        ];
-        const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
-        return {
-          id: strVal(cb.slug || cb.id),
-          source: 'catalog',
-          title: strVal(cb.title),
-          level: strVal(cb.level || cb.category || 'Katalog'),
-          totalUnits: Array.isArray(cb.units) && cb.units.length > 0 ? cb.units.length : 12,
-          filePath: strVal(cb.r2Key || cb.fileName || ''),
-          isCenterBook: true,
-          bookCategory: 'coursebook',
-          createdAt: '',
-          assignedGroups: uniqueAssigned,
-        };
-      });
+      const catalogItems = usePlatformCatalog
+        ? (CATALOG_BOOKS || []).map((cb: any) => {
+            const assigned = [
+              ...(assignedGroupsByTitle.get(strVal(cb.slug)) || []),
+              ...(assignedGroupsByTitle.get(strVal(cb.id)) || []),
+              ...(assignedGroupsByTitle.get(strVal(cb.title).toLowerCase()) || []),
+            ];
+            const uniqueAssigned = Array.from(new Map(assigned.map((a) => [a.groupId, a])).values());
+            return {
+              id: strVal(cb.slug || cb.id),
+              source: 'catalog',
+              title: strVal(cb.title),
+              level: strVal(cb.level || cb.category || 'Katalog'),
+              totalUnits: Array.isArray(cb.units) && cb.units.length > 0 ? cb.units.length : 12,
+              filePath: strVal(cb.r2Key || cb.fileName || ''),
+              isCenterBook: true,
+              bookCategory: 'coursebook',
+              createdAt: '',
+              assignedGroups: uniqueAssigned,
+            };
+          })
+        : [];
 
-      const materialItems = (libraryMaterials || []).map((m: any) => ({
+      const materialItems = (libraryMaterials || [])
+        .filter((m: any) => !actorCenterId || !m.center_id || strVal(m.center_id) === actorCenterId)
+        .map((m: any) => ({
         id: strVal(m.material_id),
         source: 'library_material',
         kind: firstNonEmpty(m.kind, 'book'),
@@ -6350,6 +6368,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       const allLibraryItems = [...librarySectionBooks, ...materialItems];
       return res.json({
         ok: true,
+        usePlatformCatalog,
         catalogBooks: catalogItems,
         uploadedBooks: uploadedCoursebooks,
         libraryMaterials: allLibraryItems,

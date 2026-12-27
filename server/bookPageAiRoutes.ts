@@ -1222,4 +1222,151 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
       message: assistantMsg,
     });
   });
+
+  // POST /api/books/:bookId/units/:unitNumber/vocab/generate
+  // Extracts REAL EN-UZ vocabulary from the unit's actual textbook pages (pdftotext + offline tesseract OCR)
+  // and saves it permanently into `book_unit_kits.frozen_vocab_json` so both Teacher and Student use it!
+  app.post('/api/books/:bookId/units/:unitNumber/vocab/generate', jsonLimit, async (req: Request, res: Response) => {
+    const user = await deps.verifyBearerWithGo(String(req.headers.authorization || ''));
+    if (!user) {
+      res.status(401).json({ ok: false, error: 'Avtorizatsiya talab qilinadi' });
+      return;
+    }
+
+    const bookId = sanitizeBookIdSegment(req.params.bookId);
+    const unitNumber = Math.max(1, Math.floor(Number(req.params.unitNumber) || 1));
+    const body = req.body || {};
+    const teacherId = String(user.uuid || user.user_id || user.id || 'teacher');
+
+    try {
+      let bookTitle = String(body.bookTitle || '').trim();
+      let storagePathHint = String(body.storagePath || '').trim();
+      let pageOffset = Number(body.pageOffset || 0) || 0;
+      let pageStart = Math.max(1, Math.floor(Number(body.pageStart) || 0));
+      let pageEnd = Math.max(pageStart, Math.floor(Number(body.pageEnd) || 0));
+      let kitId = '';
+      let dbBookUuid = UUID_RE.test(bookId) ? bookId : '';
+
+      if (UUID_RE.test(bookId)) {
+        const bRes = await sbRest<any[]>('GET', `library_books?id=eq.${encodeURIComponent(bookId)}&select=id,title,file_path,catalog_slug,page_offset&limit=1`);
+        const bk = bRes.ok && Array.isArray(bRes.data) ? bRes.data[0] : null;
+        if (bk) {
+          bookTitle = bookTitle || String(bk.title || 'Darslik');
+          storagePathHint = storagePathHint || String(bk.file_path || '');
+          pageOffset = pageOffset || Number(bk.page_offset || 0);
+        }
+        const kRes = await sbRest<any[]>('GET', `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}&unit_number=eq.${unitNumber}&select=id,page_start,page_end,unit_title&limit=1`);
+        const kit = kRes.ok && Array.isArray(kRes.data) ? kRes.data[0] : null;
+        if (kit) {
+          kitId = String(kit.id || '');
+          if (!pageStart) pageStart = Math.max(1, Number(kit.page_start || 1) + pageOffset);
+          if (!pageEnd) pageEnd = Math.max(pageStart, Number(kit.page_end || pageStart) + pageOffset);
+        }
+      }
+
+      if (!pageStart) pageStart = Math.max(1, unitNumber * 6 - 3);
+      if (!pageEnd) pageEnd = Math.min(pageStart + 3, pageStart + 3);
+      pageEnd = Math.min(pageStart + 4, Math.max(pageStart, pageEnd));
+
+      const pageContext = await resolveBookPagesContext({
+        bookId,
+        bookTitle: bookTitle || 'Darslik',
+        teacherId,
+        pageStart,
+        pageEnd,
+        storagePathHint,
+        deps,
+      });
+
+      if (!pageContext.combinedText || pageContext.combinedText.trim().length < 30) {
+        res.status(422).json({
+          ok: false,
+          error: `Unit ${unitNumber} (${pageStart}–${pageEnd}-bet) sahifasidan matn ajratilmadi.`,
+        });
+        return;
+      }
+
+      const llmRes = await callNonGeminiChatCompletion({
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are an expert English-Uzbek textbook lexicographer. Extract 10 to 14 key English words or short phrases STRICTLY from the provided textbook pages. Return ONLY valid JSON: {"items":[{"word":"...","phonetic":"/.../","translationUz":"...","example":"...","dictationSentence":"..."}]}. Use natural Uzbek (Latin script). ZERO generic filler words not on the page.',
+          },
+          {
+            role: 'user',
+            content: `Kitob: ${bookTitle || bookId}, Unit ${unitNumber} (${pageStart}–${pageEnd}-betlar)\n\n${pageContext.combinedText.slice(0, 6500)}`,
+          },
+        ],
+        maxTokens: 1600,
+        temperature: 0.15,
+        jsonMode: true,
+      });
+
+      const parsed = llmRes?.text ? parseJsonSafely(llmRes.text) : null;
+      const items = (Array.isArray(parsed?.items) ? parsed.items : [])
+        .map((it: any) => {
+          const word = cleanBookAiDisplayText(it?.word || '');
+          const translationUz = cleanBookAiDisplayText(it?.translationUz || it?.translation_uz || '');
+          const example = cleanBookAiDisplayText(it?.example || '');
+          return {
+            word,
+            phonetic: cleanBookAiDisplayText(it?.phonetic || ''),
+            translationUz,
+            example,
+            dictationSentence: cleanBookAiDisplayText(it?.dictationSentence || example),
+            unitNumber,
+            sourcePageStart: pageStart,
+            sourcePageEnd: pageEnd,
+          };
+        })
+        .filter((it: any) => it.word.length > 0 && it.translationUz.length > 0)
+        .slice(0, 15);
+
+      if (items.length === 0) {
+        res.status(502).json({
+          ok: false,
+          error: "AI lug'at jadvalini qaytara olmadi. Birozdan so'ng qayta urinib ko'ring.",
+        });
+        return;
+      }
+
+      if (dbBookUuid && kitId) {
+        await sbRest(
+          'PATCH',
+          `book_unit_kits?id=eq.${encodeURIComponent(kitId)}`,
+          { frozen_vocab_json: items },
+          'return=minimal'
+        );
+      } else if (dbBookUuid) {
+        await sbRest(
+          'POST',
+          'book_unit_kits',
+          {
+            id: crypto.randomUUID(),
+            book_id: dbBookUuid,
+            unit_number: unitNumber,
+            unit_title: `Unit ${unitNumber}`,
+            page_start: Math.max(1, pageStart - pageOffset),
+            page_end: Math.max(1, pageEnd - pageOffset),
+            frozen_vocab_json: items,
+          },
+          'return=minimal'
+        );
+      }
+
+      res.json({
+        ok: true,
+        bookId,
+        unitNumber,
+        pageStart,
+        pageEnd,
+        ocrUsed: pageContext.ocrPagesUsed.length > 0,
+        savedToDb: Boolean(dbBookUuid),
+        items,
+      });
+    } catch (err: any) {
+      res.status(500).json({ ok: false, error: err?.message || "Lug'at tuzishda xatolik." });
+    }
+  });
 }

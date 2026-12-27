@@ -388,6 +388,7 @@ export default function StudentMediaLabScreen() {
   };
 
   const openPdfBook = (book) => {
+    const resolvedSlug = book.catalogSlug || (book.source === 'catalog' ? book.id : '');
     setActivePdfBook({
       id: book.id,
       bookId: book.id,
@@ -396,8 +397,11 @@ export default function StudentMediaLabScreen() {
       fileUrl: book.pdfUrl,
       storagePath: book.storagePath,
       r2Key: book.storagePath,
-      catalogSlug: book.source === 'catalog' ? book.id : '',
+      catalogSlug: resolvedSlug,
+      pairedCatalogSlug: book.pairedCatalogSlug || '',
+      pageOffset: Number(book.pageOffset || 0),
       totalPages: book.totalPages || 1,
+      totalUnits: book.totalUnits || 1,
       mimeType: 'application/pdf',
     });
   };

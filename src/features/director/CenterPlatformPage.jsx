@@ -63,6 +63,7 @@ export default function CenterPlatformPage() {
         phone: center.phone,
         description: center.description,
         isPublic: center.is_public,
+        usePlatformCatalog: center.use_platform_catalog !== false,
         paymentMethods: center.payment_methods_json,
       }),
     });
@@ -119,14 +120,24 @@ export default function CenterPlatformPage() {
         <section className={`rounded-2xl p-5 space-y-4 ${cardCls}`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm font-semibold"><Building2 size={16} className="text-[#2563EB]" /> Markaz ma&apos;lumotlari</div>
-            <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(center.is_public)}
-                onChange={(e) => setCenter((p) => ({ ...p, is_public: e.target.checked }))}
-              />
-              <span>/explore da ko&apos;rsatish</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={center.use_platform_catalog !== false}
+                  onChange={(e) => setCenter((p) => ({ ...p, use_platform_catalog: e.target.checked }))}
+                />
+                <span>Standart katalog kitoblari</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(center.is_public)}
+                  onChange={(e) => setCenter((p) => ({ ...p, is_public: e.target.checked }))}
+                />
+                <span>/explore da ko&apos;rsatish</span>
+              </label>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <input value={center.name || ''} onChange={(e) => setCenter((p) => ({ ...p, name: e.target.value }))} placeholder="Markaz nomi" className={inputCls} />

@@ -1399,6 +1399,9 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         ADD COLUMN IF NOT EXISTS center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL,
         ADD COLUMN IF NOT EXISTS placement_score_pct NUMERIC(5,2),
         ADD COLUMN IF NOT EXISTS placement_passed BOOLEAN`,
+      `ALTER TABLE public.centers ADD COLUMN IF NOT EXISTS use_platform_catalog BOOLEAN NOT NULL DEFAULT TRUE`,
+      `ALTER TABLE public.library_books ADD COLUMN IF NOT EXISTS center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL`,
+      `ALTER TABLE public.library_materials ADD COLUMN IF NOT EXISTS center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL`,
       `CREATE TABLE IF NOT EXISTS public.placement_tests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         center_id UUID NOT NULL REFERENCES public.centers(center_id) ON DELETE CASCADE,

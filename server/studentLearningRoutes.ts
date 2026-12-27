@@ -411,9 +411,15 @@ async function resolveGroupBookAndUnits(group: any): Promise<{
     );
     book = libBooks[0] || null;
   }
-  if (!book) {
-    const allLibBooks = await sbOptionalGet('library_books?select=*&order=created_at.desc&limit=1');
-    book = allLibBooks[0] || null;
+  if (!book && group) {
+    const gId = strVal(group?.group_id || '');
+    const gCode = strVal(group?.group_code || '');
+    const allLibBooks = await sbOptionalGet('library_books?select=*&order=created_at.desc&limit=100');
+    book =
+      allLibBooks.find((b) => gId && strVal(b.group_id) === gId) ||
+      allLibBooks.find((b) => gCode && strVal(b.group_id) === gCode) ||
+      allLibBooks.find((b) => b.is_center_book === true) ||
+      null;
   }
 
   const bookId = strVal(book?.id) || '00000000-0000-0000-0000-000000000101';
@@ -921,14 +927,27 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       );
 
       if (masteryRows.length === 0) {
-        const unitMeta = units.find((u) => u.unitNumber === unitNumber);
-        const pack = await buildUnitLearningPack({
-          bookId,
-          bookTitle,
-          unitNumber,
-          unitTitle: unitMeta?.unitTitle || `Unit ${unitNumber}`,
-        });
-        for (const v of pack.vocabItems.slice(0, 15)) {
+        // Strictly prefer REAL extracted textbook vocabulary saved in `book_unit_kits.frozen_vocab_json`
+        const kitRows = await sbOptionalGet(
+          `book_unit_kits?book_id=eq.${encodeURIComponent(bookId)}&unit_number=eq.${unitNumber}&select=frozen_vocab_json,page_start,page_end,unit_title&limit=1`
+        );
+        const kitVocab = Array.isArray(kitRows[0]?.frozen_vocab_json)
+          ? kitRows[0].frozen_vocab_json
+          : [];
+        // Exclude legacy generic fallback pool words if a unit has not been extracted from the real book PDF yet
+        const isGenericPoolOnly =
+          kitVocab.length > 0 &&
+          kitVocab.every((v: any) =>
+            ['schedule', 'improve', 'confident', 'prepare', 'habit', 'attention', 'explain', 'decision', 'journey', 'neighborhood', 'challenge', 'discover', 'healthy', 'support', 'achieve', 'polite'].includes(
+              strVal(v?.word).toLowerCase()
+            )
+          );
+        const realVocab = isGenericPoolOnly ? [] : kitVocab;
+
+        for (const v of realVocab.slice(0, 15)) {
+          const w = strVal(v?.word).trim();
+          const tr = strVal(v?.translationUz || v?.translation_uz || '').trim();
+          if (!w || !tr) continue;
           await sbRest(
             'POST',
             'student_vocab_mastery?on_conflict=student_id,book_id,unit_number,word',
@@ -936,8 +955,9 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
               student_id: ctx.studentId,
               book_id: bookId,
               unit_number: unitNumber,
-              word: v.word,
-              translation_uz: v.translationUz,
+              word: w,
+              phonetic: strVal(v?.phonetic || ''),
+              translation_uz: tr,
               srs_box: 0,
               correct_streak: 0,
               wrong_count: 0,
@@ -957,6 +977,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
         bookId: strVal(r.book_id),
         unitNumber: numVal(r.unit_number, unitNumber),
         word: strVal(r.word),
+        phonetic: strVal(r.phonetic || ''),
         translationUz: strVal(r.translation_uz),
         srsBox: numVal(r.srs_box, 0),
         correctStreak: numVal(r.correct_streak, 0),
@@ -973,7 +994,9 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
       return res.json({
         ok: true,
         bookId,
+        bookTitle,
         unitNumber,
+        source: cards.length > 0 ? 'book_unit_kit' : 'empty',
         cards,
         masteredCount: cards.filter((c) => c.srsBox >= 4).length,
         dueCount: cards.filter((c) => c.isDue).length,

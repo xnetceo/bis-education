@@ -365,6 +365,7 @@ export function registerCentersAndTestsRoutes(app: Express, deps: CentersRoutesD
     if (b.phone !== undefined) patch.phone = strVal(b.phone).trim();
     if (b.description !== undefined) patch.description = strVal(b.description).trim();
     if (b.isPublic !== undefined) patch.is_public = Boolean(b.isPublic);
+    if (b.usePlatformCatalog !== undefined) patch.use_platform_catalog = Boolean(b.usePlatformCatalog);
     if (Array.isArray(b.paymentMethods) && b.paymentMethods.length === 6) {
       patch.payment_methods_json = b.paymentMethods.map((m: any, idx: number) => ({
         slot: idx + 1,

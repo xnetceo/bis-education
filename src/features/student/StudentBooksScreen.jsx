@@ -32,6 +32,7 @@ export default function StudentBooksScreen() {
   const muted = isDark ? 'text-slate-400' : 'text-slate-600';
 
   const openBook = (book) => {
+    const resolvedSlug = book.catalogSlug || (book.source === 'catalog' ? book.id : '');
     setActiveBook({
       id: book.id,
       bookId: book.id,
@@ -40,8 +41,11 @@ export default function StudentBooksScreen() {
       fileUrl: book.pdfUrl,
       storagePath: book.storagePath,
       r2Key: book.storagePath,
-      catalogSlug: book.source === 'catalog' ? book.id : '',
+      catalogSlug: resolvedSlug,
+      pairedCatalogSlug: book.pairedCatalogSlug || '',
+      pageOffset: Number(book.pageOffset || 0),
       totalPages: book.totalPages || 1,
+      totalUnits: book.totalUnits || 1,
       mimeType: 'application/pdf',
     });
   };
@@ -111,7 +115,22 @@ export default function StudentBooksScreen() {
       {activeBook && (
         <FullscreenClassroomReader
           material={activeBook}
+          groupBooks={books.map((b) => ({
+            id: b.id,
+            bookId: b.id,
+            title: b.title,
+            level: b.level,
+            fileUrl: b.pdfUrl,
+            storagePath: b.storagePath,
+            r2Key: b.storagePath,
+            catalogSlug: b.catalogSlug || (b.source === 'catalog' ? b.id : ''),
+            pairedCatalogSlug: b.pairedCatalogSlug || '',
+            pageOffset: Number(b.pageOffset || 0),
+            totalPages: b.totalPages || 1,
+            mimeType: 'application/pdf',
+          }))}
           catalogSlug={activeBook.catalogSlug || ''}
+          initialPageOffset={Number(activeBook.pageOffset || 0)}
           onClose={() => setActiveBook(null)}
         />
       )}
