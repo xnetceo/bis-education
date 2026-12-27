@@ -949,9 +949,54 @@ export async function renderBookPageBuffer(params: {
   }
 }
 
+async function getPdfPageCountWithPdfinfo(filePath: string): Promise<number> {
+  try {
+    const { stdout } = await execFileAsync('pdfinfo', [filePath], { timeout: 10_000 });
+    const m = String(stdout || '').match(/^Pages:\s*(\d+)/im);
+    return m ? Math.max(0, parseInt(m[1], 10) || 0) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function runTesseractOcrOnPdfPage(
+  filePath: string,
+  pageNum: number,
+  lang = 'eng'
+): Promise<string> {
+  const tmpPrefix = path.join(
+    '/tmp',
+    `bis_ocr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
+  );
+  const imgPath = `${tmpPrefix}.png`;
+  try {
+    await execFileAsync(
+      'pdftoppm',
+      ['-png', '-r', '180', '-f', String(pageNum), '-l', String(pageNum), '-singlefile', filePath, tmpPrefix],
+      { timeout: 25_000 }
+    );
+    if (!fs.existsSync(imgPath)) return '';
+    const { stdout } = await execFileAsync(
+      'tesseract',
+      [imgPath, 'stdout', '-l', lang, '--psm', '6'],
+      { timeout: 25_000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    return String(stdout || '').replace(/\r/g, '').trim();
+  } catch {
+    return '';
+  } finally {
+    try {
+      if (fs.existsSync(imgPath)) fs.unlinkSync(imgPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
 /**
- * Extracts text for a specific [pageStart..pageEnd] range directly from a book's PDF
- * via `pdf_page_renderer.py` (PyMuPDF / PDFium / Ghostscript txtwrite).
+ * Extracts text for a specific [pageStart..pageEnd] range directly from a book's PDF.
+ * Primary: native Poppler (`pdftotext` + `pdfinfo`) + offline `tesseract` OCR for scanned pages.
+ * Fallback: `pdf_page_renderer.py` (when python3 is present).
  */
 export async function extractBookPagesText(params: {
   bookId: string;
@@ -972,6 +1017,57 @@ export async function extractBookPagesText(params: {
     return { ok: false, pages: [] };
   }
 
+  const isRussianBook = /golit|rus|sbornik/i.test(`${params.bookId} ${params.storagePathHint || ''}`);
+  const ocrLang = isRussianBook ? 'eng+rus' : 'eng';
+
+  // 1) Fast native Poppler (`pdftotext`) + offline `tesseract` for scanned pages
+  try {
+    const totalPages = (await getPdfPageCountWithPdfinfo(resolved.filePath)) || resolved.totalPagesHint || undefined;
+    const pages: ExtractedBookPageText[] = [];
+    let usedOcr = false;
+
+    for (let p = safeStart; p <= safeEnd; p++) {
+      if (totalPages && p > totalPages) break;
+      let text = '';
+      try {
+        const { stdout } = await execFileAsync(
+          'pdftotext',
+          ['-layout', '-f', String(p), '-l', String(p), resolved.filePath, '-'],
+          { timeout: 15_000, maxBuffer: 4 * 1024 * 1024 }
+        );
+        text = String(stdout || '').replace(/\f/g, '').trim();
+      } catch {
+        text = '';
+      }
+
+      const alnumCount = (text.match(/[A-Za-zА-Яа-яЁё0-9]/g) || []).length;
+      if (alnumCount < 80) {
+        const ocrText = await runTesseractOcrOnPdfPage(resolved.filePath, p, ocrLang);
+        const ocrAlnum = (ocrText.match(/[A-Za-zА-Яа-яЁё0-9]/g) || []).length;
+        if (ocrAlnum > alnumCount) {
+          text = ocrText;
+          usedOcr = true;
+        }
+      }
+
+      if (text.length > 0) {
+        pages.push({ page: p, text: text.slice(0, 8000) });
+      }
+    }
+
+    if (pages.length > 0) {
+      return {
+        ok: true,
+        pages,
+        totalPages,
+        engine: usedOcr ? 'poppler+tesseract' : 'pdftotext',
+      };
+    }
+  } catch {
+    // continue to python3 fallback if available
+  }
+
+  // 2) Fallback: Python renderer script (when installed on host)
   try {
     const { stdout } = await execFileAsync(
       'python3',
@@ -1016,6 +1112,11 @@ export async function getBookPdfMeta(params: {
     deps: params.deps,
   });
   if (!resolved) return { ok: false, totalPages: 0 };
+
+  const pdfinfoPages = await getPdfPageCountWithPdfinfo(resolved.filePath);
+  if (pdfinfoPages > 0) {
+    return { ok: true, totalPages: pdfinfoPages, engine: 'pdfinfo' };
+  }
 
   try {
     const { stdout } = await execFileAsync(

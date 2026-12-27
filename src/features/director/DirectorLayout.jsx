@@ -1,45 +1,110 @@
-import React, { useMemo } from 'react';
-import { Outlet, NavLink, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, LayoutDashboard, Wallet, BarChart3, Smartphone, Activity, UserCircle2, LogOut } from 'lucide-react';
-import { useAuth } from '../auth/AuthContext';
+import React, { useMemo, useState } from 'react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Activity,
+  BarChart3,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  PieChart,
+  Receipt,
+  Smartphone,
+  Sun,
+  UserCircle2,
+  Users,
+  Wallet,
+} from 'lucide-react';
+import { useAuth, formatSafeDisplayId } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
+import BlueLogo from '../../shared/components/ui/BlueLogo';
+import UserAvatar from '../../shared/components/ui/UserAvatar';
+import { stripRoleParentheses } from '../../shared/utils/validation';
 
-const SIDEBAR_ITEMS = [
-  { to: '/director/dashboard', label: "Umumiy ko'rinish", icon: LayoutDashboard },
-  { to: '/director/finance', label: 'Moliya va kassa', icon: Wallet },
-  { to: '/director/expenses', label: 'Xarajatlar & Kassa', icon: Wallet },
-  { to: '/director/payroll', label: 'Xodimlar maoshi (KPI)', icon: BarChart3 },
-  { to: '/director/pnl', label: 'Foyda & Marketing ROI', icon: BarChart3 },
-  { to: '/director/debts', label: 'Qarzlar tahlili', icon: BarChart3 },
-  { to: '/director/reports', label: 'Oylik hisobotlar', icon: BarChart3 },
-  { to: '/director/adoption', label: 'Ilova qamrovi', icon: Smartphone },
-  { to: '/director/center', label: 'Markaz & Testlar', icon: Building2 },
-  { to: '/director/activity', label: 'Xodimlar faolligi', icon: Activity },
-  { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
+const DIRECTOR_NAV_GROUPS = [
+  {
+    section: 'RAHBARIYAT',
+    items: [
+      { to: '/director/dashboard', label: "Umumiy ko'rinish", icon: LayoutDashboard },
+      { to: '/director/reports', label: 'Oylik hisobotlar', icon: BarChart3 },
+      { to: '/director/adoption', label: 'Ilova qamrovi', icon: Smartphone },
+      { to: '/director/activity', label: 'Xodimlar faolligi', icon: Activity },
+    ],
+  },
+  {
+    section: 'MOLIYA VA KPI',
+    items: [
+      { to: '/director/finance', label: 'Moliya va kassa', icon: Wallet },
+      { to: '/director/expenses', label: 'Xarajatlar', icon: Receipt },
+      { to: '/director/payroll', label: 'Xodimlar maoshi', icon: Users },
+      { to: '/director/pnl', label: 'Foyda & ROI', icon: PieChart },
+      { to: '/director/debts', label: 'Qarzlar tahlili', icon: BarChart3 },
+    ],
+  },
+  {
+    section: 'PLATFORMA',
+    items: [
+      { to: '/director/center', label: 'Markaz & Testlar', icon: Building2 },
+      { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
+    ],
+  },
 ];
+
+const ALL_NAV_ITEMS = DIRECTOR_NAV_GROUPS.flatMap((g) => g.items);
 
 const MOBILE_NAV_ITEMS = [
   { to: '/director/dashboard', label: 'Asosiy', icon: LayoutDashboard },
   { to: '/director/finance', label: 'Moliya', icon: Wallet },
-  { to: '/director/adoption', label: 'Qamrov', icon: Smartphone },
+  { to: '/director/reports', label: 'Hisobot', icon: BarChart3 },
   { to: '/director/activity', label: 'Faollik', icon: Activity },
   { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
 ];
 
+function compactName(name) {
+  const parts = String(stripRoleParentheses(name) || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Direktor';
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${parts[1][0]}.`;
+}
+
 export default function DirectorLayout() {
   const { user, logout } = useAuth();
-  const { isDark } = useTheme();
+  const { isDark, toggleTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const currentTitle = useMemo(() => {
-    const match = SIDEBAR_ITEMS.find((it) => location.pathname.startsWith(it.to));
+  const [railExpanded, setRailExpanded] = useState(() => {
+    try {
+      return localStorage.getItem('bis_director_rail_expanded') !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  const toggleRail = () => {
+    setRailExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('bis_director_rail_expanded', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const pageTitle = useMemo(() => {
+    const match = ALL_NAV_ITEMS.find((it) => location.pathname.startsWith(it.to));
     return match ? match.label : 'Direktor paneli';
   }, [location.pathname]);
 
-  const shellBg = isDark ? 'bg-[#090D16] text-[#F7F8F8]' : 'bg-[#F4F6FA] text-slate-900';
-  const railBg = isDark ? 'bg-[#0F1011] border-[#23252A]' : 'bg-white border-slate-200';
-  const muted = isDark ? 'text-[#8A8F98]' : 'text-slate-600';
+  const cleanUserName = stripRoleParentheses(user?.name) || 'Direktor';
+  const safeDisplayId = formatSafeDisplayId(user?.id, user?.dbRole, user?.phone);
 
   const handleLogout = async () => {
     await logout();
@@ -47,113 +112,241 @@ export default function DirectorLayout() {
   };
 
   return (
-    <div className={`min-h-screen flex ${shellBg}`}>
-      {/* Desktop Executive Sidebar */}
-      <aside className={`hidden lg:flex lg:flex-col w-64 shrink-0 border-r ${railBg} sticky top-0 h-screen`}>
-        <div className="px-5 py-4 border-b border-inherit flex items-center gap-3">
-          <img
-            src="/icon-512.png"
-            alt="Blue"
-            className="w-9 h-9 rounded-xl object-cover border border-slate-500/20"
-          />
-          <div className="min-w-0">
-            <div className="text-sm font-bold tracking-[-0.02em] truncate">Blue Director</div>
-            <div className={`text-[11px] truncate ${muted}`}>Rahbariyat boshqaruv markazi</div>
+    <div className="app-shell" data-testid="director-layout">
+      {/* Desktop Rail Sidebar — exact 1:1 bis-rail design system matching ReceptionLayout */}
+      <aside
+        className={`bis-rail-sidebar ${railExpanded ? 'is-expanded' : ''}`}
+        id="directorSidebar"
+        aria-label="Rahbariyat navigatsiyasi"
+      >
+        <button
+          type="button"
+          className="bis-rail-edge-toggle"
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleRail();
+          }}
+          aria-label={railExpanded ? "Panelni yig'ish" : 'Panelni yoyish'}
+          title={railExpanded ? "Panelni yig'ish" : 'Panelni yoyish'}
+        >
+          {railExpanded ? (
+            <ChevronLeft size={13} strokeWidth={2} />
+          ) : (
+            <ChevronRight size={13} strokeWidth={2} />
+          )}
+        </button>
+
+        <div className="bis-rail-header">
+          <button
+            type="button"
+            className="bis-rail-brand"
+            onClick={() => navigate('/director/dashboard')}
+            title="Blue — Direktor"
+          >
+            <span className="bis-rail-brand-mark">
+              <BlueLogo size={26} showText={false} />
+            </span>
+            {railExpanded && (
+              <span className="bis-rail-brand-copy">
+                <span className="bis-rail-brand-title">Blue</span>
+                <span className="bis-rail-brand-sub">Direktor</span>
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="bis-rail-viewport">
+          <div className="bis-rail-track">
+            <div className="bis-rail-pane">
+              <div className="bis-rail-scroll">
+                {DIRECTOR_NAV_GROUPS.map((group, gIdx) => (
+                  <React.Fragment key={group.section}>
+                    {railExpanded ? (
+                      <>
+                        {gIdx > 0 && <div className="bis-rail-divider" />}
+                        <div className="bis-rail-section-label">{group.section}</div>
+                      </>
+                    ) : (
+                      <div className="bis-rail-divider" />
+                    )}
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = location.pathname.startsWith(item.to);
+                      return (
+                        <div className="bis-rail-item-wrap" key={item.to}>
+                          <button
+                            type="button"
+                            onClick={() => navigate(item.to)}
+                            className={`bis-rail-item ${active ? 'is-active' : ''}`}
+                            aria-label={item.label}
+                            title={railExpanded ? undefined : item.label}
+                            data-testid={`director-nav-${item.to.split('/').pop()}`}
+                          >
+                            <span className="bis-rail-icon">
+                              <Icon size={16} strokeWidth={1.65} />
+                            </span>
+                            {railExpanded && (
+                              <span className="bis-rail-item-label">{item.label}</span>
+                            )}
+                          </button>
+                          {!railExpanded && (
+                            <span className="bis-rail-tooltip">
+                              <span>{item.label}</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {SIDEBAR_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                className={({ isActive }) =>
-                  `flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors ${
-                    isActive
-                      ? 'bg-[#2563EB] text-white'
-                      : isDark
-                        ? 'text-[#D0D6E0] hover:bg-white/[0.06]'
-                        : 'text-slate-700 hover:bg-slate-100'
-                  }`
-                }
-              >
-                <Icon size={16} strokeWidth={1.85} />
-                <span className="truncate">{item.label}</span>
-              </NavLink>
-            );
-          })}
+        <div className="bis-rail-footer">
+          <div className="bis-rail-footer-inner">
+            {railExpanded ? (
+              <>
+                <button
+                  type="button"
+                  className="bis-rail-profile-trigger"
+                  onClick={() => navigate('/director/cabinet')}
+                  title={`${cleanUserName} • Kabinet`}
+                >
+                  <span className="bis-rail-avatar-wrap">
+                    <UserAvatar
+                      src={user?.avatar}
+                      name={cleanUserName}
+                      size={32}
+                      className="bis-rail-avatar-img"
+                    />
+                    <span className="bis-rail-online-dot" aria-hidden="true" />
+                  </span>
+                  <span className="bis-rail-profile-meta">
+                    <span className="bis-rail-profile-name">{compactName(cleanUserName)}</span>
+                    <span className="bis-rail-profile-id tabular-nums">
+                      Direktor • {safeDisplayId}
+                    </span>
+                  </span>
+                </button>
 
-          <div className={`pt-4 mt-4 border-t ${isDark ? 'border-[#23252A]' : 'border-slate-200'}`}>
-            <div className={`px-3 py-2 rounded-lg text-[11px] leading-relaxed ${isDark ? 'bg-white/[0.03] text-[#8A8F98]' : 'bg-slate-50 text-slate-600'}`}>
-              Reception natijalari va hisobotlari real vaqtda ushbu panelga keladi.
-            </div>
+                <div className="bis-rail-footer-actions">
+                  <button
+                    type="button"
+                    className="bis-rail-footer-icon-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleTheme();
+                    }}
+                    aria-label={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+                    title={isDark ? 'Kunduzgi rejim' : 'Tungi rejim'}
+                  >
+                    {isDark ? (
+                      <Sun size={15} strokeWidth={1.65} />
+                    ) : (
+                      <Moon size={15} strokeWidth={1.65} />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="bis-rail-footer-icon-btn is-danger"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleLogout();
+                    }}
+                    aria-label="Chiqish"
+                    title="Chiqish"
+                  >
+                    <LogOut size={15} strokeWidth={1.65} />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="bis-rail-item-wrap">
+                <button
+                  type="button"
+                  className="bis-rail-avatar-btn"
+                  onClick={() => navigate('/director/cabinet')}
+                  title={`${cleanUserName} • Kabinet`}
+                  aria-label="Shaxsiy kabinet"
+                >
+                  <span className="bis-rail-avatar-wrap">
+                    <UserAvatar
+                      src={user?.avatar}
+                      name={cleanUserName}
+                      size={32}
+                      className="bis-rail-avatar-img"
+                    />
+                    <span className="bis-rail-online-dot" aria-hidden="true" />
+                  </span>
+                </button>
+                <span className="bis-rail-tooltip">
+                  <span>{compactName(cleanUserName)}</span>
+                </span>
+              </div>
+            )}
           </div>
-        </nav>
-
-        <div className={`p-3.5 border-t ${isDark ? 'border-[#23252A]' : 'border-slate-200'} space-y-2.5`}>
-          <div className="flex items-center gap-2.5 px-1">
-            <div className="w-8 h-8 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center text-xs font-bold shrink-0">
-              {String(user?.name || 'D').slice(0, 1).toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold truncate">{user?.name || 'Direktor'}</div>
-              <div className={`text-[10.5px] truncate ${muted}`}>{user?.id || 'D-01'} · Direktor</div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full h-8 rounded-lg text-xs font-medium border border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <LogOut size={13} />
-            <span>Chiqish</span>
-          </button>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col pb-20 lg:pb-0">
-        <header className={`lg:hidden sticky top-0 z-30 h-14 px-4 border-b flex items-center justify-between ${railBg}`}>
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img src="/icon-512.png" alt="Blue" className="w-7 h-7 rounded-lg object-cover shrink-0" />
-            <span className="text-sm font-semibold truncate">{currentTitle}</span>
+      {/* Main Workspace — exact same shell & tokens as ReceptionLayout */}
+      <div className="workspace-wrap">
+        <header className="top-header">
+          <div className="header-left-context min-w-0">
+            <button
+              type="button"
+              className="header-mobile-brand"
+              onClick={() => navigate('/director/dashboard')}
+              aria-label="Blue — Direktor"
+            >
+              <BlueLogo size={24} showText={false} />
+            </button>
+            <span className="header-section-breadcrumb truncate text-[15px] sm:text-[16px]">
+              {pageTitle}
+            </span>
           </div>
-          <span className={`text-[11px] font-medium px-2 py-0.5 rounded border shrink-0 ${isDark ? 'border-[#23252A] text-[#8A8F98]' : 'border-slate-200 text-slate-600'}`}>
-            Direktor
-          </span>
+
+          <div className="header-actions shrink-0">
+            <span
+              className="hidden sm:inline-flex items-center px-2.5 h-7 rounded-md text-[11px] font-medium"
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-primary)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              Reception hisobotlari sinxron
+            </span>
+          </div>
         </header>
 
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-5 sm:py-6">
+        <main className="w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-5 sm:py-6 pb-24 lg:pb-8">
           <Outlet />
         </main>
       </div>
 
-      {/* Mobile 5-Tab Bottom Navigation (zero truncation!) */}
-      <nav
-        className={`lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 border-t grid grid-cols-5 ${railBg}`}
-        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-      >
+      {/* Mobile Bottom Nav — exact mob-bottom-nav CSS matching ReceptionLayout */}
+      <nav className="mob-bottom-nav" aria-label="Rahbariyat menyusi">
         {MOBILE_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
+          const active = location.pathname.startsWith(item.to);
           return (
-            <NavLink
+            <button
               key={item.to}
-              to={item.to}
-              className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-1 text-[10.5px] font-medium ${
-                  isActive ? 'text-[#2563EB]' : muted
-                }`
-              }
+              type="button"
+              onClick={() => navigate(item.to)}
+              className={`mob-nav-btn ${active ? 'active' : ''}`}
+              aria-current={active ? 'page' : undefined}
             >
-              <Icon size={18} strokeWidth={1.8} />
-              <span className="leading-none whitespace-nowrap">{item.label}</span>
-            </NavLink>
+              <span className="relative inline-flex items-center justify-center">
+                <Icon size={20} strokeWidth={1.75} />
+              </span>
+              <span className="mob-nav-label">{item.label}</span>
+            </button>
           );
         })}
       </nav>
     </div>
   );
 }
-

@@ -48,7 +48,7 @@ ENV NODE_ENV=production \
     TZ=Asia/Tashkent
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils ca-certificates tzdata \
+    && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-rus ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder --chown=node:node /app/package.json ./package.json

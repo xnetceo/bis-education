@@ -16,7 +16,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import express, { type Express, type Request, type Response } from 'express';
+
+const execFileAsync = promisify(execFile);
 import { readLocalJsonStore, writeLocalJsonStoreAtomic } from './localStoreGuard.ts';
 import {
   buildGroundedExercisesFromPassages,
@@ -124,7 +128,7 @@ export function resolveNonGeminiProviderChain(
       provider: 'groq',
       baseUrl: 'https://api.groq.com/openai/v1',
       apiKey: groqKey,
-      models: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'],
+      models: ['qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
     });
   }
   if (openaiKey) {
@@ -140,7 +144,7 @@ export function resolveNonGeminiProviderChain(
       provider: 'nvidia',
       baseUrl: getNvidiaBaseUrl(),
       apiKey: nvidiaKey,
-      models: ['deepseek-ai/deepseek-v4.1-flash', 'mistralai/mistral-large-4'],
+      models: ['qwen/qwen4-35b-a3b', 'nvidia/nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning'],
     });
   }
   return chain;
@@ -249,18 +253,30 @@ async function runVisionOcrOnPageBuffer(params: {
   bookTitle: string;
   pageNum: number;
 }): Promise<string> {
-  // 1) Primary: NVIDIA Nemotron Parse / Vision (`nvidia/nemotron-3.5-parse` via NVIDIA_API_KEY)
-  if (getNvidiaApiKey()) {
-    const parsed = await callNvidiaParseDocument({
-      buffer: params.imageBuffer,
-      mimeType: params.mimeType,
-      fileName: `${params.bookTitle}_page_${params.pageNum}.png`,
-    }).catch(() => null);
-    if (parsed && parsed.trim().length >= 30) {
-      return parsed.trim();
+  // 1) Offline fast Tesseract OCR (0 API errors, 0 latency spikes, 0 cost)
+  const tmpFile = path.join('/tmp', `bis_page_ocr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.png`);
+  try {
+    fs.writeFileSync(tmpFile, params.imageBuffer);
+    const isRus = /golit|rus|sbornik/i.test(params.bookTitle);
+    const { stdout } = await execFileAsync(
+      'tesseract',
+      [tmpFile, 'stdout', '-l', isRus ? 'eng+rus' : 'eng', '--psm', '6'],
+      { timeout: 25_000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    const txt = String(stdout || '').replace(/\r/g, '').trim();
+    if (txt.length >= 40) return txt;
+  } catch {
+    // fallback to Vision LLM below
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore
     }
+  }
 
-    // Secondary NVIDIA Vision call explicitly prompting grammar rules & examples
+  // 2) NVIDIA Vision model (`nvidia/nemotron-3.5-super-vl-120b-a12b` — verified in live catalog)
+  if (getNvidiaApiKey()) {
     try {
       const dataUrl = `data:${params.mimeType};base64,${params.imageBuffer.toString('base64')}`;
       const resp = await fetch(`${getNvidiaBaseUrl()}/chat/completions`, {
@@ -271,14 +287,14 @@ async function runVisionOcrOnPageBuffer(params: {
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          model: String(process.env.NVIDIA_PARSE_MODEL || 'nvidia/nemotron-parse').trim(),
+          model: String(process.env.NVIDIA_VISION_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b').trim(),
           messages: [
             {
               role: 'user',
               content: [
                 {
                   type: 'text',
-                  text: `Transcribe ALL visible English text, headings, grammar tables, word examples, and exercises accurately from page ${params.pageNum} of "${params.bookTitle}". Preserve examples like "a car -> two cars" verbatim.`,
+                  text: `Transcribe ALL visible English text, headings, grammar tables, word examples, and exercises accurately from page ${params.pageNum} of "${params.bookTitle}". Preserve examples verbatim.`,
                 },
                 { type: 'image_url', image_url: { url: dataUrl } },
               ],
@@ -298,7 +314,7 @@ async function runVisionOcrOnPageBuffer(params: {
         if (txt.trim().length >= 30) return txt.trim();
       }
     } catch {
-      // continue to OpenAI vision fallback if configured
+      // continue to OpenAI fallback
     }
   }
 
@@ -545,19 +561,36 @@ async function callNonGeminiChatCompletion(params: {
   temperature?: number;
   jsonMode?: boolean;
 }): Promise<{ text: string; provider: string } | null> {
+  // 1) Primary: verified live router (`callNvidiaChat`: Groq qwen3.8-27b + NVIDIA live catalog)
+  try {
+    const primaryRes = await callNvidiaChat({
+      task: params.jsonMode ? 'reasoning' : 'chat',
+      messages: params.messages,
+      maxTokens: Math.max(800, params.maxTokens ?? 1800),
+      temperature: params.temperature ?? 0.25,
+    });
+    if (primaryRes?.text && primaryRes.text.trim().length > 0) {
+      return { text: primaryRes.text.trim(), provider: primaryRes.providerUsed || 'router' };
+    }
+  } catch {
+    // fallback to explicit provider chain below
+  }
+
+  // 2) Secondary: explicit live provider chain (no dead/EOL models)
   const providers = resolveNonGeminiProviderChain();
 
   for (const prov of providers) {
     for (const model of prov.models) {
       try {
+        const isReasoning = /gpt-oss|reasoning/i.test(model);
         const payload: Record<string, any> = {
           model,
           messages: params.messages,
-          max_tokens: params.maxTokens ?? 1800,
+          max_tokens: isReasoning ? Math.max(1800, params.maxTokens ?? 1800) : (params.maxTokens ?? 1800),
           temperature: params.temperature ?? 0.25,
           stream: false,
         };
-        if (params.jsonMode && prov.provider !== 'nvidia') {
+        if (params.jsonMode && prov.provider !== 'nvidia' && !isReasoning) {
           payload.response_format = { type: 'json_object' };
         }
 
@@ -569,12 +602,12 @@ async function callNonGeminiChatCompletion(params: {
             Accept: 'application/json',
           },
           body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(22_000),
+          signal: AbortSignal.timeout(25_000),
         });
 
         if (!resp.ok) {
-          if (resp.status === 401 || resp.status === 403) break; // move to next provider
-          continue; // try fallback model in this provider
+          if (resp.status === 401 || resp.status === 403) break;
+          continue;
         }
 
         const data: any = await resp.json().catch(() => ({}));
@@ -583,24 +616,11 @@ async function callNonGeminiChatCompletion(params: {
           ? rawContent.map((p: any) => p?.text || '').join('')
           : String(rawContent || '');
         if (text.trim().length > 0) {
-          return { text: text.trim(), provider: prov.provider };
+          return { text: text.trim(), provider: `${prov.provider}:${model}` };
         }
       } catch {
         // try next model / provider
       }
-    }
-  }
-
-  // Final NVIDIA catalog failover helper (still strictly non-Gemini)
-  if (getNvidiaApiKey()) {
-    const fallbackRes = await callNvidiaChat({
-      task: params.jsonMode ? 'reasoning' : 'chat',
-      messages: params.messages,
-      maxTokens: params.maxTokens ?? 1800,
-      temperature: params.temperature ?? 0.25,
-    });
-    if (fallbackRes?.text) {
-      return { text: fallbackRes.text, provider: 'nvidia' };
     }
   }
 
@@ -697,8 +717,8 @@ function buildDeterministicPageFallback(params: {
       );
       return {
         word: v.word,
-        translationUz: `${rangeLabel} tayanch so‘zi`,
-        example: matchSent?.text || `Use "${v.word}" in a sentence from ${rangeLabel}.`,
+        translationUz: "Tarjima xizmati band — qayta urinib ko'ring",
+        example: matchSent?.text || '',
         page: v.source_page || params.pageStart,
       };
     });
@@ -829,13 +849,21 @@ export function registerBookPageAiRoutes(app: Express, deps: PdfRenderRouteDeps)
     const body = req.body || {};
     const pageStart = Math.max(1, Math.floor(Number(body.pageStart) || 1));
     const pageEnd = Math.min(pageStart + 5, Math.max(pageStart, Math.floor(Number(body.pageEnd) || pageStart)));
-    const mode = normalizeBookPageMode(body.mode);
+    let mode = normalizeBookPageMode(body.mode);
     const difficulty = normalizeDifficultyTier(body.difficulty);
     const bookTitle = String(body.bookTitle || 'Darslik').trim().slice(0, 140) || 'Darslik';
     const groupId = String(body.groupId || '').trim();
     const storagePathHint = String(body.storagePath || '').trim();
     const pageTextHint = String(body.pageTextHint || '').trim();
     const userPrompt = String(body.prompt || '').trim().slice(0, 1200);
+    // Auto-route natural Uzbek prompts inside chat mode into exact structured modes
+    if (mode === 'chat' && userPrompt) {
+      if (/\b(so['’`ʻ]?z\w*|lug['’`ʻ]?at\w*|tarjim\w*|yonma[- ]?yon|en[- ]?uz|uz[- ]?en|vocab\w*)\b/i.test(userPrompt)) {
+        mode = 'vocab_list';
+      } else if (/\b(test\s*tuz\w*|savol\s*tuz\w*|mashq\s*tuz\w*|quiz|nazorat\s*ish\w*|uyga\s*vazifa\s*tuz\w*)\b/i.test(userPrompt)) {
+        mode = 'quiz';
+      }
+    }
     const questionCount = Math.max(4, Math.min(12, Math.floor(Number(body.questionCount) || 6)));
     const rawUnitCtx = body.unitContext && typeof body.unitContext === 'object' ? body.unitContext : null;
     const unitContextLines: string[] = [];
