@@ -664,7 +664,7 @@ export default function PronunciationDrillCard() {
               type="button"
               onClick={handleToggleRecord}
               disabled={checking}
-              aria-label={isRecording ? 'Yozishni to‘xtatish' : 'Talaffuzni yozish'}
+              aria-label={isRecording ? "Yozishni to'xtatish" : 'Talaffuzni yozish'}
               data-testid="drill-mic-btn"
               className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 text-white transition-transform active:scale-95 ${
                 isRecording ? 'bg-rose-700' : 'bg-[#DC2626] hover:bg-rose-700'

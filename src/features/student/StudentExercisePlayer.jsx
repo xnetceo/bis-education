@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -10,14 +10,17 @@ import {
   BookOpen,
   Moon,
   RotateCcw,
+  AlertCircle,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
 import {
-  DEMO_UNIT_EXERCISES,
   evaluateExerciseAnswer,
   computeUnitRewards,
 } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { useToast } from '../../shared/hooks/useToast';
 import {
   FeedbackSheet,
   SegmentedProgress,
@@ -53,11 +56,13 @@ export default function StudentExercisePlayer({
   onCompleted,
 }) {
   const { isDark } = useTheme();
+  const { toast } = useToast();
   const navigate = useNavigate();
 
   const [sessionTitle, setSessionTitle] = useState(unitTitle || 'Mashqlar');
   const [exercises, setExercises] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [index, setIndex] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -73,47 +78,43 @@ export default function StudentExercisePlayer({
   const [answersLog, setAnswersLog] = useState([]);
   const [correctCount, setCorrectCount] = useState(0);
   const [finished, setFinished] = useState(false);
+  const [completionResult, setCompletionResult] = useState(null);
 
-  useEffect(() => {
-    let active = true;
+  const loadExercises = useCallback(async () => {
     setLoading(true);
-    studentApi
-      .getUnitExercises(unitKey)
-      .then((res) => {
-        if (!active) return;
-        const apiList = Array.isArray(res?.pack?.exercises)
-          ? res.pack.exercises
-          : Array.isArray(res?.exercises)
-            ? res.exercises
-            : [];
-        if (apiList.length > 0) {
-          setExercises(apiList);
-          setSessionTitle(res?.pack?.title || res?.title || unitTitle || 'Mashqlar');
-        } else {
-          const fallback = DEMO_UNIT_EXERCISES[unitKey] || DEMO_UNIT_EXERCISES.default;
-          setExercises(fallback.exercises);
-          setSessionTitle(unitTitle || fallback.title);
-        }
-      })
-      .catch(() => {
-        if (!active) return;
-        const fallback = DEMO_UNIT_EXERCISES[unitKey] || DEMO_UNIT_EXERCISES.default;
-        setExercises(fallback.exercises);
-        setSessionTitle(unitTitle || fallback.title);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    setLoadError('');
+    try {
+      const res = await studentApi.getUnitExercises(unitKey);
+      const apiList = Array.isArray(res?.pack?.exercises)
+        ? res.pack.exercises
+        : Array.isArray(res?.exercises)
+          ? res.exercises
+          : [];
+      setExercises(apiList);
+      setSessionTitle(res?.pack?.title || res?.title || unitTitle || 'Mashqlar');
+      setIndex(0);
+      setElapsedSec(0);
+      setAnswersLog([]);
+      setCorrectCount(0);
+      setFinished(false);
+      setCompletionResult(null);
+    } catch (err) {
+      setExercises([]);
+      setLoadError(err?.message || "Mashqlarni yuklab bo'lmadi.");
+    } finally {
+      setLoading(false);
+    }
   }, [unitKey, unitTitle]);
 
   useEffect(() => {
-    if (loading || finished) return undefined;
+    loadExercises();
+  }, [loadExercises]);
+
+  useEffect(() => {
+    if (loading || finished || exercises.length === 0) return undefined;
     const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => window.clearInterval(id);
-  }, [loading, finished]);
+  }, [loading, finished, exercises.length]);
 
   const current = exercises[index] || null;
 
@@ -172,35 +173,37 @@ export default function StudentExercisePlayer({
         isCorrect: result.isCorrect,
       })
       .catch(() => {
-        // Non-blocking audit
+        // Attempt audit will be finalized on completeUnit
       });
   };
 
-  const handleNext = () => {
+  const handleNext = async () => {
     if (index + 1 < exercises.length) {
       setIndex((i) => i + 1);
       resetInputs();
       return;
     }
 
-    const rewards = computeUnitRewards({
+    const computed = computeUnitRewards({
       correctCount,
       totalCount: exercises.length,
       isExam,
     });
     setFinished(true);
-    studentApi
-      .completeUnit(unitKey, {
+    try {
+      const apiRes = await studentApi.completeUnit(unitKey, {
         answers: answersLog,
         correctCount,
         totalCount: exercises.length,
         elapsedSec,
-        ...rewards,
-      })
-      .catch(() => {
-        // Graceful fallback
+        ...computed,
       });
-    onCompleted?.(unitKey, rewards);
+      setCompletionResult(apiRes || null);
+      onCompleted?.(unitKey, apiRes || computed);
+    } catch (err) {
+      toast.error(err?.message || "Natijani serverda saqlab bo'lmadi.");
+      onCompleted?.(unitKey, null);
+    }
   };
 
   const handleAskWhiteboard = () => {
@@ -225,7 +228,32 @@ export default function StudentExercisePlayer({
   if (loading) {
     return (
       <div className="student-card p-8 text-center text-sm text-[var(--st-text-muted)]">
+        <Loader2 size={18} className="animate-spin inline mr-2" />
         Mashqlar yuklanmoqda...
+      </div>
+    );
+  }
+
+  if (loadError || exercises.length === 0) {
+    return (
+      <div className="max-w-lg mx-auto student-card p-8 text-center space-y-4" data-testid="exercise-empty-state">
+        <AlertCircle size={28} className={`mx-auto ${loadError ? 'text-rose-500' : muted}`} />
+        <div className="space-y-1">
+          <h2 className="text-base font-bold">{sessionTitle}</h2>
+          <p className={`text-sm ${muted}`}>
+            {loadError || "Ushbu bosqich uchun mashqlar hali biriktirilmagan."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <TactileButton variant="surface" size="sm" onClick={onExit}>
+            <ArrowLeft size={14} />
+            <span>Yo&apos;lga qaytish</span>
+          </TactileButton>
+          <TactileButton variant="primary" size="sm" onClick={loadExercises}>
+            <RefreshCw size={14} />
+            <span>Qayta urinish</span>
+          </TactileButton>
+        </div>
       </div>
     );
   }
@@ -236,6 +264,20 @@ export default function StudentExercisePlayer({
       totalCount: exercises.length,
       isExam,
     });
+    const crystalsEarned =
+      typeof completionResult?.crystalsAwarded === 'number'
+        ? completionResult.crystalsAwarded
+        : typeof completionResult?.crystalsEarned === 'number'
+          ? completionResult.crystalsEarned
+          : rewards.crystals;
+    const coinsEarned =
+      typeof completionResult?.coinsAwarded === 'number'
+        ? completionResult.coinsAwarded
+        : typeof completionResult?.coinsEarned === 'number'
+          ? completionResult.coinsEarned
+          : rewards.coins;
+    const rankDelta = Number(completionResult?.rankDelta || 0);
+
     return (
       <div data-testid="exercise-results">
         <ExerciseResultRankingModal
@@ -244,10 +286,10 @@ export default function StudentExercisePlayer({
           correctCount={correctCount}
           totalCount={exercises.length}
           elapsedSec={elapsedSec}
-          crystalsEarned={rewards.crystals}
-          coinsEarned={rewards.coins}
-          rankDelta={rewards.accuracyPct >= 75 ? 2 : 1}
-          primaryCtaLabel="Yo‘lga qaytish"
+          crystalsEarned={crystalsEarned}
+          coinsEarned={coinsEarned}
+          rankDelta={rankDelta}
+          primaryCtaLabel="Yo'lga qaytish"
           onPrimaryAction={onExit}
         />
       </div>
@@ -258,7 +300,7 @@ export default function StudentExercisePlayer({
     <div className="max-w-2xl mx-auto space-y-5" data-testid="student-exercise-player">
       {/* Top Tactile Progress Header */}
       <div className="flex items-center justify-between gap-3">
-        <TactileButton variant="ghost" size="sm" onClick={onExit}>
+        <TactileButton variant="surface" size="sm" onClick={onExit}>
           <ArrowLeft size={15} />
           <span>Orqaga</span>
         </TactileButton>
@@ -286,7 +328,7 @@ export default function StudentExercisePlayer({
         <div className="student-card p-5 sm:p-6 space-y-5">
           <div className="space-y-1.5">
             <div className="text-[11px] font-extrabold uppercase tracking-[0.08em] text-[var(--st-blue)]">
-              {sessionTitle} · {current.topicTag}
+              {sessionTitle}{current.topicTag ? ` · ${current.topicTag}` : ''}
             </div>
             <h2
               className="text-base sm:text-lg font-extrabold leading-snug tracking-[-0.015em]"
@@ -301,7 +343,7 @@ export default function StudentExercisePlayer({
             <div className="space-y-4">
               {current.audioText && (
                 <TactileButton
-                  variant="ghost"
+                  variant="surface"
                   size="sm"
                   onClick={() => speakEnglish(current.audioText)}
                 >
@@ -319,7 +361,7 @@ export default function StudentExercisePlayer({
                       type="button"
                       disabled={Boolean(checked)}
                       onClick={() => setSelectedChoice(opt.id)}
-                      className={`rounded-2xl border-2 p-4 text-left transition-all ${
+                      className={`rounded-2xl border-2 p-4 text-left transition-colors cursor-pointer ${
                         active
                           ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)]'
                           : softBg
@@ -348,7 +390,7 @@ export default function StudentExercisePlayer({
                       type="button"
                       disabled={Boolean(checked)}
                       onClick={() => setBuiltWords((prev) => prev.filter((w) => w.key !== item.key))}
-                      className="h-9 px-3.5 rounded-xl bg-[var(--st-blue)] text-white text-sm font-bold border-b-2 border-[#1D4ED8]"
+                      className="h-9 px-3.5 rounded-xl bg-[var(--st-blue)] text-white text-sm font-bold border-b-2 border-[#1D4ED8] cursor-pointer"
                     >
                       {item.word}
                     </button>
@@ -366,8 +408,8 @@ export default function StudentExercisePlayer({
                       type="button"
                       disabled={used || Boolean(checked)}
                       onClick={() => setBuiltWords((prev) => [...prev, { key: tileKey, word }])}
-                      className={`h-10 px-3.5 rounded-xl border border-b-2 text-sm font-bold transition-opacity ${
-                        used ? 'opacity-30' : softBg
+                      className={`h-10 px-3.5 rounded-xl border border-b-2 text-sm font-bold transition-opacity cursor-pointer ${
+                        used ? 'opacity-30 cursor-not-allowed' : softBg
                       }`}
                     >
                       {word}
@@ -378,7 +420,7 @@ export default function StudentExercisePlayer({
                   <button
                     type="button"
                     onClick={() => setBuiltWords([])}
-                    className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1 ${muted} ${softBg}`}
+                    className={`h-10 px-3 rounded-xl border text-xs font-bold inline-flex items-center gap-1 cursor-pointer ${muted} ${softBg}`}
                   >
                     <RotateCcw size={13} />
                     <span>Tozalash</span>
@@ -431,7 +473,7 @@ export default function StudentExercisePlayer({
                     type="button"
                     disabled={Boolean(checked)}
                     onClick={() => setSelectedChoice(opt.id)}
-                    className={`w-full min-h-[50px] px-4 py-3 rounded-2xl border-2 text-left text-sm font-bold transition-all ${
+                    className={`w-full min-h-[50px] px-4 py-3 rounded-2xl border-2 text-left text-sm font-bold transition-colors cursor-pointer ${
                       active
                         ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] text-[var(--st-blue)]'
                         : softBg
@@ -457,7 +499,7 @@ export default function StudentExercisePlayer({
                       type="button"
                       disabled={Boolean(checked)}
                       onClick={() => setMatchLeft(pair.id)}
-                      className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border-2 text-left text-xs font-bold flex items-center justify-between gap-2 ${
+                      className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border-2 text-left text-xs font-bold flex items-center justify-between gap-2 cursor-pointer ${
                         isSelected
                           ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] text-[var(--st-blue)]'
                           : pairedRight
@@ -491,7 +533,7 @@ export default function StudentExercisePlayer({
                         });
                         setMatchLeft(null);
                       }}
-                      className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border-2 text-left text-xs font-bold ${
+                      className={`w-full min-h-[46px] px-3.5 py-2 rounded-xl border-2 text-left text-xs font-bold cursor-pointer ${
                         usedBy ? 'border-emerald-500/40 bg-emerald-500/[0.08]' : softBg
                       }`}
                     >
@@ -511,9 +553,9 @@ export default function StudentExercisePlayer({
               explanation={
                 checked.isCorrect
                   ? current.explanationUz || "Ajoyib! To'g'ri javob."
-                  : `To'g'ri variant: ${checked.correctDisplay}${current.explanationUz ? ` — ${current.explanationUz}` : ''}`
+                  : `To'g'ri variant: ${checked.correctDisplay}${current.explanationUz ? ` - ${current.explanationUz}` : ''}`
               }
-              continueLabel={index + 1 < exercises.length ? 'Davom etish' : 'Natijani ko‘rish'}
+              continueLabel={index + 1 < exercises.length ? 'Davom etish' : "Natijani ko'rish"}
               onContinue={handleNext}
               onExplainOnBoard={handleAskWhiteboard}
             />

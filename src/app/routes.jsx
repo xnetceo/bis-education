@@ -26,10 +26,10 @@ import LessonsScreen from '../features/lessons/LessonsScreen';
 import BookDetailPage from '../features/lessons/BookDetailPage';
 import HomeworkScreen from '../features/homework/HomeworkScreen';
 import TimetableScreen from '../features/timetable/TimetableScreen';
-import MessengerScreen from '../features/messenger/MessengerScreen';
 import RankingScreen from '../features/ranking/RankingScreen';
 import CabinetScreen from '../features/cabinet/CabinetScreen';
 import SupportWorkspaceScreen from '../features/support/SupportWorkspaceScreen';
+const TeacherMessagesPage = lazy(() => import('../features/messenger/TeacherMessagesPage'));
 
 // Lazy-loaded Reception Portal
 const ReceptionLayout = lazy(() => import('../features/reception/ReceptionLayout'));
@@ -85,8 +85,10 @@ const AdminSystemPage = lazy(() => import('../features/admin/AdminSystemPage'));
 const DirectorLayout = lazy(() => import('../features/director/DirectorLayout'));
 const DirectorDashboardPage = lazy(() => import('../features/director/DirectorDashboardPage'));
 const DirectorFinanceOpsPage = lazy(() => import('../features/director/DirectorFinanceOpsPage'));
+const DirectorWorldClassOpsPage = lazy(() => import('../features/director/DirectorWorldClassOpsPage'));
 const CenterPlatformPage = lazy(() => import('../features/director/CenterPlatformPage'));
 const ReceptionMigrationPage = lazy(() => import('../features/reception/ReceptionMigrationPage'));
+const ReceptionOpsExtPage = lazy(() => import('../features/reception/ReceptionOpsExtPage'));
 
 // Lazy-loaded Blue Parent App (/parent/*)
 const ParentLayout = lazy(() => import('../features/parent/ParentLayout'));
@@ -260,7 +262,7 @@ function AppRoutes() {
           <Route path="homework" element={<HomeworkScreen />} />
           <Route path="support" element={<SupportWorkspaceScreen />} />
           <Route path="timetable" element={<TimetableScreen />} />
-          <Route path="messages" element={<MessengerScreen />} />
+          <Route path="messages" element={<TeacherMessagesPage />} />
           <Route path="ranking" element={<RankingScreen />} />
           <Route path="cabinet" element={<CabinetScreen />} />
         </Route>
@@ -301,6 +303,7 @@ function AppRoutes() {
           <Route path="debts" element={<DirectorFinanceOpsPage initialTab="debts" />} />
           <Route path="reports" element={<ReceptionReportsPage />} />
           <Route path="adoption" element={<DirectorDashboardPage tab="adoption" />} />
+          <Route path="ops" element={<DirectorWorldClassOpsPage />} />
           <Route path="center" element={<CenterPlatformPage />} />
           <Route path="activity" element={<DirectorDashboardPage tab="activity" />} />
           <Route path="cabinet" element={<DirectorDashboardPage tab="cabinet" />} />
@@ -318,6 +321,7 @@ function AppRoutes() {
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<ParentPortalPage section="home" />} />
           <Route path="attendance" element={<ParentPortalPage section="attendance" />} />
+          <Route path="chat" element={<ParentPortalPage section="chat" />} />
           <Route path="payments" element={<ParentPortalPage section="payments" />} />
           <Route path="progress" element={<ParentPortalPage section="progress" />} />
           <Route path="notifications" element={<ParentPortalPage section="notifications" />} />
@@ -339,6 +343,7 @@ function AppRoutes() {
           <Route path="leads" element={<ReceptionLeadsPage />} />
           <Route path="channels" element={<ReceptionChannelsPage />} />
           <Route path="migration" element={<ReceptionMigrationPage />} />
+          <Route path="ops" element={<ReceptionOpsExtPage />} />
           <Route path="messages" element={<ReceptionMessagesPage />} />
           <Route path="trials" element={<ReceptionTrialsPage />} />
           <Route path="calls" element={<ReceptionAttendanceCalls />} />

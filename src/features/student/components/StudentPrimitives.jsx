@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import React from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
 import {
   CheckCircle2,
   XCircle,
@@ -9,18 +9,7 @@ import {
   Route as RouteIcon,
   Swords,
   Mic,
-  LayoutGrid,
-  X,
-  BookOpen,
-  CalendarDays,
-  Trophy,
-  ShoppingBag,
-  Award,
-  Headphones,
-  MessageCircle,
-  Users,
   Settings,
-  BookCheck,
 } from 'lucide-react';
 
 /**
@@ -179,24 +168,10 @@ const MOBILE_DOCK_TABS = [
   { to: '/student/profile', label: 'Kabinet', icon: Settings },
 ];
 
-const MORE_DRAWER_ITEMS = [
-  { to: '/student/whiteboard', label: 'Doska AI', desc: 'Katakli oq doska', icon: PenTool },
-  { to: '/student/library', label: 'Kutubxona', desc: 'Dialog, kino va reading', icon: BookOpen },
-  { to: '/student/schedule', label: 'Kalendar', desc: 'Darslar va tadbirlar', icon: CalendarDays },
-  { to: '/student/ranking', label: 'Reyting', desc: 'Peshqadamlar jadvali', icon: Trophy },
-  { to: '/student/certificates', label: 'Sertifikatlar', desc: 'Blue rasmiy sertifikat', icon: Award },
-  { to: '/student/shop', label: "Do'kon", desc: 'Tangalarga sovg‘alar', icon: ShoppingBag },
-  { to: '/student/homework', label: 'Vazifalar', desc: 'Uy ishlari', icon: BookCheck },
-  { to: '/student/support', label: 'Support', desc: 'Qo‘shimcha dars', icon: Headphones },
-  { to: '/student/chat', label: 'Chat', desc: 'Ustoz va guruh', icon: MessageCircle },
-  { to: '/student/referrals', label: 'Referal', desc: 'Do‘stlarni taklif qilish', icon: Users },
-  { to: '/student/profile', label: 'Sozlamalar', desc: 'Profil va Tun/Kun', icon: Settings },
-];
-
 /**
  * FloatingDock — Clean matte 5-tab bottom bar matching Teacher & Reception (Kabinet hub).
  */
-export function FloatingDock({ isDark = true }) {
+export function FloatingDock() {
   const location = useLocation();
 
   return (

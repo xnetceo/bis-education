@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import InstallAppCard from '../../shared/components/InstallAppCard';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
 import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
+import AccountDeletionCard from '../../shared/components/AccountDeletionCard';
 import {
   User,
   Sun,
@@ -25,6 +26,9 @@ import {
   BookCheck,
   BarChart3,
   MessageCircle,
+  Building2,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
@@ -42,10 +46,10 @@ const QUICK_LINKS = [
   { to: '/student/battle', label: 'Jang Arenasi', desc: 'P2P 1v1, Guruh va AI bellashuv', icon: Swords },
   { to: '/student/reading/lost-for-words', label: 'Reading mashqi', desc: 'Matn tushunish va yozma test', icon: FileText },
   { to: '/student/library', label: 'Kutubxona', desc: 'Kino, kitoblar va materiallar', icon: BookOpen },
-  { to: '/student/schedule', label: 'Dars jadvali', desc: 'Haftalik mashg‘ulotlar', icon: CalendarDays },
-  { to: '/student/shop', label: "Do'kon", desc: 'Tangalarga sovg‘alar', icon: ShoppingBag },
-  { to: '/student/support', label: 'Support dars', desc: 'Qo‘shimcha yordam band qilish', icon: Headphones },
-  { to: '/student/referrals', label: 'Referal', desc: 'Do‘stlarni taklif qilish', icon: Users },
+  { to: '/student/schedule', label: 'Dars jadvali', desc: "Haftalik mashg'ulotlar", icon: CalendarDays },
+  { to: '/student/shop', label: "Do'kon", desc: "Tangalarga sovg'alar", icon: ShoppingBag },
+  { to: '/student/support', label: 'Support dars', desc: "Qo'shimcha yordam band qilish", icon: Headphones },
+  { to: '/student/referrals', label: 'Referal', desc: "Do'stlarni taklif qilish", icon: Users },
 ];
 
 export default function StudentProfileScreen() {
@@ -58,7 +62,54 @@ export default function StudentProfileScreen() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [savingPwd, setSavingPwd] = useState(false);
+
+  const [inviteCode, setInviteCode] = useState('');
+  const [joiningWorkspace, setJoiningWorkspace] = useState(false);
+  const [joinError, setJoinError] = useState('');
+  const [joinSuccess, setJoinSuccess] = useState('');
   const lang = String(appLang || 'uz').toUpperCase();
+
+  const handleJoinWorkspace = async (e) => {
+    e.preventDefault();
+    const cleaned = inviteCode.trim().toUpperCase();
+    if (!cleaned) {
+      setJoinError("Markaz taklif kodini kiriting (masalan: BIS-ABC123).");
+      return;
+    }
+    setJoiningWorkspace(true);
+    setJoinError('');
+    setJoinSuccess('');
+    try {
+      const token = localStorage.getItem('bis_access_token') || '';
+      const res = await fetch(resolveApiUrl('/api/student/workspaces/join-by-code'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ inviteCode: cleaned }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || data.ok === false) {
+        throw new Error(data?.error || "Markazga qo'shilib bo'lmadi.");
+      }
+      const msg = data.message || "Markazga muvaffaqiyatli qo'shildingiz.";
+      setJoinSuccess(msg);
+      setInviteCode('');
+      toast.success(msg, { force: true });
+      try {
+        window.dispatchEvent(new CustomEvent('bis:data-changed', { detail: { domain: 'workspace' } }));
+      } catch {
+        // Ignore
+      }
+    } catch (err) {
+      const msg = err?.message || "Markazga qo'shilishda xatolik yuz berdi.";
+      setJoinError(msg);
+      toast.error(msg);
+    } finally {
+      setJoiningWorkspace(false);
+    }
+  };
 
   const handleLanguageChange = (nextLang) => {
     const code = String(nextLang || 'uz').toLowerCase();
@@ -337,11 +388,67 @@ export default function StudentProfileScreen() {
         </form>
       </section>
 
+      {/* Join Another Center by Invite Code (Isolated Workspace) */}
+      <section className={`rounded-2xl border p-5 sm:p-6 space-y-4 ${cardClass}`} data-testid="join-workspace-card">
+        <div className="flex items-start gap-2.5">
+          <Building2 size={17} strokeWidth={1.65} className="text-[#2563EB] shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <h2
+              className="text-base font-semibold tracking-[-0.015em]"
+              style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
+            >
+              Boshqa markazga kod bilan qo&apos;shilish
+            </h2>
+            <p className={`text-xs leading-relaxed ${muted}`}>
+              Taklif kodingiz bo&apos;lsa kiriting. Har bir markaz ma&apos;lumotlari alohida
+              himoyalangan ish maydonida saqlanadi.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleJoinWorkspace} className="flex flex-col sm:flex-row gap-2.5">
+          <input
+            type="text"
+            value={inviteCode}
+            onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+            placeholder="Masalan: BIS-ABC123"
+            autoComplete="off"
+            data-testid="join-workspace-code-input"
+            className={`flex-1 h-11 px-3.5 rounded-xl border text-sm font-mono uppercase outline-none transition-colors ${inputCls}`}
+          />
+          <button
+            type="submit"
+            disabled={joiningWorkspace || !inviteCode.trim()}
+            data-testid="join-workspace-submit-btn"
+            className="h-11 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-55 shrink-0 cursor-pointer"
+          >
+            {joiningWorkspace && <Loader2 size={15} className="animate-spin" />}
+            <span>Qo&apos;shilish</span>
+          </button>
+        </form>
+
+        {joinError && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500 flex items-start gap-2">
+            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+            <span>{joinError}</span>
+          </div>
+        )}
+        {joinSuccess && (
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-600 flex items-start gap-2">
+            <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
+            <span>{joinSuccess}</span>
+          </div>
+        )}
+      </section>
+
       {/* Telegram Security & Password Alerts */}
       <TelegramSecurityCard compact />
 
       {/* Active Device Sessions */}
       <ActiveSessionsCard compact />
+
+      {/* Real Data Export & Permanent Account Deletion (O'RQ-547 & Apple 5.1.1(v)) */}
+      <AccountDeletionCard compact />
 
       {/* Install App (iOS / Android / Windows / macOS) */}
       <InstallAppCard compact />

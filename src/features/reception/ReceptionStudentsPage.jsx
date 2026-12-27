@@ -15,12 +15,18 @@ import {
   CalendarCheck,
   Send,
   History,
+  BadgeCheck,
+  Snowflake,
+  PlayCircle,
 } from 'lucide-react';
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
 import ConfirmModal from '../../shared/components/feedback/ConfirmModal';
+import FreezeEnrollmentModal from '../../shared/components/FreezeEnrollmentModal';
 import StudentHistoryDrawer from './StudentHistoryDrawer';
+import BadgeRequestsPanel from '../badges/BadgeRequestsPanel';
+import VerifiedBadge from '../../shared/components/ui/VerifiedBadge';
 import {
   stripRoleParentheses,
   formatUzPhoneInput,
@@ -91,6 +97,8 @@ export default function ReceptionStudentsPage() {
     searchParams.get('status') === 'hw_missing' ? 'red_list' : searchParams.get('status') || 'all'
   );
   const [groupFilter, setGroupFilter] = useState(searchParams.get('groupId') || '');
+  const [pageTab, setPageTab] = useState(() => (searchParams.get('tab') === 'badges' ? 'badges' : 'students'));
+  const [pendingBadgeCount, setPendingBadgeCount] = useState(0);
   const [query, setQuery] = useState(searchParams.get('q') || '');
   const [students, setStudents] = useState([]);
   const [counts, setCounts] = useState({});
@@ -158,6 +166,7 @@ export default function ReceptionStudentsPage() {
   };
   const [resetResult, setResetResult] = useState(null);
   const [historyTarget, setHistoryTarget] = useState(null);
+  const [freezeTarget, setFreezeTarget] = useState(null);
 
   useEffect(() => {
     if (searchParams.get('new') === '1') {
@@ -475,6 +484,53 @@ export default function ReceptionStudentsPage() {
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-students-page">
+      {/* Top switcher: Students Roster vs Merit Verified Badge ("Galochka") Queue */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPageTab('students')}
+          className="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          style={{
+            background: pageTab === 'students' ? 'var(--accent-primary)' : 'var(--bg-card)',
+            border: `1px solid ${pageTab === 'students' ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+            color: pageTab === 'students' ? '#FFFFFF' : 'var(--text-primary)',
+          }}
+        >
+          <Users size={14} />
+          <span>O&apos;quvchilar ro&apos;yxati</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPageTab('badges')}
+          className="h-9 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          style={{
+            background: pageTab === 'badges' ? 'var(--accent-primary)' : 'var(--bg-card)',
+            border: `1px solid ${pageTab === 'badges' ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+            color: pageTab === 'badges' ? '#FFFFFF' : 'var(--text-primary)',
+          }}
+        >
+          <BadgeCheck size={14} />
+          <span>Galochka arizalari</span>
+          {pendingBadgeCount > 0 && (
+            <span
+              className="px-1.5 py-0.5 rounded-md text-[10.5px] font-bold tabular-nums"
+              style={{
+                background: pageTab === 'badges' ? 'rgba(255,255,255,0.22)' : 'var(--warning-soft)',
+                color: pageTab === 'badges' ? '#FFFFFF' : 'var(--warning)',
+              }}
+            >
+              {pendingBadgeCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {pageTab === 'badges' ? (
+        <div className="rounded-2xl p-4 sm:p-5" style={cardStyle}>
+          <BadgeRequestsPanel onCountChange={setPendingBadgeCount} />
+        </div>
+      ) : (
+        <>
       {/* Clean 2-row non-overlapping Filter Bar (fixes mobile & laptop clipping!) */}
       <div className="flex flex-col gap-3 min-w-0">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -595,6 +651,11 @@ export default function ReceptionStudentsPage() {
                       <td className="py-3.5 px-4 max-w-[260px]">
                         <div className="flex items-center gap-1.5">
                           <span className="text-sm font-semibold truncate">{cleanStuName}</span>
+                          <VerifiedBadge
+                            verified={Boolean(stu.isVerifiedStudent)}
+                            reason={stu.verifiedBadgeReason}
+                            size={14}
+                          />
                           {stu.isRedList && (
                             <ShieldAlert
                               size={13}
@@ -697,6 +758,24 @@ export default function ReceptionStudentsPage() {
                         >
                           {stu.statusLabel}
                         </span>
+                        {stu.enrollmentStatus === 'frozen' && (
+                          <span
+                            className="inline-flex items-center gap-1 ml-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              border: '1px solid var(--border-primary)',
+                              color: 'var(--text-secondary)',
+                            }}
+                            title={
+                              stu.pausedFrom || stu.pausedUntil
+                                ? `Tanaffus: ${fmtShortDate(stu.pausedFrom)} - ${fmtShortDate(stu.pausedUntil)}`
+                                : 'Muzlatilgan (Tanaffus)'
+                            }
+                          >
+                            <Snowflake size={11} aria-hidden="true" />
+                            <span>Muzlatilgan</span>
+                          </span>
+                        )}
                         {Array.isArray(stu.riskReasons) && stu.riskReasons.length > 0 && (
                           <div className="text-[11px] mt-0.5 max-w-[190px] leading-snug" style={{ color: 'var(--text-secondary)' }}>
                             {stu.riskReasons[0]}
@@ -763,6 +842,41 @@ export default function ReceptionStudentsPage() {
                           >
                             <History size={14} strokeWidth={1.75} />
                           </button>
+                          {stu.enrollmentId && (
+                            <button
+                              type="button"
+                              title={stu.enrollmentStatus === 'frozen' ? 'Tanaffusdan chiqarish' : "Tanaffusga qo'yish / Muzlatish"}
+                              aria-label={
+                                stu.enrollmentStatus === 'frozen'
+                                  ? `${cleanStuName} tanaffusini bekor qilish`
+                                  : `${cleanStuName} ni tanaffusga qo'yish`
+                              }
+                              onClick={() =>
+                                setFreezeTarget({
+                                  id: stu.enrollmentId,
+                                  studentName: cleanStuName,
+                                  groupName: stu.groupCode,
+                                  status_tag: stu.enrollmentStatus === 'frozen' ? 'frozen' : 'active',
+                                  paused_from: stu.pausedFrom || '',
+                                  paused_until: stu.pausedUntil || '',
+                                  pause_reason: stu.pauseReason || '',
+                                  debt_amount_som: stu.debtAmountSom ?? null,
+                                })
+                              }
+                              className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+                              style={{
+                                background: stu.enrollmentStatus === 'frozen' ? 'var(--warning-soft)' : 'var(--bg-secondary)',
+                                border: '1px solid var(--border-primary)',
+                                color: stu.enrollmentStatus === 'frozen' ? 'var(--warning)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              {stu.enrollmentStatus === 'frozen' ? (
+                                <PlayCircle size={14} strokeWidth={1.75} />
+                              ) : (
+                                <Snowflake size={14} strokeWidth={1.75} />
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             title="Telegram botga ota-ona ulash"
@@ -1420,7 +1534,7 @@ export default function ReceptionStudentsPage() {
                 <div>
                   SMS holati:{' '}
                   <strong style={{ color: resetResult.sms?.deliveredLive ? '#15803d' : 'var(--warning)' }}>
-                    {resetResult.sms?.deliveredLive ? 'Yuborildi' : 'Yuborilmadi (provayder ulanmagan yoki telefon yo‘q)'}
+                    {resetResult.sms?.deliveredLive ? 'Yuborildi' : "Yuborilmadi (provayder ulanmagan yoki telefon yo'q)"}
                   </strong>
                 </div>
                 <div>
@@ -1628,6 +1742,21 @@ export default function ReceptionStudentsPage() {
           studentName={historyTarget.name}
           onClose={() => setHistoryTarget(null)}
         />
+      )}
+
+      {freezeTarget && (
+        <FreezeEnrollmentModal
+          open={Boolean(freezeTarget)}
+          enrollment={freezeTarget}
+          mode={freezeTarget.status_tag === 'frozen' ? 'unfreeze' : 'freeze'}
+          onClose={() => setFreezeTarget(null)}
+          onSuccess={() => {
+            loadData();
+            outlet.triggerRefresh?.();
+          }}
+        />
+      )}
+        </>
       )}
     </div>
   );

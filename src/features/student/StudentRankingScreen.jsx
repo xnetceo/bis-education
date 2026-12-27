@@ -192,17 +192,19 @@ export default function StudentRankingScreen() {
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs font-bold">
             <span className={muted}>
-              {top10Remaining === 0
-                ? `Siz hozir #${myRank} o'rindasiz — Top 10 peshqadamlar safidasiz!`
-                : `Top 10 ga kirish uchun yana ${top10Remaining} ${
-                    metric === 'crystals' ? 'kristall' : 'yulduz'
-                  } kerak`}
+              {myRank === 0
+                ? "Reytingda hali o'rin belgilanmagan"
+                : top10Remaining === 0
+                  ? `Siz hozir #${myRank} o'rindasiz — Top 10 peshqadamlar safidasiz!`
+                  : `Top 10 ga kirish uchun yana ${top10Remaining} ${
+                      metric === 'crystals' ? 'kristall' : 'yulduz'
+                    } kerak`}
             </span>
             <span className="tabular-nums text-[#2563EB]">{top10Pct}%</span>
           </div>
-          <div className="h-2.5 rounded-full overflow-hidden bg-slate-200/80 dark:bg-white/10">
+          <div className={`h-2.5 rounded-full overflow-hidden ${isDark ? 'bg-white/10' : 'bg-slate-200/80'}`}>
             <div
-              className="h-full rounded-full bg-[#2563EB] transition-all duration-500"
+              className="h-full rounded-full bg-[#2563EB] transition-[width] duration-500"
               style={{ width: `${top10Pct}%` }}
             />
           </div>
@@ -259,7 +261,11 @@ export default function StudentRankingScreen() {
           {loading && <span className={muted}>Yangilanmoqda...</span>}
         </div>
         <div className="divide-y divide-current/10">
-          {sortedRows.map((person, idx) => {
+          {!loading && sortedRows.length === 0 ? (
+            <div className={`p-8 text-center text-sm ${muted}`}>
+              Hozircha reyting ma&apos;lumotlari mavjud emas.
+            </div>
+          ) : sortedRows.map((person, idx) => {
             const rank = idx + 1;
             return (
               <div

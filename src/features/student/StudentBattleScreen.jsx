@@ -266,7 +266,7 @@ export default function StudentBattleScreen() {
         }
       }
     } catch (err) {
-      toast.error(err?.message || 'Tayyor holatini saqlab bo‘lmadi.');
+      toast.error(err?.message || "Tayyor holatini saqlab bo'lmadi.");
     } finally {
       setBusyAction(false);
     }
@@ -752,7 +752,7 @@ export default function StudentBattleScreen() {
                   : 'bg-rose-600 hover:bg-rose-700 border-rose-800'
               }`}
             >
-              <span>{questionIndex + 1 < totalQ ? 'Keyingisi' : 'Natijani ko‘rish'}</span>
+              <span>{questionIndex + 1 < totalQ ? 'Keyingisi' : "Natijani ko'rish"}</span>
               <ArrowRight size={16} strokeWidth={2} />
             </button>
           </div>
@@ -1159,7 +1159,7 @@ export default function StudentBattleScreen() {
                     <div className="min-w-0">
                       <div className="text-sm font-semibold truncate">{peer.name}</div>
                       <div className={`text-[11px] truncate ${muted}`}>
-                        {peer.sameGroup ? 'Guruhdoshingiz' : 'Markaz o‘quvchisi'} ·{' '}
+                        {peer.sameGroup ? 'Guruhdoshingiz' : "Markaz o'quvchisi"} ·{' '}
                         {peer.isOnline ? 'Onlayn' : 'Oflayn'}
                       </div>
                     </div>

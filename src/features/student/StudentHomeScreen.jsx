@@ -19,6 +19,7 @@ import { studentApi } from '../../services/studentApi';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../../shared/hooks/useToast';
+import VerifiedBadge from '../../shared/components/ui/VerifiedBadge';
 
 const SKILL_CONFIG = [
   { key: 'vocabulary', label: 'Vocabulary', color: '#0EA5A4', route: '/student/path?skill=vocabulary' },
@@ -27,8 +28,6 @@ const SKILL_CONFIG = [
   { key: 'listening', label: 'Listening', color: '#F59E0B', route: '/student/library' },
   { key: 'grammar', label: 'Grammar', color: '#10B981', route: '/student/whiteboard' },
 ];
-
-const FALLBACK_TOP4 = [];
 
 function getInitials(name) {
   const parts = String(name || "O'quvchi")
@@ -60,7 +59,7 @@ export default function StudentHomeScreen() {
   const navigate = useNavigate();
 
   const [feed, setFeed] = useState(null);
-  const [leaderboardTop4, setLeaderboardTop4] = useState(FALLBACK_TOP4);
+  const [leaderboardTop4, setLeaderboardTop4] = useState([]);
   const [myRank, setMyRank] = useState(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
@@ -185,7 +184,7 @@ export default function StudentHomeScreen() {
       toast.success(
         nextGoing
           ? `"${ev.title}" tadbiriga yozildingiz`
-          : `"${ev.title}" ro‘yxatidan chiqdingiz`
+          : `"${ev.title}" ro'yxatidan chiqdingiz`
       );
     } catch (err) {
       // Roll back optimistic state honestly — never fake success!
@@ -287,10 +286,15 @@ export default function StudentHomeScreen() {
           </div>
           <div className="min-w-0">
             <h1
-              className="text-xl sm:text-2xl font-extrabold tracking-[-0.025em] truncate"
+              className="text-xl sm:text-2xl font-extrabold tracking-[-0.025em] inline-flex items-center gap-1.5 min-w-0"
               style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
             >
-              Salom, {firstName}!
+              <span className="truncate">Salom, {firstName}!</span>
+              <VerifiedBadge
+                verified={Boolean(feed.student?.isVerifiedStudent)}
+                reason={feed.student?.verifiedBadgeReason}
+                size={18}
+              />
             </h1>
             <p className={`text-xs truncate ${muted}`}>
               {feed.student.groupName ? `${feed.student.groupName} · ` : ''}{feed.student.coins || 0} tanga
@@ -475,11 +479,11 @@ export default function StudentHomeScreen() {
                 className="text-base font-bold leading-snug truncate"
                 style={{ fontFamily: "'Plus Jakarta Sans', Inter, sans-serif" }}
               >
-                {nextEvent?.title || 'Speaking Club & Movie Night'}
+                {nextEvent?.title || "Rejalashtirilgan tadbir yo'q"}
               </div>
               <div className="text-xs text-teal-100 mt-0.5 flex items-center gap-1.5">
                 <CalendarDays size={13} />
-                <span className="truncate">{nextEvent?.dateLabel || 'Shanba · 16:00'}</span>
+                <span className="truncate">{nextEvent?.dateLabel || "Tez orada e'lon qilinadi"}</span>
               </div>
             </div>
             {nextEvent && (
@@ -529,19 +533,23 @@ export default function StudentHomeScreen() {
 
           <div className="relative z-10 space-y-3 pt-4">
             {/* Top-4 Circular Avatars */}
-            <div className="flex items-center -space-x-2">
-              {leaderboardTop4.map((leader, idx) => (
-                <div
-                  key={leader.id}
-                  title={`${idx + 1}. ${leader.name} (${leader.coins} tanga)`}
-                  className="w-9 h-9 rounded-full border-2 border-[#0F172A] text-white text-[11px] font-bold flex items-center justify-center"
-                  style={{ backgroundColor: leader.bg }}
-                >
-                  {leader.initials}
-                </div>
-              ))}
-              <span className="pl-3.5 text-[11px] font-semibold text-slate-300">Top-4</span>
-            </div>
+            {leaderboardTop4.length > 0 ? (
+              <div className="flex items-center -space-x-2">
+                {leaderboardTop4.map((leader, idx) => (
+                  <div
+                    key={leader.id}
+                    title={`${idx + 1}. ${leader.name} (${leader.coins} tanga)`}
+                    className="w-9 h-9 rounded-full border-2 border-[#0F172A] text-white text-[11px] font-bold flex items-center justify-center"
+                    style={{ backgroundColor: leader.bg }}
+                  >
+                    {leader.initials}
+                  </div>
+                ))}
+                <span className="pl-3.5 text-[11px] font-semibold text-slate-300">Top-4</span>
+              </div>
+            ) : (
+              <div className="text-xs font-medium text-slate-300">Hali reyting shakllanmagan</div>
+            )}
 
             <div className="flex items-center justify-between text-xs pt-1 border-t border-white/10">
               <span className="text-slate-300">
@@ -712,6 +720,11 @@ export default function StudentHomeScreen() {
           {loading && <span className={`text-xs ${muted}`}>Yangilanmoqda...</span>}
         </div>
 
+        {feed.events.length === 0 ? (
+          <div className={`rounded-2xl border p-6 text-center text-xs ${cardBg} ${muted}`}>
+            Hozircha rejalashtirilgan tadbirlar mavjud emas.
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {feed.events.map((ev) => (
             <article
@@ -754,6 +767,7 @@ export default function StudentHomeScreen() {
             </article>
           ))}
         </div>
+        )}
       </section>
 
       {/* Story Viewer Modal */}
@@ -903,7 +917,7 @@ export default function StudentHomeScreen() {
                 onClick={handlePaymentSubmit}
                 className="h-11 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold disabled:opacity-60"
               >
-                {paymentSubmitting ? 'Yuborilmoqda...' : 'To‘lovni tasdiqlash'}
+                {paymentSubmitting ? 'Yuborilmoqda...' : "To'lovni tasdiqlash"}
               </button>
             </div>
           </div>

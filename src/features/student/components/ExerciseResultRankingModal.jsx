@@ -10,10 +10,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { studentApi } from '../../../services/studentApi';
-import { useAuth } from '../../auth/AuthContext';
 import { TactileButton } from './StudentPrimitives';
-
-const FALLBACK_WINDOW = [];
 
 function formatDuration(sec) {
   const s = Math.max(0, Math.round(Number(sec || 0)));
@@ -24,26 +21,26 @@ function formatDuration(sec) {
 
 export default function ExerciseResultRankingModal({
   title = 'Mashq yakunlandi',
-  accuracyPct = 100,
-  correctCount = 5,
-  totalCount = 5,
-  elapsedSec = 42,
-  crystalsEarned = 15,
-  coinsEarned = 10,
-  rankDelta = 2,
+  accuracyPct = 0,
+  correctCount = 0,
+  totalCount = 0,
+  elapsedSec = 0,
+  crystalsEarned = 0,
+  coinsEarned = 0,
+  rankDelta = 0,
   primaryCtaLabel = 'Davom etish',
   onPrimaryAction,
   onViewRanking,
 }) {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const [rankingRows, setRankingRows] = useState(FALLBACK_WINDOW);
+  const [rankingRows, setRankingRows] = useState([]);
+  const [rankingError, setRankingError] = useState(false);
   const [top10Remaining, setTop10Remaining] = useState(0);
   const [top10ProgressPct, setTop10ProgressPct] = useState(0);
 
   useEffect(() => {
     let active = true;
-    const myName = user?.name || 'Siz';
+    setRankingError(false);
     studentApi
       .getRanking({ scope: 'group', metric: 'crystals' })
       .then((res) => {
@@ -55,43 +52,47 @@ export default function ExerciseResultRankingModal({
             : [];
         if (list.length === 0) {
           setRankingRows([]);
+          setTop10Remaining(0);
+          setTop10ProgressPct(0);
           return;
         }
-        const myIdx = Math.max(
-          0,
-          list.findIndex((item) => item.isCurrentUser || item.isMe)
-        );
-        const start = Math.max(0, Math.min(myIdx - 2, Math.max(0, list.length - 5)));
+        const myIdx = list.findIndex((item) => item.isCurrentUser || item.isMe);
+        const focusIdx = myIdx >= 0 ? myIdx : 0;
+        const start = Math.max(0, Math.min(focusIdx - 2, Math.max(0, list.length - 5)));
         const slice = list.slice(start, start + 5).map((item, idx) => ({
           rank: Number(item.rank || start + idx + 1),
           name: item.fullName || item.name || "O'quvchi",
-          crystals: Number(item.crystals ?? item.points ?? item.coins ?? 0),
-          isMe: Boolean(item.isCurrentUser || item.isMe || start + idx === myIdx),
+          crystals: Number(item.totalCrystals ?? item.crystals ?? item.points ?? item.coins ?? 0),
+          isMe: Boolean(item.isCurrentUser || item.isMe),
         }));
         setRankingRows(slice);
 
         const me = slice.find((r) => r.isMe);
         const tenth = list[9] || list[list.length - 1];
         if (me && tenth && me.rank > 10) {
-          const target = Math.max(1, Number(tenth.crystals ?? tenth.points ?? 400));
+          const target = Math.max(1, Number(tenth.totalCrystals ?? tenth.crystals ?? tenth.points ?? 1));
           const gap = Math.max(0, target - me.crystals + 1);
           setTop10Remaining(gap);
-          setTop10ProgressPct(Math.max(18, Math.min(96, Math.round((me.crystals / target) * 100))));
-        } else {
+          setTop10ProgressPct(Math.max(0, Math.min(96, Math.round((me.crystals / target) * 100))));
+        } else if (me) {
           setTop10Remaining(0);
           setTop10ProgressPct(100);
+        } else {
+          setTop10Remaining(0);
+          setTop10ProgressPct(0);
         }
       })
       .catch(() => {
         if (!active) return;
-        setRankingRows(
-          FALLBACK_WINDOW.map((row) => (row.isMe ? { ...row, name: myName } : row))
-        );
+        setRankingRows([]);
+        setRankingError(true);
+        setTop10Remaining(0);
+        setTop10ProgressPct(0);
       });
     return () => {
       active = false;
     };
-  }, [user?.name]);
+  }, []);
 
   const handleRankingClick = () => {
     if (onViewRanking) {
@@ -186,52 +187,63 @@ export default function ExerciseResultRankingModal({
           </button>
         </div>
 
-        <div className="space-y-1.5">
-          {rankingRows.map((row) => (
-            <div
-              key={`${row.rank}-${row.name}`}
-              className={`flex items-center justify-between gap-3 px-3 py-2 rounded-xl border text-xs sm:text-sm ${
-                row.isMe
-                  ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] font-extrabold'
-                  : 'border-transparent bg-transparent'
-              }`}
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-6 text-center font-extrabold tabular-nums text-[var(--st-text-muted)]">
-                  #{row.rank}
-                </span>
-                <span className="truncate">{row.name}</span>
-                {row.isMe && (
-                  <span className="px-2 py-0.5 rounded-md bg-[var(--st-blue)] text-white text-[10px] font-extrabold tracking-wide shrink-0">
-                    SIZ
+        {rankingRows.length === 0 ? (
+          <div className="py-3 text-center text-xs text-[var(--st-text-muted)]">
+            {rankingError
+              ? "Reytingni yuklab bo'lmadi."
+              : "Reyting ma'lumotlari hozircha mavjud emas."}
+          </div>
+        ) : (
+          <>
+            <div className="space-y-1.5">
+              {rankingRows.map((row) => (
+                <div
+                  key={`${row.rank}-${row.name}`}
+                  className={`flex items-center justify-between gap-3 px-3 py-2 rounded-xl border text-xs sm:text-sm ${
+                    row.isMe
+                      ? 'border-[var(--st-blue)] bg-[var(--st-blue-soft)] font-extrabold'
+                      : 'border-transparent bg-transparent'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-6 text-center font-extrabold tabular-nums text-[var(--st-text-muted)]">
+                      #{row.rank}
+                    </span>
+                    <span className="truncate">{row.name}</span>
+                    {row.isMe && (
+                      <span className="px-2 py-0.5 rounded-md bg-[var(--st-blue)] text-white text-[10px] font-extrabold tracking-wide shrink-0">
+                        SIZ
+                      </span>
+                    )}
+                  </div>
+                  <span className="inline-flex items-center gap-1 font-bold tabular-nums shrink-0">
+                    <Gem size={13} className="text-sky-500" />
+                    <span>{row.crystals}</span>
                   </span>
-                )}
-              </div>
-              <span className="inline-flex items-center gap-1 font-bold tabular-nums shrink-0">
-                <Gem size={13} className="text-sky-500" />
-                <span>{row.crystals}</span>
-              </span>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
 
-        {/* Top-10 Progress Bar */}
-        <div className="pt-2 border-t border-[var(--st-border)] space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-bold">
-            <span className="text-[var(--st-text-muted)]">
-              {top10Remaining > 0
-                ? `Top 10 ga kirish uchun yana ${top10Remaining} kristall`
-                : 'Siz Top 10 peshqadamlar safidasiz!'}
-            </span>
-            <span className="tabular-nums text-[var(--st-blue)]">{top10ProgressPct}%</span>
-          </div>
-          <div className="h-2 rounded-full overflow-hidden bg-slate-200/70 dark:bg-white/10">
-            <div
-              className="h-full rounded-full bg-[var(--st-blue)] transition-all duration-500"
-              style={{ width: `${top10ProgressPct}%` }}
-            />
-          </div>
-        </div>
+            {rankingRows.some((r) => r.isMe) && (
+              <div className="pt-2 border-t border-[var(--st-border)] space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="text-[var(--st-text-muted)]">
+                    {top10Remaining > 0
+                      ? `Top 10 ga kirish uchun yana ${top10Remaining} kristall`
+                      : 'Siz Top 10 peshqadamlar safidasiz!'}
+                  </span>
+                  <span className="tabular-nums text-[var(--st-blue)]">{top10ProgressPct}%</span>
+                </div>
+                <div className="h-2 rounded-full overflow-hidden bg-slate-500/20">
+                  <div
+                    className="h-full rounded-full bg-[var(--st-blue)] transition-[width] duration-500"
+                    style={{ width: `${top10ProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Bottom Tactile CTAs */}

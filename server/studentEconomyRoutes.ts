@@ -367,6 +367,10 @@ export function registerStudentEconomyRoutes(app: Express, deps: StudentPortalRo
         ok: true,
         serverTimeIso: nowIso,
         tashkentDate: getTashkentTimeMeta().tashkentDateIso,
+        student: {
+          isVerifiedStudent: Boolean(core.user?.is_verified_student),
+          verifiedBadgeReason: strVal(core.user?.verified_badge_reason || ''),
+        },
         wallet: {
           coins: numVal(core.user?.total_coins, 0),
           crystals: numVal(core.user?.total_crystals, 0),

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Check,
@@ -6,12 +6,12 @@ import {
   Play,
   Award,
   AlertTriangle,
-  Star,
   BookOpen,
   Sparkles,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_LEARNING_PATH } from './studentLearningUtils';
 import StudentExercisePlayer from './StudentExercisePlayer';
 import StudentVocabTrainer from './StudentVocabTrainer';
 import { useTheme } from '../../shared/hooks/useTheme';
@@ -58,69 +58,88 @@ export default function StudentLearningPathScreen() {
       ? 'vocab'
       : 'path';
   const [activeTab, setActiveTab] = useState(initialTab);
-  const [pathData, setPathData] = useState(DEMO_LEARNING_PATH);
+  const [pathData, setPathData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [activeNode, setActiveNode] = useState(null);
 
-  useEffect(() => {
-    let active = true;
-    studentApi
-      .getLearningPath()
-      .then((res) => {
-        if (!active) return;
-        if (Array.isArray(res?.units) && res.units.length) {
-          // Normalize flat server units (`{ unitNumber, unitTitle, unitKey, progressPct, status }`)
-          // into the grouped `unit.nodes` shape expected by the roadmap renderer.
-          const normalizedUnits = res.units.map((u, idx) => {
-            if (Array.isArray(u.nodes) && u.nodes.length > 0) return u;
-            const unitNum = Number(u.unitNumber ?? idx + 1);
-            const uKey = String(u.unitKey || `${res.bookId || 'unit'}:${unitNum}`);
-            const pct = Math.max(0, Math.min(100, Number(u.progressPct ?? 0)));
-            const status = u.status || (pct >= 100 ? 'completed' : idx === 0 ? 'current' : 'locked');
-            return {
+  const loadPath = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const res = await studentApi.getLearningPath();
+      const rawUnits = Array.isArray(res?.units) ? res.units : [];
+      const normalizedUnits = rawUnits.map((u, idx) => {
+        if (Array.isArray(u.nodes) && u.nodes.length > 0) return u;
+        const unitNum = Number(u.unitNumber ?? idx + 1);
+        const uKey = String(u.unitKey || `${res?.bookId || 'unit'}:${unitNum}`);
+        const pct = Math.max(0, Math.min(100, Number(u.progressPct ?? 0)));
+        const status = u.status || (pct >= 100 ? 'completed' : idx === 0 ? 'current' : 'locked');
+        return {
+          id: uKey,
+          unitNumber: unitNum,
+          title: u.unitTitle || u.title || `Unit ${unitNum}`,
+          subtitle: u.subtitle || res?.bookTitle || '',
+          progressPct: pct,
+          nodes: [
+            {
               id: uKey,
+              unitKey: uKey,
               title: u.unitTitle || u.title || `Unit ${unitNum}`,
-              subtitle: u.subtitle || res.bookTitle || '',
-              nodes: [
-                {
-                  id: uKey,
-                  unitKey: uKey,
-                  title: u.unitTitle || u.title || `Unit ${unitNum}`,
-                  type: 'lesson',
-                  status,
-                  progressPct: pct,
-                  xpReward: Number(u.xpReward || 25),
-                },
-              ],
-            };
-          });
-          setPathData({
-            ...res,
-            level: res.level || res.groupLevel || res.bookTitle || '',
-            overallProgressPct: Number(
-              res.overallProgressPct ??
-                Math.round(
-                  res.units.reduce((s, u) => s + Number(u.progressPct || 0), 0) /
-                    Math.max(1, res.units.length)
-                )
-            ),
-            redListWarning: res.redListWarning || (res.redListStatus?.inRedList ? res.redListStatus : null),
-            units: normalizedUnits,
-          });
-        }
-      })
-      .catch(() => {
-        // Use fallback path on transient network failure
+              subtitle: u.subtitle || `${pct}% bajarildi`,
+              kind: u.kind || 'lesson',
+              status,
+              progressPct: pct,
+            },
+          ],
+        };
       });
-    return () => {
-      active = false;
-    };
+
+      const redRaw = res?.redListWarning || res?.redListStatus;
+      const redListWarning =
+        redRaw && (redRaw.active || redRaw.isRedList || redRaw.inRedList)
+          ? {
+              active: true,
+              title: redRaw.title || "Majburiy qo'shimcha dars",
+              message: redRaw.message || redRaw.reason || "Muddati o'tgan vazifani yakunlang.",
+              deadlineLabel: redRaw.deadlineLabel || '',
+              unitKey: redRaw.unitKey || '',
+            }
+          : null;
+
+      setPathData({
+        bookId: res?.bookId || '',
+        bookTitle: res?.bookTitle || '',
+        level: res?.level || res?.groupLevel || '',
+        overallProgressPct: Number(
+          res?.overallProgressPct ??
+            (normalizedUnits.length
+              ? Math.round(
+                  normalizedUnits.reduce((s, u) => s + Number(u.progressPct || 0), 0) /
+                    normalizedUnits.length
+                )
+              : 0)
+        ),
+        redListWarning,
+        units: normalizedUnits,
+      });
+    } catch (err) {
+      setPathData(null);
+      setLoadError(err?.message || "Darslar yo'lini yuklab bo'lmadi.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadPath();
+  }, [loadPath]);
 
   // Auto-start unit when navigated via ?start=unitKey
   useEffect(() => {
     const startKey = searchParams.get('start');
-    if (!startKey || activeNode) return;
-    const allNodes = (pathData.units || []).flatMap((u) => u.nodes || []);
+    if (!startKey || activeNode || !pathData?.units?.length) return;
+    const allNodes = pathData.units.flatMap((u) => u.nodes || []);
     const found = allNodes.find((n) => n.unitKey === startKey && n.status !== 'locked');
     if (found) {
       setActiveNode(found);
@@ -130,30 +149,8 @@ export default function StudentLearningPathScreen() {
     }
   }, [searchParams, pathData, activeNode, setSearchParams]);
 
-  const handleUnitCompleted = (completedUnitKey) => {
-    setPathData((prev) => {
-      let unlockNext = false;
-      const units = (prev.units || []).map((unit) => {
-        const nodes = (unit.nodes || []).map((node) => {
-          if (node.unitKey === completedUnitKey) {
-            unlockNext = true;
-            return { ...node, status: 'completed', progressPct: 100, stars: 3 };
-          }
-          if (unlockNext && node.status === 'locked') {
-            unlockNext = false;
-            return { ...node, status: 'current', progressPct: 0 };
-          }
-          return node;
-        });
-        const doneCount = nodes.filter((n) => n.status === 'completed').length;
-        return {
-          ...unit,
-          nodes,
-          progressPct: nodes.length ? Math.round((doneCount / nodes.length) * 100) : 0,
-        };
-      });
-      return { ...prev, units };
-    });
+  const handleUnitCompleted = () => {
+    loadPath();
   };
 
   const cardBg = isDark ? 'bg-[#0E1525] border-white/[0.08]' : 'bg-white border-slate-200';
@@ -178,10 +175,12 @@ export default function StudentLearningPathScreen() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">
-            {activeTab === 'path' ? 'Darslar yo‘li' : 'So‘z yodlash (SRS)'}
+            {activeTab === 'path' ? "Darslar yo'li" : "So'z yodlash (SRS)"}
           </h1>
           <p className={`text-sm mt-0.5 ${muted}`}>
-            {pathData.bookTitle} · {pathData.level} · Umumiy progress: {pathData.overallProgressPct}%
+            {pathData?.bookTitle
+              ? `${pathData.bookTitle}${pathData.level ? ` · ${pathData.level}` : ''} · Umumiy progress: ${pathData.overallProgressPct}%`
+              : "Guruh darsligi bo'yicha unitlar va lug'at mashqlari"}
           </p>
         </div>
 
@@ -189,7 +188,7 @@ export default function StudentLearningPathScreen() {
           <button
             type="button"
             onClick={() => setActiveTab('path')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'path' ? 'bg-blue-600 text-white' : muted
             }`}
           >
@@ -199,7 +198,7 @@ export default function StudentLearningPathScreen() {
           <button
             type="button"
             onClick={() => setActiveTab('vocab')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
               activeTab === 'vocab' ? 'bg-blue-600 text-white' : muted
             }`}
           >
@@ -211,6 +210,31 @@ export default function StudentLearningPathScreen() {
 
       {activeTab === 'vocab' ? (
         <StudentVocabTrainer />
+      ) : loading ? (
+        <div className={`rounded-2xl border p-10 text-center text-sm ${cardBg} ${muted}`}>
+          <Loader2 size={18} className="animate-spin inline mr-2" />
+          Darslar yo&apos;li yuklanmoqda...
+        </div>
+      ) : loadError || !pathData?.units?.length ? (
+        <div className={`rounded-2xl border p-10 text-center space-y-3 ${cardBg}`}>
+          <BookOpen size={26} className={`mx-auto ${loadError ? 'text-rose-500' : muted}`} />
+          <div className="text-sm font-semibold">
+            {loadError || "Hozircha darslar yo'li biriktirilmagan"}
+          </div>
+          <p className={`text-xs max-w-md mx-auto ${muted}`}>
+            {loadError
+              ? "Server bilan aloqani tekshirib qayta yuklab ko'ring."
+              : "Ustozingiz guruhingizga darslik biriktirganda barcha unitlar shu yerda ochiladi."}
+          </p>
+          <button
+            type="button"
+            onClick={loadPath}
+            className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw size={14} />
+            <span>Yangilash</span>
+          </button>
+        </div>
       ) : (
         <div className="space-y-6">
           {/* Mandatory Extra Lesson Alert */}
@@ -225,30 +249,35 @@ export default function StudentLearningPathScreen() {
                 <div>
                   <div className="text-sm font-semibold">{pathData.redListWarning.title}</div>
                   <p className={`text-xs mt-0.5 ${muted}`}>
-                    {pathData.redListWarning.message} · Muddat: {pathData.redListWarning.deadlineLabel}
+                    {pathData.redListWarning.message}
+                    {pathData.redListWarning.deadlineLabel
+                      ? ` · Muddat: ${pathData.redListWarning.deadlineLabel}`
+                      : ''}
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setActiveNode({
-                    unitKey: pathData.redListWarning.unitKey || 'extra-past-simple-drill',
-                    title: pathData.redListWarning.title,
-                    kind: 'extra_mandatory',
-                  })
-                }
-                className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0"
-              >
-                Boshlash
-              </button>
+              {pathData.redListWarning.unitKey && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveNode({
+                      unitKey: pathData.redListWarning.unitKey,
+                      title: pathData.redListWarning.title,
+                      kind: 'extra_mandatory',
+                    })
+                  }
+                  className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                >
+                  Boshlash
+                </button>
+              )}
             </div>
           )}
 
           {/* Zigzag Vertical Units Path */}
           <div className="space-y-6">
-            {(pathData.units || []).map((unit) => (
-              <section key={unit.unitNumber} className={`rounded-2xl border p-4 sm:p-6 space-y-5 ${cardBg}`}>
+            {pathData.units.map((unit) => (
+              <section key={unit.id || unit.unitNumber} className={`rounded-2xl border p-4 sm:p-6 space-y-5 ${cardBg}`}>
                 <div className="flex items-center justify-between gap-3 pb-3 border-b border-current/10">
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wide text-blue-500">
@@ -258,7 +287,7 @@ export default function StudentLearningPathScreen() {
                   </div>
                   <div className="text-right shrink-0">
                     <div className="text-xs font-semibold tabular-nums">{unit.progressPct}%</div>
-                    <div className="w-24 h-1.5 rounded-full overflow-hidden bg-slate-200 dark:bg-white/10 mt-1">
+                    <div className={`w-24 h-1.5 rounded-full overflow-hidden mt-1 ${isDark ? 'bg-white/10' : 'bg-slate-200'}`}>
                       <div
                         className="h-full bg-emerald-500"
                         style={{ width: `${unit.progressPct}%` }}
@@ -299,7 +328,7 @@ export default function StudentLearningPathScreen() {
                       >
                         <div className="flex items-center gap-3.5 min-w-0">
                           <div className="relative w-[60px] h-[60px] flex items-center justify-center shrink-0">
-                            {isCurrent && <NodeRing pct={node.progressPct || 15} isDark={isDark} />}
+                            {isCurrent && <NodeRing pct={node.progressPct || 0} isDark={isDark} />}
                             <div
                               className={`w-11 h-11 rounded-full flex items-center justify-center ${
                                 isCompleted
@@ -334,18 +363,7 @@ export default function StudentLearningPathScreen() {
                                 </span>
                               )}
                             </div>
-                            <div className={`text-xs mt-0.5 ${muted}`}>{node.subtitle}</div>
-                            {isCompleted && (
-                              <div className="flex items-center gap-0.5 mt-1 text-amber-500">
-                                {[0, 1, 2].map((s) => (
-                                  <Star
-                                    key={s}
-                                    size={12}
-                                    fill={s < (node.stars || 3) ? 'currentColor' : 'none'}
-                                  />
-                                ))}
-                              </div>
-                            )}
+                            {node.subtitle && <div className={`text-xs mt-0.5 ${muted}`}>{node.subtitle}</div>}
                           </div>
                         </div>
 
@@ -358,7 +376,7 @@ export default function StudentLearningPathScreen() {
                             }
                             setActiveNode(node);
                           }}
-                          className={`h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 ${
+                          className={`h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer ${
                             isLocked
                               ? isDark
                                 ? 'bg-white/[0.05] text-slate-400'

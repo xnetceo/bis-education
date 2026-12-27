@@ -18,10 +18,12 @@ import {
   Swords,
   Settings,
   Award,
+  Compass,
 } from 'lucide-react';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { resolveApiUrl } from '../../shared/utils/apiBase';
 import { socketService } from '../../services/socket';
 import { FloatingDock } from './components/StudentPrimitives';
 import '../../styles/student-app.css';
@@ -95,6 +97,43 @@ export default function StudentLayout() {
   const location = useLocation();
 
   const [refreshTick, setRefreshTick] = React.useState(0);
+  // Fail-safe client-poaching protection: hide /explore until backend confirms student is NOT bound to any center
+  const [workspaceState, setWorkspaceState] = React.useState({
+    loaded: false,
+    isBoundToCenter: true,
+    showExplore: false,
+    activeCenterName: '',
+  });
+
+  React.useEffect(() => {
+    let active = true;
+    const token =
+      typeof window !== 'undefined' ? localStorage.getItem('bis_access_token') || '' : '';
+    if (!token) return undefined;
+
+    fetch(resolveApiUrl('/api/student/workspace'), {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (!active || !res.ok || !data || data.ok === false) return;
+        const bound = Boolean(data.isBoundToCenter);
+        setWorkspaceState({
+          loaded: true,
+          isBoundToCenter: bound,
+          // Strictly hide /explore whenever bound to any active center group
+          showExplore: !bound && data.showExplore === true,
+          activeCenterName: String(data.activeCenter?.name || ''),
+        });
+      })
+      .catch(() => {
+        // Fail-safe: keep showExplore = false on network/API error
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [refreshTick]);
 
   React.useEffect(() => {
     socketService.connect().catch(() => {});
@@ -217,6 +256,23 @@ export default function StudentLayout() {
               })}
             </div>
           ))}
+
+          {workspaceState.loaded && !workspaceState.isBoundToCenter && workspaceState.showExplore && (
+            <div className="space-y-1 pt-2 border-t" style={{ borderColor: isDark ? 'rgba(255,255,255,0.08)' : '#e2e8f0' }}>
+              <NavLink
+                to="/explore"
+                data-testid="student-explore-link"
+                className={`flex items-center gap-3 px-3 h-10 rounded-xl text-[13.5px] font-medium transition-colors ${
+                  isDark
+                    ? 'text-slate-300 hover:bg-white/[0.04] hover:text-white'
+                    : 'text-slate-700 hover:bg-slate-100/80 hover:text-slate-900'
+                }`}
+              >
+                <Compass size={17} strokeWidth={1.65} className="shrink-0" />
+                <span className="truncate">Markazlarni ko&apos;rish</span>
+              </NavLink>
+            </div>
+          )}
         </nav>
 
         {/* Sidebar Footer: Profile link + Logout ONLY (NO theme toggle) */}
@@ -271,7 +327,7 @@ export default function StudentLayout() {
               <BlueLogo size={26} textSize={18} tone={isDark ? 'light' : 'dark'} />
             </Link>
             <div className="hidden lg:flex items-center gap-2 text-xs font-medium min-w-0">
-              <span className={muted}>Blue Learning</span>
+              <span className={muted}>{workspaceState.activeCenterName || 'Blue Learning'}</span>
               <span className={isDark ? 'text-slate-600' : 'text-slate-300'}>/</span>
               <span className="font-semibold truncate">{pageTitle}</span>
             </div>
@@ -339,12 +395,12 @@ export default function StudentLayout() {
               : 'max-w-5xl px-4 lg:px-8 py-6 lg:py-8 pb-20 lg:pb-10'
           }`}
         >
-          <Outlet context={{ refreshTick }} />
+          <Outlet context={{ refreshTick, workspace: workspaceState }} />
         </main>
       </div>
 
       {/* Mobile Floating Capsule Dock (390px) */}
-      <FloatingDock isDark={isDark} />
+      <FloatingDock />
     </div>
   );
 }

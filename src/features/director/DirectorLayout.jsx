@@ -11,6 +11,7 @@ import {
   Moon,
   PieChart,
   Receipt,
+  ShieldCheck,
   Smartphone,
   Sun,
   UserCircle2,
@@ -46,6 +47,7 @@ const DIRECTOR_NAV_GROUPS = [
   {
     section: 'PLATFORMA',
     items: [
+      { to: '/director/ops', label: 'Boshqaruv & AI', icon: ShieldCheck },
       { to: '/director/center', label: 'Markaz & Testlar', icon: Building2 },
       { to: '/director/cabinet', label: 'Kabinet', icon: UserCircle2 },
     ],

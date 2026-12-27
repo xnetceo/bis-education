@@ -1402,6 +1402,30 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
       `ALTER TABLE public.centers ADD COLUMN IF NOT EXISTS use_platform_catalog BOOLEAN NOT NULL DEFAULT TRUE`,
       `ALTER TABLE public.library_books ADD COLUMN IF NOT EXISTS center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL`,
       `ALTER TABLE public.library_materials ADD COLUMN IF NOT EXISTS center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL`,
+      `ALTER TABLE public.users
+        ADD COLUMN IF NOT EXISTS is_verified_student BOOLEAN NOT NULL DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS verified_badge_reason TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
+      `CREATE TABLE IF NOT EXISTS public.student_badge_requests (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        center_id UUID REFERENCES public.centers(center_id) ON DELETE SET NULL,
+        student_id UUID NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+        group_id UUID REFERENCES public.groups(group_id) ON DELETE SET NULL,
+        requested_by_user_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        requested_by_name VARCHAR(160) NOT NULL DEFAULT '',
+        reason_uz TEXT NOT NULL,
+        attendance_pct NUMERIC(5,2),
+        avg_score_pct NUMERIC(5,2),
+        debt_som BIGINT NOT NULL DEFAULT 0,
+        marked_lessons INTEGER NOT NULL DEFAULT 0,
+        meets_criteria BOOLEAN NOT NULL DEFAULT FALSE,
+        status VARCHAR(24) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected','revoked')),
+        reviewed_by_user_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        reviewed_by_name VARCHAR(160) NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        reviewed_at TIMESTAMPTZ
+      )`,
       `CREATE TABLE IF NOT EXISTS public.placement_tests (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         center_id UUID NOT NULL REFERENCES public.centers(center_id) ON DELETE CASCADE,
@@ -1528,6 +1552,200 @@ export function ensureAuxiliaryTablesOnce(): Promise<boolean> {
         updated_by UUID
       )`,
       `INSERT INTO public.platform_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+      // Phase 3: Isolated workspaces, O'RQ-547 deletion, freeze/tanaffus, month-locks & discount limits
+      `ALTER TYPE public.student_group_status ADD VALUE IF NOT EXISTS 'frozen'`,
+      `ALTER TABLE public.users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`,
+      `DO $$
+      DECLARE v_len INT;
+      BEGIN
+        SELECT character_maximum_length INTO v_len FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'phone';
+        IF v_len IS NOT NULL AND v_len < 64 THEN
+          DROP VIEW IF EXISTS public.v_attendance_archive_history;
+          DROP VIEW IF EXISTS public.v_payments_archive_history;
+          ALTER TABLE public.users ALTER COLUMN phone TYPE VARCHAR(64);
+          CREATE VIEW public.v_attendance_archive_history AS
+            SELECT r.record_id, s.lesson_date, g.group_code, u.user_id AS student_id,
+              u.full_name AS student_name, u.phone AS student_phone, (r.attendance)::text AS attendance_status,
+              r.late_minutes, r.attendance_reason, r.check_in_at, r.check_out_at, r.activity_grade_1_5, r.marked_at
+            FROM lesson_student_records r JOIN users u ON u.user_id = r.student_id
+              LEFT JOIN groups g ON g.group_id = r.group_id LEFT JOIN group_lesson_schedule s ON s.schedule_id = r.schedule_id;
+          CREATE VIEW public.v_payments_archive_history AS
+            SELECT p.payment_id, p.receipt_no, p.billing_month, g.group_code, u.user_id AS student_id,
+              u.full_name AS student_name, u.phone AS student_phone, p.expected_amount_som, p.discount_pct,
+              p.paid_amount_som, p.payment_method, p.payment_status, p.receipt_note, p.paid_at
+            FROM student_tuition_payments p JOIN users u ON u.user_id = p.student_id
+              LEFT JOIN groups g ON g.group_id = p.group_id;
+        END IF;
+      END $$`,
+      `ALTER TABLE public.centers ADD COLUMN IF NOT EXISTS invite_code TEXT`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_centers_invite_code ON public.centers (invite_code) WHERE invite_code IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS public.student_center_memberships (
+        membership_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_id UUID NOT NULL REFERENCES public.users(user_id) ON DELETE CASCADE,
+        center_id UUID NOT NULL REFERENCES public.centers(center_id) ON DELETE CASCADE,
+        status VARCHAR(24) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'left', 'suspended')),
+        joined_via_code TEXT,
+        is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+        joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (student_id, center_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_scm_student ON public.student_center_memberships (student_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_scm_center ON public.student_center_memberships (center_id, status)`,
+      `CREATE TABLE IF NOT EXISTS public.security_audit_logs (
+        audit_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        actor_user_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        actor_ip TEXT,
+        app_mode VARCHAR(30),
+        action_type VARCHAR(80) NOT NULL,
+        entity_type VARCHAR(60),
+        entity_id TEXT,
+        summary_text TEXT,
+        payload_json JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_security_audit_created_at ON public.security_audit_logs (created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS public.account_deletion_requests (
+        request_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        user_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        user_role VARCHAR(32) NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'completed' CHECK (status IN ('pending', 'completed', 'cancelled')),
+        auth_method VARCHAR(32) NOT NULL DEFAULT 'password',
+        sessions_revoked_count INTEGER NOT NULL DEFAULT 0,
+        scrubbed_fields_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+        requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        completed_at TIMESTAMPTZ
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_adr_user_id ON public.account_deletion_requests (user_id, requested_at DESC)`,
+      `ALTER TABLE public.group_enrollments ADD COLUMN IF NOT EXISTS paused_from DATE`,
+      `ALTER TABLE public.group_enrollments ADD COLUMN IF NOT EXISTS paused_until DATE`,
+      `ALTER TABLE public.group_enrollments ADD COLUMN IF NOT EXISTS pause_reason TEXT`,
+      `CREATE TABLE IF NOT EXISTS public.accounting_month_locks (
+        billing_month TEXT PRIMARY KEY CHECK (billing_month ~ '^\\d{4}-\\d{2}$'),
+        is_locked BOOLEAN NOT NULL DEFAULT FALSE,
+        locked_by_user_id UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        locked_reason TEXT NOT NULL DEFAULT '',
+        locked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE TABLE IF NOT EXISTS public.role_discount_limits (
+        role TEXT PRIMARY KEY,
+        max_discount_pct NUMERIC(5,2) NOT NULL CHECK (max_discount_pct >= 0 AND max_discount_pct <= 100),
+        updated_by UUID REFERENCES public.users(user_id) ON DELETE SET NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `INSERT INTO public.role_discount_limits (role, max_discount_pct) VALUES ('reception', 10), ('director', 50), ('admin', 100), ('super_admin', 100), ('owner', 100) ON CONFLICT (role) DO NOTHING`,
+      // Phase 5: Adaptive placement, holidays, makeup tokens, substitutions, feedback, offline attendance sync
+      `CREATE TABLE IF NOT EXISTS public.placement_audio_reviews (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_or_lead_name TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        center_id UUID,
+        target_level VARCHAR(60) NOT NULL DEFAULT 'A1_beginner',
+        preferred_group_id UUID,
+        skill_breakdown_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+        composite_score_pct NUMERIC(5,2),
+        audio_url TEXT NOT NULL DEFAULT '',
+        status VARCHAR(32) NOT NULL DEFAULT 'pending',
+        decided_level VARCHAR(60),
+        decided_by_user_id UUID,
+        decided_at TIMESTAMPTZ,
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_par_status_created ON public.placement_audio_reviews (status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_par_center_status ON public.placement_audio_reviews (center_id, status)`,
+      `CREATE TABLE IF NOT EXISTS public.placement_waitlist (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        student_or_lead_name TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        center_id UUID,
+        target_level VARCHAR(60) NOT NULL DEFAULT 'A1_beginner',
+        preferred_group_id UUID,
+        entry_type VARCHAR(32) NOT NULL DEFAULT 'waitlist',
+        status VARCHAR(32) NOT NULL DEFAULT 'waiting',
+        hold_expires_at TIMESTAMPTZ,
+        notes TEXT NOT NULL DEFAULT '',
+        updated_by_user_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_pwl_status_created ON public.placement_waitlist (status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_pwl_center_level_status ON public.placement_waitlist (center_id, target_level, status)`,
+      `CREATE TABLE IF NOT EXISTS public.center_holidays (
+        holiday_date DATE PRIMARY KEY,
+        holiday_title VARCHAR(120) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `ALTER TABLE public.center_holidays ADD COLUMN IF NOT EXISTS center_id UUID`,
+      `ALTER TABLE public.center_holidays ADD COLUMN IF NOT EXISTS holiday_type VARCHAR(40) NOT NULL DEFAULT 'public'`,
+      `ALTER TABLE public.center_holidays ADD COLUMN IF NOT EXISTS is_recurring_yearly BOOLEAN NOT NULL DEFAULT FALSE`,
+      `ALTER TABLE public.center_holidays ADD COLUMN IF NOT EXISTS created_by_user_id UUID`,
+      `ALTER TABLE public.center_holidays ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''`,
+      `CREATE TABLE IF NOT EXISTS public.makeup_tokens (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        center_id UUID,
+        student_id UUID NOT NULL,
+        origin_group_id UUID,
+        origin_lesson_date DATE,
+        reason TEXT NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'available',
+        expires_at DATE,
+        redeemed_group_id UUID,
+        redeemed_lesson_date DATE,
+        redeemed_at TIMESTAMPTZ,
+        redeemed_by_user_id UUID,
+        issued_by_user_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_makeup_student_status ON public.makeup_tokens (student_id, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_makeup_status_expires ON public.makeup_tokens (status, expires_at)`,
+      `CREATE TABLE IF NOT EXISTS public.teacher_substitutions (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        center_id UUID,
+        group_id UUID NOT NULL,
+        original_teacher_id UUID NOT NULL,
+        substitute_teacher_id UUID NOT NULL,
+        lesson_date DATE NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'scheduled',
+        created_by_user_id UUID,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_tsub_group_date ON public.teacher_substitutions (group_id, lesson_date DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_tsub_sub_teacher_date ON public.teacher_substitutions (substitute_teacher_id, lesson_date)`,
+      `CREATE TABLE IF NOT EXISTS public.anonymous_feedback (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        center_id UUID,
+        is_anonymous BOOLEAN NOT NULL DEFAULT TRUE,
+        user_id UUID,
+        author_role VARCHAR(40),
+        category VARCHAR(48) NOT NULL DEFAULT 'general',
+        rating SMALLINT CHECK (rating IS NULL OR (rating >= 1 AND rating <= 5)),
+        message TEXT NOT NULL,
+        status VARCHAR(24) NOT NULL DEFAULT 'new',
+        director_note TEXT NOT NULL DEFAULT '',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_anon_fb_status_created ON public.anonymous_feedback (status, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_anon_fb_category_created ON public.anonymous_feedback (category, created_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS public.attendance_sync_ops (
+        client_op_id VARCHAR(128) PRIMARY KEY,
+        group_id UUID NOT NULL,
+        student_id UUID NOT NULL,
+        lesson_date DATE NOT NULL,
+        attendance VARCHAR(32) NOT NULL,
+        schedule_id UUID,
+        record_id UUID,
+        synced_by_user_id UUID,
+        synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_att_sync_group_date ON public.attendance_sync_ops (group_id, lesson_date DESC)`,
     ];
     for (const stmt of statements) {
       try {

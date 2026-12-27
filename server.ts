@@ -65,9 +65,12 @@ import { registerAdminRoutes } from './server/adminRoutes.ts';
 import { registerDirectorRoutes } from './server/directorRoutes.ts';
 import { registerFinanceOpsRoutes } from './server/financeOpsRoutes.ts';
 import { registerParentPortalRoutes } from './server/parentPortalRoutes.ts';
+import { registerParentChatAndBadgesRoutes } from './server/parentChatAndBadgesRoutes.ts';
 import { registerMigrationAndTelephonyRoutes } from './server/migrationAndTelephonyRoutes.ts';
 import { registerTelegramSecurityRoutes } from './server/telegramSecurityBot.ts';
 import { registerCentersAndTestsRoutes } from './server/centersAndTestsRoutes.ts';
+import { registerPhase3ProtectionRoutes } from './server/phase3ProtectionRoutes.ts';
+import { registerPhase5OpsRoutes } from './server/phase5OpsRoutes.ts';
 import { checkAiLimitBeforeCall, runWithAiContext } from './server/aiGovernance.ts';
 import { registerSupportTeacherRoutes } from './server/supportTeacherRoutes.ts';
 import {
@@ -2207,9 +2210,12 @@ async function startServer() {
   registerDirectorRoutes(app, { verifyBearerWithGo });
   registerFinanceOpsRoutes(app, { verifyBearerWithGo });
   registerParentPortalRoutes(app, { verifyBearerWithGo });
+  registerParentChatAndBadgesRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });
   registerMigrationAndTelephonyRoutes(app, { verifyBearerWithGo });
   registerTelegramSecurityRoutes(app, { verifyBearerWithGo });
   registerCentersAndTestsRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });
+  registerPhase3ProtectionRoutes(app, { verifyBearerWithGo });
+  registerPhase5OpsRoutes(app, { verifyBearerWithGo });
 
   registerLeadsRoutes(app, { verifyBearerWithGo });
   registerStudentPortalRoutes(app, { verifyBearerWithGo: (authHeader?: string) => verifyBearerWithGo(String(authHeader || '')) });

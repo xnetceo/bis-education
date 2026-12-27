@@ -8,12 +8,85 @@ import {
   buildLocalWhiteboardLesson,
   evaluateReadingSubmission,
   sortChatsWithPins,
-  DEMO_UNIT_EXERCISES,
+  type ExerciseItem,
 } from './studentLearningUtils';
+
+const UNIT_EXERCISE_FIXTURES: ExerciseItem[] = [
+  {
+    id: 'ex-1',
+    type: 'picture_choice',
+    prompt: 'Eshiting va tanlang',
+    audioText: 'I drink coffee every morning.',
+    options: [
+      { id: 'coffee', label: 'Morning Coffee' },
+      { id: 'train', label: 'Take a Train' },
+    ],
+    correctAnswer: 'coffee',
+    explanationUz: 'Coffee',
+    topicTag: 'Present Simple Vocabulary',
+  },
+  {
+    id: 'ex-2',
+    type: 'sentence_build',
+    prompt: 'Gap tuzing',
+    tiles: ['studies', 'She', 'day', 'English', 'every'],
+    correctAnswer: ['She', 'studies', 'English', 'every', 'day'],
+    explanationUz: 'Gap tartibi',
+    topicTag: 'Present Simple',
+  },
+  {
+    id: 'ex-3',
+    type: 'sentence_correct',
+    prompt: 'Xatoni tuzating',
+    sentence: 'He go to school by bus every morning.',
+    correctAnswer: 'He goes to school by bus every morning.',
+    explanationUz: 'goes',
+    topicTag: 'Present Simple -s/-es',
+  },
+  {
+    id: 'ex-4',
+    type: 'fill_blank',
+    prompt: "Bo'sh joyni to'ldiring",
+    correctAnswer: ['Does'],
+    explanationUz: 'Does',
+    topicTag: 'Present Simple Questions',
+  },
+  {
+    id: 'ex-5',
+    type: 'multiple_choice',
+    prompt: 'Inkor gapni tanlang',
+    options: [
+      { id: 'a', label: "She don't like spicy food." },
+      { id: 'c', label: "She doesn't like spicy food." },
+    ],
+    correctAnswer: 'c',
+    explanationUz: "doesn't",
+    topicTag: 'Present Simple Negatives',
+  },
+  {
+    id: 'ex-6',
+    type: 'matching',
+    prompt: 'Juftlang',
+    pairs: [
+      { id: 'p1', left: 'wake up early', right: "erta uyg'onmoq" },
+      { id: 'p2', left: 'take notes', right: 'qayd yozib bormoq' },
+      { id: 'p3', left: 'miss the bus', right: 'avtobusdan qolib ketmoq' },
+      { id: 'p4', left: 'on time', right: "o'z vaqtida" },
+    ],
+    correctAnswer: {
+      p1: "erta uyg'onmoq",
+      p2: 'qayd yozib bormoq',
+      p3: 'avtobusdan qolib ketmoq',
+      p4: "o'z vaqtida",
+    },
+    explanationUz: 'Collocations',
+    topicTag: 'Daily Collocations',
+  },
+];
 
 describe('Student Learning App Pure Logic', () => {
   it('evaluates all 6 exercise types accurately', () => {
-    const list = DEMO_UNIT_EXERCISES.default.exercises;
+    const list = UNIT_EXERCISE_FIXTURES;
 
     // 1. picture_choice
     assert.equal(evaluateExerciseAnswer(list[0], 'coffee').isCorrect, true);
@@ -45,10 +118,10 @@ describe('Student Learning App Pure Logic', () => {
     // 6. matching
     assert.equal(
       evaluateExerciseAnswer(list[5], {
-        p1: 'erta uyg‘onmoq',
+        p1: "erta uyg'onmoq",
         p2: 'qayd yozib bormoq',
         p3: 'avtobusdan qolib ketmoq',
-        p4: 'o‘z vaqtida',
+        p4: "o'z vaqtida",
       }).isCorrect,
       true
     );

@@ -1,7 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Coins, ShoppingBag, Check, X, History } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Coins, ShoppingBag, Check, X, History, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_SHOP } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 
@@ -12,50 +11,55 @@ export default function StudentShopScreen() {
   const { toast } = useToast();
 
   const [shop, setShop] = useState({ coinBalance: 0, items: [], history: [] });
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [viewTab, setViewTab] = useState('catalog');
   const [category, setCategory] = useState('Barchasi');
   const [confirmItem, setConfirmItem] = useState(null);
   const [redeeming, setRedeeming] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    studentApi
-      .getShop()
-      .then((res) => {
-        if (!active || !res) return;
-        const coins =
-          typeof res?.wallet?.coins === 'number'
-            ? res.wallet.coins
-            : typeof res?.coinBalance === 'number'
-              ? res.coinBalance
-              : 0;
-        const items = Array.isArray(res?.items)
-          ? res.items.map((it) => ({
-              ...it,
-              stock: it.stockQty ?? it.stock ?? 0,
-              image: it.imageUrl || it.image || '',
-            }))
+  const loadShop = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const res = await studentApi.getShop();
+      const coins =
+        typeof res?.wallet?.coins === 'number'
+          ? res.wallet.coins
+          : typeof res?.coinBalance === 'number'
+            ? res.coinBalance
+            : 0;
+      const items = Array.isArray(res?.items)
+        ? res.items.map((it) => ({
+            ...it,
+            stock: Number(it.stockQty ?? it.stock ?? 0),
+            priceCoins: Number(it.priceCoins ?? 0),
+            image: it.imageUrl || it.image || '',
+          }))
+        : [];
+      const history = Array.isArray(res?.orders)
+        ? res.orders.map((o) => ({
+            id: o.id,
+            title: o.itemTitle || o.title || 'Buyurtma',
+            priceCoins: Number(o.priceCoins ?? o.coinsSpent ?? 0),
+            status: o.status || 'pending',
+            dateLabel: o.createdAt ? String(o.createdAt).slice(0, 10) : '',
+          }))
+        : Array.isArray(res?.history)
+          ? res.history
           : [];
-        const history = Array.isArray(res?.orders)
-          ? res.orders.map((o) => ({
-              id: o.id,
-              title: o.itemTitle || o.title || 'Buyurtma',
-              priceCoins: o.priceCoins ?? o.coinsSpent ?? 0,
-              status: o.status || 'pending',
-              dateLabel: o.createdAt ? String(o.createdAt).slice(0, 10) : '',
-            }))
-          : Array.isArray(res?.history)
-            ? res.history
-            : [];
-        setShop({ coinBalance: coins, items, history });
-      })
-      .catch(() => {
-        if (active) setShop({ coinBalance: 0, items: [], history: [] });
-      });
-    return () => {
-      active = false;
-    };
+      setShop({ coinBalance: coins, items, history });
+    } catch (err) {
+      setShop({ coinBalance: 0, items: [], history: [] });
+      setLoadError(err?.message || "Do'kon ma'lumotlarini yuklab bo'lmadi.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadShop();
+  }, [loadShop]);
 
   const filteredItems = useMemo(() => {
     if (category === 'Barchasi') return shop.items;
@@ -72,29 +76,10 @@ export default function StudentShopScreen() {
 
     setRedeeming(true);
     try {
-      const res = await studentApi.redeemShopItem(confirmItem.id, {});
-      const nextCoins =
-        typeof res?.remainingCoins === 'number'
-          ? res.remainingCoins
-          : Math.max(0, shop.coinBalance - confirmItem.priceCoins);
-      setShop((prev) => ({
-        coinBalance: nextCoins,
-        items: prev.items.map((it) =>
-          it.id === confirmItem.id ? { ...it, stock: Math.max(0, (it.stock || 1) - 1) } : it
-        ),
-        history: [
-          {
-            id: res?.order?.id || `ord-${Date.now()}`,
-            title: confirmItem.title,
-            priceCoins: confirmItem.priceCoins,
-            status: res?.order?.status || 'Buyurtma qabul qilindi',
-            dateLabel: 'Bugun',
-          },
-          ...prev.history,
-        ],
-      }));
+      await studentApi.redeemShopItem(confirmItem.id, {});
       toast.success(`"${confirmItem.title}" muvaffaqiyatli xarid qilindi!`, { force: true });
       setConfirmItem(null);
+      await loadShop();
     } catch (err) {
       toast.error(err?.message || "Xaridni amalga oshirib bo'lmadi.");
     } finally {
@@ -126,7 +111,7 @@ export default function StudentShopScreen() {
             <button
               type="button"
               onClick={() => setViewTab('catalog')}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                 viewTab === 'catalog' ? 'bg-blue-600 text-white' : muted
               }`}
             >
@@ -136,7 +121,7 @@ export default function StudentShopScreen() {
             <button
               type="button"
               onClick={() => setViewTab('history')}
-              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+              className={`h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
                 viewTab === 'history' ? 'bg-blue-600 text-white' : muted
               }`}
             >
@@ -147,7 +132,25 @@ export default function StudentShopScreen() {
         </div>
       </div>
 
-      {viewTab === 'catalog' ? (
+      {loading ? (
+        <div className={`rounded-2xl border p-10 text-center text-sm ${cardBg} ${muted}`}>
+          <Loader2 size={18} className="animate-spin inline mr-2" />
+          Do&apos;kon yuklanmoqda...
+        </div>
+      ) : loadError ? (
+        <div className={`rounded-2xl border p-8 text-center space-y-3 ${cardBg}`}>
+          <AlertCircle size={24} className="mx-auto text-rose-500" />
+          <div className="text-sm font-semibold">{loadError}</div>
+          <button
+            type="button"
+            onClick={loadShop}
+            className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw size={14} />
+            <span>Qayta yuklash</span>
+          </button>
+        </div>
+      ) : viewTab === 'catalog' ? (
         <>
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {CATEGORIES.map((cat) => (
@@ -155,7 +158,7 @@ export default function StudentShopScreen() {
                 key={cat}
                 type="button"
                 onClick={() => setCategory(cat)}
-                className={`h-9 px-3.5 rounded-lg border text-xs font-semibold shrink-0 transition-colors ${
+                className={`h-9 px-3.5 rounded-lg border text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
                   category === cat ? 'bg-blue-600 border-blue-600 text-white' : cardBg
                 }`}
               >
@@ -164,57 +167,73 @@ export default function StudentShopScreen() {
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredItems.map((item) => {
-              const canAfford = shop.coinBalance >= item.priceCoins && item.stock > 0;
-              return (
-                <article
-                  key={item.id}
-                  className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
-                >
-                  <div className="space-y-2.5">
-                    {item.image && (
-                      <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800/60">
-                        <img
-                          src={item.image}
-                          alt={item.title}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
+          {filteredItems.length === 0 ? (
+            <div className={`rounded-2xl border p-10 text-center space-y-2 ${cardBg}`}>
+              <ShoppingBag size={24} className={`mx-auto ${muted}`} />
+              <div className="text-sm font-semibold">
+                {shop.items.length === 0
+                  ? "Do'konda hozircha mahsulotlar mavjud emas"
+                  : `"${category}" toifasida mahsulot topilmadi`}
+              </div>
+              <p className={`text-xs ${muted}`}>
+                {shop.items.length === 0
+                  ? "Markaz ma'muriyati sovg'alarni qo'shganda bu yerda ko'rinadi."
+                  : 'Boshqa toifani tanlab ko\'ring.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredItems.map((item) => {
+                const canAfford = shop.coinBalance >= item.priceCoins && item.stock > 0;
+                return (
+                  <article
+                    key={item.id}
+                    className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
+                  >
+                    <div className="space-y-2.5">
+                      {item.image && (
+                        <div className={`aspect-[16/10] w-full rounded-xl overflow-hidden ${isDark ? 'bg-white/[0.06]' : 'bg-slate-100'}`}>
+                          <img
+                            src={item.image}
+                            alt={item.title}
+                            className="w-full h-full object-cover"
+                            loading="lazy"
+                          />
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-blue-500">{item.category}</span>
+                        <span className={`tabular-nums ${muted}`}>{item.stock} dona qoldi</span>
                       </div>
-                    )}
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-blue-500">{item.category}</span>
-                      <span className={`tabular-nums ${muted}`}>{item.stock} dona qoldi</span>
+                      <h2 className="text-base font-semibold leading-snug">{item.title}</h2>
+                      {item.description && <p className={`text-xs leading-relaxed ${muted}`}>{item.description}</p>}
                     </div>
-                    <h2 className="text-base font-semibold leading-snug">{item.title}</h2>
-                    <p className={`text-xs leading-relaxed ${muted}`}>{item.description}</p>
-                  </div>
 
-                  <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
-                    <div className="inline-flex items-center gap-1.5 text-sm font-bold tabular-nums text-amber-500">
-                      <Coins size={15} />
-                      <span>{item.priceCoins}</span>
+                    <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
+                      <div className="inline-flex items-center gap-1.5 text-sm font-bold tabular-nums text-amber-500">
+                        <Coins size={15} />
+                        <span>{item.priceCoins}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!canAfford}
+                        onClick={() => setConfirmItem(item)}
+                        className={`h-9 px-4 rounded-lg text-xs font-semibold transition-colors ${
+                          canAfford
+                            ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
+                            : isDark
+                              ? 'bg-white/[0.06] text-slate-400 cursor-not-allowed'
+                              : 'bg-slate-100 text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {item.stock <= 0 ? 'Tugagan' : canAfford ? 'Sotib olish' : 'Tanga yetarli emas'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={!canAfford}
-                      onClick={() => setConfirmItem(item)}
-                      className={`h-9 px-4 rounded-lg text-xs font-semibold transition-colors ${
-                        canAfford
-                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                          : isDark
-                            ? 'bg-white/[0.06] text-slate-400 cursor-not-allowed'
-                            : 'bg-slate-100 text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {item.stock <= 0 ? 'Tugagan' : canAfford ? 'Sotib olish' : 'Tanga yetarli emas'}
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
         </>
       ) : (
         <section className={`rounded-2xl border overflow-hidden ${cardBg}`}>
@@ -260,7 +279,7 @@ export default function StudentShopScreen() {
                 type="button"
                 onClick={() => setConfirmItem(null)}
                 aria-label="Yopish"
-                className={`w-8 h-8 rounded-lg flex items-center justify-center ${softBg}`}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer ${softBg}`}
               >
                 <X size={15} />
               </button>
@@ -269,7 +288,7 @@ export default function StudentShopScreen() {
               <button
                 type="button"
                 onClick={() => setConfirmItem(null)}
-                className={`h-10 px-4 rounded-lg border text-xs font-semibold ${softBg}`}
+                className={`h-10 px-4 rounded-lg border text-xs font-semibold cursor-pointer ${softBg}`}
               >
                 Bekor qilish
               </button>
@@ -277,7 +296,7 @@ export default function StudentShopScreen() {
                 type="button"
                 disabled={redeeming}
                 onClick={handleConfirmRedeem}
-                className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 <Check size={14} />
                 <span>{redeeming ? 'Rasmiylashtirilmoqda...' : 'Tasdiqlash'}</span>

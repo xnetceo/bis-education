@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, BookOpen, BookmarkPlus, Check, Coins, Volume2, X } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { evaluateReadingSubmission } from './studentLearningUtils';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useToast } from '../../shared/hooks/useToast';
 
@@ -20,6 +19,7 @@ export default function BookReadingLab({ reading, onBack }) {
   const [summaryText, setSummaryText] = useState('');
   const [answers, setAnswers] = useState({});
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [result, setResult] = useState(null);
   const [peekOpen, setPeekOpen] = useState(false);
 
@@ -30,7 +30,7 @@ export default function BookReadingLab({ reading, onBack }) {
     if (!clean || clean.length < 2) return;
     const translation =
       glossary[clean] ||
-      'Kontekst bo‘yicha tarjima — lug‘atingizga saqlab keyin takrorlashingiz mumkin.';
+      'Kontekst bo\'yicha tarjima — lug\'atingizga saqlab keyin takrorlashingiz mumkin.';
     setSelectedWord({ word: clean, translation });
   };
 
@@ -39,7 +39,7 @@ export default function BookReadingLab({ reading, onBack }) {
     if (!savedWords.includes(wordObj.word)) {
       setSavedWords((prev) => [...prev, wordObj.word]);
     }
-    toast.success(`"${wordObj.word}" lug‘atingizga saqlandi`);
+    toast.success(`"${wordObj.word}" lug'atingizga saqlandi`);
   };
 
   const speakWord = (word) => {
@@ -56,31 +56,21 @@ export default function BookReadingLab({ reading, onBack }) {
 
   const handleSubmit = async () => {
     setSubmitting(true);
+    setSubmitError('');
     try {
       const apiRes = await studentApi.submitReadingLab(reading.id, {
         summaryText,
         answers,
         savedWords,
       });
-      if (apiRes && typeof apiRes.scorePct === 'number') {
-        setResult(apiRes);
-      } else {
-        setResult(
-          evaluateReadingSubmission({
-            summaryText,
-            answers,
-            questions: reading.questions || [],
-          })
-        );
+      if (!apiRes || typeof apiRes.scorePct !== 'number') {
+        throw new Error("Reading natijasini saqlab bo'lmadi.");
       }
-    } catch {
-      setResult(
-        evaluateReadingSubmission({
-          summaryText,
-          answers,
-          questions: reading.questions || [],
-        })
-      );
+      setResult(apiRes);
+    } catch (err) {
+      const msg = err?.message || "Server bilan aloqa uzildi. Qayta urinib ko'ring.";
+      setSubmitError(msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -263,15 +253,22 @@ export default function BookReadingLab({ reading, onBack }) {
             <p className={`text-xs leading-relaxed ${muted}`}>{result.feedbackUz}</p>
           </div>
         ) : (
-          <div className="flex justify-end pt-2">
-            <button
-              type="button"
-              disabled={!allQuestionsAnswered || !summaryText.trim() || submitting}
-              onClick={handleSubmit}
-              className="h-10 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-semibold"
-            >
-              {submitting ? 'Tekshirilmoqda...' : 'Topshirish va ball olish'}
-            </button>
+          <div className="space-y-2.5 pt-2">
+            {submitError && (
+              <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+                {submitError}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={!allQuestionsAnswered || !summaryText.trim() || submitting}
+                onClick={handleSubmit}
+                className="h-10 px-5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-semibold cursor-pointer"
+              >
+                {submitting ? 'Tekshirilmoqda...' : 'Topshirish va ball olish'}
+              </button>
+            </div>
           </div>
         )}
       </section>

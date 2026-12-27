@@ -22,6 +22,7 @@ import {
   strVal,
 } from './supabaseFallbackHelpers.ts';
 import { broadcastDataChanged } from './wsHub.ts';
+import { assertMonthUnlocked, Phase3GuardError } from './phase3ProtectionRoutes.ts';
 import { stripRoleParentheses } from '../src/shared/utils/validation.js';
 
 export interface FinanceOpsDeps {
@@ -380,6 +381,15 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     if (amountSom <= 0) {
       return res.status(400).json({ ok: false, error: "Xarajat summasi 0 dan katta bo'lishi kerak." });
     }
+    const expenseDate = firstNonEmpty(body.expenseDate, new Date().toISOString().slice(0, 10));
+    try {
+      await assertMonthUnlocked(expenseDate);
+    } catch (err: any) {
+      if (err instanceof Phase3GuardError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+    }
     const ins = await sbRest<any[]>(
       'POST',
       'expenses',
@@ -391,7 +401,7 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
         branch_name: strVal(body.branchName),
         marketing_source: strVal(body.marketingSource).toLowerCase(),
         amount_som: amountSom,
-        expense_date: firstNonEmpty(body.expenseDate, new Date().toISOString().slice(0, 10)),
+        expense_date: expenseDate,
         note: strVal(body.note).slice(0, 1000),
         status: 'active',
         created_by: isUUID(strVal(actor.uuid)) ? strVal(actor.uuid) : null,
@@ -413,6 +423,18 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     const reason = strVal(req.body?.reason).trim();
     if (reason.length < 3) {
       return res.status(400).json({ ok: false, error: "Bekor qilish sababini yozish majburiy." });
+    }
+    const existingExp = await sbOptionalGet(`expenses?id=eq.${encodeURIComponent(id)}&select=expense_date&limit=1`);
+    const expDate = strVal(existingExp[0]?.expense_date);
+    if (expDate) {
+      try {
+        await assertMonthUnlocked(expDate);
+      } catch (err: any) {
+        if (err instanceof Phase3GuardError) {
+          return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        }
+        return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+      }
     }
     const upd = await sbRest<any[]>(
       'PATCH',
@@ -573,6 +595,14 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
 
     const groupId = nullIfEmpty(body.groupId);
     const refundDateIso = new Date().toISOString().slice(0, 10);
+    try {
+      await assertMonthUnlocked(refundDateIso);
+    } catch (err: any) {
+      if (err instanceof Phase3GuardError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+    }
     const ins = await sbRest<any[]>(
       'POST',
       'student_refunds',
@@ -771,6 +801,14 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     const billingMonth = monthOf(req.body?.billingMonth) || currentMonthIso();
     if (amountSom <= 0) return res.status(400).json({ ok: false, error: 'Summani kiriting.' });
     if (reason.length < 2) return res.status(400).json({ ok: false, error: 'Sababini kiriting.' });
+    try {
+      await assertMonthUnlocked(billingMonth);
+    } catch (err: any) {
+      if (err instanceof Phase3GuardError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+    }
     const ins = await sbRest<any[]>('POST', 'staff_payroll_adjustments', {
       id: crypto.randomUUID(),
       staff_profile_id: staffProfileId,
@@ -787,7 +825,20 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
   app.delete('/api/payroll/adjustments/:adjId', async (req: Request, res: Response) => {
     const actor = await requireRole(req, res, deps.verifyBearerWithGo, DIRECTOR_ROLES);
     if (!actor) return;
-    await sbRest('DELETE', `staff_payroll_adjustments?id=eq.${encodeURIComponent(strVal(req.params.adjId))}`, undefined, 'return=minimal');
+    const adjId = strVal(req.params.adjId);
+    const existingAdj = await sbOptionalGet(`staff_payroll_adjustments?id=eq.${encodeURIComponent(adjId)}&select=billing_month&limit=1`);
+    const adjMonth = strVal(existingAdj[0]?.billing_month);
+    if (adjMonth) {
+      try {
+        await assertMonthUnlocked(adjMonth);
+      } catch (err: any) {
+        if (err instanceof Phase3GuardError) {
+          return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        }
+        return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+      }
+    }
+    await sbRest('DELETE', `staff_payroll_adjustments?id=eq.${encodeURIComponent(adjId)}`, undefined, 'return=minimal');
     return res.json({ ok: true });
   });
 
@@ -798,6 +849,14 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     const amountSom = Math.round(numVal(req.body?.amountSom, 0));
     const billingMonth = monthOf(req.body?.billingMonth) || currentMonthIso();
     if (amountSom <= 0) return res.status(400).json({ ok: false, error: 'Summani kiriting.' });
+    try {
+      await assertMonthUnlocked(billingMonth);
+    } catch (err: any) {
+      if (err instanceof Phase3GuardError) {
+        return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+      }
+      return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+    }
     const ins = await sbRest<any[]>('POST', 'staff_payroll_payouts', {
       id: crypto.randomUUID(),
       staff_profile_id: staffProfileId,
@@ -820,9 +879,22 @@ export function registerFinanceOpsRoutes(app: Express, deps: FinanceOpsDeps): vo
     if (!actor) return;
     const reason = strVal(req.body?.reason).trim();
     if (reason.length < 3) return res.status(400).json({ ok: false, error: 'Bekor qilish sababi majburiy.' });
+    const payoutId = strVal(req.params.payoutId);
+    const existingPayout = await sbOptionalGet(`staff_payroll_payouts?id=eq.${encodeURIComponent(payoutId)}&select=billing_month,payout_date&limit=1`);
+    const pMonth = firstNonEmpty(existingPayout[0]?.billing_month, existingPayout[0]?.payout_date);
+    if (pMonth) {
+      try {
+        await assertMonthUnlocked(pMonth);
+      } catch (err: any) {
+        if (err instanceof Phase3GuardError) {
+          return res.status(err.statusCode).json({ ok: false, code: err.code, error: err.message });
+        }
+        return res.status(500).json({ ok: false, error: "Oy yopilish holatini tekshirib bo'lmadi." });
+      }
+    }
     const upd = await sbRest<any[]>(
       'PATCH',
-      `staff_payroll_payouts?id=eq.${encodeURIComponent(strVal(req.params.payoutId))}&status=eq.active`,
+      `staff_payroll_payouts?id=eq.${encodeURIComponent(payoutId)}&status=eq.active`,
       {
         status: 'cancelled',
         cancel_reason: reason.slice(0, 500),

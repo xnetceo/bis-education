@@ -8,79 +8,14 @@ import {
   ShieldCheck,
   Loader2,
   Clock,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
 import { studentBattleApi } from '../../services/studentBattleApi';
 import BlueLogo from '../../shared/components/ui/BlueLogo';
 import { useTheme } from '../../shared/hooks/useTheme';
 import { useAuth } from '../auth/AuthContext';
 import { useToast } from '../../shared/hooks/useToast';
-
-const FALLBACK_LEVELS = [
-  {
-    levelName: 'Beginner',
-    cefr: 'A1',
-    subtitleUz: 'Ingliz tilining poydevori va kundalik muloqot',
-    order: 1,
-    status: 'issued',
-    progressPct: 100,
-    certificate: {
-      id: 'preview-beg',
-      studentId: 'me',
-      studentName: "O'quvchi",
-      levelName: 'Beginner',
-      scorePct: 96,
-      certificateCode: 'BLUE-2026-A1B9K',
-      teacherName: 'Blue Academic Board',
-      centerName: 'Blue',
-      issuedAt: new Date().toISOString(),
-    },
-  },
-  {
-    levelName: 'Elementary',
-    cefr: 'A2',
-    subtitleUz: 'Asosiy zamonlar, matn tushunish va erkin gapirish',
-    order: 2,
-    status: 'in_progress',
-    progressPct: 68,
-    certificate: null,
-  },
-  {
-    levelName: 'Pre-Intermediate',
-    cefr: 'B1-',
-    subtitleUz: 'Murakkab gaplar, mustaqil yozish va tinglab tushunish',
-    order: 3,
-    status: 'locked',
-    progressPct: 0,
-    certificate: null,
-  },
-  {
-    levelName: 'Intermediate',
-    cefr: 'B1+',
-    subtitleUz: 'Akademik va kasbiy muhitda ishonchli muloqot',
-    order: 4,
-    status: 'locked',
-    progressPct: 0,
-    certificate: null,
-  },
-  {
-    levelName: 'Upper-Intermediate',
-    cefr: 'B2',
-    subtitleUz: 'Ravon nutq, tahliliy insho va boy lug‘at zaxirasi',
-    order: 5,
-    status: 'locked',
-    progressPct: 0,
-    certificate: null,
-  },
-  {
-    levelName: 'IELTS',
-    cefr: 'B2–C1',
-    subtitleUz: 'Xalqaro IELTS imtihoni uchun mukammal tayyorgarlik',
-    order: 6,
-    status: 'locked',
-    progressPct: 0,
-    certificate: null,
-  },
-];
 
 function formatDiplomaDate(iso) {
   try {
@@ -268,10 +203,12 @@ export default function StudentCertificatesScreen() {
   });
   const [selectedLevelName, setSelectedLevelName] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [issuingLevel, setIssuingLevel] = useState(null);
 
   const loadCertificates = useCallback(async () => {
     setLoading(true);
+    setLoadError('');
     try {
       const data = await studentBattleApi.getCertificates();
       if (data?.student) setStudentMeta(data.student);
@@ -285,8 +222,9 @@ export default function StudentCertificatesScreen() {
       } else {
         setLevels([]);
       }
-    } catch {
+    } catch (err) {
       setLevels([]);
+      setLoadError(err?.message || "Sertifikatlarni yuklab bo'lmadi.");
     } finally {
       setLoading(false);
     }
@@ -408,13 +346,38 @@ export default function StudentCertificatesScreen() {
         <div className={`px-4 py-2.5 rounded-2xl border inline-flex items-center gap-2.5 self-start sm:self-auto ${cardBg}`}>
           <ShieldCheck size={17} className="text-emerald-500" />
           <div className="text-xs">
-            <span className="font-bold tabular-nums">{issuedCount} / 6</span>
+            <span className="font-bold tabular-nums">{issuedCount} / {levels.length}</span>
             <span className={`ml-1.5 ${muted}`}>daraja tasdiqlangan</span>
           </div>
         </div>
       </header>
 
-      {/* Main Split: 6-Level Academic Roadmap + Official Diploma Preview */}
+      {!loading && (loadError || levels.length === 0) ? (
+        <div className={`rounded-2xl border p-10 text-center space-y-3 ${cardBg}`}>
+          {loadError ? (
+            <AlertCircle size={26} className="mx-auto text-rose-500" />
+          ) : (
+            <Award size={26} className={`mx-auto ${muted}`} />
+          )}
+          <div className="text-sm font-semibold">
+            {loadError || "Hozircha sertifikatlar ro'yxati mavjud emas"}
+          </div>
+          <p className={`text-xs max-w-md mx-auto ${muted}`}>
+            {loadError
+              ? "Server bilan aloqani tekshirib, qayta urinib ko'ring."
+              : "Darajalarni yakunlab final imtihonidan o'tganingizdan so'ng rasmiy sertifikatingiz bu yerda paydo bo'ladi."}
+          </p>
+          <button
+            type="button"
+            onClick={loadCertificates}
+            className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw size={14} />
+            <span>Yangilash</span>
+          </button>
+        </div>
+      ) : (
+      /* Main Split: Academic Roadmap + Official Diploma Preview */
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left: 6 Official Blue Levels */}
         <section className="lg:col-span-5 space-y-2.5" aria-label="Darajalar ro'yxati">
@@ -462,17 +425,17 @@ export default function StudentCertificatesScreen() {
 
                   <div className="shrink-0">
                     {isIssued ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${isDark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-500/15 text-emerald-700'}`}>
                         <CheckCircle2 size={13} />
                         <span>Olingan</span>
                       </span>
                     ) : isEligible ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 text-[11px] font-bold">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold ${isDark ? 'bg-blue-500/15 text-blue-300' : 'bg-blue-500/15 text-blue-700'}`}>
                         <Award size={13} />
                         <span>Tayyor</span>
                       </span>
                     ) : isInProgress ? (
-                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold tabular-nums">
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold tabular-nums ${isDark ? 'bg-amber-500/15 text-amber-300' : 'bg-amber-500/15 text-amber-700'}`}>
                         <Clock size={13} />
                         <span>{lvl.progressPct}%</span>
                       </span>
@@ -505,7 +468,7 @@ export default function StudentCertificatesScreen() {
               {/* Official Ivory Archival Diploma Card (Always High-Contrast Classic Paper) */}
               <div
                 data-testid="official-diploma-card"
-                className="rounded-3xl bg-[#FDFCF8] text-[#0F172A] border-2 border-[#0F172A] p-3 sm:p-4 shadow-sm"
+                className="rounded-3xl bg-[#FDFCF8] text-[#0F172A] border-2 border-[#0F172A] p-3 sm:p-4"
               >
                 <div className="rounded-2xl border border-[#B08D57] p-5 sm:p-8 space-y-6">
                   {/* Top Institution Crest */}
@@ -617,7 +580,7 @@ export default function StudentCertificatesScreen() {
                   type="button"
                   onClick={handleDownloadPng}
                   data-testid="cert-download-png-btn"
-                  className="h-11 px-5 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] border-b-4 border-[#1E40AF] active:translate-y-[2px] active:border-b-2 text-white text-sm font-bold inline-flex items-center gap-2 transition-all"
+                  className="h-11 px-5 rounded-2xl bg-[#2563EB] hover:bg-[#1D4ED8] border-b-4 border-[#1E40AF] active:translate-y-[2px] active:border-b-2 text-white text-sm font-bold inline-flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <Download size={16} strokeWidth={2} />
                   <span>Yuklab olish (PNG)</span>
@@ -677,6 +640,7 @@ export default function StudentCertificatesScreen() {
           )}
         </section>
       </div>
+      )}
     </div>
   );
 }

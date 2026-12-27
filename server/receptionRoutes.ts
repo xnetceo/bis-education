@@ -40,6 +40,11 @@ import {
 } from './smsService.ts';
 import { notifyParentReceiptDecisionTelegram } from './parentTelegramBot.ts';
 import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
+import {
+  Phase3GuardError,
+  assertDiscountWithinLimit,
+  assertMonthUnlocked,
+} from './phase3ProtectionRoutes.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
 import {
@@ -925,7 +930,7 @@ function normalizeAttendanceUiStatus(raw: unknown): 'present' | 'late' | 'excuse
 }
 
 function isStudentActiveStatus(enrollment: any): {
-  category: 'excellent' | 'good' | 'nazorat' | 'risk' | 'debtor';
+  category: 'excellent' | 'good' | 'nazorat' | 'risk' | 'debtor' | 'frozen';
   label: string;
 } {
   const debt = numVal(enrollment?.debt_amount_som, 0);
@@ -935,6 +940,9 @@ function isStudentActiveStatus(enrollment: any): {
   const rating = numVal(enrollment?.rolling_rating_pct, 0);
   const tag = strVal(enrollment?.status_tag).toLowerCase();
 
+  if (tag === 'frozen') {
+    return { category: 'frozen', label: 'Muzlatilgan' };
+  }
   if (isRisk || tag === 'red' || tag === 'risk' || tag === 'xavf') {
     return { category: 'risk', label: 'Xavf' };
   }
@@ -2312,20 +2320,34 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
           xavfReasons: riskEval.xavfReasons,
           nazoratReasons: riskEval.nazoratReasons,
           riskExplanation: riskEval.riskExplanation,
-          statusCategory: isRedList
-            ? 'red_list'
-            : isChurnRisk
-              ? 'risk'
-              : isWatchlist
-                ? 'nazorat'
-                : statusInfo.category,
-          statusLabel: isRedList
-            ? 'Red list'
-            : isChurnRisk
-              ? 'Ketish xavfi'
-              : isWatchlist
-                ? 'Nazoratda'
-                : statusInfo.label,
+          isVerifiedStudent: Boolean(u.is_verified_student),
+          verifiedBadgeReason: strVal(u.verified_badge_reason || ''),
+          verifiedAt: strVal(u.verified_at || ''),
+          enrollmentId: strVal(primaryEnr?.enrollment_id || ''),
+          enrollmentStatus: strVal(primaryEnr?.status_tag || 'active'),
+          pausedFrom: strVal(primaryEnr?.paused_from || ''),
+          pausedUntil: strVal(primaryEnr?.paused_until || ''),
+          pauseReason: strVal(primaryEnr?.pause_reason || ''),
+          statusCategory:
+            strVal(primaryEnr?.status_tag).toLowerCase() === 'frozen'
+              ? 'frozen'
+              : isRedList
+                ? 'red_list'
+                : isChurnRisk
+                  ? 'risk'
+                  : isWatchlist
+                    ? 'nazorat'
+                    : statusInfo.category,
+          statusLabel:
+            strVal(primaryEnr?.status_tag).toLowerCase() === 'frozen'
+              ? 'Muzlatilgan'
+              : isRedList
+                ? 'Red list'
+                : isChurnRisk
+                  ? 'Ketish xavfi'
+                  : isWatchlist
+                    ? 'Nazoratda'
+                    : statusInfo.label,
           parent: {
             fatherName: strVal(parent.father_name),
             fatherPhone: strVal(parent.father_phone),
@@ -5429,6 +5451,16 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         return res.status(400).json({ ok: false, error: "To'lov summasini to'g'ri kiriting." });
       }
 
+      const actorRole = firstNonEmpty(actor.dbRole, actor.role, 'reception').toLowerCase();
+      try {
+        await assertMonthUnlocked(billingMonthYm);
+      } catch (guardErr: any) {
+        if (guardErr instanceof Phase3GuardError) {
+          return res.status(guardErr.statusCode).json({ ok: false, code: guardErr.code, error: guardErr.message });
+        }
+        throw guardErr;
+      }
+
       const enrs = await sbOptionalGet(
         `group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*&limit=10`
       );
@@ -5460,6 +5492,25 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
       );
       const nextPaidUntil = new Date(baseTs + monthsCovered * 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
+      const explicitDiscount =
+        body.discountPct !== undefined && body.discountPct !== null && String(body.discountPct).trim() !== ''
+          ? Number(body.discountPct)
+          : null;
+      const discountPct =
+        explicitDiscount !== null && Number.isFinite(explicitDiscount)
+          ? explicitDiscount
+          : expectedAmount > amountUzs
+            ? Math.round(((expectedAmount - amountUzs) / expectedAmount) * 100)
+            : 0;
+      try {
+        await assertDiscountWithinLimit(actorRole, discountPct);
+      } catch (guardErr: any) {
+        if (guardErr instanceof Phase3GuardError) {
+          return res.status(guardErr.statusCode).json({ ok: false, code: guardErr.code, error: guardErr.message });
+        }
+        throw guardErr;
+      }
+
       const paymentId = crypto.randomUUID();
       const payPayload: Record<string, any> = {
         payment_id: paymentId,
@@ -5470,7 +5521,7 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         branch_id: nullIfEmpty(branchId),
         paid_amount_som: amountUzs,
         expected_amount_som: expectedAmount,
-        discount_pct: expectedAmount > amountUzs ? Math.round(((expectedAmount - amountUzs) / expectedAmount) * 100) : 0,
+        discount_pct: discountPct,
         payment_method: method,
         payment_status: 'paid',
         billing_month: billingMonthDate,
@@ -5669,6 +5720,14 @@ export function registerReceptionRoutes(app: Express, deps: ReceptionRouteDeps):
         const todayIso = getTashkentTimeMeta().tashkentDateIso;
         const rawBm = firstNonEmpty(receipt.billing_month, todayIso.slice(0, 7));
         const billingMonthDate = `${/^\d{4}-\d{2}/.test(rawBm) ? rawBm.slice(0, 7) : todayIso.slice(0, 7)}-01`;
+        try {
+          await assertMonthUnlocked(billingMonthDate);
+        } catch (guardErr: any) {
+          if (guardErr instanceof Phase3GuardError) {
+            return res.status(guardErr.statusCode).json({ ok: false, code: guardErr.code, error: guardErr.message });
+          }
+          throw guardErr;
+        }
         const enrRows = await sbOptionalGet(
           `group_enrollments?student_id=eq.${encodeURIComponent(strVal(receipt.student_id))}${receipt.group_id ? `&group_id=eq.${encodeURIComponent(strVal(receipt.group_id))}` : ''}&limit=1`
         );

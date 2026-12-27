@@ -1320,6 +1320,9 @@ export async function fetchPlatformStateDirect(teacherUUID: string): Promise<Rec
       parentTg,
       parentTelegram: parentTg,
       online: liveOnlineSet.has(sid) || (Boolean(strVal(uRow.display_code)) && liveOnlineSet.has(strVal(uRow.display_code))),
+      isVerifiedStudent: Boolean(uRow.is_verified_student),
+      verifiedBadgeReason: strVal(uRow.verified_badge_reason || ''),
+      verifiedAt: strVal(uRow.verified_at || ''),
       lastSeenAt: onlineStatusMap.get(sid)?.lastSeenAt || strVal(uRow.last_login_at) || undefined,
       lastSeen:
         liveOnlineSet.has(sid) || (Boolean(strVal(uRow.display_code)) && liveOnlineSet.has(strVal(uRow.display_code)))

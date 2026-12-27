@@ -19,7 +19,6 @@ import {
   Clapperboard,
 } from 'lucide-react';
 import { studentApi } from '../../services/studentApi';
-import { DEMO_MEDIA_LAB } from './studentLearningUtils';
 import MovieDictationPlayer from './MovieDictationPlayer';
 import BookReadingLab from './BookReadingLab';
 import DeviceBookStatusBadge from '../lessons/DeviceBookStatusBadge';
@@ -27,6 +26,7 @@ import FullscreenClassroomReader from '../lessons/FullscreenClassroomReader';
 import ExerciseResultRankingModal from './components/ExerciseResultRankingModal';
 import { TactileButton } from './components/StudentPrimitives';
 import { useTheme } from '../../shared/hooks/useTheme';
+import { useToast } from '../../shared/hooks/useToast';
 
 const TABS = [
   { id: 'dialogues', label: 'Video & Audio Dialog', icon: Clapperboard },
@@ -36,103 +36,6 @@ const TABS = [
   { id: 'podcasts', label: 'Audio & Podkast', icon: Headphones },
 ];
 
-const FALLBACK_DIALOGUE_PACKS = [
-  {
-    id: 'dlg-business-trip',
-    title: 'Airport Lounge: Business or Holiday?',
-    level: 'Elementary · A2',
-    durationLabel: '00:00–00:18',
-    durationSec: 18,
-    sceneUz:
-      "Aeroport kutish zalidagi qisqa tanishuv dialogini tinglang va imlo tuzog'iga tushmay to'g'ri so'zni tanlang.",
-    lines: [
-      {
-        id: 'l1',
-        speaker: 'Sarah',
-        before: 'Are you here on',
-        after: '?',
-        answer: 'business',
-        options: ['business', 'bussiness', 'busines'],
-      },
-      {
-        id: 'l2',
-        speaker: 'Daniel',
-        before: 'Yes, I am. And',
-        after: '?',
-        answer: 'you',
-        options: ['you', 'yuo', 'yow'],
-      },
-      {
-        id: 'l3',
-        speaker: 'Daniel',
-        before: 'Are you',
-        after: 'on business?',
-        answer: 'here',
-        options: ['here', 'hear', 'heer'],
-      },
-      {
-        id: 'l4',
-        speaker: 'Sarah',
-        before: '',
-        after: ", I'm not.",
-        answer: 'No',
-        options: ['No', 'Know', 'Now'],
-      },
-      {
-        id: 'l5',
-        speaker: 'Sarah',
-        before: 'I am on',
-        after: '.',
-        answer: 'holiday',
-        options: ['holiday', 'holliday', 'holidey'],
-      },
-    ],
-  },
-  {
-    id: 'dlg-coffee-order',
-    title: 'Morning Cafe: Quick Order',
-    level: 'Pre-Intermediate · B1',
-    durationLabel: '00:00–00:22',
-    durationSec: 22,
-    sceneUz:
-      "Qahvaxonada buyurtma berish dialogini tinglang va to'g'ri yozilgan variantlarni joylashtiring.",
-    lines: [
-      {
-        id: 'c1',
-        speaker: 'Barista',
-        before: 'Good morning! What would you',
-        after: 'today?',
-        answer: 'like',
-        options: ['like', 'lyke', 'laik'],
-      },
-      {
-        id: 'c2',
-        speaker: 'Guest',
-        before: 'Could I have a',
-        after: 'cappuccino, please?',
-        answer: 'medium',
-        options: ['medium', 'meduim', 'midium'],
-      },
-      {
-        id: 'c3',
-        speaker: 'Barista',
-        before: 'Sure! Is that for here or to',
-        after: '?',
-        answer: 'takeaway',
-        options: ['takeaway', 'takewey', 'takaway'],
-      },
-      {
-        id: 'c4',
-        speaker: 'Guest',
-        before: 'To takeaway, and can I pay by',
-        after: '?',
-        answer: 'card',
-        options: ['card', 'kard', 'caard'],
-      },
-    ],
-  },
-];
-
 function buildFullSentence(line) {
   return [line.before, line.answer, line.after]
     .filter(Boolean)
@@ -140,41 +43,12 @@ function buildFullSentence(line) {
     .replace(/\s+([?,!.])/g, '$1');
 }
 
-function evaluateLocally(pack, answers) {
-  const results = (pack.lines || []).map((line) => {
-    const chosen = String(answers[line.id] || '').trim();
-    const isCorrect = chosen.toLowerCase() === String(line.answer || '').toLowerCase();
-    return {
-      id: line.id,
-      chosen,
-      correctAnswer: line.answer,
-      isCorrect,
-    };
-  });
-  const totalGaps = Math.max(1, results.length);
-  const correctCount = results.filter((r) => r.isCorrect).length;
-  const scorePct = Math.round((correctCount / totalGaps) * 100);
-  const crystalsEarned = scorePct >= 80 ? 15 : scorePct >= 50 ? 8 : 3;
-  const coinsEarned = scorePct >= 80 ? 10 : scorePct >= 50 ? 5 : 2;
-  const rankDelta = scorePct >= 80 ? 2 : scorePct >= 60 ? 1 : 0;
-  return {
-    packId: pack.id,
-    title: pack.title,
-    scorePct,
-    correctCount,
-    totalGaps,
-    passed: scorePct >= 60,
-    crystalsEarned,
-    coinsEarned,
-    rankDelta,
-    results,
-  };
-}
-
 export default function StudentMediaLabScreen() {
   const { isDark } = useTheme();
+  const { toast } = useToast();
   const [activeTab, setActiveTab] = useState('dialogues');
-  const [media, setMedia] = useState(DEMO_MEDIA_LAB);
+  const [media, setMedia] = useState({ movies: [], readings: [], podcasts: [] });
+  const [mediaLoading, setMediaLoading] = useState(true);
   const [books, setBooks] = useState([]);
   const [booksLoading, setBooksLoading] = useState(true);
 
@@ -183,14 +57,16 @@ export default function StudentMediaLabScreen() {
   const [activePdfBook, setActivePdfBook] = useState(null);
 
   // Video & Audio Gap-Fill Dialogue state
-  const [dialoguePacks, setDialoguePacks] = useState(FALLBACK_DIALOGUE_PACKS);
-  const [selectedPackId, setSelectedPackId] = useState(FALLBACK_DIALOGUE_PACKS[0].id);
-  const [focusedLineId, setFocusedLineId] = useState(FALLBACK_DIALOGUE_PACKS[0].lines[0].id);
+  const [dialoguePacks, setDialoguePacks] = useState([]);
+  const [dialoguesLoading, setDialoguesLoading] = useState(true);
+  const [selectedPackId, setSelectedPackId] = useState('');
+  const [focusedLineId, setFocusedLineId] = useState(null);
   const [dialogueAnswers, setDialogueAnswers] = useState({});
   const [dialogueSpeed, setDialogueSpeed] = useState(1);
   const [playingDialogue, setPlayingDialogue] = useState(false);
   const [playingLineId, setPlayingLineId] = useState(null);
   const [dialogueChecking, setDialogueChecking] = useState(false);
+  const [dialogueError, setDialogueError] = useState('');
   const [dialogueResult, setDialogueResult] = useState(null);
   const [showRankingModal, setShowRankingModal] = useState(false);
   const dialogueStartedAtRef = useRef(Date.now());
@@ -202,33 +78,63 @@ export default function StudentMediaLabScreen() {
   const [expandedTranscriptId, setExpandedTranscriptId] = useState(null);
 
   const activePack = useMemo(
-    () => dialoguePacks.find((p) => p.id === selectedPackId) || dialoguePacks[0],
+    () => dialoguePacks.find((p) => p.id === selectedPackId) || dialoguePacks[0] || null,
     [dialoguePacks, selectedPackId]
   );
 
   useEffect(() => {
     let active = true;
+    setMediaLoading(true);
     studentApi
       .getMediaLab()
       .then((res) => {
         if (!active) return;
-        setMedia((prev) => ({
-          movies: Array.isArray(res?.movies) && res.movies.length ? res.movies : prev.movies,
-          readings: Array.isArray(res?.readings) && res.readings.length ? res.readings : prev.readings,
-          podcasts: Array.isArray(res?.podcasts) && res.podcasts.length ? res.podcasts : prev.podcasts,
-        }));
+        const groupedMovies = [];
+        const groupedReadings = [];
+        const groupedPodcasts = [];
+        if (Array.isArray(res?.items)) {
+          res.items.forEach((item) => {
+            const mt = String(item.mediaType || '').toLowerCase();
+            if (mt === 'movie' || mt === 'video' || mt === 'listening') {
+              groupedMovies.push(item);
+            } else if (mt === 'reading' || mt === 'book') {
+              groupedReadings.push(item);
+            } else if (mt === 'podcast' || mt === 'audio') {
+              groupedPodcasts.push(item);
+            }
+          });
+        }
+        setMedia({
+          movies: Array.isArray(res?.movies) ? res.movies : groupedMovies,
+          readings: Array.isArray(res?.readings) ? res.readings : groupedReadings,
+          podcasts: Array.isArray(res?.podcasts) ? res.podcasts : groupedPodcasts,
+        });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setMedia({ movies: [], readings: [], podcasts: [] });
+      })
+      .finally(() => {
+        if (active) setMediaLoading(false);
+      });
 
+    setDialoguesLoading(true);
     studentApi
       .getCalendar()
       .then((res) => {
         if (!active) return;
-        if (Array.isArray(res?.dialoguePacks) && res.dialoguePacks.length > 0) {
-          setDialoguePacks(res.dialoguePacks);
+        const packs = Array.isArray(res?.dialoguePacks) ? res.dialoguePacks : [];
+        setDialoguePacks(packs);
+        if (packs.length > 0) {
+          setSelectedPackId((prev) => prev || packs[0].id);
+          setFocusedLineId((prev) => prev || packs[0].lines?.[0]?.id || null);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setDialoguePacks([]);
+      })
+      .finally(() => {
+        if (active) setDialoguesLoading(false);
+      });
 
     studentApi
       .getBooks()
@@ -343,19 +249,21 @@ export default function StudentMediaLabScreen() {
     if (!activePack) return;
     stopDialogueAudio();
     setDialogueChecking(true);
+    setDialogueError('');
     const timeSpentSec = Math.max(5, Math.round((Date.now() - dialogueStartedAtRef.current) / 1000));
     try {
       const apiRes = await studentApi.checkMediaDialogue(activePack.id, {
         answers: dialogueAnswers,
         timeSpentSec,
       });
-      if (apiRes && typeof apiRes.scorePct === 'number') {
-        setDialogueResult({ ...apiRes, timeSpentSec });
-      } else {
-        setDialogueResult({ ...evaluateLocally(activePack, dialogueAnswers), timeSpentSec });
+      if (!apiRes || typeof apiRes.scorePct !== 'number') {
+        throw new Error("Dialog natijasini tekshirib bo'lmadi.");
       }
-    } catch {
-      setDialogueResult({ ...evaluateLocally(activePack, dialogueAnswers), timeSpentSec });
+      setDialogueResult({ ...apiRes, timeSpentSec });
+    } catch (err) {
+      const msg = err?.message || "Server bilan aloqa uzildi. Qayta urinib ko'ring.";
+      setDialogueError(msg);
+      toast.error(msg);
     } finally {
       setDialogueChecking(false);
     }
@@ -450,7 +358,7 @@ export default function StudentMediaLabScreen() {
               type="button"
               data-testid={`media-tab-${tab.id}`}
               onClick={() => setActiveTab(tab.id)}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 transition-all ${
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-[#2563EB] border-[#1D4ED8] border-b-[3px] text-white'
                   : `${cardBg} hover:border-[#2563EB]/40`
@@ -464,7 +372,23 @@ export default function StudentMediaLabScreen() {
       </div>
 
       {/* Tab 1: Video & Audio Dialog Gap-Fill */}
-      {activeTab === 'dialogues' && activePack && (
+      {activeTab === 'dialogues' && dialoguesLoading && (
+        <div className={`rounded-2xl border p-8 text-center text-sm ${cardBg} ${muted}`}>
+          Dialoglar yuklanmoqda...
+        </div>
+      )}
+
+      {activeTab === 'dialogues' && !dialoguesLoading && !activePack && (
+        <div className={`rounded-2xl border p-8 text-center ${cardBg}`}>
+          <Clapperboard size={24} className={`mx-auto mb-2 ${muted}`} />
+          <div className="text-sm font-semibold">Hozircha dialog mashqlari mavjud emas</div>
+          <p className={`text-xs mt-1 ${muted}`}>
+            Markaz tomonidan audio va video dialoglar qo&apos;shilganda bu yerda ko&apos;rinadi.
+          </p>
+        </div>
+      )}
+
+      {activeTab === 'dialogues' && !dialoguesLoading && activePack && (
         <div className="space-y-5" data-testid="dialogue-gapfill-lab">
           {/* Pack Switcher */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -475,7 +399,7 @@ export default function StudentMediaLabScreen() {
                   key={pack.id}
                   type="button"
                   onClick={() => selectDialoguePack(pack)}
-                  className={`rounded-2xl border p-4 text-left transition-all ${
+                  className={`rounded-2xl border p-4 text-left transition-colors cursor-pointer ${
                     isSelected
                       ? isDark
                         ? 'bg-[#2563EB]/14 border-[#2563EB] border-b-[3px]'
@@ -574,7 +498,7 @@ export default function StudentMediaLabScreen() {
                     <div
                       key={line.id}
                       onClick={() => !dialogueResult && setFocusedLineId(line.id)}
-                      className={`rounded-xl border p-3.5 sm:p-4 transition-all cursor-pointer ${borderCls}`}
+                      className={`rounded-xl border p-3.5 sm:p-4 transition-colors cursor-pointer ${borderCls}`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-2">
                         <span className={`text-[11px] font-bold uppercase tracking-[0.06em] ${muted}`}>
@@ -669,7 +593,7 @@ export default function StudentMediaLabScreen() {
                                 e.stopPropagation();
                                 handleChooseOption(line.id, opt);
                               }}
-                              className={`h-9 px-3.5 rounded-xl border border-b-[3px] text-xs sm:text-sm font-bold active:translate-y-[2px] transition-all ${
+                              className={`h-9 px-3.5 rounded-xl border border-b-[3px] text-xs sm:text-sm font-bold active:translate-y-[2px] transition-colors cursor-pointer ${
                                 chosen === opt
                                   ? 'bg-[#2563EB] border-[#1D4ED8] text-white'
                                   : isDark
@@ -733,20 +657,27 @@ export default function StudentMediaLabScreen() {
                   </div>
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <span className={`text-xs font-medium ${muted}`}>
-                    {Object.keys(dialogueAnswers).length}/{activePack.lines.length} ta bo&apos;sh
-                    joy to&apos;ldirildi
-                  </span>
-                  <TactileButton
-                    variant="primary"
-                    size="lg"
-                    disabled={!allDialogueFilled || dialogueChecking}
-                    onClick={handleCheckDialogue}
-                    data-testid="dialogue-check-btn"
-                  >
-                    {dialogueChecking ? 'Tekshirilmoqda...' : 'Tekshirish'}
-                  </TactileButton>
+                <div className="space-y-2.5 pt-2">
+                  {dialogueError && (
+                    <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
+                      {dialogueError}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <span className={`text-xs font-medium ${muted}`}>
+                      {Object.keys(dialogueAnswers).length}/{activePack.lines.length} ta bo&apos;sh
+                      joy to&apos;ldirildi
+                    </span>
+                    <TactileButton
+                      variant="primary"
+                      size="lg"
+                      disabled={!allDialogueFilled || dialogueChecking}
+                      onClick={handleCheckDialogue}
+                      data-testid="dialogue-check-btn"
+                    >
+                      {dialogueChecking ? 'Tekshirilmoqda...' : 'Tekshirish'}
+                    </TactileButton>
+                  </div>
                 </div>
               )}
             </section>
@@ -756,81 +687,121 @@ export default function StudentMediaLabScreen() {
 
       {/* Tab 2: Kino Listening */}
       {activeTab === 'movies' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {media.movies.map((movie) => (
-            <article
-              key={movie.id}
-              className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-blue-500">{movie.level}</span>
-                  <span className={`inline-flex items-center gap-1 tabular-nums ${muted}`}>
-                    <Clock size={13} /> {movie.durationLabel} · {movie.segments?.length || 0} jumla
-                  </span>
+        mediaLoading ? (
+          <div className={`rounded-2xl border p-8 text-center text-sm ${cardBg} ${muted}`}>
+            Kino mashqlari yuklanmoqda...
+          </div>
+        ) : media.movies.length === 0 ? (
+          <div className={`rounded-2xl border p-8 text-center ${cardBg}`}>
+            <Film size={24} className={`mx-auto mb-2 ${muted}`} />
+            <div className="text-sm font-semibold">Hozircha kino listening mashqlari yo&apos;q</div>
+            <p className={`text-xs mt-1 ${muted}`}>
+              Ustozingiz guruhga kino mashqi biriktirganda bu yerda paydo bo&apos;ladi.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {media.movies.map((movie) => (
+              <article
+                key={movie.id}
+                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-blue-500">{movie.level}</span>
+                    <span className={`inline-flex items-center gap-1 tabular-nums ${muted}`}>
+                      <Clock size={13} /> {movie.durationLabel || '-'} · {movie.totalSegments ?? movie.segments?.length ?? 0} jumla
+                    </span>
+                  </div>
+                  <h2 className="text-base font-semibold">{movie.title}</h2>
+                  {movie.description && <p className={`text-xs leading-relaxed ${muted}`}>{movie.description}</p>}
                 </div>
-                <h2 className="text-base font-semibold">{movie.title}</h2>
-                <p className={`text-xs leading-relaxed ${muted}`}>{movie.description}</p>
-              </div>
 
-              <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
-                <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
-                  <span className="inline-flex items-center gap-1 text-sky-500">
-                    <Gem size={14} /> +{movie.rewardCrystals}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-amber-500">
-                    <Coins size={14} /> +{movie.rewardCoins}
-                  </span>
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
+                  <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
+                    {movie.rewardCrystals > 0 && (
+                      <span className="inline-flex items-center gap-1 text-sky-500">
+                        <Gem size={14} /> +{movie.rewardCrystals}
+                      </span>
+                    )}
+                    {movie.rewardCoins > 0 && (
+                      <span className="inline-flex items-center gap-1 text-amber-500">
+                        <Coins size={14} /> +{movie.rewardCoins}
+                      </span>
+                    )}
+                  </div>
+                  <TactileButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setActiveMovie(movie)}
+                  >
+                    <Play size={14} />
+                    <span>Boshlash</span>
+                  </TactileButton>
                 </div>
-                <TactileButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setActiveMovie(movie)}
-                >
-                  <Play size={14} />
-                  <span>Boshlash</span>
-                </TactileButton>
-              </div>
-            </article>
-          ))}
-        </div>
+              </article>
+            ))}
+          </div>
+        )
       )}
 
       {/* Tab 3: Kitob Reading */}
       {activeTab === 'readings' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {media.readings.map((item) => (
-            <article
-              key={item.id}
-              className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
-            >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-blue-500">{item.author}</span>
-                  <span className={`tabular-nums ${muted}`}>{item.readTimeMin} daq o&apos;qish</span>
+        mediaLoading ? (
+          <div className={`rounded-2xl border p-8 text-center text-sm ${cardBg} ${muted}`}>
+            Reading matnlari yuklanmoqda...
+          </div>
+        ) : media.readings.length === 0 ? (
+          <div className={`rounded-2xl border p-8 text-center ${cardBg}`}>
+            <BookOpen size={24} className={`mx-auto mb-2 ${muted}`} />
+            <div className="text-sm font-semibold">Hozircha reading matnlari yo&apos;q</div>
+            <p className={`text-xs mt-1 ${muted}`}>
+              Ustozingiz reading mashqi qo&apos;shganda bu yerda ko&apos;rinadi.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {media.readings.map((item) => (
+              <article
+                key={item.id}
+                className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${cardBg}`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-blue-500">{item.author || item.level}</span>
+                    {item.readTimeMin > 0 && (
+                      <span className={`tabular-nums ${muted}`}>{item.readTimeMin} daq o&apos;qish</span>
+                    )}
+                  </div>
+                  <h2 className="text-base font-semibold">{item.title}</h2>
+                  {item.paragraphs?.[0] && (
+                    <p className={`text-xs leading-relaxed line-clamp-2 ${muted}`}>
+                      {item.paragraphs[0]}
+                    </p>
+                  )}
                 </div>
-                <h2 className="text-base font-semibold">{item.title}</h2>
-                <p className={`text-xs leading-relaxed line-clamp-2 ${muted}`}>
-                  {item.paragraphs?.[0]}
-                </p>
-              </div>
 
-              <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-500 tabular-nums">
-                  <Coins size={14} /> +{item.rewardCoins} tanga
-                </span>
-                <TactileButton
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setActiveReading(item)}
-                >
-                  <BookOpen size={14} />
-                  <span>O&apos;qish va tahlil</span>
-                </TactileButton>
-              </div>
-            </article>
-          ))}
-        </div>
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-current/10">
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-500 tabular-nums">
+                    {item.rewardCoins > 0 && (
+                      <>
+                        <Coins size={14} /> +{item.rewardCoins} tanga
+                      </>
+                    )}
+                  </span>
+                  <TactileButton
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setActiveReading(item)}
+                  >
+                    <BookOpen size={14} />
+                    <span>O&apos;qish va tahlil</span>
+                  </TactileButton>
+                </div>
+              </article>
+            ))}
+          </div>
+        )
       )}
 
       {/* Tab 4: Darsliklar (PDF) */}
@@ -897,6 +868,19 @@ export default function StudentMediaLabScreen() {
 
       {/* Tab 5: Audio & Podkast */}
       {activeTab === 'podcasts' && (
+        mediaLoading ? (
+          <div className={`rounded-2xl border p-8 text-center text-sm ${cardBg} ${muted}`}>
+            Podkastlar yuklanmoqda...
+          </div>
+        ) : media.podcasts.length === 0 ? (
+          <div className={`rounded-2xl border p-8 text-center ${cardBg}`}>
+            <Headphones size={24} className={`mx-auto mb-2 ${muted}`} />
+            <div className="text-sm font-semibold">Hozircha audio va podkastlar yo&apos;q</div>
+            <p className={`text-xs mt-1 ${muted}`}>
+              Yangi audio materiallar qo&apos;shilganda bu yerda paydo bo&apos;ladi.
+            </p>
+          </div>
+        ) : (
         <div className="space-y-3">
           <div className="flex items-center justify-end gap-1.5">
             <span className={`text-xs ${muted}`}>Tezlik:</span>
@@ -905,7 +889,7 @@ export default function StudentMediaLabScreen() {
                 key={sp}
                 type="button"
                 onClick={() => setPodcastSpeed(sp)}
-                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold tabular-nums ${
+                className={`h-8 px-2.5 rounded-lg border text-xs font-semibold tabular-nums cursor-pointer ${
                   podcastSpeed === sp ? 'border-blue-500 bg-blue-600 text-white' : cardBg
                 }`}
               >
@@ -923,18 +907,20 @@ export default function StudentMediaLabScreen() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="text-xs font-semibold text-blue-500">
-                        {pod.level} · {pod.host}
+                        {pod.level}{pod.host ? ` · ${pod.host}` : ''}
                       </div>
                       <h2 className="text-base font-semibold mt-0.5">{pod.title}</h2>
-                      <div className={`text-xs mt-0.5 tabular-nums ${muted}`}>
-                        Davomiyligi: {pod.duration}
-                      </div>
+                      {pod.duration && (
+                        <div className={`text-xs mt-0.5 tabular-nums ${muted}`}>
+                          Davomiyligi: {pod.duration}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
                       onClick={() => togglePodcastPlay(pod)}
                       aria-label={isPlaying ? "To'xtatish" : 'Tinglash'}
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
                         isPlaying
                           ? 'bg-rose-600 text-white'
                           : 'bg-blue-600 hover:bg-blue-700 text-white'
@@ -944,18 +930,20 @@ export default function StudentMediaLabScreen() {
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setExpandedTranscriptId(showTranscript ? null : pod.id)}
-                    className="text-xs font-semibold text-blue-500"
-                  >
-                    {showTranscript ? 'Matnni yashirish' : "Transkript va tarjimani ko'rish"}
-                  </button>
+                  {pod.transcriptEn && (
+                    <button
+                      type="button"
+                      onClick={() => setExpandedTranscriptId(showTranscript ? null : pod.id)}
+                      className="text-xs font-semibold text-blue-500 cursor-pointer"
+                    >
+                      {showTranscript ? 'Matnni yashirish' : "Transkript va tarjimani ko'rish"}
+                    </button>
+                  )}
 
                   {showTranscript && (
                     <div className={`rounded-xl border p-3.5 space-y-2 text-xs leading-relaxed ${softBg}`}>
                       <p>{pod.transcriptEn}</p>
-                      <p className={muted}>{pod.translationUz}</p>
+                      {pod.translationUz && <p className={muted}>{pod.translationUz}</p>}
                     </div>
                   )}
                 </article>
@@ -963,6 +951,7 @@ export default function StudentMediaLabScreen() {
             })}
           </div>
         </div>
+        )
       )}
 
       {activePdfBook && (

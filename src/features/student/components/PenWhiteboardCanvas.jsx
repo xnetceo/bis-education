@@ -270,7 +270,7 @@ function computeBoardLayout(ctx, steps, width) {
         Array.isArray(step.timelineNodes) && step.timelineNodes.length > 0
           ? step.timelineNodes
           : [
-              { era: 'PAST', label: 'O‘tgan', detail: 'V2 / Did' },
+              { era: 'PAST', label: "O'tgan", detail: 'V2 / Did' },
               { era: 'PRESENT', label: 'Hozirgi', detail: 'V1 / V1-s' },
               { era: 'FUTURE', label: 'Kelajak', detail: 'will + V1' },
             ];
@@ -1069,7 +1069,7 @@ export default function PenWhiteboardCanvas({
             className="h-9 px-3.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
           >
             {isPlaying ? <Pause size={14} strokeWidth={1.75} /> : <Play size={14} strokeWidth={1.75} />}
-            <span>{isPlaying ? 'Pauza' : isFinished ? 'Qayta ko‘rish' : 'Play'}</span>
+            <span>{isPlaying ? 'Pauza' : isFinished ? "Qayta ko'rish" : 'Play'}</span>
           </button>
 
           <button

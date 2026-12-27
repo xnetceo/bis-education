@@ -175,7 +175,7 @@ function buildFiveStageClientFallback(question) {
       id: 'ps-5',
       index: 5,
       label: 'Yakun',
-      speechUz: 'Signal so‘zlarni yodlang: yesterday, last week, 2 days ago.',
+      speechUz: "Signal so'zlarni yodlang: yesterday, last week, 2 days ago.",
       highlightWords: ['yesterday', 'last week', '2 days ago'],
       boardActions: [{ id: 'p5', type: 'highlight', color: 'yellow', text: 'yesterday · last week · 2 days ago · in 2022' }],
     },

@@ -13,6 +13,7 @@ import {
 import receptionApi from '../../services/receptionApi';
 import { useToast } from '../../shared/hooks/useToast';
 import Select from '../../shared/components/ui/Select';
+import OfflineAttendanceBanner from '../../shared/components/OfflineAttendanceBanner';
 import { stripRoleParentheses } from '../../shared/utils/validation';
 
 const FILTER_TABS = [
@@ -168,6 +169,7 @@ export default function ReceptionAttendanceCalls() {
 
   return (
     <div className="space-y-5 pb-8" data-testid="reception-attendance-calls">
+      <OfflineAttendanceBanner compact onSynced={loadRows} />
       {/* Filter Tabs + Date Picker (no duplicate H1) */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1">

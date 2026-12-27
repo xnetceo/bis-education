@@ -29,6 +29,7 @@ import {
   ChevronRight,
   ChevronDown,
 } from 'lucide-react';
+import OfflineAttendanceBanner from '../../shared/components/OfflineAttendanceBanner';
 
 export default function JournalScreen() {
   const {
@@ -268,6 +269,8 @@ export default function JournalScreen() {
           <span>Barcha {students.length} o&apos;quvchi</span>
         </button>
       </div>
+
+      <OfflineAttendanceBanner compact className="mb-3" />
 
       {/* 4 Summary Widgets */}
       <div className="xray-widgets-grid">

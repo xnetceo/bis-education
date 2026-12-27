@@ -28,6 +28,7 @@ import {
   ChevronRight,
   Users,
 } from 'lucide-react';
+import VerifiedBadge from '../../shared/components/ui/VerifiedBadge';
 
 export default function FinanceScreen() {
   const { sectionKey } = useParams();
@@ -171,25 +172,73 @@ export default function FinanceScreen() {
   };
 
   const renderPhoneCell = (phoneStr) => {
-    if (!phoneStr || !phoneStr.trim()) {
-      return <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>—</span>;
+    const raw = String(phoneStr || '').trim();
+    const digits = raw.replace(/\D/g, '');
+    if (!raw || digits.length < 7) {
+      return <span style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>—</span>;
     }
     return (
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          copyPhoneValue(phoneStr);
+          copyPhoneValue(raw);
         }}
         className="contact-phone-pill"
-        style={{ whiteSpace: 'nowrap', cursor: 'pointer' }}
+        style={{ whiteSpace: 'nowrap', cursor: 'pointer', fontVariantNumeric: 'tabular-nums' }}
         title="Nusxa olish uchun bosing"
       >
         <Phone size={12} strokeWidth={2.2} />
-        <span>{phoneStr}</span>
+        <span>{raw}</span>
       </button>
     );
   };
+
+  const renderStudentRatingCell = (s) => {
+    const totalLessons =
+      (Number(s?.presentCount) || 0) + (Number(s?.absentCount) || 0);
+    const val = Number(s?.rating) || 0;
+    if (val === 0 && totalLessons === 0) {
+      return (
+        <span
+          style={{ color: 'var(--text-muted)', fontSize: 12.5, fontWeight: 600 }}
+          title="Hali baholanmagan"
+        >
+          —
+        </span>
+      );
+    }
+    return (
+      <strong
+        style={{
+          fontWeight: 700,
+          color: val >= 85 ? 'var(--text-main)' : val < 60 ? 'var(--rose-600)' : 'var(--text-main)',
+          fontSize: 13,
+          fontVariantNumeric: 'tabular-nums',
+        }}
+      >
+        {val}%
+      </strong>
+    );
+  };
+
+  const renderStudentIdChip = (idStr) => (
+    <span
+      style={{
+        fontSize: 10.5,
+        fontWeight: 700,
+        color: 'var(--text-secondary)',
+        background: 'var(--bg-secondary)',
+        border: '1px solid var(--border-primary)',
+        borderRadius: 6,
+        padding: '1px 6px',
+        fontVariantNumeric: 'tabular-nums',
+        letterSpacing: '0.01em',
+      }}
+    >
+      {idStr}
+    </span>
+  );
 
   const renderThreeDotsButton = (s, isDebtorAction = false) => (
     <button
@@ -318,7 +367,10 @@ export default function FinanceScreen() {
         >
           {renderStudentAvatar(s, 'mob-student-card-avatar')}
           <div className="mob-student-card-body">
-            <div className="mob-student-card-name">{s.name}</div>
+            <div className="mob-student-card-name" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
+              <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={13} />
+            </div>
             <div className="mob-student-card-meta">
               <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{s.id}</span>
               <span>•</span>
@@ -358,7 +410,10 @@ export default function FinanceScreen() {
       >
         {renderStudentAvatar(s, 'mob-student-card-avatar')}
         <div className="mob-student-card-body">
-          <div className="mob-student-card-name">{s.name}</div>
+          <div className="mob-student-card-name" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</span>
+            <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={13} />
+          </div>
           <div className="mob-student-card-meta">
             <span>{s.group}</span>
             <span>•</span>
@@ -608,14 +663,13 @@ export default function FinanceScreen() {
                           >
                             {renderStudentAvatar(s)}
                             <div>
-                              <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <div style={{ fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span>{s.name}</span>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                                  {s.id}
-                                </span>
+                                <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={14} />
+                                {renderStudentIdChip(s.id)}
                               </div>
                               {(formatStudentParentLabel(s) || s.parentName) && (
-                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 500, marginTop: 1 }}>
                                   {formatStudentParentLabel(s) || s.parentName}
                                 </div>
                               )}
@@ -624,11 +678,7 @@ export default function FinanceScreen() {
                         </td>
                         <td>{renderPhoneCell(s.phone)}</td>
                         <td>{renderRemainingLessonsBadge(s)}</td>
-                        <td>
-                          <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                            {s.rating}%
-                          </strong>
-                        </td>
+                        <td>{renderStudentRatingCell(s)}</td>
                         <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
                       </tr>
                     ))}
@@ -799,14 +849,13 @@ export default function FinanceScreen() {
                           >
                             {renderStudentAvatar(s)}
                             <div>
-                              <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <div style={{ fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span>{s.name}</span>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                                  {s.id}
-                                </span>
+                                <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={14} />
+                                {renderStudentIdChip(s.id)}
                               </div>
                               {(formatStudentParentLabel(s) || s.parentName) && (
-                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 500, marginTop: 1 }}>
                                   {formatStudentParentLabel(s) || s.parentName}
                                 </div>
                               )}
@@ -814,17 +863,13 @@ export default function FinanceScreen() {
                           </div>
                         </td>
                         <td>
-                          <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
+                          <span style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: 12.5 }}>
                             {s.group}
                           </span>
                         </td>
                         <td>{renderPhoneCell(s.phone)}</td>
                         <td>{renderRemainingLessonsBadge(s)}</td>
-                        <td>
-                          <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                            {s.rating}%
-                          </strong>
-                        </td>
+                        <td>{renderStudentRatingCell(s)}</td>
                         <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
                       </tr>
                     ))
@@ -933,14 +978,13 @@ export default function FinanceScreen() {
                         >
                           {renderStudentAvatar(s)}
                           <div>
-                            <div style={{ fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <div style={{ fontWeight: 700, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <span>{s.name}</span>
-                              <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                                {s.id}
-                              </span>
+                              <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={14} />
+                              {renderStudentIdChip(s.id)}
                             </div>
                             {(formatStudentParentLabel(s) || s.parentName) && (
-                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 600 }}>
+                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 500, marginTop: 1 }}>
                                 {formatStudentParentLabel(s) || s.parentName}
                               </div>
                             )}
@@ -948,16 +992,12 @@ export default function FinanceScreen() {
                         </div>
                       </td>
                       <td>
-                        <span style={{ fontWeight: 700, color: 'var(--text-secondary)', fontSize: 13 }}>
+                        <span style={{ fontWeight: 600, color: 'var(--text-secondary)', fontSize: 12.5 }}>
                           {s.group}
                         </span>
                       </td>
                       <td>{renderPhoneCell(s.phone)}</td>
-                      <td>
-                        <strong style={{ fontWeight: 800, color: 'var(--text-main)', fontSize: 13.5 }}>
-                          {s.rating}%
-                        </strong>
-                      </td>
+                      <td>{renderStudentRatingCell(s)}</td>
                       <td style={{ textAlign: 'center' }}>{renderThreeDotsButton(s)}</td>
                     </tr>
                   ))}
@@ -1110,11 +1150,10 @@ export default function FinanceScreen() {
                           >
                             {renderStudentAvatar(s)}
                             <div>
-                              <div style={{ fontWeight: 800, color: 'var(--text-main)', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <div style={{ fontWeight: 700, color: 'var(--text-main)', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <span>{s.name}</span>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
-                                  {s.id}
-                                </span>
+                                <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={14} />
+                                {renderStudentIdChip(s.id)}
                               </div>
                             </div>
                           </div>

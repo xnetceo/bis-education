@@ -24,7 +24,7 @@ const READING_PASSAGES = {
     paragraphs: [
       'Around the world, more than seven thousand languages are spoken today, yet linguists estimate that nearly half of them could disappear before the end of this century. Whenever a language vanishes, humanity loses not only words and grammar, but also centuries of local botany, navigation, and oral history.',
       'Navajo is a Native American language spoken in the southwestern United States. During the Second World War, Navajo speakers created an unbreakable military code that helped protect vital communications across the Pacific.',
-      'Today, community schools and digital dictionaries are helping young learners keep minority languages alive. Recording grandparents’ stories and teaching children to read in their mother tongue turn technology into a bridge between generations.',
+      "Today, community schools and digital dictionaries are helping young learners keep minority languages alive. Recording grandparents' stories and teaching children to read in their mother tongue turn technology into a bridge between generations.",
     ],
     glossary: {
       linguists: { uz: 'tilshunoslar', pos: 'noun' },
@@ -37,7 +37,7 @@ const READING_PASSAGES = {
       navajo: { uz: 'Navaxo (tub amerikalik xalq va til)', pos: 'noun' },
       native: { uz: 'mahalliy / tub', pos: 'adj' },
       southwestern: { uz: "janubi-g'arbiy", pos: 'adj' },
-      unbreakable: { uz: 'buzib bo‘lmaydigan', pos: 'adj' },
+      unbreakable: { uz: "buzib bo'lmaydigan", pos: 'adj' },
       vital: { uz: 'hayotiy muhim', pos: 'adj' },
       minority: { uz: 'ozchilik', pos: 'noun' },
       generations: { uz: 'avlodlar', pos: 'noun' },
@@ -57,11 +57,11 @@ const READING_PASSAGES = {
       {
         id: 'q2',
         before: 'Linguists estimate that nearly',
-        after: 'of today’s languages could disappear before the end of the century.',
+        after: "of today's languages could disappear before the end of the century.",
         accepted: ['half', '50%', 'half of them'],
         example: 'Masalan: a quarter / half / most',
         explanationUz:
-          '1-xatboshida "nearly half of them could disappear" deb ko‘rsatilgan.',
+          '1-xatboshida "nearly half of them could disappear" deb ko\'rsatilgan.',
       },
       {
         id: 'q3',

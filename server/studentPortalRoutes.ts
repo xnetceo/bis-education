@@ -203,6 +203,8 @@ export function registerStudentPortalRoutes(app: Express, deps: StudentPortalRou
           fullName: firstNonEmpty(core.user?.full_name, ctx.actor.name, "O'quvchi"),
           phone: strVal(core.user?.phone).startsWith('no-phone:') ? '' : strVal(core.user?.phone),
           branchName: strVal(core.user?.branch_name || 'Asosiy filial'),
+          isVerifiedStudent: Boolean(core.user?.is_verified_student),
+          verifiedBadgeReason: strVal(core.user?.verified_badge_reason || ''),
         },
         primaryGroup: primaryGroup
           ? {

@@ -124,7 +124,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
       if (childIds.length === 0) return res.json({ ok: true, items: [] });
 
       const [users, enrs, groups] = await Promise.all([
-        sbOptionalGet('users?role=eq.student&select=user_id,display_code,full_name,avatar_gcs_url,phone'),
+        sbOptionalGet('users?role=eq.student&select=user_id,display_code,full_name,avatar_gcs_url,phone,is_verified_student,verified_badge_reason'),
         sbOptionalGet('group_enrollments?select=student_id,group_id,debt_amount_som,paid_until_date,status_tag'),
         sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_price_som'),
       ]);
@@ -139,6 +139,8 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
           displayCode: strVal(u?.display_code),
           fullName: stripRoleParentheses(strVal(u?.full_name)) || "O'quvchi",
           avatarUrl: strVal(u?.avatar_gcs_url),
+          isVerifiedStudent: Boolean(u?.is_verified_student),
+          verifiedBadgeReason: strVal(u?.verified_badge_reason || ''),
           totalDebtSom: totalDebt,
           groups: sEnrs.map((e) => {
             const g = grpMap.get(strVal(e.group_id));
@@ -181,7 +183,7 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
       const monthPrev = prevDt.toISOString().slice(0, 7);
 
       const [users, enrs, groups, records, exams, payments, notifs, paySettings] = await Promise.all([
-        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,display_code,full_name,avatar_gcs_url,phone&limit=1`),
+        sbOptionalGet(`users?user_id=eq.${encodeURIComponent(studentId)}&select=user_id,display_code,full_name,avatar_gcs_url,phone,is_verified_student,verified_badge_reason&limit=1`),
         sbOptionalGet(`group_enrollments?student_id=eq.${encodeURIComponent(studentId)}&select=*`),
         sbOptionalGet('groups?select=group_id,group_code,level,lesson_start_time,monthly_price_som'),
         sbOptionalGet(`lesson_student_records?student_id=eq.${encodeURIComponent(studentId)}&order=marked_at.desc&limit=120`),
@@ -302,6 +304,8 @@ export function registerParentPortalRoutes(app: Express, deps: ParentPortalDeps)
           displayCode: strVal(child.display_code),
           fullName: stripRoleParentheses(strVal(child.full_name)) || "O'quvchi",
           avatarUrl: strVal(child.avatar_gcs_url),
+          isVerifiedStudent: Boolean(child.is_verified_student),
+          verifiedBadgeReason: strVal(child.verified_badge_reason || ''),
           groupCode: strVal(grpMap.get(primaryGroupId)?.group_code || '—'),
           level: strVal(grpMap.get(primaryGroupId)?.level || '—'),
         },

@@ -287,7 +287,7 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
               className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               {generating && <Loader2 size={14} className="animate-spin" />}
-              <span>{generating ? "Tuzilmoqda..." : "Darslikdan lug'atni tuzish"}</span>
+              <span>{generating ? "Tuzilmoqda..." : "Unit lug'atini tuzish"}</span>
             </button>
           )}
         </div>
@@ -530,13 +530,22 @@ export default function StudentVocabTrainer({ unitKey = '' }) {
                 <div className={`text-xs font-mono mt-1 ${muted}`}>{current.phonetic}</div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {(current.optionsUz || []).map((opt) => (
+                {((Array.isArray(current.optionsUz) && current.optionsUz.length > 0)
+                  ? current.optionsUz
+                  : [
+                      current.translationUz,
+                      ...words
+                        .filter((w) => w.translationUz && w.translationUz !== current.translationUz)
+                        .map((w) => w.translationUz)
+                        .slice(0, 3),
+                    ]
+                ).map((opt) => (
                   <button
                     key={opt}
                     type="button"
                     disabled={Boolean(feedback)}
                     onClick={() => handleEvaluate(opt === current.translationUz)}
-                    className={`min-h-[46px] px-4 py-2.5 rounded-xl border text-left text-sm font-medium transition-colors hover:border-blue-500/50 ${softBg}`}
+                    className={`min-h-[46px] px-4 py-2.5 rounded-xl border text-left text-sm font-medium transition-colors hover:border-blue-500/50 cursor-pointer ${softBg}`}
                   >
                     {opt}
                   </button>

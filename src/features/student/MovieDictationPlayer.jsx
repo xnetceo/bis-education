@@ -131,7 +131,7 @@ export default function MovieDictationPlayer({ movie, onBack }) {
     if (!currentSeg) return;
     const sim = calculateDictationSimilarity(currentSeg.textEn, typed, 85);
     if (sim.hintNextWord) {
-      setHintText(`Keyingi so‘z yordami: "${sim.hintNextWord}"`);
+      setHintText(`Keyingi so'z yordami: "${sim.hintNextWord}"`);
     }
   };
 
@@ -253,7 +253,7 @@ export default function MovieDictationPlayer({ movie, onBack }) {
                   {isPlaying
                     ? 'Jumla ijro etilmoqda — diqqat bilan tinglang...'
                     : awaitingInput
-                      ? 'Video jumla oxirida avtomatik to‘xtadi. Eshitgan gapingizni pastga yozing.'
+                      ? "Video jumla oxirida avtomatik to'xtadi. Eshitgan gapingizni pastga yozing."
                       : 'Eshitish uchun "Ijro etish" tugmasini bosing.'}
                 </p>
               </div>
@@ -401,7 +401,7 @@ export default function MovieDictationPlayer({ movie, onBack }) {
               onClick={handleContinueNext}
               className="h-10 px-5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold inline-flex items-center gap-1.5"
             >
-              <span>{segIndex + 1 < segments.length ? 'Keyingi kadrga o‘tish' : 'Yakunlash'}</span>
+              <span>{segIndex + 1 < segments.length ? "Keyingi kadrga o'tish" : 'Yakunlash'}</span>
               <ArrowRight size={15} />
             </button>
           )}

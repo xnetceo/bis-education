@@ -5,6 +5,7 @@ import { computeDebtAgingBucket, computeStaffKpiBreakdown } from './financeOpsRo
 import { nextRoleDisplayCode, resolveRoleRedirectPath, matchesLoginPortal } from './supabaseFallback.ts';
 import { validateLeadStageTransition } from './leadStateMachine.ts';
 import { generateCenterScopedId, gradePlacementSubmission } from './centersAndTestsRoutes.ts';
+import { evaluateStudentBadgeCriteria } from './parentChatAndBadgesRoutes.ts';
 
 test('Business-hours SLA defers overnight leads (23:30 Tashkent) to next morning 08:45', () => {
   // 23:30 Tashkent (+05:00) on 2026-12-23
@@ -114,5 +115,69 @@ test('Center-scoped IDs and placement test grading work deterministically', () =
     ).passed,
     true
   );
+});
+
+test('Merit-based Galochka badge evaluator enforces strict real DB criteria', () => {
+  // Never passes with 0 marked lessons or null attendance/score
+  const empty = evaluateStudentBadgeCriteria({
+    markedLessons: 0,
+    attendancePct: null,
+    avgScorePct: null,
+    debtSom: 0,
+  });
+  assert.equal(empty.meetsCriteria, false);
+  assert.equal(empty.checks.find((c) => c.key === 'attendance')?.actual, "Ma'lumot yo'q");
+
+  // Fails if fewer than 3 lessons even with perfect metrics
+  assert.equal(
+    evaluateStudentBadgeCriteria({
+      markedLessons: 2,
+      attendancePct: 100,
+      avgScorePct: 95,
+      debtSom: 0,
+    }).meetsCriteria,
+    false
+  );
+
+  // Fails if student has any unpaid debt
+  assert.equal(
+    evaluateStudentBadgeCriteria({
+      markedLessons: 6,
+      attendancePct: 95,
+      avgScorePct: 92,
+      debtSom: 250000,
+    }).meetsCriteria,
+    false
+  );
+
+  // Fails if attendance < 90% or score < 85%
+  assert.equal(
+    evaluateStudentBadgeCriteria({
+      markedLessons: 6,
+      attendancePct: 88,
+      avgScorePct: 90,
+      debtSom: 0,
+    }).meetsCriteria,
+    false
+  );
+  assert.equal(
+    evaluateStudentBadgeCriteria({
+      markedLessons: 6,
+      attendancePct: 92,
+      avgScorePct: 84,
+      debtSom: 0,
+    }).meetsCriteria,
+    false
+  );
+
+  // Passes ONLY when all 4 criteria are genuinely met
+  const pass = evaluateStudentBadgeCriteria({
+    markedLessons: 5,
+    attendancePct: 90,
+    avgScorePct: 85,
+    debtSom: 0,
+  });
+  assert.equal(pass.meetsCriteria, true);
+  assert.equal(pass.checks.every((c) => c.passed), true);
 });
 

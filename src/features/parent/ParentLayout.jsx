@@ -1,12 +1,13 @@
 import React from 'react';
 import { Outlet, NavLink, useNavigate } from 'react-router-dom';
-import { Home, CalendarCheck, Wallet, Trophy, Bell, UserCircle2, LogOut } from 'lucide-react';
+import { Home, CalendarCheck, Wallet, Trophy, Bell, UserCircle2, LogOut, MessageSquare } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { useTheme } from '../../shared/hooks/useTheme';
 
 const SIDEBAR_ITEMS = [
   { to: '/parent/home', label: 'Asosiy', icon: Home },
   { to: '/parent/attendance', label: 'Davomat', icon: CalendarCheck },
+  { to: '/parent/chat', label: 'Chat', icon: MessageSquare },
   { to: '/parent/payments', label: "To'lovlar", icon: Wallet },
   { to: '/parent/progress', label: 'Natijalar', icon: Trophy },
   { to: '/parent/notifications', label: 'Xabarlar', icon: Bell },
@@ -16,8 +17,8 @@ const SIDEBAR_ITEMS = [
 const MOBILE_ITEMS = [
   { to: '/parent/home', label: 'Asosiy', icon: Home },
   { to: '/parent/attendance', label: 'Davomat', icon: CalendarCheck },
+  { to: '/parent/chat', label: 'Chat', icon: MessageSquare },
   { to: '/parent/payments', label: "To'lov", icon: Wallet },
-  { to: '/parent/progress', label: 'Natija', icon: Trophy },
   { to: '/parent/profile', label: 'Profil', icon: UserCircle2 },
 ];
 
@@ -131,3 +132,4 @@ export default function ParentLayout() {
     </div>
   );
 }
+

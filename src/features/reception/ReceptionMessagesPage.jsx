@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { MessageSquare, Send, Instagram } from 'lucide-react';
+import { MessageSquare, Send, Instagram, Users } from 'lucide-react';
 import MessengerScreen from '../messenger/MessengerScreen';
 import ReceptionExternalInbox from './ReceptionExternalInbox';
+import DirectParentChatPanel from '../parent/DirectParentChatPanel';
 import { usePlatform } from '../platform/PlatformContext';
 import receptionApi from '../../services/receptionApi';
 import { socketService } from '../../services/socket';
@@ -15,7 +16,13 @@ export default function ReceptionMessagesPage() {
   const chatParam = searchParams.get('chat') || '';
   const tabParam = searchParams.get('tab') || '';
   const [inboxMode, setInboxMode] = useState(() =>
-    tabParam === 'parent_tg' ? 'parent_tg' : tabParam === 'instagram_dm' ? 'instagram_dm' : 'internal'
+    tabParam === 'parent_app'
+      ? 'parent_app'
+      : tabParam === 'parent_tg'
+        ? 'parent_tg'
+        : tabParam === 'instagram_dm'
+          ? 'instagram_dm'
+          : 'internal'
   );
   const [parentTgUnread, setParentTgUnread] = useState(0);
 
@@ -42,7 +49,7 @@ export default function ReceptionMessagesPage() {
   }, [loadParentUnread]);
 
   useEffect(() => {
-    if (tabParam === 'parent_tg' || tabParam === 'instagram_dm') {
+    if (tabParam === 'parent_app' || tabParam === 'parent_tg' || tabParam === 'instagram_dm') {
       setInboxMode(tabParam);
     }
   }, [tabParam]);
@@ -102,7 +109,8 @@ export default function ReceptionMessagesPage() {
       >
         {[
           { id: 'internal', label: 'Ichki chat', fullLabel: "Ichki chat (Ustoz / O'quvchi)", icon: MessageSquare, badge: 0 },
-          { id: 'parent_tg', label: 'Ota-ona bot', fullLabel: 'Ota-ona (Telegram bot)', icon: Send, badge: parentTgUnread },
+          { id: 'parent_app', label: 'Ota-ona', fullLabel: 'Ota-ona ilovasi (Chat)', icon: Users, badge: 0 },
+          { id: 'parent_tg', label: 'TG bot', fullLabel: 'Ota-ona (Telegram bot)', icon: Send, badge: parentTgUnread },
           { id: 'instagram_dm', label: 'Instagram', fullLabel: 'Instagram Direct', icon: Instagram, badge: 0 },
         ].map((t) => {
           const Icon = t.icon;
@@ -141,6 +149,10 @@ export default function ReceptionMessagesPage() {
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {inboxMode === 'internal' ? (
           <MessengerScreen />
+        ) : inboxMode === 'parent_app' ? (
+          <div className="flex-1 min-h-0 p-2 sm:p-3">
+            <DirectParentChatPanel mode="staff" />
+          </div>
         ) : (
           <ReceptionExternalInbox
             mode={inboxMode}

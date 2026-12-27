@@ -25,6 +25,8 @@ import { socketService } from '../../services/socket';
 import ActiveSessionsCard from '../../shared/components/ActiveSessionsCard';
 import TelegramSecurityCard from '../../shared/components/TelegramSecurityCard';
 import InstallAppCard from '../../shared/components/InstallAppCard';
+import DirectParentChatPanel from './DirectParentChatPanel';
+import VerifiedBadge from '../../shared/components/ui/VerifiedBadge';
 
 function authHeaders() {
   const token = localStorage.getItem('bis_access_token') || '';
@@ -112,6 +114,14 @@ export default function ParentPortalPage({ section = 'home' }) {
     : 'bg-white border border-slate-200 text-slate-900';
   const muted = isDark ? 'text-[#8A8F98]' : 'text-slate-600';
   const borderCls = isDark ? 'border-[#23252A]' : 'border-slate-200';
+
+  if (section === 'chat') {
+    return (
+      <div className="h-[calc(100vh-140px)] lg:h-[calc(100vh-64px)] min-h-[500px]">
+        <DirectParentChatPanel mode="parent" />
+      </div>
+    );
+  }
 
   const handleMarkAllRead = async () => {
     if (!selectedId) return;
@@ -240,7 +250,10 @@ export default function ParentPortalPage({ section = 'home' }) {
               {children.map((c) => (
                 <div key={c.studentId} className={`rounded-xl p-3 border flex items-center justify-between text-xs ${borderCls}`}>
                   <div>
-                    <div className="font-semibold">{c.fullName}</div>
+                    <div className="font-semibold inline-flex items-center gap-1.5">
+                      <span>{c.fullName}</span>
+                      <VerifiedBadge verified={c.isVerifiedStudent} reason={c.verifiedBadgeReason} size={14} />
+                    </div>
                     <div className={muted}>{c.displayCode} · {c.primaryGroupCode} {c.primaryLevel}</div>
                   </div>
                   <span className="font-semibold tabular-nums">{c.totalDebtSom > 0 ? formatMoney(c.totalDebtSom) : 'Qarzdorlik yo\'q'}</span>
@@ -485,7 +498,11 @@ export default function ParentPortalPage({ section = 'home' }) {
         {childSwitcher}
         <div>
           <h1 className="text-xl font-bold tracking-[-0.02em]">O&apos;zlashtirish, imtihon va reyting</h1>
-          <p className={`text-xs mt-0.5 ${muted}`}>{data.child?.fullName} · {data.child?.groupCode} ({data.child?.level})</p>
+          <p className={`text-xs mt-0.5 inline-flex items-center gap-1.5 ${muted}`}>
+            <span>{data.child?.fullName}</span>
+            <VerifiedBadge verified={data.child?.isVerifiedStudent} reason={data.child?.verifiedBadgeReason} size={13} />
+            <span>· {data.child?.groupCode} ({data.child?.level})</span>
+          </p>
         </div>
 
         {/* 4 Skills */}
@@ -660,7 +677,10 @@ export default function ParentPortalPage({ section = 'home' }) {
     <div className="space-y-4" data-testid="parent-home">
       {childSwitcher}
       <div>
-        <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">{data.child?.fullName}</h1>
+        <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em] inline-flex items-center gap-2">
+          <span>{data.child?.fullName}</span>
+          <VerifiedBadge verified={data.child?.isVerifiedStudent} reason={data.child?.verifiedBadgeReason} size={19} />
+        </h1>
         <p className={`text-xs mt-0.5 ${muted}`}>{data.child?.displayCode} · {data.child?.groupCode} ({data.child?.level})</p>
       </div>
 

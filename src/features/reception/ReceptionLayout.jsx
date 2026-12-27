@@ -5,6 +5,7 @@ import {
   MessageSquare,
   PhoneCall,
   CalendarCheck,
+  CalendarClock,
   Users,
   Layers,
   GraduationCap,
@@ -65,6 +66,7 @@ const NAV_GROUPS = [
       { to: '/reception/groups', label: 'Guruhlar', icon: Layers, badgeKey: 'groups' },
       { to: '/reception/teachers', label: 'Ustozlar', icon: GraduationCap },
       { to: '/reception/library', label: 'Kutubxona', icon: BookOpen },
+      { to: '/reception/ops', label: 'Amaliyot & Navbat', icon: CalendarClock },
     ],
   },
   {
@@ -90,6 +92,7 @@ const SCREEN_TITLES = {
   '/reception/groups': 'Guruhlar',
   '/reception/teachers': 'Ustozlar',
   '/reception/library': 'Markaz kutubxonasi',
+  '/reception/ops': 'Amaliyot & Navbat',
   '/reception/finance': 'Moliya va Oylik',
   '/reception/tickets': 'Shikoyat va Support',
   '/reception/sms': 'SMS va Kirish',
@@ -915,7 +918,7 @@ export default function ReceptionLayout() {
           onClick={() => navigate('/reception/cabinet')}
           className={`mob-nav-btn ${
             location.pathname.startsWith('/reception/cabinet') ||
-            ['/reception/trials', '/reception/calls', '/reception/students', '/reception/groups', '/reception/teachers', '/reception/library', '/reception/finance', '/reception/tickets', '/reception/sms', '/reception/channels'].some((p) =>
+            ['/reception/trials', '/reception/calls', '/reception/students', '/reception/groups', '/reception/teachers', '/reception/library', '/reception/ops', '/reception/finance', '/reception/tickets', '/reception/sms', '/reception/channels'].some((p) =>
               location.pathname.startsWith(p)
             )
               ? 'active'

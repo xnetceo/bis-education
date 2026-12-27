@@ -5,6 +5,8 @@ import { useTheme } from '../../shared/hooks/useTheme';
 import { usePlatform } from './PlatformContext';
 import Select from '../../shared/components/ui/Select';
 import UserAvatar from '../../shared/components/ui/UserAvatar';
+import VerifiedBadge from '../../shared/components/ui/VerifiedBadge';
+import BadgeNominationModal from '../badges/BadgeNominationModal';
 import {
   STATUS_CARDS_META,
   GROUP_SYLLABUS_MAP,
@@ -50,6 +52,7 @@ import {
   Trash2,
   CheckCheck,
   X,
+  BadgeCheck,
 } from 'lucide-react';
 
 export default function PlatformOverlays() {
@@ -83,7 +86,7 @@ export default function PlatformOverlays() {
     sendReceptionGateNotification,
     removeStudentWithUndo,
     dispatchStudentToSupport,
-    bookSupportSlot,
+    supportSlots,
     notifications,
     markAllNotificationsRead,
     markNotificationRead,
@@ -112,6 +115,7 @@ export default function PlatformOverlays() {
   } = usePlatform();
 
   const { theme } = useTheme();
+  const [badgeNominationTarget, setBadgeNominationTarget] = useState(null);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -150,6 +154,13 @@ export default function PlatformOverlays() {
     <>
       {modalState && <UniversalModal />}
       {drawerState && <UniversalDrawer />}
+      {badgeNominationTarget && (
+        <BadgeNominationModal
+          studentUuid={badgeNominationTarget.uuid}
+          studentName={badgeNominationTarget.name}
+          onClose={() => setBadgeNominationTarget(null)}
+        />
+      )}
       {classroomReader?.open && resolvedReaderMaterial && (
         <FullscreenClassroomReader
           material={resolvedReaderMaterial}
@@ -227,6 +238,9 @@ export default function PlatformOverlays() {
     const [isSavingModalContact, setIsSavingModalContact] = useState(false);
     const [debtorStep, setDebtorStep] = useState('menu');
     const [isSavingDebtorPayment, setIsSavingDebtorPayment] = useState(false);
+    const [supportBookTime, setSupportBookTime] = useState('15:00');
+    const [supportBookReason, setSupportBookReason] = useState('');
+    const [isSavingSupportBook, setIsSavingSupportBook] = useState(false);
 
     useEffect(() => {
       setStatusGroupFilter('all');
@@ -237,6 +251,9 @@ export default function PlatformOverlays() {
       setIsSavingModalContact(false);
       setIsSavingCurriculum(false);
       setIsSavingPlan(false);
+      setSupportBookTime('15:00');
+      setSupportBookReason('');
+      setIsSavingSupportBook(false);
       if (type === 'curriculumEditor' || type === 'mergeUnits') {
         const targetGrpId = payload?.groupId || activeGroupId;
         const g = groups.find((x) => x.id === targetGrpId) || groups[0];
@@ -1970,35 +1987,142 @@ export default function PlatformOverlays() {
       );
     } else if (type === 'supportBook') {
       const s = students.find((x) => x.id === payload.studentId) || students[0];
-      title = `${s.name} — Yordamchi ustozga yozish`;
-      body = (
-        <div>
-          <p className="page-subtitle" style={{ marginBottom: 14 }}>
-            Yordamchi ustoz: <strong>Malika Ahmedova</strong> • Bo'sh joylar mavjud
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <button
-              type="button"
-              className="btn btn-indigo"
-              onClick={() => {
-                bookSupportSlot(s.name, '14:30', s.id);
-                closeModal();
+      const gObj = s ? groups.find((g) => g.id === s.group) : null;
+      const existingSlot = s
+        ? (Array.isArray(supportSlots) ? supportSlots : []).find(
+            (sl) => sl && (sl.studentId === s.id || sl.studentName === s.name) && sl.supportTeacher
+          )
+        : null;
+      const quickTimes = ['13:30', '14:30', '15:30', '16:30', '17:30'];
+      title = s ? `${s.name} — Support darsiga yozish` : 'Support darsiga yozish';
+      body = !s ? (
+        <div className="page-subtitle">O&apos;quvchi topilmadi.</div>
+      ) : (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!supportBookTime.trim()) return;
+            setIsSavingSupportBook(true);
+            try {
+              const reasonText =
+                supportBookReason.trim() ||
+                `Soat ${supportBookTime.trim()} dagi qo'shimcha support darsiga yozildi`;
+              await dispatchStudentToSupport(s.id, {
+                triggerType: 'manual_support',
+                assignedSlot: supportBookTime.trim(),
+                unitCode: gObj?.unitCode || '',
+                reason: reasonText,
+              });
+              closeModal();
+            } finally {
+              setIsSavingSupportBook(false);
+            }
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+        >
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+              fontSize: 12.5,
+              color: 'var(--text-secondary)',
+              lineHeight: 1.5,
+            }}
+          >
+            <div>
+              Guruh: <strong style={{ color: 'var(--text-primary)' }}>{gObj?.name || s.group}</strong>
+              {gObj?.unitCode ? ` • ${gObj.unitCode}` : ''}
+            </div>
+            <div>
+              Support ustoz:{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>
+                {existingSlot?.supportTeacher || 'Markaz tomonidan biriktiriladi'}
+              </strong>
+            </div>
+          </div>
+
+          <div>
+            <label className="page-subtitle" style={{ display: 'block', marginBottom: 6, fontWeight: 600 }}>
+              Qulay vaqtni tanlang
+            </label>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+              {quickTimes.map((t) => {
+                const active = supportBookTime === t;
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setSupportBookTime(t)}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: 8,
+                      fontSize: 12.5,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      border: `1px solid ${active ? 'var(--accent-primary)' : 'var(--border-primary)'}`,
+                      background: active ? 'var(--accent-primary)' : 'var(--bg-secondary)',
+                      color: active ? '#FFFFFF' : 'var(--text-primary)',
+                    }}
+                  >
+                    {t}
+                  </button>
+                );
+              })}
+            </div>
+            <input
+              type="time"
+              value={supportBookTime}
+              onChange={(e) => setSupportBookTime(e.target.value)}
+              style={{
+                width: '100%',
+                height: 38,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid var(--border-primary)',
+                background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
               }}
-            >
-              Soat 14:30 – 15:00 ga yozish
+            />
+          </div>
+
+          <div>
+            <label className="page-subtitle" style={{ display: 'block', marginBottom: 6, fontWeight: 600 }}>
+              Mavzu yoki izoh (ixtiyoriy)
+            </label>
+            <textarea
+              rows={3}
+              value={supportBookReason}
+              onChange={(e) => setSupportBookReason(e.target.value)}
+              placeholder="Masalan: Present Continuous mavzusida xatolar ko'p, 15 daqiqa mashq kerak..."
+              style={{
+                width: '100%',
+                padding: 10,
+                borderRadius: 8,
+                border: '1px solid var(--border-primary)',
+                background: 'var(--bg-secondary)',
+                color: 'var(--text-primary)',
+                fontSize: 13,
+                resize: 'vertical',
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="btn btn-outline btn-sm" onClick={closeModal}>
+              Bekor qilish
             </button>
             <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() => {
-                bookSupportSlot(s.name, '15:30', s.id);
-                closeModal();
-              }}
+              type="submit"
+              className="btn btn-indigo btn-sm"
+              disabled={isSavingSupportBook || !supportBookTime}
             >
-              Soat 15:30 – 16:00 ga yozish
+              {isSavingSupportBook ? 'Yuborilmoqda...' : 'Support navbatiga yozish'}
             </button>
           </div>
-        </div>
+        </form>
       );
     } else if (type === 'curriculumEditor') {
       const targetGrpId = payload?.groupId || activeGroupId;
@@ -3506,9 +3630,12 @@ export default function PlatformOverlays() {
         body = (
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 14, paddingBottom: 14, borderBottom: '1px solid var(--border)' }}>
-              <img src={s.avatar} alt={s.name} style={{ width: 66, height: 66, borderRadius: 14, objectFit: 'cover', border: '2px solid var(--indigo-600)' }} />
+              <UserAvatar src={s.avatar} name={s.name} size={60} radius={14} />
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-main)' }}>{s.name}</div>
+                <div style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{s.name}</span>
+                  <VerifiedBadge verified={Boolean(s.isVerifiedStudent)} reason={s.verifiedBadgeReason} size={17} />
+                </div>
                 <div className="page-subtitle" style={{ marginTop: 2 }}>
                   Guruh: <strong>{gObj?.name || s.group}</strong> • Natija: <strong>{s.rating}%</strong>
                 </div>
@@ -3858,8 +3985,22 @@ export default function PlatformOverlays() {
                   openSupportBookingModal(s.id);
                 }}
               >
-                Yordamchi ustozga
+                Supportga yozish
               </button>
+              {!s.isVerifiedStudent && s.uuid && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  onClick={() => {
+                    closeDrawer();
+                    setBadgeNominationTarget({ uuid: s.uuid, name: s.name });
+                  }}
+                >
+                  <BadgeCheck size={14} style={{ color: 'var(--accent-primary)' }} />
+                  <span>Galochkaga ariza</span>
+                </button>
+              )}
             </div>
           </div>
         );
