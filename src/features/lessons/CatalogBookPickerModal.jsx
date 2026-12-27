@@ -507,7 +507,7 @@ export default function CatalogBookPickerModal({
                               {isAttaching
                                 ? "Qo'shilmoqda..."
                                 : book.r2Exists === false
-                                  ? 'PDF yo‘q'
+                                  ? 'PDF yuklanmagan'
                                   : "Qo'shish"}
                             </span>
                           </button>

@@ -933,7 +933,7 @@ export default function StudentMediaLabScreen() {
                     <button
                       type="button"
                       onClick={() => togglePodcastPlay(pod)}
-                      aria-label={isPlaying ? 'To‘xtatish' : 'Tinglash'}
+                      aria-label={isPlaying ? "To'xtatish" : 'Tinglash'}
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         isPlaying
                           ? 'bg-rose-600 text-white'
@@ -949,7 +949,7 @@ export default function StudentMediaLabScreen() {
                     onClick={() => setExpandedTranscriptId(showTranscript ? null : pod.id)}
                     className="text-xs font-semibold text-blue-500"
                   >
-                    {showTranscript ? 'Matnni yashirish' : 'Transkript va tarjimani ko‘rish'}
+                    {showTranscript ? 'Matnni yashirish' : "Transkript va tarjimani ko'rish"}
                   </button>
 
                   {showTranscript && (

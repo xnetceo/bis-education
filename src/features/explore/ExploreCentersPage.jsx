@@ -92,14 +92,14 @@ export default function ExploreCentersPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#090D16] text-[#F7F8F8] px-4 py-8">
+    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] px-4 py-8">
       <div className="max-w-5xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <img src="/icon-512.png" alt="Blue" className="w-10 h-10 rounded-xl object-cover border border-white/10" />
+            <img src="/icon-512.png" alt="Blue" className="w-10 h-10 rounded-xl object-cover border border-[var(--border-primary)]" />
             <div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-[-0.02em]">Blue — O&apos;quv markazlar va Daraja testi</h1>
-              <p className="text-xs text-[#8A8F98]">O&apos;zingizga mos markazni tanlang, bo&apos;sh guruhlarni ko&apos;ring va testdan o&apos;ting</p>
+              <p className="text-xs text-[var(--text-secondary)]">O&apos;zingizga mos markazni tanlang, bo&apos;sh guruhlarni ko&apos;ring va testdan o&apos;ting</p>
             </div>
           </div>
           {selectedCenter && (
@@ -110,7 +110,7 @@ export default function ExploreCentersPage() {
                 setActiveTest(null);
                 setTestResult(null);
               }}
-              className="h-9 px-3 rounded-lg bg-[#0F1011] border border-[#23252A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-9 px-3 rounded-lg bg-[var(--bg-card)] border border-[var(--border-primary)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <ArrowLeft size={14} /> Barcha markazlar
             </button>
@@ -118,11 +118,11 @@ export default function ExploreCentersPage() {
         </div>
 
         {loading ? (
-          <div className="py-16 text-center text-sm text-[#8A8F98]"><Loader2 size={18} className="animate-spin inline mr-2" /> Yuklanmoqda...</div>
+          <div className="py-16 text-center text-sm text-[var(--text-secondary)]"><Loader2 size={18} className="animate-spin inline mr-2" /> Yuklanmoqda...</div>
         ) : !selectedCenter ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {centers.length === 0 ? (
-              <div className="col-span-full rounded-2xl bg-[#0F1011] border border-[#23252A] p-10 text-center text-sm text-[#8A8F98]">
+              <div className="col-span-full rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] p-10 text-center text-sm text-[var(--text-secondary)]">
                 Hozircha ochiq markazlar yo&apos;q.
               </div>
             ) : (
@@ -131,21 +131,21 @@ export default function ExploreCentersPage() {
                   key={c.centerId}
                   type="button"
                   onClick={() => openCenter(c)}
-                  className="text-left rounded-2xl bg-[#0F1011] border border-[#23252A] hover:border-[#2563EB] p-5 space-y-2.5 cursor-pointer transition-colors"
+                  className="text-left rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] hover:border-[var(--accent-primary)] p-5 space-y-2.5 cursor-pointer transition-colors"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-10 h-10 rounded-xl bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
                         <Building2 size={18} />
                       </div>
                       <div>
                         <div className="text-base font-bold">{c.name}</div>
-                        <div className="text-xs text-[#8A8F98]">Kod: {c.centerCode} {c.city ? `· ${c.city}` : ''}</div>
+                        <div className="text-xs text-[var(--text-secondary)]">Kod: {c.centerCode} {c.city ? `· ${c.city}` : ''}</div>
                       </div>
                     </div>
                   </div>
-                  {c.description && <p className="text-xs text-[#D0D6E0] leading-relaxed">{c.description}</p>}
-                  <div className="flex items-center gap-3 text-xs pt-1 text-[#8A8F98]">
+                  {c.description && <p className="text-xs text-[var(--text-secondary)] leading-relaxed">{c.description}</p>}
+                  <div className="flex items-center gap-3 text-xs pt-1 text-[var(--text-secondary)]">
                     <span className="inline-flex items-center gap-1"><Users size={13} /> {c.openGroupsCount} ta ochiq guruh</span>
                     <span className="inline-flex items-center gap-1"><FileCheck2 size={13} /> {c.testsCount} ta test</span>
                   </div>
@@ -155,63 +155,63 @@ export default function ExploreCentersPage() {
           </div>
         ) : (
           <div className="space-y-5">
-            <div className="rounded-2xl bg-[#0F1011] border border-[#23252A] p-5">
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] p-5">
               <div className="text-lg font-bold">{selectedCenter.name}</div>
-              <div className="text-xs text-[#8A8F98] mt-0.5">
+              <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                 Markaz kodi: <strong>{selectedCenter.centerCode}</strong> {selectedCenter.address ? `· ${selectedCenter.address}` : ''}
               </div>
             </div>
 
             {/* Candidate contact box (optional for test, required for booking/support) */}
-            <div className="rounded-2xl bg-[#0F1011] border border-[#23252A] p-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] p-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
                 type="text"
                 value={candName}
                 onChange={(e) => setCandName(e.target.value)}
                 placeholder="Ismingiz (yozilish uchun)"
-                className="h-10 px-3 rounded-lg bg-[#141516] border border-[#23252A] text-xs outline-none focus:border-[#2563EB]"
+                className="h-10 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs outline-none focus:border-[var(--accent-primary)]"
               />
               <input
                 type="tel"
                 value={candPhone}
                 onChange={(e) => setCandPhone(formatUzPhoneInput(e.target.value))}
                 placeholder="+998 90 123 45 67"
-                className="h-10 px-3 rounded-lg bg-[#141516] border border-[#23252A] text-xs tabular-nums outline-none focus:border-[#2563EB]"
+                className="h-10 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs tabular-nums outline-none focus:border-[var(--accent-primary)]"
               />
               <input
                 type="text"
                 value={inquiryNote}
                 onChange={(e) => setInquiryNote(e.target.value)}
                 placeholder="Savol yoki izoh (ixtiyoriy)"
-                className="h-10 px-3 rounded-lg bg-[#141516] border border-[#23252A] text-xs outline-none focus:border-[#2563EB]"
+                className="h-10 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs outline-none focus:border-[var(--accent-primary)]"
               />
-              {inquiryMsg && <div className="sm:col-span-3 text-xs font-semibold text-[#27a644]">{inquiryMsg}</div>}
+              {inquiryMsg && <div className="sm:col-span-3 text-xs font-semibold text-emerald-600 dark:text-emerald-400">{inquiryMsg}</div>}
             </div>
 
             {/* Open (non-full) groups */}
-            <section className="rounded-2xl bg-[#0F1011] border border-[#23252A] p-5 space-y-3">
+            <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold">To&apos;lmagan (ochiq) guruhlar</h2>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => handleInquiry('support')}
-                  className="h-8 px-3 rounded-lg border border-[#23252A] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[#2563EB]"
+                  className="h-8 px-3 rounded-lg border border-[var(--border-primary)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:border-[var(--accent-primary)]"
                 >
                   <MessageSquare size={13} /> Supportga yozish
                 </button>
               </div>
               {openGroups.length === 0 ? (
-                <p className="text-xs text-[#8A8F98]">Hozircha bo&apos;sh o&apos;rinli ochiq guruhlar kiritilmagan.</p>
+                <p className="text-xs text-[var(--text-secondary)]">Hozircha bo&apos;sh o&apos;rinli ochiq guruhlar kiritilmagan.</p>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {openGroups.map((g) => (
-                    <div key={g.groupId} className="rounded-xl p-3.5 bg-[#141516] border border-[#23252A] space-y-2 text-xs">
+                    <div key={g.groupId} className="rounded-xl p-3.5 bg-[var(--bg-secondary)] border border-[var(--border-primary)] space-y-2 text-xs">
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-sm">{g.groupCode}</span>
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-semibold">{g.spotsLeft} joy bo&apos;sh</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-semibold">{g.spotsLeft} joy bo&apos;sh</span>
                       </div>
-                      <div className="text-[#8A8F98] flex items-center gap-2">
+                      <div className="text-[var(--text-secondary)] flex items-center gap-2">
                         <span>{g.level || g.direction}</span>
                         <span>·</span>
                         <span className="inline-flex items-center gap-1"><Clock size={11} /> {g.startTime}–{g.endTime}</span>
@@ -223,7 +223,7 @@ export default function ExploreCentersPage() {
                           setCandGroup(g.groupCode);
                           handleInquiry('trial', g.groupCode);
                         }}
-                        className="w-full h-8 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer"
+                        className="w-full h-8 rounded-lg bg-[var(--accent-primary)] hover:opacity-95 text-white font-semibold cursor-pointer"
                       >
                         Sinov darsiga yozilish
                       </button>
@@ -234,16 +234,16 @@ export default function ExploreCentersPage() {
             </section>
 
             {/* Placement / Mock Tests */}
-            <section className="rounded-2xl bg-[#0F1011] border border-[#23252A] p-5 space-y-3">
+            <section className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-primary)] p-5 space-y-3">
               <h2 className="text-sm font-bold">Darajani aniqlash testlari (Placement / Mock)</h2>
               {tests.length === 0 ? (
-                <p className="text-xs text-[#8A8F98]">Ushbu markaz hali test yuklamagan. Markaz supportiga murojaat qilishingiz mumkin.</p>
+                <p className="text-xs text-[var(--text-secondary)]">Ushbu markaz hali test yuklamagan. Markaz supportiga murojaat qilishingiz mumkin.</p>
               ) : !activeTest ? (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {tests.map((t) => (
-                    <div key={t.id} className="rounded-xl p-4 bg-[#141516] border border-[#23252A] space-y-2 text-xs">
+                    <div key={t.id} className="rounded-xl p-4 bg-[var(--bg-secondary)] border border-[var(--border-primary)] space-y-2 text-xs">
                       <div className="font-bold text-sm">{t.title}</div>
-                      <div className="text-[#8A8F98]">Daraja: {t.levelTarget} · {t.questionsCount} savol · O&apos;tish bali: {t.passingScorePct}%</div>
+                      <div className="text-[var(--text-secondary)]">Daraja: {t.levelTarget} · {t.questionsCount} savol · O&apos;tish bali: {t.passingScorePct}%</div>
                       <button
                         type="button"
                         onClick={() => {
@@ -251,7 +251,7 @@ export default function ExploreCentersPage() {
                           setAnswers({});
                           setTestResult(null);
                         }}
-                        className="h-8 px-3 rounded-lg bg-[#2563EB] text-white font-semibold cursor-pointer"
+                        className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] text-white font-semibold cursor-pointer"
                       >
                         Testni boshlash
                       </button>
@@ -262,10 +262,10 @@ export default function ExploreCentersPage() {
                 <form onSubmit={handleSubmitTest} className="space-y-4">
                   <div className="flex items-center justify-between">
                     <div className="font-bold text-sm">{activeTest.title} ({activeTest.levelTarget})</div>
-                    <button type="button" onClick={() => setActiveTest(null)} className="text-xs text-[#8A8F98] cursor-pointer">Bekor qilish</button>
+                    <button type="button" onClick={() => setActiveTest(null)} className="text-xs text-[var(--text-secondary)] cursor-pointer">Bekor qilish</button>
                   </div>
                   {activeTest.questions.map((q, qi) => (
-                    <div key={qi} className="rounded-xl p-4 bg-[#141516] border border-[#23252A] space-y-2 text-xs">
+                    <div key={qi} className="rounded-xl p-4 bg-[var(--bg-secondary)] border border-[var(--border-primary)] space-y-2 text-xs">
                       <div className="font-semibold">{qi + 1}. {q.prompt}</div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {q.options.map((opt, oi) => (
@@ -274,7 +274,7 @@ export default function ExploreCentersPage() {
                             type="button"
                             onClick={() => setAnswers((p) => ({ ...p, [qi]: oi }))}
                             className={`text-left px-3 py-2 rounded-lg border cursor-pointer ${
-                              answers[qi] === oi ? 'bg-[#2563EB] border-[#2563EB] text-white font-semibold' : 'border-[#23252A] hover:border-[#2563EB]'
+                              answers[qi] === oi ? 'bg-[var(--accent-primary)] border-[var(--accent-primary)] text-white font-semibold' : 'border-[var(--border-primary)] hover:border-[var(--accent-primary)]'
                             }`}
                           >
                             {opt}
@@ -283,11 +283,11 @@ export default function ExploreCentersPage() {
                       </div>
                     </div>
                   ))}
-                  <button type="submit" disabled={busy} className="h-10 px-5 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer">
+                  <button type="submit" disabled={busy} className="h-10 px-5 rounded-xl bg-[var(--accent-primary)] text-white text-xs font-semibold cursor-pointer">
                     {busy ? 'Tekshirilmoqda...' : 'Natijani tekshirish'}
                   </button>
                   {testResult && (
-                    <div className={`rounded-xl p-4 border text-xs flex items-center gap-2.5 ${testResult.passed ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-200'}`}>
+                    <div className={`rounded-xl p-4 border text-xs flex items-center gap-2.5 ${testResult.passed ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'}`}>
                       {testResult.passed ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
                       <span>{testResult.message} {testResult.leadCreated ? '(Natija markazga yuborildi!)' : ''}</span>
                     </div>

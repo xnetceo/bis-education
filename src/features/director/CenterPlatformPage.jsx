@@ -42,14 +42,12 @@ export default function CenterPlatformPage() {
     load();
   }, [load]);
 
-  const cardCls = isDark
-    ? 'bg-[#0F1011] border border-[#23252A] text-[#F7F8F8]'
-    : 'bg-white border border-slate-200 text-slate-900';
-  const borderCls = isDark ? 'border-[#23252A]' : 'border-slate-200';
-  const muted = isDark ? 'text-[#8A8F98]' : 'text-slate-600';
-  const inputCls = isDark
-    ? 'h-9 px-3 rounded-lg bg-[#141516] border border-[#23252A] text-xs text-white outline-none focus:border-[#2563EB]'
-    : 'h-9 px-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-900 outline-none focus:border-[#2563EB]';
+  const cardCls =
+    'bg-[var(--bg-card)] border border-[var(--border-primary)] text-[var(--text-primary)]';
+  const borderCls = 'border-[var(--border-primary)]';
+  const muted = 'text-[var(--text-secondary)]';
+  const inputCls =
+    'h-9 px-3 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]';
 
   const handleSaveCenter = async () => {
     if (!center) return;
@@ -149,7 +147,7 @@ export default function CenterPlatformPage() {
             value={center.description || ''}
             onChange={(e) => setCenter((p) => ({ ...p, description: e.target.value }))}
             placeholder="Markaz haqida qisqa tavsif..."
-            className={`w-full p-3 rounded-lg border text-xs outline-none ${isDark ? 'bg-[#141516] border-[#23252A] text-white' : 'bg-slate-50 border-slate-200 text-slate-900'}`}
+            className="w-full p-3 rounded-lg border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[var(--text-primary)] text-xs outline-none focus:border-[var(--accent-primary)]"
           />
 
           <div className="space-y-2 pt-2">

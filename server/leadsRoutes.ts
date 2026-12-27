@@ -28,7 +28,6 @@ import {
 import {
   hashPasswordBcrypt,
   isReceptionOrAdminRole,
-  nextRoleDisplayCode,
 } from './supabaseFallback.ts';
 import {
   buildSmsTemplate,

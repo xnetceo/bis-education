@@ -39,7 +39,7 @@ import {
   sendTelegramBotMessage,
 } from './smsService.ts';
 import { notifyParentReceiptDecisionTelegram } from './parentTelegramBot.ts';
-import { broadcastDataChanged, broadcastWsEvent, queryUserActivityReport } from './wsHub.ts';
+import { broadcastDataChanged, broadcastWsEvent } from './wsHub.ts';
 import { evaluateStudentRiskFlags } from './studentRiskRules.ts';
 import { CATALOG_BOOKS } from '../shared/catalogBooksData.ts';
 import {

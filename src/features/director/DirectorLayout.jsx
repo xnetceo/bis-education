@@ -29,7 +29,7 @@ const DIRECTOR_NAV_GROUPS = [
     items: [
       { to: '/director/dashboard', label: "Umumiy ko'rinish", icon: LayoutDashboard },
       { to: '/director/reports', label: 'Oylik hisobotlar', icon: BarChart3 },
-      { to: '/director/adoption', label: 'Ilova qamrovi', icon: Smartphone },
+      { to: '/director/adoption', label: 'Ilova statistikasi', icon: Smartphone },
       { to: '/director/activity', label: 'Xodimlar faolligi', icon: Activity },
     ],
   },

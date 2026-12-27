@@ -75,7 +75,7 @@ export default function DirectorDashboardPage({ tab = 'overview' }) {
       } else if (tab === 'adoption') {
         const res = await fetch(resolveApiUrl('/api/adoption/stats'), { headers: authHeaders() });
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || "Qamrov ma'lumotlarini yuklab bo'lmadi.");
+        if (!res.ok || !data.ok) throw new Error(data.error || "Ilova statistikasini yuklab bo'lmadi.");
         setAdoption(data);
       } else if (tab === 'activity') {
         const res = await fetch(resolveApiUrl('/api/admin/user-activity'), { headers: authHeaders() });

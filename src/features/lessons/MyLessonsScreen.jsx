@@ -4,7 +4,6 @@ import DeviceBookStatusBadge from './DeviceBookStatusBadge';
 import {
   BookMarked,
   BookOpen,
-  Calendar,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
@@ -877,7 +876,7 @@ export default function MyLessonsScreen() {
         updateItem({
           status: 'error',
           statusText:
-            err?.message || 'Internet aloqasini tekshiring · Qayta urinib ko‘ring',
+            err?.message || "Internet aloqasini tekshiring · Qayta urinib ko'ring",
         });
       } finally {
         uploadControllersRef.current.delete(itemId);

@@ -159,7 +159,7 @@ export function registerDirectorRoutes(app: Express, deps: DirectorRoutesDeps): 
       return res.json({ ok: true, ...snapshot });
     } catch (err: any) {
       console.error('[GET /api/adoption/stats]:', err?.message || err);
-      return res.status(500).json({ ok: false, error: "Qamrov ma'lumotlarini yuklab bo'lmadi." });
+      return res.status(500).json({ ok: false, error: "Ilova statistikasini yuklab bo'lmadi." });
     }
   });
 

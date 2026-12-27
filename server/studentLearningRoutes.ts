@@ -275,7 +275,7 @@ export async function enforceStudentRedListIfOverdue(params: {
           is_red_list: true,
           red_list_reason: evalRes.reason,
         }
-      ).catch(() => {});
+      ).catch(() => { });
 
       await logStudentActivity({
         studentId,
@@ -296,7 +296,7 @@ export async function enforceStudentRedListIfOverdue(params: {
             category_tag: 'Qizil ro‘yxat',
             title_text: `${studentLabel} qizil ro'yxatga tushdi`,
             body_text: evalRes.reason,
-          }).catch(() => {});
+          }).catch(() => { });
 
           await sbRest('POST', 'notifications', {
             user_id: params.teacherId,
@@ -304,7 +304,7 @@ export async function enforceStudentRedListIfOverdue(params: {
             type: 'red_list_alert',
             title: `${studentLabel} — Qizil ro'yxat`,
             body: evalRes.reason,
-          }).catch(() => {});
+          }).catch(() => { });
         }
 
         const receptionUsers = await sbOptionalGet(
@@ -318,7 +318,7 @@ export async function enforceStudentRedListIfOverdue(params: {
             type: 'red_list_alert',
             title: `${studentLabel} — Qizil ro'yxat`,
             body: evalRes.reason,
-          }).catch(() => {});
+          }).catch(() => { });
         }
 
         broadcastWsEvent('student.red_list.updated', {
@@ -350,7 +350,7 @@ export async function enforceStudentRedListIfOverdue(params: {
         category_tag: 'Qizil ro‘yxat tasdiq',
         title_text: `${params.studentName || "O'quvchi"} qarzdor vazifalarni bajardi`,
         body_text: "Muddati o'tgan qo'shimcha dars va vazifalar to'liq bajarildi. Qizil ro'yxatdan chiqarishni tasdiqlashingiz mumkin.",
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }
 
@@ -383,7 +383,7 @@ async function awardStudentRewards(params: {
       group_id: params.groupId || null,
       delta_coins: coinsDelta,
       reason_text: params.reason.slice(0, 220),
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   if (coinsDelta !== 0 || crystalsDelta !== 0 || starsDelta !== 0) {
@@ -391,7 +391,7 @@ async function awardStudentRewards(params: {
       total_coins: nextCoins,
       total_crystals: nextCrystals,
       total_stars: nextStars,
-    }).catch(() => {});
+    }).catch(() => { });
   }
 
   return { totalCoins: nextCoins, totalCrystals: nextCrystals, totalStars: nextStars };
@@ -523,14 +523,14 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
         ),
         activeGroup
           ? sbOptionalGet(
-              `learning_media_items?group_id=eq.${encodeURIComponent(activeGroup.id)}&is_mandatory=eq.true&select=*&order=due_at.asc`
-            )
+            `learning_media_items?group_id=eq.${encodeURIComponent(activeGroup.id)}&is_mandatory=eq.true&select=*&order=due_at.asc`
+          )
           : Promise.resolve([]),
         sbOptionalGet(`student_media_progress?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*`),
         activeGroup
           ? sbOptionalGet(
-              `homework_assignments?group_id=eq.${encodeURIComponent(activeGroup.id)}&select=*&order=created_at.desc&limit=20`
-            )
+            `homework_assignments?group_id=eq.${encodeURIComponent(activeGroup.id)}&select=*&order=created_at.desc&limit=20`
+          )
           : Promise.resolve([]),
         sbOptionalGet(`homework_submissions?student_id=eq.${encodeURIComponent(ctx.studentId)}&select=*`),
       ]);
@@ -730,16 +730,16 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           updated_at: new Date().toISOString(),
         },
         'resolution=merge-duplicates,return=minimal'
-      ).catch(() => {});
+      ).catch(() => { });
 
       const wallet = isCorrect
         ? await awardStudentRewards({
-            studentId: ctx.studentId,
-            groupId: activeGroup?.id,
-            coinsDelta,
-            crystalsDelta,
-            reason: `Unit ${unitNumber} mashq (${exercise.type})`,
-          })
+          studentId: ctx.studentId,
+          groupId: activeGroup?.id,
+          coinsDelta,
+          crystalsDelta,
+          reason: `Unit ${unitNumber} mashq (${exercise.type})`,
+        })
         : null;
 
       await logStudentActivity({
@@ -841,7 +841,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           updated_at: new Date().toISOString(),
         },
         'resolution=merge-duplicates,return=minimal'
-      ).catch(() => {});
+      ).catch(() => { });
 
       // Strictly unlock Unit N+1 only when Unit N exam passed >= 70%
       let nextUnitUnlocked = false;
@@ -862,7 +862,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
             updated_at: new Date().toISOString(),
           },
           'resolution=merge-duplicates,return=minimal'
-        ).catch(() => {});
+        ).catch(() => { });
         nextUnitUnlocked = true;
       }
 
@@ -919,7 +919,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
 
       const core = await loadStudentCoreContext(ctx.studentId);
       const activeGroup = core.enrolledGroups[0] || null;
-      const { bookId, bookTitle, units } = await resolveGroupBookAndUnits(activeGroup?.group);
+      const { bookId, bookTitle } = await resolveGroupBookAndUnits(activeGroup?.group);
       const unitNumber = Math.max(1, parseInt(strVal(req.query.unitNumber || '1'), 10) || 1);
 
       let masteryRows = await sbOptionalGet(
@@ -964,7 +964,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
               next_review_at: new Date().toISOString(),
             },
             'resolution=merge-duplicates,return=minimal'
-          ).catch(() => {});
+          ).catch(() => { });
         }
         masteryRows = await sbOptionalGet(
           `student_vocab_mastery?student_id=eq.${encodeURIComponent(ctx.studentId)}&book_id=eq.${encodeURIComponent(bookId)}&unit_number=eq.${unitNumber}&select=*&order=srs_box.asc,next_review_at.asc`
@@ -1064,18 +1064,18 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           updated_at: new Date().toISOString(),
         },
         'resolution=merge-duplicates,return=minimal'
-      ).catch(() => {});
+      ).catch(() => { });
 
       const coinsDelta = evalRes.passed ? 4 : 0;
       const crystalsDelta = evalRes.passed ? 2 : 0;
       const wallet = evalRes.passed
         ? await awardStudentRewards({
-            studentId: ctx.studentId,
-            groupId: activeGroup?.id,
-            coinsDelta,
-            crystalsDelta,
-            reason: `Vocab SRS (${mode}): ${word}`,
-          })
+          studentId: ctx.studentId,
+          groupId: activeGroup?.id,
+          coinsDelta,
+          crystalsDelta,
+          reason: `Vocab SRS (${mode}): ${word}`,
+        })
         : null;
 
       await logStudentActivity({
@@ -1277,7 +1277,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           updated_at: new Date().toISOString(),
         },
         'resolution=merge-duplicates,return=minimal'
-      ).catch(() => {});
+      ).catch(() => { });
 
       const core = await loadStudentCoreContext(ctx.studentId);
       const activeGroup = core.enrolledGroups.find((g) => g.id === strVal(item.group_id)) || core.enrolledGroups[0];
@@ -1286,12 +1286,12 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
 
       const wallet = comparison.passed
         ? await awardStudentRewards({
-            studentId: ctx.studentId,
-            groupId: activeGroup?.id,
-            coinsDelta,
-            crystalsDelta,
-            reason: `Movie Listening: ${strVal(item.title)} (#${segmentIndex + 1})`,
-          })
+          studentId: ctx.studentId,
+          groupId: activeGroup?.id,
+          coinsDelta,
+          crystalsDelta,
+          reason: `Movie Listening: ${strVal(item.title)} (#${segmentIndex + 1})`,
+        })
         : null;
 
       await logStudentActivity({
@@ -1387,7 +1387,7 @@ export function registerStudentLearningRoutes(app: Express, deps: StudentPortalR
           updated_at: new Date().toISOString(),
         },
         'resolution=merge-duplicates,return=minimal'
-      ).catch(() => {});
+      ).catch(() => { });
 
       const core = await loadStudentCoreContext(ctx.studentId);
       const activeGroup = core.enrolledGroups.find((g) => g.id === strVal(item.group_id)) || core.enrolledGroups[0];

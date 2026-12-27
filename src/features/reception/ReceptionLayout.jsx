@@ -26,7 +26,6 @@ import {
   Inbox,
   Plug,
   Activity,
-  BarChart3,
   Bell,
   CheckCheck,
   Trash2,
@@ -82,7 +81,6 @@ const NAV_GROUPS = [
 
 const SCREEN_TITLES = {
   '/reception/dashboard': 'Boshqaruv markazi',
-  '/reception/reports': 'Oylik hisobotlar va Tushumlar',
   '/reception/schedule': 'Bugungi darslar',
   '/reception/leads': 'Lidlar',
   '/reception/messages': 'Xabarlar',
@@ -917,7 +915,7 @@ export default function ReceptionLayout() {
           onClick={() => navigate('/reception/cabinet')}
           className={`mob-nav-btn ${
             location.pathname.startsWith('/reception/cabinet') ||
-            ['/reception/trials', '/reception/calls', '/reception/students', '/reception/groups', '/reception/teachers', '/reception/library', '/reception/finance', '/reception/reports', '/reception/tickets', '/reception/sms', '/reception/channels'].some((p) =>
+            ['/reception/trials', '/reception/calls', '/reception/students', '/reception/groups', '/reception/teachers', '/reception/library', '/reception/finance', '/reception/tickets', '/reception/sms', '/reception/channels'].some((p) =>
               location.pathname.startsWith(p)
             )
               ? 'active'

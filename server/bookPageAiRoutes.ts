@@ -31,7 +31,6 @@ import {
 } from './ragEngine.ts';
 import {
   callNvidiaChat,
-  callNvidiaParseDocument,
   getNvidiaApiKey,
   getNvidiaBaseUrl,
   sanitizeUzbekAiReply,
@@ -120,7 +119,7 @@ export function resolveNonGeminiProviderChain(
       provider: 'deepinfra',
       baseUrl: 'https://api.deepinfra.com/v1/openai',
       apiKey: deepinfraKey,
-      models: ['deepseek-ai/DeepSeek-V4.1-Flash', 'deepseek-ai/DeepSeek-V3'],
+      models: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-72B-Instruct'],
     });
   }
   if (groqKey) {
